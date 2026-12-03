@@ -25,6 +25,8 @@
 #define CR0_EM  (1ull << 2)
 #define CR0_TS  (1ull << 3)
 #define CR4_PGE (1ull << 7)
+#define CR4_OSFXSR (1ull << 9)
+#define CR4_OSXMMEXCPT (1ull << 10)
 
 /* GDT selectors (STAR layout: sysret CS = 0x18+16, SS = 0x18+8) */
 #define SEL_KCODE 0x08
@@ -33,6 +35,8 @@
 #define SEL_UDATA 0x20
 #define SEL_UCODE 0x28
 #define SEL_TSS   0x30
+#define SEL_USER_CS (SEL_UCODE | 3)
+#define SEL_USER_SS (SEL_UDATA | 3)
 
 /* IST slots */
 #define IST_DF  1
@@ -45,6 +49,7 @@
 #define VEC_TIMER      0xF0
 #define VEC_IPI_RESCHED 0xF1
 #define VEC_IPI_PANIC  0xF2
+#define VEC_IPI_TLB    0xF3
 #define VEC_SPURIOUS   0xFF
 
 /* Layout built by isr stubs (entry.asm): lowest address first. */

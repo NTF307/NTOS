@@ -50,8 +50,22 @@ void gdt_init_cpu(struct cpu *c)
         "mov %%ax, %%gs\n\t"
         :: "m"(d), "i"((long)SEL_KCODE), "i"((short)SEL_KDATA) : "rax", "memory");
     __asm__ volatile("ltr %0" :: "r"((uint16_t)SEL_TSS));
-    wrmsr(MSR_GS_BASE, (uint64_t)c);
+    wrmsr(MSR_GS_BASE, (uint64_t)c);      /* kernel GS while in the kernel; swapgs swaps in KGS (= user GS, 0) */
     wrmsr(MSR_KGS_BASE, 0);
+    arch_user_init_cpu();
+}
+
+extern void syscall_entry(void);
+
+/* syscall/sysret + SSE for user code (kernel code itself is built -mgeneral-regs-only). */
+void arch_user_init_cpu(void)
+{
+    wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
+    wrmsr(MSR_STAR, ((uint64_t)SEL_UCODE32 << 48) | ((uint64_t)SEL_KCODE << 32));
+    wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
+    wrmsr(MSR_FMASK, 0x200 | 0x100 | 0x400 | 0x4000 | 0x40000);      /* IF TF DF NT AC */
+    write_cr0((read_cr0() & ~CR0_EM & ~CR0_TS) | CR0_MP);
+    write_cr4(read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
 }
 
 static void set_gate(int v, void *handler, int ist)

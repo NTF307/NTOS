@@ -76,3 +76,67 @@ char *strcpy(char *dst, const char *src)
     while ((*d++ = *src++)) {}
     return dst;
 }
+
+size_t strnlen(const char *s, size_t n)
+{
+    size_t i = 0;
+    while (i < n && s[i]) i++;
+    return i;
+}
+
+char *strchr(const char *s, int c)
+{
+    for (;; s++) {
+        if (*s == (char)c) return (char *)s;
+        if (!*s) return 0;
+    }
+}
+
+char *strrchr(const char *s, int c)
+{
+    const char *r = 0;
+    for (;; s++) {
+        if (*s == (char)c) r = s;
+        if (!*s) return (char *)r;
+    }
+}
+
+char *strncpy(char *dst, const char *src, size_t n)
+{
+    size_t i = 0;
+    for (; i < n && src[i]; i++) dst[i] = src[i];
+    for (; i < n; i++) dst[i] = 0;
+    return dst;
+}
+
+char *strcat(char *dst, const char *src)
+{
+    strcpy(dst + strlen(dst), src);
+    return dst;
+}
+
+char *strncat(char *dst, const char *src, size_t n)
+{
+    char *d = dst + strlen(dst);
+    size_t i = 0;
+    for (; i < n && src[i]; i++) d[i] = src[i];
+    d[i] = 0;
+    return dst;
+}
+
+void *memchr(const void *p, int c, size_t n)
+{
+    const unsigned char *s = p;
+    for (; n; n--, s++)
+        if (*s == (unsigned char)c) return (void *)s;
+    return 0;
+}
+
+char *strstr(const char *h, const char *n)
+{
+    size_t nl = strlen(n);
+    if (!nl) return (char *)h;
+    for (; *h; h++)
+        if (*h == *n && !strncmp(h, n, nl)) return (char *)h;
+    return 0;
+}

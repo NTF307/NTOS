@@ -8,7 +8,8 @@ Boot configurations (each run with -smp 1 and -smp 4, -m 256M):
   bios-hdd     legacy BIOS, same image as an IDE hard disk (DL=0x80, INT 13h extensions)
   uefi         OVMF, image attached as USB mass storage (see note below)
   bios-q35     q35 machine (PCIe: MCFG/ECAM config access), image as SATA disk (-smp 4 only)
-plus a panic test: image variant with CMDLINE.TXT "panictest=1" (null dereference in the
+plus a keyboard-driven shell test (QEMU monitor `sendkey` types commands into /sys/bin/sh; output is
+checked on the serial console) on bios-floppy and uefi, and a panic test: image variant with CMDLINE.TXT "panictest=1" (null dereference in the
 kernel) booted via BIOS floppy and UEFI, expecting the register dump and stack trace.
 
 Markers checked on every normal run (in this order):
@@ -19,6 +20,11 @@ Markers checked on every normal run (in this order):
   NTOS: smp ok cpus=<smp>
   NTOS: pci ok devices=<n>
   NTOS: sched ok
+  NTOS: vfs ok files=<n>          (n = files in /sys, > 0)
+  NTOS: input ok                  (PS/2 controller + keyboard found)
+  NTOS: user ok                   (PID 1 made its first syscall from ring 3)
+  NTOS: utest ok passed=<n> failed=0   (apps/test: files, spawn/wait, threads+futex, mmap, a deliberate
+                                        user segfault that must only kill the child, TLB shootdown, ...)
 and no line containing "FAIL" or "PANIC".
 
 UEFI note: OVMF has no floppy driver, so `if=floppy` is invisible to it. An
@@ -35,6 +41,7 @@ Exit status is non-zero if any run fails.
 import argparse
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -61,8 +68,9 @@ def with_cmdline(img_path, text, out_path):
     Path(out_path).write_bytes(b.build(raw[:512], raw[512:64 * 512]))
 
 
-def machine_args(kind, img, smp, tmp):
-    base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", "none"]
+def machine_args(kind, img, smp, tmp, monitor_port=None):
+    mon = f"tcp:127.0.0.1:{monitor_port},server,nowait" if monitor_port else "none"
+    base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon]
     if kind == "bios-floppy":
         return base + ["-drive", f"if=floppy,format=raw,file={img},snapshot=on", "-boot", "a"]
     if kind == "bios-hdd":
@@ -81,16 +89,49 @@ def machine_args(kind, img, smp, tmp):
     raise ValueError(kind)
 
 
-def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label):
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot"}
+
+
+def type_text(port, text):
+    """Type text into the guest through the QEMU monitor (`sendkey`)."""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as c:
+        c.settimeout(2)
+        try:
+            c.recv(4096)
+        except OSError:
+            pass
+        for ch in text:
+            c.sendall(f"sendkey {KEYNAMES.get(ch, ch)}\n".encode())
+            time.sleep(0.12)
+            try:
+                c.recv(4096)
+            except OSError:
+                pass
+
+
+def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, keys=None):
+    """keys = (prompt_regex, text): once the prompt appears on serial, type text; keeps waiting for done_pred."""
     log = Path(tmp) / f"{label}.log"
     log.write_text("")
-    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp), "-serial", f"file:{log}"]
+    port = free_port() if keys else None
+    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port), "-serial", f"file:{log}"]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     deadline = time.time() + timeout
     text = ""
+    typed = False
     try:
         while time.time() < deadline:
             text = log.read_text(errors="replace")
+            if keys and not typed and re.search(keys[0], text):
+                typed = True
+                time.sleep(0.5)
+                type_text(port, keys[1])
             if done_pred(text) or p.poll() is not None:
                 time.sleep(0.3)                       # let trailing lines land
                 text = log.read_text(errors="replace")
@@ -134,6 +175,10 @@ def check_normal(text, source, smp):
         rf"NTOS: smp ok cpus={smp}",
         r"NTOS: pci ok devices=\d+",
         r"NTOS: sched ok",
+        r"NTOS: vfs ok files=[1-9]\d*",
+        r"NTOS: input ok",
+        r"NTOS: user ok",
+        r"NTOS: utest ok passed=[1-9]\d* failed=0",
     ]
     last = -1
     for rx in order:
@@ -147,7 +192,28 @@ def check_normal(text, source, smp):
     if online != list(range(1, smp)):
         return False, f"cpu online lines {online}, wanted 1..{smp - 1}"
     mem = re.search(r"mem total=(\d+) free=(\d+)", text)
-    return True, f"{m.group(0)[6:]} | cpus={smp} | mem={mem.group(1)}/{mem.group(2)} MiB"
+    ut = re.search(r"utest ok passed=(\d+)", text)
+    vf = re.search(r"vfs ok files=(\d+)", text)
+    return True, f"{m.group(0)[6:]} | cpus={smp} | mem={mem.group(1)}/{mem.group(2)} MiB | sys files={vf.group(1)} utest passed={ut.group(1)}"
+
+
+SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
+
+
+def check_shell(text):
+    lines = [l.strip() for l in text.replace("\r", "").split("\n")]
+    if "NTOS: utest ok" not in text:
+        return False, "userspace self-test did not pass before the shell test"
+    if not any(l.endswith("echo ntos-kbd-test") for l in lines):
+        return False, "typed command was not echoed (keyboard input did not reach the shell)"
+    if "ntos-kbd-test" not in lines:
+        return False, "shell did not print the echo output"
+    for name in ("init", "sh", "test"):
+        if not any(l.startswith(name + " ") for l in lines):
+            return False, f"ls /sys/bin output lacks '{name}'"
+    if not any(l.startswith("ntos 0.") for l in lines):
+        return False, "cat /sys/etc/version output missing"
+    return True, "typed 3 commands via sendkey; echo, ls and cat output seen on serial"
 
 
 def check_panic(text, source):
@@ -164,7 +230,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,shell,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -198,10 +264,21 @@ def main():
                 continue
             name = f"{kind} smp={smp}"
             text, err = boot(kind, IMG, smp, a.timeout or (150 if kind == "uefi" else 90), tmp,
-                             lambda t: ("NTOS: sched ok" in t or "FAIL" in t or "PANIC" in t),
+                             lambda t: ("NTOS: utest" in t or "FAIL" in t or "PANIC" in t),
                              a.verbose, f"{kind}-{smp}")
             ok, info = check_normal(text, source, smp)
             report(name, ok, info, text, err)
+        if want("shell"):
+            for kind, source in (("bios-floppy", "bios"), ("uefi", "uefi")):
+                if a.smp and a.smp != 4:
+                    continue
+                text, err = boot(kind, IMG, 4, a.timeout or (180 if kind == "uefi" else 120), tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos-kbd-test") >= 2 and "ntos 0." in t,
+                                 a.verbose, f"shell-{kind}", keys=(r"ntos:/> ", SHELL_KEYS))
+                ok, info = check_shell(text)
+                if ok and ("FAIL" in text or "PANIC" in text):
+                    ok, info = False, "error line in serial output"
+                report(f"shell {kind} smp=4", ok, info, text, err)
         if want("panic") and not a.no_panic:
             variant = Path(tmp) / "ntos-panic.img"
             with_cmdline(IMG, "panictest=1", variant)

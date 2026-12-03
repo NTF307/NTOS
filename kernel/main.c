@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* NTOS kernel entry and boot sequence. */
-#include "kernel.h"
+#include "proc.h"
+#include "input.h"
 
 struct ntos_bootinfo g_bi;
 struct ntos_mem_region g_mmap[1024];
@@ -56,6 +57,7 @@ static void kmain(void)
             (unsigned long long)(pmm_free_pages() * PAGE_SIZE / MIB));
     STAGE("mem", 150);
     fb_init(&g_bi.fb);
+    fb_splash("NTOS");
 
     STAGE("acpi", 250);
     acpi_init();
@@ -79,7 +81,14 @@ static void kmain(void)
     const char *pt = cmdline_get("panictest");
     if (pt) panic_test(pt);
 
-    fb_splash("NTOS");
+    /* userspace: file system, console, input, then PID 1 */
+    vfs_init();
+    kprintf(vfs_sys_files() > 0 ? "NTOS: vfs ok files=%d\n" : "NTOS: vfs FAIL files=%d\n", vfs_sys_files());
+    console_init();
+    if (input_init() == 0) kprintf("NTOS: input ok\n");
+    else kprintf("NTOS: input FAIL\n");
+    tty_start();
+    proc_start_init();
     for (;;) sleep_ms(1000);
 }
 

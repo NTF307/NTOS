@@ -298,6 +298,10 @@ void irq_dispatch(struct regs *r)
         apic_eoi();
         schedule();
         return;
+    case VEC_IPI_TLB:
+        apic_eoi();
+        vmm_shootdown_ipi();
+        return;
     case VEC_IPI_PANIC:
         cpu_halt_forever();
     case VEC_SPURIOUS:

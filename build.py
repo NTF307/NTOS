@@ -60,6 +60,7 @@ def build_kernel():
     objs = []
     for s in sorted(kdir.rglob("*.c")):
         objs.append(cc(s, OBJ / "kernel" / (s.relative_to(kdir).as_posix().replace("/", "_") + ".o"), ELF_TARGET, kflags))
+    objs.append(cc(ROOT / "gui" / "fontdata.c", OBJ / "kernel" / "gui_fontdata.o", ELF_TARGET, kflags))
     objs.append(cc(ROOT / "lib" / "string.c", OBJ / "kernel" / "lib_string.o", ELF_TARGET, kflags + ["-fno-builtin"]))
     objs.append(cc(ROOT / "lib" / "kprintf.c", OBJ / "kernel" / "lib_kprintf.o", ELF_TARGET, kflags))
     arch = kdir / "arch" / "x86_64"
@@ -102,13 +103,52 @@ def build_uefi():
     return out
 
 
-def build_ramdisk():
+USER_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-Os", "-ffreestanding", "-fno-stack-protector", "-fno-pic", "-fno-pie",
+               "-mno-red-zone", "-ffunction-sections", "-fdata-sections", "-fno-builtin", "-I", str(ROOT / "include"),
+               "-I", str(ROOT / "lib" / "u" / "include"), "-I", str(ROOT / "lib" / "include")]
+
+
+def build_apps():
+    """apps/<name>/*.c -> build/apps/<name>.elf (static, linked at NTOS_USER_BASE) with lib/u. -> {name: path}"""
+    clang = toolchain.tool("clang")
+    udir = OBJ / "user"
+    udir.mkdir(parents=True, exist_ok=True)
+    libobjs = []
+    for src in (ROOT / "lib" / "u" / "crt0.c", ROOT / "lib" / "u" / "sys.c", ROOT / "lib" / "u" / "libc.c",
+                ROOT / "lib" / "string.c", ROOT / "lib" / "kprintf.c"):
+        out = udir / (src.name + ".o")
+        run([clang, *ELF_TARGET, *USER_CFLAGS, "-c", src, "-o", out])
+        libobjs.append(out)
+    outdir = BUILD / "apps"
+    outdir.mkdir(parents=True, exist_ok=True)
+    apps = {}
+    for d in sorted((ROOT / "apps").iterdir()) if (ROOT / "apps").is_dir() else []:
+        srcs = sorted(d.glob("*.c"))
+        if not d.is_dir() or not srcs:
+            continue
+        objs = []
+        for s in srcs:
+            o = OBJ / "apps" / d.name / (s.name + ".o")
+            o.parent.mkdir(parents=True, exist_ok=True)
+            run([clang, *ELF_TARGET, *USER_CFLAGS, "-c", s, "-o", o])
+            objs.append(o)
+        elf = outdir / (d.name + ".elf")
+        run([toolchain.tool("ld.lld"), "-T", ROOT / "lib" / "u" / "user.ld", "-z", "max-page-size=4096", "--gc-sections",
+             "-static", "-s", "-o", elf, *objs, *libobjs])
+        apps[d.name] = elf
+    return apps
+
+
+def build_ramdisk(apps=None):
     root = BUILD / "ramdisk_root"
     (root / "etc").mkdir(parents=True, exist_ok=True)
     (root / "etc" / "motd.txt").write_text("Welcome to NTOS.\n")
     (root / "etc" / "version").write_text("ntos 0.0.1-boot\n")
     out = BUILD / "RAMDISK.IMG"
-    mkramdisk.main(["-o", str(out), "--root", str(root)])
+    args = ["-o", str(out), "--root", str(root)]
+    for name, elf in (apps or {}).items():
+        args += ["--add", f"bin/{name}={elf}"]
+    mkramdisk.main(args)
     return out
 
 
@@ -117,7 +157,8 @@ def cmd_image(_a=None):
     kernel = build_kernel()
     s1, s2, cbin = build_bios()
     efi = build_uefi()
-    rd = build_ramdisk()
+    apps = build_apps()
+    rd = build_ramdisk(apps)
     b = mkfloppy.Builder()
     b.add_file("NTOS.SYS", kernel.read_bytes())
     b.add_file("RAMDISK.IMG", rd.read_bytes())
@@ -130,9 +171,9 @@ def cmd_image(_a=None):
     assert len(img) == 1474560
     IMG.write_bytes(img)
     print("\nbinary sizes (bytes):")
-    for label, n in (("stage1 (boot sector)", s1.stat().st_size), ("stage2 (asm + C blob)", s2.stat().st_size),
+    for label, n in [(f"app bin/{k}", v.stat().st_size) for k, v in apps.items()] + [("stage1 (boot sector)", s1.stat().st_size), ("stage2 (asm + C blob)", s2.stat().st_size),
                      ("  of which C blob", cbin.stat().st_size), ("NTOS.SYS", kernel.stat().st_size),
-                     ("BOOTX64.EFI", efi.stat().st_size), ("RAMDISK.IMG", rd.stat().st_size)):
+                     ("BOOTX64.EFI", efi.stat().st_size), ("RAMDISK.IMG", rd.stat().st_size)]:
         print(f"  {label:24}{n:>9}")
     print(f"image: {IMG} {len(img)} bytes, free space on image: {free} bytes")
     return 0

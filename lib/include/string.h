@@ -20,6 +20,14 @@ size_t strlen(const char *s);
 int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t n);
 char  *strcpy(char *dst, const char *src);
+size_t strnlen(const char *s, size_t n);
+char  *strchr(const char *s, int c);
+char  *strrchr(const char *s, int c);
+char  *strncpy(char *dst, const char *src, size_t n);
+char  *strcat(char *dst, const char *src);
+char  *strncat(char *dst, const char *src, size_t n);
+void  *memchr(const void *p, int c, size_t n);
+char  *strstr(const char *h, const char *n);
 
 #ifdef __cplusplus
 }

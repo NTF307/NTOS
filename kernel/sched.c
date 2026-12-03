@@ -74,20 +74,27 @@ static struct thread *steal(struct cpu *me)
 
 static void reap(struct thread *t)
 {
+    struct proc *pr = t->proc;
     kstack_free(t->kstack_top);
     kfree(t);
+    if (pr) proc_thread_reaped(pr);
 }
+
+static inline void fpu_save(struct thread *t) { __asm__ volatile("fxsave %0" : "=m"(t->fpu) :: "memory"); }
+static inline void fpu_load(struct thread *t) { __asm__ volatile("fxrstor %0" :: "m"(t->fpu) : "memory"); }
 
 static void finish_switch(void)
 {
     struct cpu *c = cpu_self();
-    struct thread *p = c->prev;
+    struct thread *p = c->prev, *dead = 0;
     c->prev = 0;
     if (p) {
         p->on_cpu = 0;
-        if (p->state == TS_DEAD) reap(p);
+        if (p->state == TS_DEAD) dead = p;
     }
+    if (c->cur->proc) fpu_load(c->cur);
     raw_unlock(&c->rq_lock);
+    if (dead) reap(dead);                     /* after the unlock: reaping may take other locks */
 }
 
 void sched_finish_new(void)
@@ -125,6 +132,16 @@ void schedule(void)
     c->prev = prev;
     c->cur = next;
     c->tss.rsp[0] = (uint64_t)next->kstack_top;
+    c->kstack_top = (uint64_t)next->kstack_top;
+    if (prev->proc) fpu_save(prev);
+    {   /* every thread runs in its own address space; kernel threads in the kernel's (never a stale user one) */
+        uint64_t want = next->proc ? proc_cr3(next->proc) : kernel_as.cr3;
+        if (want != c->cur_cr3) {
+            c->cur_cr3 = want;
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            write_cr3(want);
+        }
+    }
     ctx_switch(&prev->rsp, next->rsp);
     finish_switch();                          /* now running as `next`, on whatever CPU switched to us */
     irq_restore(fl);
@@ -205,7 +222,7 @@ static void prepare_stack(struct thread *t, void (*fn)(void *), void *arg)
     t->rsp = (uint64_t)sp;
 }
 
-static struct thread *thread_alloc(const char *name, void (*fn)(void *), void *arg)
+static struct thread *thread_alloc(const char *name, void (*fn)(void *), void *arg, struct proc *pr)
 {
     struct thread *t = kzalloc(sizeof *t);
     if (!t) return 0;
@@ -216,13 +233,20 @@ static struct thread *thread_alloc(const char *name, void (*fn)(void *), void *a
     strcpy(t->name, "");
     for (int i = 0; i < 15 && name[i]; i++) { t->name[i] = name[i]; t->name[i + 1] = 0; }
     t->fn = fn; t->arg = arg;
+    t->proc = pr;
+    if (pr) { uint16_t *fcw = (uint16_t *)t->fpu; *fcw = 0x37F; *(uint32_t *)(t->fpu + 24) = 0x1F80; }
     prepare_stack(t, fn, arg);
     return t;
 }
 
 struct thread *thread_create(const char *name, void (*fn)(void *), void *arg)
 {
-    struct thread *t = thread_alloc(name, fn, arg);
+    return thread_create_proc(name, fn, arg, 0);
+}
+
+struct thread *thread_create_proc(const char *name, void (*fn)(void *), void *arg, struct proc *pr)
+{
+    struct thread *t = thread_alloc(name, fn, arg, pr);
     if (!t) return 0;
     uint64_t fl = irq_save();
     struct cpu *best = 0;
@@ -268,10 +292,11 @@ void sched_init_bsp(void)
     m->state = TS_RUNNING; m->on_cpu = 1; m->cpu = c; m->slice = SLICE_TICKS;
     m->kstack_top = 0;                                  /* boot stack, never freed */
     c->cur = m;
-    struct thread *idle = thread_alloc("idle0", idle_fn, 0);
+    struct thread *idle = thread_alloc("idle0", idle_fn, 0, 0);
     idle->cpu = c;
     c->idle = idle;
     c->online = 1;
+    c->cur_cr3 = kernel_as.cr3;
     c->flush_gen = vmm_flush_gen();
     g_ncpus_online = 1;
 }
@@ -286,6 +311,7 @@ void sched_start_cpu_idle(struct cpu *c)
     idle->id = __atomic_fetch_add(&next_tid, 1, __ATOMIC_SEQ_CST);
     idle->state = TS_RUNNING; idle->on_cpu = 1; idle->cpu = c;
     c->idle = idle; c->cur = idle;
+    c->cur_cr3 = kernel_as.cr3;
     c->flush_gen = vmm_flush_gen();
     __atomic_store_n(&c->online, 1, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&g_ncpus_online, 1, __ATOMIC_SEQ_CST);
