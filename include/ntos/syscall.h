@@ -41,6 +41,10 @@ enum ntos_syscall {
     /* memory: 0x10 */
     SYS_MMAP          = 0x10,  /* (void *hint, size_t len, int prot) -> addr */
     SYS_MUNMAP        = 0x11,  /* (void *addr, size_t len) */
+    SYS_MAP_FILE      = 0x12,  /* (int fd, uint64 *len_out) -> const void *: whole file, read-only,
+                                  zero-copy; only files under /sys (else -EINVAL, bad fd -EBADF).
+                                  Returns the file's first byte (covering pages are mapped);
+                                  release with SYS_MUNMAP of that page range or on exit. */
 
     /* files: 0x20 (paths are absolute or relative to cwd; / is RAM fs, /sys is ramdisk) */
     SYS_OPEN          = 0x20,  /* (const char *path, int flags) -> fd */
