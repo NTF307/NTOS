@@ -50,6 +50,11 @@ isr_common:
         call trap_dispatch
 global isr_return
 isr_return:
+        cli                            ; nothing may interrupt us once GS is swapped back to the user value below:
+                                       ; an IRQ between swapgs and iretq would enter the kernel (CS=8, no swapgs)
+                                       ; with the user GS base and fault on the first gs: access. Callers can
+                                       ; arrive with IF=1 (enter_user after sched_finish_new's sti); iretq restores
+                                       ; the interrupted context's IF from the frame, so this changes nothing else.
         pop r15
         pop r14
         pop r13
