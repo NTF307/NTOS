@@ -11,7 +11,10 @@
  *   clobbered: rcx, r11 (by the instruction itself); all others preserved
  *
  * User programs: static ELF64, linked at NTOS_USER_BASE, entry
- *   void _start(int argc, char **argv)   (System V ABI, rsp 16-byte aligned)
+ *   void _start(int argc, char **argv)
+ *   entered exactly as if called (System V ABI): rdi = argc, rsi = argv,
+ *   a zero return address on top of the stack, so rsp % 16 == 8 at entry.
+ *   _start must never return; it calls SYS_EXIT.
  */
 #ifndef NTOS_SYSCALL_H
 #define NTOS_SYSCALL_H
