@@ -12,9 +12,7 @@
 
 #include "../wm/wm_client.h"
 
-#define NTOS_VERSION   "0.0.1"
-#define NTOS_COPYRIGHT "Copyright (C) 2026 NTF307 and NTOS contributors"
-#define NTOS_URL       "https://github.com/NTF307/NTOS"
+#include "../about.h"       /* NTOS_VERSION, NTOS_COPYRIGHT, NTOS_URL */
 
 #define SHELL_MAX_TASKS 16
 #define SHELL_MAX_WINS  32
@@ -39,6 +37,7 @@ struct shell {
     int menu_hover, menu_sel;
     int about_hover_close;
     struct shell_time time, drawn_time;
+    int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
     struct { int id; struct ntos_rect r; } task[SHELL_MAX_TASKS];
     int ntask;
     struct wm_win_info snap[SHELL_MAX_WINS];
@@ -52,6 +51,7 @@ int  shell_init(struct shell *s, const struct ntos_wm_client *wm, const struct s
 void shell_poll(struct shell *s);
 void shell_set_theme(struct shell *s, const struct ntos_theme *th);   /* repaint everything */
 void shell_show_about(struct shell *s);
+void shell_set_clock24(struct shell *s, int clock24);
 void shell_toggle_menu(struct shell *s);
 void shell_shutdown(struct shell *s);
 

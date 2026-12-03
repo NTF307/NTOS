@@ -542,7 +542,7 @@ void wm_input(struct wm *wm, const struct wm_raw *in)
 static bool covers(const struct wm_win *w, const struct ntos_rect *r)
 {
     if (w->flags & NTOS_WIN_TRANSPARENT) return false;
-    struct ntos_rect o = (decorated(w) && !w->maximized) ? ntos_rect_inset(w->r, NTOS_WIN_RADIUS) : w->r;
+    struct ntos_rect o = decorated(w) ? ntos_rect_inset(w->r, NTOS_WIN_RADIUS) : w->r;
     return r->x >= o.x && r->y >= o.y && r->x + r->w <= o.x + o.w && r->y + r->h <= o.y + o.h;
 }
 
@@ -698,6 +698,15 @@ void wm_shutdown(struct wm *wm)
 }
 
 void wm_set_theme(struct wm *wm, const struct ntos_theme *th) { wm->th = th; wm->cur_dirty = true; wm_damage_all(wm); }
+
+/* System-wide light/dark switch: repaint the chrome and tell every client to redraw. */
+void wm_set_dark(struct wm *wm, int dark)
+{
+    wm_set_theme(wm, dark ? &ntos_theme_dark : &ntos_theme_light);
+    for (int i = 0; i < wm->n; i++) post_simple(wm, wm->order[i], NTOS_EV_REDRAW, 0, 0, 0);
+}
+
+int wm_is_dark(const struct wm *wm) { return wm->th == &ntos_theme_dark; }
 
 void wm_set_work_area(struct wm *wm, const struct ntos_rect *r)
 {

@@ -18,8 +18,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 from toolchain import tool  # noqa: E402
 
 OUT = ROOT / "build" / "host"
+OS_ONLY = ("fs_ntos.c", "ntos_app.c")                 # need the NTOS user runtime
+HOST_APPS = ("editor", "imgview", "files", "settings")   # apps/<name>/<name>.c; main.c is the OS entry point
 GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) +
-       sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")))
+       sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
+       [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +
+       [ROOT / "apps" / d / (d + ".c") for d in HOST_APPS])
 WARN = ["-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Wno-unused-parameter"]
 
 
@@ -38,14 +42,14 @@ def build():
          "-o", OUT / "demo_desktop.exe", "-luser32", "-lgdi32"])
     run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "demo_splash.c",
          "-o", OUT / "demo_splash.exe", "-luser32", "-lgdi32"])
-    run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "demo_wm.c",
+    run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "hostfs.c", ROOT / "host" / "demo_wm.c",
          "-o", OUT / "demo_wm.exe", "-luser32", "-lgdi32"])
     san = ["-fsanitize=undefined", "-fno-sanitize-recover=undefined"]
     try:
-        run([clang, *common, *san, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_main.c",
+        run([clang, *common, *san, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "hostfs.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_apps.c", ROOT / "host" / "test_main.c",
              "-o", OUT / "ntos_host_test.exe", "-luser32", "-lgdi32"], stderr=subprocess.DEVNULL)
     except SystemExit:
-        run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_main.c",
+        run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "hostfs.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_apps.c", ROOT / "host" / "test_main.c",
              "-o", OUT / "ntos_host_test.exe", "-luser32", "-lgdi32"])
     print("host build OK ->", OUT)
 
@@ -62,6 +66,9 @@ def shots():
              "--data", ROOT / "host" / "testdata"])
     for t in ("light", "dark"):
         run([OUT / "demo_wm.exe", "--headless", "--theme", t, "--out", OUT / f"wm_{t}.png"])
+        for app in ("editor", "imgview", "files", "settings"):
+            run([OUT / "demo_wm.exe", "--headless", "--theme", t, "--app", app, "--out", OUT / f"app_{app}_{t}.png",
+                 "--data", ROOT / "host" / "testdata"])
     try:
         from PIL import Image
         for t in ("light", "dark"):

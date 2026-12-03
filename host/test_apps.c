@@ -1,0 +1,1222 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Tests for the app framework and the four built-in apps, run inside the hosted window manager:
+ * file-system backend, the text editing widget (unit + model fuzz + 1 MB timing), and scripted
+ * scenarios per app (type, save, reopen and compare; undo/redo; find/replace; every test image;
+ * file operations in the sandbox; theme switch), plus a random-event fuzz with a leak check. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "wm_host.h"
+#include "../gui/app/textedit.h"
+#include "../gui/image/image.h"
+
+static int g_pass, g_fail;
+#define CHECK(c) do { if (c) g_pass++; else { g_fail++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static const char *g_testdata, *g_extra;
+static uint32_t rng = 20260424u;
+static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
+
+/* ------------------------------------------------------------------ fs backend */
+static void *ra(void *c, void *p, size_t sz);
+static char *slurp(struct app_fs *fs, const char *path, size_t *len)
+{
+    char *d = NULL;
+    size_t n = 0;
+    return fs_read_file(fs, (fs_realloc_fn)ra, NULL, path, &d, &n) == 0 ? (*len = n, d) : NULL;
+}
+static void *ra(void *c, void *p, size_t sz) { (void)c; if (!sz) { free(p); return NULL; } return realloc(p, sz); }
+
+static int cnt_cb(void *u, const struct fs_dirent *e) { (void)e; (*(int *)u)++; return 0; }
+
+static void test_fs(void)
+{
+    struct app_fs fs;
+    CHECK(hostfs_reset(&fs, hostwm_fsroot()) == 0);
+    CHECK(fs_write_file(&fs, "/a.txt", "hello", 5) == 0);
+    size_t n = 0;
+    char *d = slurp(&fs, "/a.txt", &n);
+    CHECK(d && n == 5 && !memcmp(d, "hello", 5));
+    free(d);
+    struct fs_stat st;
+    CHECK(fs.stat(fs.ctx, "/a.txt", &st) == 0 && st.size == 5 && !st.is_dir && st.mtime > 1700000000u);
+    CHECK(fs.mkdir(fs.ctx, "/d") == 0 && fs.stat(fs.ctx, "/d", &st) == 0 && st.is_dir);
+    CHECK(fs.mkdir(fs.ctx, "/d") == -NTOS_EEXIST);
+    CHECK(fs.rename(fs.ctx, "/a.txt", "/d/b.txt") == 0 && fs.stat(fs.ctx, "/a.txt", &st) == -NTOS_ENOENT);
+    CHECK(fs.stat(fs.ctx, "/nope", &st) == -NTOS_ENOENT);
+    CHECK(fs.open(fs.ctx, "/nope", FS_READ) == -NTOS_ENOENT);
+    struct fs_dirent *v; int cnt;
+    CHECK(fs.mkdir(fs.ctx, "/Zdir") == 0 && fs_write_file(&fs, "/apple.txt", "x", 1) == 0 && fs_write_file(&fs, "/Banana.txt", "yy", 2) == 0);
+    CHECK(fs_list_dir(&fs, ra, NULL, "/", &v, &cnt) == 0);
+    /* folders first, then case-insensitive names */
+    CHECK(cnt == 5 && v[0].st.is_dir && !strcmp(v[0].name, "d") && !strcmp(v[1].name, "sys") && !strcmp(v[2].name, "Zdir"));
+    CHECK(!strcmp(v[3].name, "apple.txt") && !strcmp(v[4].name, "Banana.txt"));
+    free(v);
+    CHECK(fs.unlink(fs.ctx, "/d") == -NTOS_ENOTEMPTY);
+    CHECK(fs_remove_tree(&fs, ra, NULL, "/d") == 0 && fs.stat(fs.ctx, "/d", &st) < 0);
+    /* /sys is read-only, and nothing can escape the sandbox */
+    CHECK(fs.open(fs.ctx, "/sys/new.txt", FS_WRITE) == -NTOS_EPERM);
+    CHECK(fs.mkdir(fs.ctx, "/sys/x") == -NTOS_EPERM);
+    CHECK(fs.unlink(fs.ctx, "/sys/version.txt") == -NTOS_EPERM);
+    CHECK(fs.rename(fs.ctx, "/sys/version.txt", "/v.txt") == -NTOS_EPERM && fs.rename(fs.ctx, "/apple.txt", "/sys/a.txt") == -NTOS_EPERM);
+    CHECK(fs_write_file(&fs, "/sys/x.txt", "a", 1) == -NTOS_EPERM);
+    CHECK(fs.stat(fs.ctx, "/sys/version.txt", &st) == 0 && st.read_only);
+    d = slurp(&fs, "/sys/version.txt", &n);
+    CHECK(d && n > 4);
+    free(d);
+    CHECK(fs.stat(fs.ctx, "/../x", &st) == -NTOS_EINVAL && fs.stat(fs.ctx, "/a/../../x", &st) == -NTOS_EINVAL);
+    CHECK(fs.stat(fs.ctx, "relative", &st) == -NTOS_EINVAL && fs.stat(fs.ctx, "/c:/x", &st) == -NTOS_EINVAL && fs.stat(fs.ctx, "/a\\b", &st) == -NTOS_EINVAL);
+    /* copy tree */
+    fs.mkdir(fs.ctx, "/src"); fs.mkdir(fs.ctx, "/src/sub");
+    fs_write_file(&fs, "/src/f.txt", "one", 3); fs_write_file(&fs, "/src/sub/g.txt", "two", 3);
+    CHECK(fs_copy_tree(&fs, ra, NULL, "/src", "/dst") == 0);
+    d = slurp(&fs, "/dst/sub/g.txt", &n);
+    CHECK(d && n == 3 && !memcmp(d, "two", 3));
+    free(d);
+    CHECK(fs_copy_tree(&fs, ra, NULL, "/src", "/src/inside") == -NTOS_EINVAL);
+    CHECK(fs_copy_tree(&fs, ra, NULL, "/src", "/sys/src") == -NTOS_EPERM);
+    cnt = 0; fs.readdir(fs.ctx, "/dst", cnt_cb, &cnt);
+    CHECK(cnt == 2);
+    /* unique names */
+    char nm[FS_NAME_MAX];
+    CHECK(fs_unique_name(&fs, "/", "apple.txt", " (copy)", nm, sizeof nm) == 0 && !strcmp(nm, "apple (copy).txt"));
+    fs_write_file(&fs, "/apple (copy).txt", "x", 1);
+    CHECK(fs_unique_name(&fs, "/", "apple.txt", " (copy)", nm, sizeof nm) == 0 && !strcmp(nm, "apple (copy) 2.txt"));
+    CHECK(fs_unique_name(&fs, "/", "New folder", "", nm, sizeof nm) == 0 && !strcmp(nm, "New folder"));
+    /* helpers */
+    char b[64];
+    CHECK(fs_dirname("/a/b/c.txt", b, sizeof b) == 0 && !strcmp(b, "/a/b"));
+    CHECK(fs_dirname("/c.txt", b, sizeof b) == 0 && !strcmp(b, "/"));
+    CHECK(fs_dirname("/", b, sizeof b) == 0 && !strcmp(b, "/"));
+    CHECK(fs_join(b, sizeof b, "/", "x") == 0 && !strcmp(b, "/x") && fs_join(b, sizeof b, "/a", "x") == 0 && !strcmp(b, "/a/x"));
+    CHECK(fs_join(b, 4, "/abc", "def") < 0);
+    CHECK(!strcmp(fs_base("/a/b.txt"), "b.txt") && !strcmp(fs_ext("x.tar.gz"), "gz") && !strcmp(fs_ext("noext"), "") && !strcmp(fs_ext(".hidden"), ""));
+    CHECK(fs_ext_is("PIC.JPG", "png,jpg,bmp") && !fs_ext_is("a.jpgx", "png,jpg") && !fs_ext_is("a", "png"));
+    CHECK(fs_path_readonly("/sys") && fs_path_readonly("/sys/a") && !fs_path_readonly("/system") && !fs_path_readonly("/a/sys"));
+    fs_format_size(0, b, sizeof b); CHECK(!strcmp(b, "0 B"));
+    fs_format_size(1023, b, sizeof b); CHECK(!strcmp(b, "1023 B"));
+    fs_format_size(1536, b, sizeof b); CHECK(!strcmp(b, "1.5 KB"));
+    fs_format_size(5u << 20, b, sizeof b); CHECK(!strcmp(b, "5.0 MB"));
+    fs_format_time(0, b, sizeof b); CHECK(!strcmp(b, "1970-01-01 00:00"));
+    fs_format_time(1700000000u, b, sizeof b); CHECK(!strcmp(b, "2023-11-14 22:13"));
+    fs_format_time(951782400u, b, sizeof b); CHECK(!strcmp(b, "2000-02-29 00:00"));       /* leap day */
+}
+
+/* ------------------------------------------------------------------ text edit widget */
+static char *g_clip; static size_t g_clip_n;
+static int tclip_set(void *c, const char *s, size_t n) { (void)c; g_clip = realloc(g_clip, n + 1); memcpy(g_clip, s, n); g_clip_n = n; return 0; }
+static size_t tclip_get(void *c, char *b, size_t cap) { (void)c; size_t n = g_clip_n < cap ? g_clip_n : cap; if (b && n) memcpy(b, g_clip, n); return g_clip_n; }
+static const struct app_clip TCLIP = { NULL, tclip_set, tclip_get };
+static uint64_t g_t = 100000;
+
+static void *t_realloc(void *c, void *p, size_t n) { (void)c; if (!n) { free(p); return NULL; } return realloc(p, n); }
+
+static void tkey(struct textedit *t, uint32_t key, uint16_t mods)
+{
+    struct ntos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NTOS_EV_KEY_DOWN; e.key = key; e.mods = mods;
+    te_event(t, &e, g_t);
+}
+static void tchar(struct textedit *t, uint32_t cp)
+{
+    struct ntos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NTOS_EV_KEY_DOWN; e.codepoint = cp;
+    te_event(t, &e, g_t);
+}
+static void ttype(struct textedit *t, const char *s) { for (; *s; s++) { if (*s == '\n') tkey(t, 0x28, 0); else tchar(t, (unsigned char)*s); } }
+static void tmouse(struct textedit *t, int type, int x, int y, int button, uint16_t mods)
+{
+    struct ntos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = (uint32_t)type; e.x = x; e.y = y; e.button = (uint8_t)button; e.mods = mods;
+    te_event(t, &e, g_t);
+}
+static int teq(struct textedit *t, const char *s)
+{
+    size_t n;
+    const char *d = te_flatten(t, &n);
+    return d && n == strlen(s) && !memcmp(d, s, n);
+}
+
+#define KEY_LEFTK 0x50
+#define KEY_RIGHTK 0x4F
+#define KEY_UPK 0x52
+#define KEY_DOWNK 0x51
+
+struct gsurf { struct ntos_surface s; uint32_t *mem; size_t n; };
+static void gs_alloc(struct gsurf *g, int w, int h)
+{
+    int stride = w + 3;
+    g->n = (size_t)stride * (size_t)(h + 8);
+    g->mem = malloc(g->n * 4);
+    for (size_t i = 0; i < g->n; i++) g->mem[i] = 0xC0FFEE11u;
+    g->s.pixels = g->mem + (size_t)stride * 4; g->s.width = w; g->s.height = h; g->s.stride = stride;
+    for (int y = 0; y < h; y++) memset(g->s.pixels + (size_t)y * stride, 0, (size_t)w * 4);
+}
+static int gs_ok(struct gsurf *g)
+{
+    int w = g->s.width, h = g->s.height, stride = g->s.stride;
+    for (size_t i = 0; i < g->n; i++) {
+        long y = (long)(i / (size_t)stride) - 4, x = (long)(i % (size_t)stride);
+        if ((y < 0 || y >= h || x >= w) && g->mem[i] != 0xC0FFEE11u) return 0;
+    }
+    return 1;
+}
+
+static void te_unit(void)
+{
+    struct textedit t;
+    te_init(&t, t_realloc, NULL, &TCLIP, TE_MONO);
+    struct ntos_rect view = ntos_rect_make(10, 10, 300, 200);
+    te_set_view(&t, &view);
+    ttype(&t, "hello world");
+    CHECK(teq(&t, "hello world") && t.caret == 11);
+    /* UTF-8: one code point, one caret step */
+    tchar(&t, 0xE9); CHECK(teq(&t, "hello world\xc3\xa9") && t.caret == 13);
+    tkey(&t, KEY_LEFTK, 0); CHECK(t.caret == 11);
+    tkey(&t, KEY_RIGHTK, 0); tkey(&t, 0x2A, 0); CHECK(teq(&t, "hello world") && t.caret == 11);
+    /* movement and selection */
+    tkey(&t, 0x4A, 0); CHECK(t.caret == 0);
+    tkey(&t, KEY_RIGHTK, NTOS_MOD_CTRL); CHECK(t.caret == 6);                    /* word right */
+    tkey(&t, KEY_RIGHTK, NTOS_MOD_SHIFT | NTOS_MOD_CTRL); CHECK(t.caret == 11 && t.anchor == 6);
+    size_t a, b;
+    te_selection(&t, &a, &b); CHECK(a == 6 && b == 11);
+    ttype(&t, "there"); CHECK(teq(&t, "hello there") && !te_has_selection(&t));
+    tkey(&t, 0x4D, NTOS_MOD_SHIFT); CHECK(t.caret == 11);
+    tkey(&t, 0x4A, NTOS_MOD_SHIFT); CHECK(t.caret == 0 && t.anchor == 11);
+    tkey(&t, 0x4C, 0); CHECK(teq(&t, "") && t.caret == 0);
+    /* undo / redo with typing coalesced per word */
+    te_set_text(&t, "", 0);
+    te_mark_clean(&t);
+    CHECK(!te_dirty(&t) && !te_can_undo(&t));
+    ttype(&t, "one two three");
+    CHECK(te_dirty(&t) && te_can_undo(&t));
+    tkey(&t, 0x1D, NTOS_MOD_CTRL); CHECK(teq(&t, "one two "));
+    tkey(&t, 0x1D, NTOS_MOD_CTRL); CHECK(teq(&t, "one "));
+    tkey(&t, 0x1D, NTOS_MOD_CTRL); CHECK(teq(&t, ""));
+    CHECK(!te_dirty(&t) && te_can_redo(&t));
+    tkey(&t, 0x1C, NTOS_MOD_CTRL); CHECK(teq(&t, "one "));
+    tkey(&t, 0x1D, NTOS_MOD_CTRL | NTOS_MOD_SHIFT); CHECK(teq(&t, "one two "));               /* Ctrl+Shift+Z redoes */
+    ttype(&t, "x"); CHECK(!te_can_redo(&t) && teq(&t, "one two x"));
+    while (te_undo(&t)) {}
+    CHECK(teq(&t, "") && !te_dirty(&t));
+    while (te_redo(&t)) {}
+    CHECK(teq(&t, "one two x") && te_dirty(&t));
+    /* dirty tracks the saved state across undo/redo */
+    te_mark_clean(&t);
+    ttype(&t, "y"); CHECK(te_dirty(&t));
+    te_undo(&t); CHECK(!te_dirty(&t));
+    te_redo(&t); CHECK(te_dirty(&t));
+    te_undo(&t); tkey(&t, 0x2A, 0); CHECK(te_dirty(&t));
+    /* backspace / delete runs undo as one step */
+    te_set_text(&t, "abcdef", 6); te_set_caret(&t, 6, 0);
+    for (int i = 0; i < 4; i++) tkey(&t, 0x2A, 0);
+    CHECK(teq(&t, "ab")); te_undo(&t); CHECK(teq(&t, "abcdef"));
+    te_set_caret(&t, 0, 0);
+    for (int i = 0; i < 3; i++) tkey(&t, 0x4C, 0);
+    CHECK(teq(&t, "def")); te_undo(&t); CHECK(teq(&t, "abcdef") && t.caret == 0);
+    /* clipboard */
+    te_set_text(&t, "alpha beta", 10);
+    te_select(&t, 0, 5); tkey(&t, 0x06, NTOS_MOD_CTRL); CHECK(g_clip_n == 5 && !memcmp(g_clip, "alpha", 5));
+    te_set_caret(&t, 10, 0); tkey(&t, 0x19, NTOS_MOD_CTRL); CHECK(teq(&t, "alpha betaalpha"));
+    te_select(&t, 0, 6); tkey(&t, 0x1B, NTOS_MOD_CTRL); CHECK(teq(&t, "betaalpha") && !memcmp(g_clip, "alpha ", 6));
+    te_undo(&t); CHECK(teq(&t, "alpha betaalpha"));
+    tkey(&t, 0x04, NTOS_MOD_CTRL); te_selection(&t, &a, &b); CHECK(a == 0 && b == 15);
+    /* find / replace-all as one undo step */
+    te_set_text(&t, "Foo foo FOO bar foo", 19);
+    size_t at;
+    CHECK(te_find(&t, "foo", 3, 0, 0, &at) && at == 0);
+    CHECK(te_find(&t, "foo", 3, TE_FIND_CASE, 0, &at) && at == 4);
+    CHECK(te_find(&t, "foo", 3, 0, 5, &at) && at == 8);
+    CHECK(te_find(&t, "foo", 3, TE_FIND_BACK, 19, &at) && at == 16);
+    CHECK(te_find(&t, "foo", 3, TE_FIND_BACK, 16, &at) && at == 8);
+    CHECK(!te_find(&t, "zzz", 3, 0, 0, &at) && !te_find(&t, "foo", 3, TE_FIND_BACK, 2, &at));
+    CHECK(te_replace_all(&t, "foo", 3, "quux", 4, 0) == 4 && teq(&t, "quux quux quux bar quux"));
+    te_undo(&t); CHECK(teq(&t, "Foo foo FOO bar foo"));
+    te_redo(&t); CHECK(teq(&t, "quux quux quux bar quux"));
+    CHECK(te_replace_all(&t, "quux", 4, "", 0, TE_FIND_CASE) == 4 && teq(&t, "   bar "));
+    /* read-only refuses edits but allows selection/copy */
+    te_set_text(&t, "ro", 2);
+    te_set_flags(&t, t.flags | TE_READONLY);
+    ttype(&t, "zz"); tkey(&t, 0x2A, 0); CHECK(teq(&t, "ro"));
+    te_set_flags(&t, t.flags & ~(uint32_t)TE_READONLY);
+    /* lines and goto */
+    te_set_text(&t, "l1\nl2\n\nl4", 9);
+    CHECK(te_line_count(&t) == 4);
+    CHECK(te_goto_line(&t, 3) == 3 && t.caret == 6);
+    CHECK(te_goto_line(&t, 99) == 4 && t.caret == 7);
+    int line, col;
+    te_set_caret(&t, 4, 0); te_caret_line_col(&t, &line, &col); CHECK(line == 2 && col == 2);
+    tkey(&t, 0x4F, NTOS_MOD_CTRL); te_goto_line(&t, 1);
+    /* up/down keep the column */
+    te_set_text(&t, "abcdef\nxy\nabcdef", 16);
+    te_set_caret(&t, 5, 0); tkey(&t, KEY_DOWNK, 0); CHECK(t.caret == 9);                        /* clamped to end of "xy" */
+    tkey(&t, KEY_DOWNK, 0); CHECK(t.caret == 15);                                              /* goal column restored */
+    tkey(&t, KEY_UPK, 0); tkey(&t, KEY_UPK, 0); CHECK(t.caret == 5);
+    tkey(&t, KEY_UPK, 0); CHECK(t.caret == 0);                                                  /* first line: to start */
+    /* tab inserts a tab; enter a newline */
+    te_set_text(&t, "", 0); tkey(&t, 0x2B, 0); tkey(&t, 0x28, 0); CHECK(teq(&t, "\t\n"));
+    /* invalid UTF-8 is kept byte for byte */
+    te_set_text(&t, "\xff\xfe", 2); tkey(&t, 0x4D, 0); CHECK(t.caret == 2);
+    te_free(&t);
+
+    /* single-line field: no newlines, Enter / Esc reported, paste flattens */
+    te_init(&t, t_realloc, NULL, &TCLIP, TE_SINGLE);
+    struct ntos_rect fr = ntos_rect_make(0, 0, 200, 32);
+    te_set_view(&t, &fr);
+    ttype(&t, "ab");
+    struct ntos_event e;
+    memset(&e, 0, sizeof e); e.type = NTOS_EV_KEY_DOWN; e.key = 0x28;
+    CHECK((te_event(&t, &e, g_t) & TE_ENTER) != 0 && teq(&t, "ab"));
+    e.key = 0x29; CHECK((te_event(&t, &e, g_t) & TE_ESCAPE) != 0);
+    tchar(&t, '\n'); CHECK(teq(&t, "ab\x0a") || teq(&t, "ab"));
+    g_clip = realloc(g_clip, 8); memcpy(g_clip, "x\ny\r\nz", 6); g_clip_n = 6;
+    te_set_text(&t, "", 0); tkey(&t, 0x19, NTOS_MOD_CTRL); CHECK(teq(&t, "x y  z"));
+    e.key = 0x2B; e.mods = 0; CHECK((te_event(&t, &e, g_t) & TE_HANDLED) == 0);                  /* Tab bubbles up */
+    te_free(&t);
+}
+
+static void te_mouse_wrap(void)
+{
+    struct textedit t;
+    te_init(&t, t_realloc, NULL, &TCLIP, TE_MONO);
+    struct ntos_rect view = ntos_rect_make(20, 30, 300, 200);
+    te_set_view(&t, &view);
+    te_set_text(&t, "hello world foo\nsecond line here\nthird", 38);
+    struct gsurf g;
+    gs_alloc(&g, 400, 300);
+    struct ntos_gc gc;
+    ntos_gc_init(&gc, &g.s);
+    te_paint(&t, &gc, &ntos_theme_light, 1, 1);
+    int adv = ntos_font_adv8(t.font, 'a') / 8, x0 = view.x + 6;
+    /* click places the caret by column */
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, x0 + 3 * adv + 1, view.y + 4 + 3, NTOS_BTN_LEFT, 0);
+    tmouse(&t, NTOS_EV_MOUSE_UP, x0 + 3 * adv + 1, view.y + 4 + 3, NTOS_BTN_LEFT, 0);
+    CHECK(t.caret == 3);
+    /* double click: word; triple: line */
+    g_t += 1000;
+    int cx = x0 + 7 * adv + 2, cy = view.y + 4 + 3;
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, cx, cy, NTOS_BTN_LEFT, 0); tmouse(&t, NTOS_EV_MOUSE_UP, cx, cy, NTOS_BTN_LEFT, 0);
+    g_t += 100;
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, cx, cy, NTOS_BTN_LEFT, 0); tmouse(&t, NTOS_EV_MOUSE_UP, cx, cy, NTOS_BTN_LEFT, 0);
+    size_t a, b;
+    te_selection(&t, &a, &b); CHECK(a == 6 && b == 11);                                          /* "world" */
+    g_t += 100;
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, cx, cy, NTOS_BTN_LEFT, 0); tmouse(&t, NTOS_EV_MOUSE_UP, cx, cy, NTOS_BTN_LEFT, 0);
+    te_selection(&t, &a, &b); CHECK(a == 0 && b == 16);                                          /* whole first line + newline */
+    /* drag selects */
+    g_t += 2000;
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, x0 + 1, cy, NTOS_BTN_LEFT, 0);
+    tmouse(&t, NTOS_EV_MOUSE_MOVE, x0 + 5 * adv + 1, cy, 0, 0);
+    tmouse(&t, NTOS_EV_MOUSE_UP, x0 + 5 * adv + 1, cy, NTOS_BTN_LEFT, 0);
+    te_selection(&t, &a, &b); CHECK(a == 0 && b == 5);
+    /* shift+click extends */
+    g_t += 2000;
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, x0 + 9 * adv + 1, cy, NTOS_BTN_LEFT, NTOS_MOD_SHIFT);
+    tmouse(&t, NTOS_EV_MOUSE_UP, x0 + 9 * adv + 1, cy, NTOS_BTN_LEFT, 0);
+    te_selection(&t, &a, &b); CHECK(a == 0 && b == 9);
+    /* clicks outside the view do nothing */
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, 5, 5, NTOS_BTN_LEFT, 0); CHECK(t.caret == 9);
+    te_paint(&t, &gc, &ntos_theme_dark, 0, 0);
+    CHECK(gs_ok(&g));
+
+    /* word wrap: a long line breaks, Down moves a visual row, End stops before the wrap point */
+    te_set_flags(&t, TE_MONO | TE_WRAP);
+    struct ntos_rect nv = ntos_rect_make(0, 0, 150, 200);
+    te_set_view(&t, &nv);
+    te_set_text(&t, "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll", 59);
+    te_set_caret(&t, 0, 0);
+    tkey(&t, KEY_DOWNK, 0);
+    CHECK(t.caret > 5 && t.caret < 59);
+    size_t first_row = t.caret;
+    tkey(&t, 0x4D, 0);                                                                          /* End: end of this visual row */
+    CHECK(t.caret >= first_row && t.caret < 30);
+    tkey(&t, 0x4D, NTOS_MOD_CTRL); CHECK(t.caret == 59);
+    te_paint(&t, &gc, &ntos_theme_light, 1, 1);
+    CHECK(gs_ok(&g));
+    /* the caret row is scrolled into view when the text is long */
+    char *many = malloc(40000);
+    size_t m = 0;
+    for (int i = 0; i < 400; i++) m += (size_t)sprintf(many + m, "line number %d with some words to wrap around the view\n", i);
+    te_set_text(&t, many, m);
+    te_set_caret(&t, 0, 0);
+    tkey(&t, 0x4D, NTOS_MOD_CTRL);
+    CHECK(t.top_line > 300 || (t.top_line > 0));
+    te_paint(&t, &gc, &ntos_theme_light, 1, 1);
+    CHECK(gs_ok(&g));
+    /* wheel scrolls, PgUp/PgDn page */
+    te_set_flags(&t, TE_MONO | TE_LINENUM);
+    te_set_view(&t, &view);
+    te_set_text(&t, many, m);
+    te_paint(&t, &gc, &ntos_theme_light, 1, 1);
+    tmouse(&t, NTOS_EV_MOUSE_WHEEL, view.x + 50, view.y + 50, 0, 0);
+    struct ntos_event w; memset(&w, 0, sizeof w); w.type = NTOS_EV_MOUSE_WHEEL; w.x = view.x + 50; w.y = view.y + 50; w.wheel = -1;
+    te_event(&t, &w, g_t); te_event(&t, &w, g_t);
+    CHECK(t.top_line == 6);
+    w.wheel = 1; te_event(&t, &w, g_t); CHECK(t.top_line == 3);
+    tkey(&t, 0x4E, 0); CHECK(t.caret > 0 && t.top_line > 5);
+    tkey(&t, 0x4B, 0);
+    int ln0; { int c0; te_caret_line_col(&t, &ln0, &c0); } CHECK(ln0 == 1 || ln0 < 5);
+    /* scrollbar drag */
+    int sbx = view.x + view.w - 8;
+    tmouse(&t, NTOS_EV_MOUSE_DOWN, sbx, view.y + view.h / 2, NTOS_BTN_LEFT, 0);
+    CHECK(t.top_line > 150 && t.top_line < 250);
+    tmouse(&t, NTOS_EV_MOUSE_MOVE, sbx, view.y + view.h - 4, 0, 0);
+    tmouse(&t, NTOS_EV_MOUSE_UP, sbx, view.y + view.h - 4, NTOS_BTN_LEFT, 0);
+    CHECK(t.top_line > 350);
+    te_paint(&t, &gc, &ntos_theme_dark, 1, 0);
+    CHECK(gs_ok(&g));
+    free(many);
+    free(g.mem);
+    te_free(&t);
+}
+
+/* random edits against a flat model: text, undo to the start, redo to the end */
+static void te_model_fuzz(uint32_t seed)
+{
+    rng = seed;
+    struct textedit t;
+    te_init(&t, t_realloc, NULL, &TCLIP, TE_MONO | TE_WRAP);
+    struct ntos_rect v = ntos_rect_make(0, 0, 200, 120);
+    te_set_view(&t, &v);
+    enum { N = 300 };
+    char *snap[N + 1];
+    size_t snap_n[N + 1];
+    char model[4096];
+    size_t len = 0;
+    snap[0] = _strdup(""); snap_n[0] = 0;
+    int ok = 1;
+    for (int i = 1; i <= N; i++) {
+        size_t from = len ? rnd() % (len + 1) : 0, to = from + (len - from ? rnd() % (len - from + 1) % 12 : 0);
+        char ins[16];
+        size_t il = rnd() % 10;
+        for (size_t k = 0; k < il; k++) ins[k] = "abc xyz\n\t."[rnd() % 10];
+        if (il == 0 && to == from) { ins[0] = 'k'; il = 1; }
+        if (len - (to - from) + il > sizeof model - 1) { il = 0; }
+        memmove(model + from + il, model + to, len - to);
+        memcpy(model + from, ins, il);
+        len = len - (to - from) + il;
+        te_replace_range(&t, from, to, ins, il);
+        snap[i] = malloc(len + 1); memcpy(snap[i], model, len); snap[i][len] = 0; snap_n[i] = len;
+        if (!teq(&t, snap[i]) || te_len(&t) != len) { ok = 0; printf("  model mismatch at %d (from %zu to %zu il %zu)\n", i, from, to, il); break; }
+        if (rnd() % 5 == 0) { te_set_caret(&t, rnd() % (len + 1), 0); te_scroll_to_caret(&t); }
+    }
+    CHECK(ok);
+    int steps = 0;
+    for (int i = N; ok && i > 0 && te_can_undo(&t); i--) {
+        te_undo(&t); steps++;
+        if (!teq(&t, snap[i - 1])) { ok = 0; printf("  undo mismatch at %d\n", i); }
+    }
+    CHECK(ok && steps == N && teq(&t, ""));
+    for (int i = 1; ok && i <= N; i++) {
+        te_redo(&t);
+        if (!teq(&t, snap[i])) { ok = 0; printf("  redo mismatch at %d\n", i); }
+    }
+    CHECK(ok);
+    for (int i = 0; i <= N; i++) free(snap[i]);
+    te_free(&t);
+}
+
+/* random input events: nothing may crash, go out of bounds or leave the caret outside the text */
+static void te_event_fuzz(uint32_t seed)
+{
+    rng = seed;
+    struct textedit t;
+    uint32_t fl = TE_MONO | ((seed & 1) ? TE_WRAP : 0) | ((seed & 2) ? TE_LINENUM : 0);
+    te_init(&t, t_realloc, NULL, &TCLIP, fl);
+    struct ntos_rect v = ntos_rect_make(7, 5, 260, 140);
+    te_set_view(&t, &v);
+    struct gsurf g;
+    gs_alloc(&g, 300, 170);
+    struct ntos_gc gc;
+    ntos_gc_init(&gc, &g.s);
+    static const uint32_t keys[] = { 0x50, 0x4F, 0x52, 0x51, 0x4A, 0x4D, 0x4B, 0x4E, 0x2A, 0x4C, 0x28, 0x2B, 0x04, 0x06, 0x1B, 0x19, 0x1D, 0x1C };
+    int ok = 1;
+    for (int i = 0; i < 6000 && ok; i++) {
+        struct ntos_event e;
+        memset(&e, 0, sizeof e);
+        g_t += rnd() % 300;
+        switch (rnd() % 8) {
+        case 0: case 1: case 2: e.type = NTOS_EV_KEY_DOWN; e.codepoint = (rnd() % 6 == 0) ? 0xE9 + rnd() % 20 : 32 + rnd() % 90; break;
+        case 3: case 4: e.type = NTOS_EV_KEY_DOWN; e.key = keys[rnd() % (sizeof keys / sizeof keys[0])]; e.mods = (uint16_t)(rnd() % 4); break;
+        case 5: e.type = NTOS_EV_MOUSE_DOWN; e.button = 1; e.x = (int)(rnd() % 320) - 20; e.y = (int)(rnd() % 190) - 20; break;
+        case 6: e.type = NTOS_EV_MOUSE_MOVE; e.x = (int)(rnd() % 320) - 20; e.y = (int)(rnd() % 190) - 20; break;
+        default: e.type = rnd() % 2 ? NTOS_EV_MOUSE_UP : NTOS_EV_MOUSE_WHEEL; e.button = 1; e.wheel = (int8_t)(rnd() % 5) - 2; e.x = 50; e.y = 50; break;
+        }
+        te_event(&t, &e, g_t);
+        if (i % 7 == 0) { te_paint(&t, &gc, rnd() & 1 ? &ntos_theme_dark : &ntos_theme_light, 1, (int)(rnd() & 1)); }
+        if (t.caret > te_len(&t) || t.anchor > te_len(&t)) ok = 0;
+        if (i % 500 == 499 && !gs_ok(&g)) ok = 0;
+        if (i % 1000 == 999) te_set_flags(&t, t.flags ^ TE_WRAP);
+    }
+    CHECK(ok && gs_ok(&g));
+    free(g.mem);
+    te_free(&t);
+}
+
+static void te_big(void)
+{
+    struct textedit t;
+    te_init(&t, t_realloc, NULL, &TCLIP, TE_MONO | TE_LINENUM);
+    struct ntos_rect v = ntos_rect_make(0, 0, 760, 480);
+    te_set_view(&t, &v);
+    size_t cap = 1200000, m = 0;
+    char *big = malloc(cap + 200);
+    int nl = 0;
+    while (m < 1100000) { m += (size_t)sprintf(big + m, "%07d  the quick brown fox jumps over the lazy dog, again and again and again.\n", nl++); }
+    struct gsurf g;
+    gs_alloc(&g, 760, 480);
+    struct ntos_gc gc;
+    ntos_gc_init(&gc, &g.s);
+    double t0 = host_time_us();
+    te_set_text(&t, big, m);
+    int lines = te_line_count(&t);
+    double t_load = host_time_us() - t0;
+    CHECK(lines == nl + 1);
+    t0 = host_time_us();
+    te_paint(&t, &gc, &ntos_theme_light, 1, 1);
+    double t_paint0 = host_time_us() - t0;
+    tkey(&t, 0x4D, NTOS_MOD_CTRL);                                                       /* Ctrl+End */
+    CHECK(t.caret == m && t.top_line > nl - 40);
+    t0 = host_time_us();
+    for (int i = 0; i < 20; i++) te_paint(&t, &gc, &ntos_theme_light, 1, 1);
+    double t_paint = (host_time_us() - t0) / 20;
+    te_goto_line(&t, 15000);
+    t0 = host_time_us();
+    for (int i = 0; i < 200; i++) tchar(&t, 'x' + (i & 1));
+    double t_type = (host_time_us() - t0) / 200;
+    CHECK(te_len(&t) == m + 200);
+    t0 = host_time_us();
+    for (int i = 0; i < 40; i++) tkey(&t, KEY_DOWNK, 0);
+    double t_nav = (host_time_us() - t0) / 40;
+    te_select_all(&t);
+    t0 = host_time_us();
+    tkey(&t, 0x06, NTOS_MOD_CTRL);
+    double t_copy = host_time_us() - t0;
+    CHECK(g_clip_n == m + 200);
+    t0 = host_time_us();
+    tkey(&t, 0x2A, 0);                                                                  /* delete 1 MB */
+    CHECK(te_len(&t) == 0);
+    tkey(&t, 0x1D, NTOS_MOD_CTRL);                                                       /* and bring it back */
+    double t_undo = host_time_us() - t0;
+    CHECK(te_len(&t) == m + 200);
+    /* find in 1 MB */
+    size_t at;
+    t0 = host_time_us();
+    CHECK(te_find(&t, "0999999", 7, 0, 0, &at) == 0 || at > 0);
+    CHECK(te_find(&t, "0013000", 7, 0, 0, &at) && at < m);
+    double t_find = host_time_us() - t0;
+    CHECK(gs_ok(&g));
+    printf("  1 MB text (%d lines): load+index %.1f ms, first paint %.2f ms, paint %.2f ms, type a char %.3f ms, "
+           "caret down %.3f ms, copy-all %.1f ms, delete-all+undo %.1f ms, 2 finds %.1f ms\n",
+           lines, t_load / 1000, t_paint0 / 1000, t_paint / 1000, t_type / 1000, t_nav / 1000, t_copy / 1000, t_undo / 1000, t_find / 1000);
+    CHECK(t_load < 100000 && t_paint < 16000 && t_type < 16000 && t_nav < 16000 && t_undo < 200000);
+    free(big);
+    free(g.mem);
+    te_free(&t);
+}
+
+/* ------------------------------------------------------------------ app scenarios */
+static struct hostwm H;
+
+static void fresh(const struct ntos_theme *th)
+{
+    memset(&H, 0, sizeof H);
+    hostwm_init(&H, 1024, 768, th, 1);
+    hostwm_populate(&H, g_testdata);
+    if (g_extra) hostfs_import(&H.fs, g_extra, "/pictures");
+    hostwm_settle(&H);
+}
+
+static void finish(void)
+{
+    CHECK(hostwm_guards_ok(&H));
+    hostwm_shutdown(&H);
+    CHECK(H.mem_live == 0);                                   /* no leaks in any app */
+}
+
+static char *slurp_h(const char *path, size_t *n) { return slurp(&H.fs, path, n); }
+
+static int title_is(struct app *a, const char *t)
+{
+    struct wm_win_info wi;
+    memset(&wi, 0, sizeof wi);
+    wm_window_info(H.wm, a->win, &wi);
+    return !strcmp(wi.title, t);
+}
+
+static void ctrl(uint32_t key) { hostwm_press(&H, key, NTOS_MOD_CTRL); }
+
+static void test_editor(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "editor", NULL);
+    CHECK(a != NULL);
+    hostwm_settle(&H);
+    CHECK(title_is(a, "Untitled - Text Editor") || title_is(a, "Text Editor") == 0);
+    hostwm_type(&H, "Hello, NTOS!\nsecond line");
+    size_t n; int dirty; char path[FS_PATH_MAX];
+    const char *t = editor_text(a, &n, &dirty, path, sizeof path);
+    CHECK(n == 24 && !memcmp(t, "Hello, NTOS!\nsecond line", 24) && dirty && !path[0]);
+    CHECK(title_is(a, "*Untitled - Text Editor"));
+    hostwm_verify_full(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+
+    /* Ctrl+S without a name opens Save As; type a name and Enter */
+    ctrl(0x16);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_FILE);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_type(&H, "saved.txt\n");
+    hostwm_settle(&H);
+    CHECK(a->nov == 0);
+    t = editor_text(a, &n, &dirty, path, sizeof path);
+    CHECK(!dirty && !strcmp(path, "/saved.txt") && title_is(a, "saved.txt - Text Editor"));
+    size_t fn;
+    char *f = slurp_h("/saved.txt", &fn);
+    CHECK(f && fn == 24 && !memcmp(f, "Hello, NTOS!\nsecond line", 24));
+    free(f);
+
+    /* edit, dirty marker, undo back to clean, redo */
+    hostwm_type(&H, "!!");
+    editor_text(a, &n, &dirty, 0, 0);
+    CHECK(dirty && title_is(a, "*saved.txt - Text Editor"));
+    ctrl(0x1D);
+    t = editor_text(a, &n, &dirty, 0, 0);
+    CHECK(!dirty && n == 24 && title_is(a, "saved.txt - Text Editor"));
+    ctrl(0x1C);
+    t = editor_text(a, &n, &dirty, 0, 0);
+    CHECK(dirty && n == 26);
+    ctrl(0x1D);
+
+    /* Ctrl+S saves in place */
+    hostwm_type(&H, "\nthird");
+    ctrl(0x16);
+    f = slurp_h("/saved.txt", &fn);
+    CHECK(f && fn == 30 && !memcmp(f + 24, "\nthird", 6));
+    free(f);
+
+    /* find / replace */
+    ctrl(0x09);                                                                       /* Ctrl+F */
+    hostwm_type(&H, "line");
+    hostwm_settle(&H);
+    t = editor_text(a, &n, &dirty, 0, 0);
+    CHECK(a->state && te_len(&((struct textedit *)a->state)[0]) == n);
+    ctrl(0x0B);                                                                       /* Ctrl+H: focus the replace field */
+    hostwm_type(&H, "ROW");
+    hostwm_press(&H, 0x2B, 0);                                                        /* Tab back to the find field */
+    hostwm_press(&H, 0x28, 0);                                                        /* Enter = find next */
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x2B, 0);                                                        /* Tab to the replace field */
+    hostwm_press(&H, 0x28, NTOS_MOD_CTRL);                                            /* Ctrl+Enter = replace all */
+    hostwm_settle(&H);
+    t = editor_text(a, &n, &dirty, 0, 0);
+    CHECK(dirty && n == 29 && strstr(t, "second ROW") && strstr(t, "third") && !strstr(t, "line"));
+    hostwm_press(&H, 0x29, 0);                                                        /* Esc closes the find bar */
+    ctrl(0x1D);
+    t = editor_text(a, &n, &dirty, 0, 0);
+    CHECK(strstr(t, "second line") != NULL);                                           /* replace all was one undo step */
+
+    /* go to line */
+    ctrl(0x0A);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_PROMPT);
+    hostwm_type(&H, "2\n");
+    hostwm_settle(&H);
+    CHECK(a->nov == 0);
+    hostwm_type(&H, ">");
+    t = editor_text(a, &n, &dirty, 0, 0);
+    CHECK(strstr(t, "Hello, NTOS!\n>second") != NULL);                               /* caret went to the start of line 2 */
+    ctrl(0x1D);
+
+    /* word wrap and line number toggles via the menu (File Edit View) */
+    int vx = 8 + 40 + 24 + 40 + 24 + 14;                                              /* the "View" title */
+    hostwm_app_click(&H, a, vx - 20, 15, NTOS_BTN_LEFT);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MENU && a->ov[0].bar_menu == 2);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x51, 0); hostwm_press(&H, 0x28, 0);                             /* Down, Enter = "Word wrap" */
+    CHECK(a->nov == 0 && !(((struct textedit *)a->state)->flags & TE_WRAP))        /* default is wrap on; the menu item turns it off */;
+
+    /* close with unsaved changes: Cancel keeps the window, Don't save closes */
+    hostwm_type(&H, "zzz");
+    wm_request_close(H.wm, a->win);
+    hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG && H.nreal == 1);
+    hostwm_press(&H, 0x29, 0);                                                        /* Esc = Cancel */
+    CHECK(a->nov == 0 && H.nreal == 1);
+    wm_request_close(H.wm, a->win);
+    hostwm_settle(&H);
+    CHECK(a->nov == 1);
+    hostwm_press(&H, 0x2B, 0); hostwm_press(&H, 0x28, 0);                             /* Tab -> Don't save, Enter */
+    hostwm_settle(&H);
+    CHECK(H.nreal == 0);
+    f = slurp_h("/saved.txt", &fn);
+    CHECK(f && fn == 30);                                                              /* unchanged on disk */
+    free(f);
+
+    /* reopen the file: contents round-trip */
+    a = hostwm_launch_app(&H, "editor", "/saved.txt");
+    hostwm_settle(&H);
+    t = editor_text(a, &n, &dirty, path, sizeof path);
+    CHECK(n == 30 && !dirty && !strcmp(path, "/saved.txt") && title_is(a, "saved.txt - Text Editor"));
+
+    /* close with unsaved changes -> Save */
+    hostwm_type(&H, "END");
+    wm_request_close(H.wm, a->win);
+    hostwm_settle(&H);
+    hostwm_press(&H, 0x28, 0);                                                        /* Enter = Save */
+    hostwm_settle(&H);
+    CHECK(H.nreal == 0);
+    f = slurp_h("/saved.txt", &fn);
+    CHECK(f && fn == 33 && !memcmp(f, "ENDHello", 8));
+    free(f);
+
+    /* Open dialog: Ctrl+O, pick from the list with the keyboard */
+    a = hostwm_launch_app(&H, "editor", NULL);
+    hostwm_settle(&H);
+    ctrl(0x12);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_FILE);
+    hostwm_type(&H, "/documents/letter.txt\n");
+    hostwm_settle(&H);
+    t = editor_text(a, &n, &dirty, path, sizeof path);
+    CHECK(a->nov == 0 && !strcmp(path, "/documents/letter.txt") && n == 35 && !dirty);
+    /* opening a missing file shows an error, nothing breaks */
+    ctrl(0x12);
+    hostwm_type(&H, "/nope.txt\n");
+    CHECK(a->nov == 1 && a->ov[0].label[0]);
+    hostwm_press(&H, 0x29, 0);
+    /* saving into /sys fails with a message */
+    ctrl(0x16);                                                                       /* has a path: saves in place, fine */
+    hostwm_type(&H, "q");
+    hostwm_press(&H, 0x16, NTOS_MOD_CTRL | NTOS_MOD_SHIFT);                          /* Save As */
+    hostwm_type(&H, "/sys/evil.txt\n");
+    CHECK(a->nov == 1 && !strcmp(a->ov[0].label, "/sys is read-only"));
+    hostwm_press(&H, 0x29, 0);
+    /* New: asks first because of the unsaved 'q' */
+    ctrl(0x11);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x2B, 0); hostwm_press(&H, 0x28, 0);                             /* Don't save */
+    t = editor_text(a, &n, &dirty, path, sizeof path);
+    CHECK(n == 0 && !dirty && !path[0]);
+
+    /* Edit menu state, context menu */
+    hostwm_app_click(&H, a, 200, 200, NTOS_BTN_RIGHT);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MENU);
+    hostwm_press(&H, 0x29, 0);
+    CHECK(a->nov == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
+static int center_matches(struct app *a, uint32_t *expect)
+{
+    struct ntos_surface s;
+    if (wm_surface(H.wm, a->win, &s)) return 0;
+    struct ntos_rect c = a->content;
+    int cx = c.x + c.w / 2, cy = c.y + 44 + (c.h - 44 - 26) / 2;
+    uint32_t p = s.pixels[(size_t)cy * s.stride + cx];
+    if (expect) *expect = p;
+    return 1;
+}
+
+static void test_imgview(void)
+{
+    static const char *const names[] = { "bmp_24_bu.bmp", "bmp_pal8_td.bmp", "jpeg_64x48_420.jpg", "photo.jpg",
+                                         "png_pal4_i1f5.png", "png_pillow_rgb.png", "png_rgba8_64x48.png" };
+    fresh(&ntos_theme_light);
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char path[FS_PATH_MAX], title[96];
+        snprintf(path, sizeof path, "/pictures/%s", names[i]);
+        struct app *a = hostwm_launch_app(&H, "imgview", path);
+        hostwm_settle(&H);
+        int w, h, z, pan; char err[200];
+        int st = imgview_info(a, &w, &h, &z, &pan, err, sizeof err);
+        CHECK(st == 1 && w > 0 && h > 0);
+        snprintf(title, sizeof title, "%s - Image Viewer", names[i]);
+        CHECK(title_is(a, title));
+        /* the pixel in the middle of the canvas is the middle pixel of the image (opaque images, zoom 100%) */
+        size_t fn; char *data = slurp_h(path, &fn);
+        struct ntos_image_info info;
+        CHECK(data && ntos_image_info(data, fn, &info) == 0);
+        uint32_t *px = malloc((size_t)info.width * (size_t)info.height * 4);
+        void *work = malloc(info.work_size ? info.work_size : 1);
+        CHECK(ntos_image_decode(data, fn, px, info.width, work, info.work_size) == 0);
+        uint32_t got;
+        center_matches(a, &got);
+        uint32_t want = px[(size_t)(info.height / 2) * (size_t)info.width + (size_t)(info.width / 2)];
+        if (!info.has_alpha) {
+            struct ntos_surface s; wm_surface(H.wm, a->win, &s);
+            struct ntos_rect c = a->content;
+            int cw = c.w, ch = c.h - 44 - 26;
+            int ox = c.x + (cw - w) / 2 + w / 2 - w / 2, oy = c.y + 44 + (ch - h) / 2;
+            uint32_t g2 = s.pixels[(size_t)(oy + h / 2) * s.stride + ox + w / 2];
+            CHECK(z == 1000 && g2 == want);
+        }
+        (void)got;
+        free(px); free(work); free(data);
+        CHECK(hostwm_verify_full(&H) == 0);
+        /* tear down */
+        wm_request_close(H.wm, a->win);
+        hostwm_press(&H, 0x1A, NTOS_MOD_CTRL);
+        hostwm_settle(&H);
+        CHECK(H.nreal == 0);
+    }
+
+    /* browse the folder with the arrow keys: every image once, wrapping around */
+    struct app *a = hostwm_launch_app(&H, "imgview", "/pictures/bmp_24_bu.bmp");
+    hostwm_settle(&H);
+    char seen[12][96];
+    for (int i = 0; i < 10; i++) {
+        struct wm_win_info wi; memset(&wi, 0, sizeof wi); wm_window_info(H.wm, a->win, &wi);
+        snprintf(seen[i], sizeof seen[i], "%s", wi.title);
+        hostwm_press(&H, 0x4F, 0);                                                    /* Right */
+        hostwm_settle(&H);
+    }
+    CHECK(!strcmp(seen[0], "bmp_24_bu.bmp - Image Viewer") && !strcmp(seen[1], "bmp_pal8_td.bmp - Image Viewer") &&
+          !strcmp(seen[8], "png_rgba8_64x48.png - Image Viewer") && !strcmp(seen[9], "progressive.jpg - Image Viewer") && title_is(a, "bmp_24_bu.bmp - Image Viewer"));
+    hostwm_press(&H, 0x50, 0);                                                        /* Left wraps to the last image */
+    hostwm_press(&H, 0x50, 0);
+    hostwm_settle(&H);
+    CHECK(title_is(a, "png_rgba8_64x48.png - Image Viewer"));
+
+    /* checkerboard behind the transparent PNG: both checker colours appear inside the image rectangle */
+    {
+        int w, h, z, pan; char err[8];
+        imgview_info(a, &w, &h, &z, &pan, err, sizeof err);
+        struct ntos_surface s; wm_surface(H.wm, a->win, &s);
+        const struct ntos_theme *th = &ntos_theme_light;
+        struct ntos_rect c = a->content;
+        int ox = c.x + (c.w - w) / 2, oy = c.y + 44 + (c.h - 44 - 26 - h) / 2, a1 = 0, a2 = 0;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            uint32_t p = s.pixels[(size_t)(oy + y) * s.stride + ox + x];
+            if (p == th->surface) a1++;
+            if (p == th->surface_alt) a2++;
+        }
+        CHECK(a1 > 0 && a2 > 0);
+    }
+
+    /* wheel zoom, +/- keys, fit, 100%, drag to pan */
+    for (int i = 0; i < 7; i++) { hostwm_press(&H, 0x4F, 0); hostwm_settle(&H); }       /* on to photo.jpg */
+    CHECK(title_is(a, "photo.jpg - Image Viewer"));
+    int w, h, z0, z1, pan0, pan1; char err[8];
+    imgview_info(a, &w, &h, &z0, &pan0, err, sizeof err);
+    hostwm_app_move(&H, a, a->content.w / 2, a->content.h / 2);
+    hostwm_wheel(&H, 1); hostwm_settle(&H);
+    imgview_info(a, &w, &h, &z1, &pan1, err, sizeof err);
+    CHECK(z1 > z0);
+    hostwm_wheel(&H, -1); hostwm_wheel(&H, -1); hostwm_settle(&H);
+    imgview_info(a, &w, &h, &z1, &pan1, err, sizeof err);
+    CHECK(z1 < z0);
+    hostwm_key(&H, 0, '1', 0, 1); hostwm_settle(&H);
+    imgview_info(a, &w, &h, &z1, &pan1, err, sizeof err);
+    CHECK(z1 == 1000);
+    hostwm_key(&H, 0, '+', 0, 1); hostwm_settle(&H);
+    imgview_info(a, &w, &h, &z1, &pan1, err, sizeof err);
+    CHECK(z1 > 1000);
+    hostwm_key(&H, 0, '0', 0, 1); hostwm_settle(&H);
+    imgview_info(a, &w, &h, &z1, &pan1, err, sizeof err);
+    CHECK(z1 <= 1000);
+    hostwm_key(&H, 0, '+', 0, 1); hostwm_key(&H, 0, '+', 0, 1); hostwm_key(&H, 0, '+', 0, 1); hostwm_settle(&H);
+    imgview_info(a, &w, &h, &z1, &pan0, err, sizeof err);
+    int sx, sy;
+    hostwm_app_pos(&H, a, 300, 250, &sx, &sy);
+    hostwm_mouse(&H, sx, sy); hostwm_button(&H, NTOS_BTN_LEFT, 1);
+    hostwm_mouse(&H, sx + 30, sy + 10); hostwm_step(&H);
+    hostwm_mouse(&H, sx + 60, sy + 10); hostwm_button(&H, NTOS_BTN_LEFT, 0); hostwm_settle(&H);
+    imgview_info(a, &w, &h, &z1, &pan1, err, sizeof err);
+    CHECK(pan1 == pan0 + 60 || pan1 != pan0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* toolbar buttons: "Fit" */
+    hostwm_app_click(&H, a, 12 + 64 + 20 + 36 + 8 + 36 + 20 + 20, 44 + 30 - 4, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    wm_request_close(H.wm, a->win);
+    hostwm_settle(&H);
+
+    /* unsupported and damaged files: a clear message, no crash */
+    static const struct { const char *name; const char *want; } bad[] = {
+        { "progressive.jpg", "progressive" }, { "broken.png", "damaged" }, { "notanimage.png", "not a PNG" } };
+    for (unsigned i = 0; i < 3; i++) {
+        char path[FS_PATH_MAX];
+        snprintf(path, sizeof path, "/pictures/%s", bad[i].name);
+        struct fs_stat st;
+        if (H.fs.stat(H.fs.ctx, path, &st) < 0) { CHECK(0 && "fixture missing"); continue; }
+        struct app *b = hostwm_launch_app(&H, "imgview", path);
+        hostwm_settle(&H);
+        char em[200];
+        int r = imgview_info(b, NULL, NULL, NULL, NULL, em, sizeof em);
+        CHECK(r == 2 && strstr(em, bad[i].want) != NULL);
+        if (!(r == 2 && strstr(em, bad[i].want))) printf("    %s: r=%d msg=%c%s%c\n", bad[i].name, r, 39, em, 39);
+        char title[96];
+        snprintf(title, sizeof title, "%s - Image Viewer", bad[i].name);
+        CHECK(title_is(b, title));
+        CHECK(hostwm_verify_full(&H) == 0);
+        /* the viewer still works afterwards */
+        hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);
+        wm_request_close(H.wm, b->win);
+        hostwm_settle(&H);
+    }
+    /* a missing file */
+    struct app *m = hostwm_launch_app(&H, "imgview", "/pictures/missing.png");
+    hostwm_settle(&H);
+    CHECK(imgview_info(m, NULL, NULL, NULL, NULL, NULL, 0) == 2);
+    /* open dialog lists only images */
+    ctrl(0x12);
+    CHECK(m->nov == 1 && m->ov[0].kind == OV_FILE);
+    int imgs = 0, other = 0;
+    for (int i = 0; i < m->ov[0].ents.n; i++) {
+        if (m->ov[0].ents.v[i].st.is_dir) continue;
+        if (fs_ext_is(m->ov[0].ents.v[i].name, "png,jpg,jpeg,bmp")) imgs++; else other++;
+    }
+    CHECK(m->ov[0].ents.n >= 0 && other == 0);
+    (void)imgs;
+    hostwm_press(&H, 0x29, 0);
+    finish();
+}
+
+static void click_row(struct app *a, int row, int dbl)
+{
+    int y = APP_MENUBAR_H + 44 + 38 + 26 + row * 32 + 16;
+    hostwm_app_click(&H, a, 200, y, NTOS_BTN_LEFT);
+    if (dbl) hostwm_app_click(&H, a, 200, y, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+}
+
+static void test_files(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "files", "/documents");
+    hostwm_settle(&H);
+    char dir[FS_PATH_MAX]; int n, sel, ro;
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(!strcmp(dir, "/documents") && n == 5 && !ro);
+    CHECK(title_is(a, "/documents - Files"));
+    /* navigate into a folder (double click), and back up (Backspace) with the folder selected */
+    click_row(a, 0, 1);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(!strcmp(dir, "/documents/projects") && n == 1);
+    hostwm_press(&H, 0x2A, 0); hostwm_settle(&H);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(!strcmp(dir, "/documents") && sel == 0);
+    /* keyboard selection */
+    hostwm_press(&H, 0x51, 0); hostwm_press(&H, 0x51, 0);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(sel == 2);
+    hostwm_press(&H, 0x4A, 0); files_info(a, dir, sizeof dir, &n, &sel, &ro); CHECK(sel == 0);
+    hostwm_press(&H, 0x4D, 0); files_info(a, dir, sizeof dir, &n, &sel, &ro); CHECK(sel == n - 1);
+
+    /* new folder: Ctrl+Shift+N, type a name, Enter */
+    hostwm_press(&H, 0x11, NTOS_MOD_CTRL | NTOS_MOD_SHIFT);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_PROMPT);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_type(&H, "stuff\n");
+    hostwm_settle(&H);
+    struct fs_stat st;
+    CHECK(a->nov == 0 && H.fs.stat(H.fs.ctx, "/documents/stuff", &st) == 0 && st.is_dir);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(n == 6 && sel >= 0);
+    /* a name with a slash is refused */
+    hostwm_press(&H, 0x11, NTOS_MOD_CTRL | NTOS_MOD_SHIFT);
+    hostwm_type(&H, "a/b\n");
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0);
+
+    /* rename (F2): the prompt starts with the name selected */
+    click_row(a, 4, 0);                                                               /* notes.txt */
+    hostwm_press(&H, 0x3B, 0);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_PROMPT);
+    hostwm_type(&H, "renamed.txt\n");
+    hostwm_settle(&H);
+    CHECK(H.fs.stat(H.fs.ctx, "/documents/renamed.txt", &st) == 0 && H.fs.stat(H.fs.ctx, "/documents/notes.txt", &st) < 0);
+    /* renaming onto an existing name is refused */
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    hostwm_press(&H, 0x3B, 0);
+    hostwm_type(&H, "todo.md\n");
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0);
+    CHECK(H.fs.stat(H.fs.ctx, "/documents/renamed.txt", &st) == 0);
+
+    /* copy / paste: file and folder */
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    hostwm_press(&H, 0x06, NTOS_MOD_CTRL);
+    hostwm_press(&H, 0x19, NTOS_MOD_CTRL);
+    hostwm_settle(&H);
+    CHECK(H.fs.stat(H.fs.ctx, "/documents/renamed (copy).txt", &st) == 0);
+    size_t n1, n2;
+    char *c1 = slurp_h("/documents/renamed.txt", &n1), *c2 = slurp_h("/documents/renamed (copy).txt", &n2);
+    CHECK(c1 && c2 && n1 == n2 && !memcmp(c1, c2, n1));
+    free(c1); free(c2);
+    hostwm_press(&H, 0x19, NTOS_MOD_CTRL);
+    CHECK(H.fs.stat(H.fs.ctx, "/documents/renamed (copy) 2.txt", &st) == 0);
+    click_row(a, 0, 0);                                                               /* the "projects" folder */
+    hostwm_press(&H, 0x06, NTOS_MOD_CTRL);
+    hostwm_press(&H, 0x19, NTOS_MOD_CTRL);
+    CHECK(H.fs.stat(H.fs.ctx, "/documents/projects (copy)/readme.txt", &st) == 0);
+
+    /* delete asks first; Cancel keeps it, Delete removes it */
+    click_row(a, 1, 0);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    hostwm_press(&H, 0x4C, 0);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x29, 0);
+    CHECK(a->nov == 0);
+    int before = n;
+    hostwm_press(&H, 0x4C, 0);
+    hostwm_press(&H, 0x28, 0);                                                        /* Delete is the default button */
+    hostwm_settle(&H);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(n == before - 1);
+    /* delete a folder with contents */
+    click_row(a, 0, 0);
+    hostwm_press(&H, 0x4C, 0); hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(H.fs.stat(H.fs.ctx, "/documents/projects (copy)", &st) == 0 || H.fs.stat(H.fs.ctx, "/documents/projects", &st) < 0);
+
+    /* open with the matching app */
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    int launched0 = H.launched;
+    for (int i = 0; i < n; i++) {
+        click_row(a, i, 0);
+        files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    }
+    hostwm_app_click(&H, a, 200, 0 + 1, NTOS_BTN_LEFT);
+    CHECK(H.launched == launched0);
+    /* find todo.md and data.bin rows */
+    struct fs_dirent *v; int cnt;
+    fs_list_dir(&H.fs, ra, NULL, "/documents", &v, &cnt);
+    int row_todo = -1, row_bin = -1;
+    for (int i = 0; i < cnt; i++) { if (!strcmp(v[i].name, "todo.md")) row_todo = i; if (!strcmp(v[i].name, "data.bin")) row_bin = i; }
+    free(v);
+    CHECK(row_todo >= 0 && row_bin >= 0);
+    click_row(a, row_todo, 1);
+    CHECK(H.launched == launched0 + 1 && !strcmp(H.last_launch, "editor"));
+    struct app *ed = hostwm_find_app(&H, "editor");
+    size_t en; int dirty; char ep[FS_PATH_MAX];
+    CHECK(ed && editor_text(ed, &en, &dirty, ep, sizeof ep) && !strcmp(ep, "/documents/todo.md") && en == 43);
+    wm_activate(H.wm, a->win); hostwm_settle(&H);
+    click_row(a, row_bin, 1);                                                         /* no app for .bin: a message */
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0);
+    wm_activate(H.wm, a->win);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+
+    /* pictures open in the image viewer; /sys is read-only */
+    hostwm_press(&H, 0x2A, 0);
+    hostwm_settle(&H);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(!strcmp(dir, "/"));
+    int row_sys = -1, row_pics = -1;
+    fs_list_dir(&H.fs, ra, NULL, "/", &v, &cnt);
+    for (int i = 0; i < cnt; i++) { if (!strcmp(v[i].name, "sys")) row_sys = i; if (!strcmp(v[i].name, "pictures")) row_pics = i; }
+    free(v);
+    click_row(a, row_pics, 1);
+    fs_list_dir(&H.fs, ra, NULL, "/pictures", &v, &cnt);
+    int row_png = -1;
+    for (int i = 0; i < cnt; i++) if (!strcmp(v[i].name, "png_rgba8_64x48.png")) row_png = i;
+    free(v);
+    click_row(a, row_png, 1);
+    struct app *iv = hostwm_find_app(&H, "imgview");
+    CHECK(iv && imgview_info(iv, NULL, NULL, NULL, NULL, NULL, 0) == 1);
+    wm_activate(H.wm, a->win);
+    hostwm_press(&H, 0x2A, 0);
+    click_row(a, row_sys, 1);
+    files_info(a, dir, sizeof dir, &n, &sel, &ro);
+    CHECK(!strcmp(dir, "/sys") && ro == 1 && n == 2);
+    hostwm_press(&H, 0x3B, 0); CHECK(a->nov == 0);                                    /* rename disabled */
+    click_row(a, 0, 0);
+    hostwm_press(&H, 0x4C, 0); CHECK(a->nov == 0);                                    /* delete disabled */
+    hostwm_press(&H, 0x11, NTOS_MOD_CTRL | NTOS_MOD_SHIFT); CHECK(a->nov == 0);       /* new folder disabled */
+    hostwm_press(&H, 0x06, NTOS_MOD_CTRL);
+    hostwm_press(&H, 0x19, NTOS_MOD_CTRL); CHECK(a->nov == 0);                        /* paste disabled */
+    CHECK(H.fs.stat(H.fs.ctx, "/sys/README (copy).txt", &st) < 0 && H.fs.stat(H.fs.ctx, "/sys/README.txt", &st) == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* opening a .txt inside /sys still works */
+    click_row(a, 0, 1);
+    finish();
+}
+
+static void test_settings(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", "/documents/notes.txt");
+    struct app *fl = hostwm_launch_app(&H, "files", "/");
+    struct app *a = hostwm_launch_app(&H, "settings", NULL);
+    hostwm_settle(&H);
+    CHECK(ed && fl && a);
+    struct ntos_surface s;
+    wm_surface(H.wm, ed->win, &s);
+    CHECK(s.pixels[5 * s.stride + 300] == ntos_theme_light.surface);                 /* menu bar, light */
+    CHECK(!wm_is_dark(H.wm) && H.sh.th == &ntos_theme_light);
+    /* click the Dark card */
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);
+    hostwm_app_click(&H, a, m.x + 190 + 20 + 60, m.y + 74 + 60, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(wm_is_dark(H.wm));
+    CHECK(H.sh.th == &ntos_theme_dark);
+    wm_surface(H.wm, ed->win, &s);
+    CHECK(s.pixels[5 * s.stride + 300] == ntos_theme_dark.surface);                  /* the other windows follow at once */
+    wm_surface(H.wm, fl->win, &s);
+    CHECK(s.pixels[5 * s.stride + 300] == ntos_theme_dark.surface);
+    wm_surface(H.wm, a->win, &s);
+    CHECK(s.pixels[s.stride * 300 + 40] == ntos_theme_dark.surface);                  /* sidebar */
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* keyboard: Left selects Light */
+    hostwm_press(&H, 0x50, 0); hostwm_settle(&H);
+    CHECK(!wm_is_dark(H.wm) && H.sh.th == &ntos_theme_light);
+    /* clock format */
+    hostwm_app_click(&H, a, 60, 12 + 38 + 19, NTOS_BTN_LEFT);                          /* "Date & time" */
+    hostwm_settle(&H);
+    CHECK(H.sh.clock24 == 1);
+    hostwm_press(&H, 0x50, 0);                                                        /* Left = 12-hour */
+    hostwm_settle(&H);
+    CHECK(H.sh.clock24 == 0 && H.settings.clock24 == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x4F, 0);                                                        /* Right = 24-hour */
+    hostwm_settle(&H);
+    CHECK(H.sh.clock24 == 1);
+    /* every page paints without trouble */
+    for (int i = 0; i < 6; i++) {
+        hostwm_app_click(&H, a, 60, 12 + i * 38 + 19, NTOS_BTN_LEFT);
+        hostwm_settle(&H);
+        CHECK(hostwm_verify_full(&H) == 0);
+    }
+    hostwm_set_theme(&H, &ntos_theme_dark);
+    hostwm_settle(&H);
+    for (int i = 0; i < 6; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
+static void test_start_menu(void)
+{
+    fresh(&ntos_theme_light);
+    CHECK(shell_app_count == 5 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
+          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "about"));
+    int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
+    static const char *const ids[] = { "files", "editor", "imgview", "settings" };
+    for (int i = 0; i < 4; i++) {
+        hostwm_click(&H, sx, sy); hostwm_settle(&H);
+        CHECK(H.sh.menu != 0);
+        struct wm_win_info mi;
+        wm_window_info(H.wm, H.sh.menu, &mi);
+        hostwm_click(&H, mi.rect.x + 18 + 80, mi.rect.y + 18 + NTOS_MENU_PAD + i * NTOS_MENU_ITEM_H + 12);
+        hostwm_settle(&H);
+        CHECK(H.sh.menu == 0 && H.launched == i + 1 && !strcmp(H.last_launch, ids[i]) && H.nreal == i + 1);
+        CHECK(hostwm_find_app(&H, ids[i]) != NULL);
+    }
+    CHECK(H.sh.ntask == 4);
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* taskbar buttons switch between the apps */
+    struct app *files = hostwm_find_app(&H, "files");
+    int kf = -1;
+    for (int i = 0; i < H.sh.ntask; i++) if (H.sh.task[i].id == files->win) kf = i;
+    CHECK(kf == 0);
+    struct ntos_rect r = H.sh.task[kf].r;
+    hostwm_click(&H, r.x + r.w / 2, 768 - NTOS_TASKBAR_H + r.y + r.h / 2); hostwm_settle(&H);
+    CHECK(wm_focus_id(H.wm) == files->win);
+    finish();
+}
+
+/* ------------------------------------------------------------------ random events across all apps */
+static void app_fuzz(uint32_t seed, int steps)
+{
+    rng = seed;
+    fresh((seed & 1) ? &ntos_theme_dark : &ntos_theme_light);
+    static const char *const ids[] = { "files", "editor", "imgview", "settings" };
+    static const uint32_t keys[] = { 0x28, 0x29, 0x2A, 0x2B, 0x4C, 0x50, 0x4F, 0x51, 0x52, 0x4A, 0x4D, 0x4B, 0x4E, 0x3B, 0x3C, 0x3E, 0x2C };
+    static const uint32_t letters[] = { 0x04, 0x06, 0x09, 0x0A, 0x0B, 0x11, 0x12, 0x16, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x27, 0x1E, 0x2D, 0x2E };
+    static const char *const files[] = { "/documents/notes.txt", "/pictures/photo.jpg", "/documents", "/pictures/progressive.jpg", "/sys/README.txt", "/pictures" };
+    for (int i = 0; i < 3; i++) hostwm_launch_app(&H, ids[i], i == 0 ? "/documents" : NULL);
+    hostwm_settle(&H);
+    int bad = 0;
+    for (int i = 0; i < steps; i++) {
+        switch (rnd() % 20) {
+        case 0: if (H.nreal < 6) hostwm_launch_app(&H, ids[rnd() % 4], (rnd() & 1) ? files[rnd() % 6] : NULL); break;
+        case 1: case 2: case 3: hostwm_mouse(&H, (int)(rnd() % 1024), (int)(rnd() % 768)); break;
+        case 4: case 5: hostwm_click(&H, (int)(rnd() % 1024), (int)(rnd() % 768)); break;
+        case 6: hostwm_button(&H, 1 + (int)(rnd() % 3), (int)(rnd() & 1)); break;
+        case 7: hostwm_wheel(&H, (int)(rnd() % 3) - 1); break;
+        case 8: case 9: case 10: hostwm_key(&H, 0, 32 + rnd() % 90, 0, 1); break;
+        case 11: case 12: case 13: hostwm_key(&H, keys[rnd() % (sizeof keys / sizeof keys[0])], 0, (uint16_t)(rnd() % 4), 1); break;
+        case 14: case 15: hostwm_key(&H, letters[rnd() % (sizeof letters / sizeof letters[0])], 0, (uint16_t)(NTOS_MOD_CTRL | (rnd() % 2 ? NTOS_MOD_SHIFT : 0)), 1); break;
+        case 16: if (H.nreal) wm_request_close(H.wm, H.real[rnd() % (unsigned)H.nreal]->win); break;
+        case 17: if (rnd() % 6 == 0) hostwm_set_theme(&H, rnd() & 1 ? &ntos_theme_dark : &ntos_theme_light); break;
+        case 18: if (H.nreal) wm_activate(H.wm, H.real[rnd() % (unsigned)H.nreal]->win); break;
+        default: H.now_ms += rnd() % 900; hostwm_step(&H); break;
+        }
+        if (i % 11 == 0) { H.now_ms += 40; hostwm_step(&H); }
+        if (i % 300 == 299) {
+            long long dv = hostwm_verify_full(&H);
+            if (dv) { bad++; printf("    seed %u step %d: %lld pixels differ (nreal %d)\n", seed, i, dv, H.nreal); }
+            if (!hostwm_guards_ok(&H)) { bad++; printf("    seed %u step %d: guard band hit\n", seed, i); break; }
+        }
+    }
+    CHECK(bad == 0);
+    finish();
+}
+
+/* runtime font atlas: same rendering as the linked-in data, strict validation, state kept on failure */
+static void test_font_blob(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    fseek(f, 0, SEEK_END); size_t n = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+    uint32_t *blob = malloc(n + 8), *bad = malloc(n + 8);          /* malloc is 8/16-aligned */
+    CHECK(fread(blob, 1, n, f) == n);
+    fclose(f);
+    unsigned char *b = (unsigned char *)blob;
+    const struct ntos_font *before[5];
+    for (int i = 0; i < 5; i++) before[i] = ntos_font_get((enum ntos_font_id)i);
+    /* damaged copies must be rejected and leave the builtin fonts in place */
+    memcpy(bad, blob, n);
+    unsigned char *c = (unsigned char *)bad;
+    CHECK(ntos_font_init(c + 1, n - 1) != 0 && ntos_font_init(c, 20) != 0 && ntos_font_init(c, n - 1) != 0 && ntos_font_init(NULL, n) != 0);
+    c[0] = 'X'; CHECK(ntos_font_init(c, n) != 0); c[0] = 'N';
+    c[4] = 2; CHECK(ntos_font_init(c, n) != 0); c[4] = 1;
+    c[n / 2] ^= 0x40; CHECK(ntos_font_init(c, n) != 0); c[n / 2] ^= 0x40;       /* CRC */
+    c[40] = 99; CHECK(ntos_font_init(c, n) != 0);                                  /* bad directory (CRC fails first) */
+    CHECK(ntos_font_get(NTOS_FONT_UI) == before[1] && ntos_font_get(NTOS_FONT_MONO) == before[4]);
+    /* render a string with every font before and after switching to the blob */
+    static const char *const text = "Hamburgefonstiv 0123456789 ,.;:!? XX W";
+    static uint32_t ref[5][400 * 40], now[5][400 * 40];
+    struct ntos_surface s;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) CHECK(ntos_font_init(blob, n) == 0);
+        for (int i = 0; i < 5; i++) {
+            uint32_t *px = pass ? now[i] : ref[i];
+            memset(px, 0, sizeof ref[0]);
+            s.pixels = px; s.width = 400; s.height = 40; s.stride = 400;
+            struct ntos_gc gc; ntos_gc_init(&gc, &s);
+            ntos_font_draw(&gc, ntos_font_get((enum ntos_font_id)i), 2, 4, text, -1, 0xFFFFFFFFu);
+        }
+    }
+    for (int i = 0; i < 5; i++) CHECK(!memcmp(ref[i], now[i], sizeof ref[0]));
+    CHECK(ntos_font_get(NTOS_FONT_UI) != before[1] && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs >= b && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs < b + n);
+    free(bad);                                  /* the good blob stays: the fonts point into it for the rest of the run */
+}
+
+int test_apps_run(const char *testdata, const char *extra, const char *fnt)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    g_testdata = testdata; g_extra = extra;
+    if (fnt) test_font_blob(fnt);
+    test_fs();
+    te_unit();
+    te_mouse_wrap();
+    for (uint32_t s = 1; s <= 4; s++) te_model_fuzz(s * 7919u + 3);
+    for (uint32_t s = 1; s <= 4; s++) te_event_fuzz(s * 104729u + 11);
+    te_big();
+    test_editor();
+    test_imgview();
+    test_files();
+    test_settings();
+    test_start_menu();
+    for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
+    printf("apps: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

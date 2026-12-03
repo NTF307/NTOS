@@ -1,0 +1,170 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/*
+ * App framework for the built-in GUI apps, on top of the ntos_wm_client function table.
+ *
+ *   - one window per app instance, full-client repaint on demand (app_invalidate), present
+ *   - event loop: app_run() blocks (userspace); app_pump() processes what is pending (hosted tests)
+ *   - menu bar + popup/context menus with shortcuts, modal dialogs (message box, prompt, file
+ *     open/save), Tab / Enter / Esc handling; dialogs and menus are drawn inside the app's window
+ *   - services through struct app_env: file system, clipboard, memory, clock, launching other apps
+ *
+ * Portable and freestanding. No locking: an app instance is used from one thread only.
+ */
+#ifndef NTOS_GUI_APP_APP_H
+#define NTOS_GUI_APP_APP_H
+
+#include "../wm/wm_client.h"
+#include "../widgets.h"
+#include "fs.h"
+#include "clip.h"
+#include "textedit.h"
+
+#define APP_MENUBAR_H 30
+#define APP_MAX_OV    3
+#define APP_RESULT_TEXT 256
+
+/* USB HID usage ids used by the apps */
+#define KEY_A 0x04
+#define KEY_Z 0x1D
+#define KEY_ENTER 0x28
+#define KEY_ESC 0x29
+#define KEY_BACKSPACE 0x2A
+#define KEY_TAB 0x2B
+#define KEY_SPACE 0x2C
+#define KEY_EQUAL 0x2E
+#define KEY_MINUS 0x2D
+#define KEY_F2 0x3B
+#define KEY_F3 0x3C
+#define KEY_F5 0x3E
+#define KEY_HOME 0x4A
+#define KEY_PGUP 0x4B
+#define KEY_DELETE 0x4C
+#define KEY_END 0x4D
+#define KEY_PGDN 0x4E
+#define KEY_RIGHT 0x4F
+#define KEY_LEFT 0x50
+#define KEY_DOWN 0x51
+#define KEY_UP 0x52
+#define KEY_0 0x27
+#define KEY_1 0x1E
+
+struct app;
+
+struct app_settings { int clock24; };
+
+struct app_env {
+    void *ctx;
+    struct ntos_wm_client wm;
+    const struct app_fs *fs;
+    const struct app_clip *clip;
+    struct app_settings *settings;
+    void *(*realloc)(void *ctx, void *p, size_t n);           /* n == 0 frees; p == NULL allocates */
+    uint64_t (*now_ms)(void *ctx);
+    void (*sleep_ms)(void *ctx, int ms);                      /* optional, used by app_run */
+    void (*launch)(void *ctx, const char *app_id, const char *arg);   /* start another app (arg: file path or NULL) */
+    void (*settings_changed)(void *ctx);                      /* e.g. clock format: shell must redraw */
+};
+
+/* menu bar / popup menu items */
+struct app_menu_item { const char *label; const char *shortcut; int cmd; uint16_t key, mods; };
+#define APP_SEP { "-", 0, 0, 0, 0 }
+struct app_menu { const char *title; const struct app_menu_item *items; int n; };
+#define APP_CMD_DISABLED 1u
+#define APP_CMD_CHECKED  2u
+
+struct app_def {
+    const char *id;                 /* "editor" */
+    const char *name;               /* "Text Editor": window title / taskbar */
+    int width, height;              /* initial client size */
+    uint32_t win_flags;             /* extra NTOS_WIN_* (DECORATED | RESIZABLE are always set) */
+    size_t state_size;
+    const struct app_menu *menus; int nmenus;               /* nmenus == 0: no menu bar */
+    int  (*init)(struct app *a, const char *arg);           /* < 0: fail, app is not created */
+    void (*done)(struct app *a);
+    void (*paint)(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);   /* a->content is the area to fill */
+    int  (*event)(struct app *a, const struct ntos_event *e);   /* returns 1 if handled */
+    void (*command)(struct app *a, int cmd);                /* menu items and shortcuts */
+    unsigned (*cmd_state)(struct app *a, int cmd);          /* APP_CMD_* flags */
+    int  (*close_request)(struct app *a);                   /* 1 = close now; 0 = keep (app asks, then app_quit) */
+    void (*tick)(struct app *a, uint64_t now_ms);           /* every pump */
+    void (*dialog_done)(struct app *a, int id, int result, const char *text);
+    void (*resized)(struct app *a);
+};
+
+enum { OV_NONE, OV_MENU, OV_MSG, OV_PROMPT, OV_FILE };
+
+struct fd_entry_list { struct fs_dirent *v; int n; };
+
+struct app_ov {
+    int kind, id;
+    /* popup menu */
+    const struct app_menu_item *items; int nitems, mx, my, hover, bar_menu;
+    /* message box / prompt / file dialog */
+    char title[64], text[APP_RESULT_TEXT], label[64];
+    const char *btn[3]; int nbtn, sel, cancel_idx;
+    struct textedit te;
+    int te_live;
+    /* file dialog */
+    int save, focus_name, scroll, nsel;
+    char dir[FS_PATH_MAX], filter[48];
+    struct fd_entry_list ents;
+    uint64_t last_click_ms; int last_click_row;
+};
+
+struct app {
+    const struct app_env *env;
+    const struct app_def *def;
+    void *state;
+    int win;                        /* window id */
+    int quit, dirty, focused;
+    int mx, my, mdown;              /* last pointer position (client coords) and left button state */
+    struct ntos_rect content;       /* client area below the menu bar */
+    int bar_hover;                  /* hovered menu bar title, -1 none */
+    int dark_seen, blink_on, wants_blink; uint64_t blink_phase;
+    uint64_t now;
+    struct app_ov ov[APP_MAX_OV]; int nov;
+    char result_text[APP_RESULT_TEXT];
+    char title_buf[64];
+};
+
+/* ---- lifecycle ---- */
+struct app *app_create(const struct app_env *env, const struct app_def *def, const char *arg);
+int  app_pump(struct app *a);               /* handle pending events, repaint if needed; 0 once the app wants to exit */
+void app_destroy(struct app *a);
+int  app_run(const struct app_env *env, const struct app_def *def, const char *arg);   /* blocking main loop */
+
+/* ---- for apps ---- */
+const struct ntos_theme *app_theme(const struct app *a);
+int app_is_dark(const struct app *a);                 /* system theme (0 if the window client has no theme support) */
+void app_set_dark(struct app *a, int dark);
+void app_invalidate(struct app *a);
+void app_quit(struct app *a);
+void app_set_title(struct app *a, const char *doc, int dirty);       /* "*doc - Name" or just "Name" */
+void *app_alloc(struct app *a, size_t n);
+void *app_realloc(struct app *a, void *p, size_t n);
+void app_free(struct app *a, void *p);
+uint64_t app_now(const struct app *a);
+int  app_hot(const struct app *a, const struct ntos_rect *r);        /* pointer inside r and no dialog open */
+void app_button(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r,
+                const char *label, uint32_t state);                  /* hover/pressed filled in from the pointer */
+int  app_modal(const struct app *a);
+
+/* tiny formatting helpers (no libc printf in the OS) */
+size_t app_u64(char *out, uint64_t v);                                  /* decimal, returns length, NUL-terminated */
+void   app_copy(char *dst, size_t cap, const char *s);                 /* bounded strcpy, always NUL-terminated */
+const char *app_strchr(const char *s, int c);
+void   app_cat(char *dst, size_t cap, const char *s);                  /* bounded strcat */
+void   app_cat_u(char *dst, size_t cap, uint64_t v);
+const char *app_err_text(int err);                                      /* human text for -NTOS_E* (sign ignored) */
+
+/* ---- menus and dialogs ---- */
+void app_popup_menu(struct app *a, int x, int y, const struct app_menu_item *items, int n);
+/* result: button index, or -1 (Esc / closed). Up to 3 buttons; the first is the default. */
+void app_msgbox(struct app *a, int id, const char *title, const char *text, const char *b0, const char *b1, const char *b2);
+/* result 1 + text, or 0 */
+void app_prompt(struct app *a, int id, const char *title, const char *label, const char *initial);
+/* result 1 + path in text, or 0. filter: "png,jpg" or "" for all files. */
+void app_file_dialog(struct app *a, int id, int save, const char *title, const char *dir, const char *name, const char *filter);
+
+#endif

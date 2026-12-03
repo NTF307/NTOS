@@ -107,5 +107,9 @@ int  wm_cursor_shape(const struct wm *wm);      /* enum ntos_cursor or WM_CURSOR
 #define WM_CURSOR_RESIZE_NWSE 6
 #define WM_CURSOR_RESIZE_NESW 7
 int  wm_pending_damage(const struct wm *wm);
+/* Light/dark for the whole system: sets the chrome theme and posts NTOS_EV_REDRAW to every window.
+ * Clients read the current theme with wm_is_dark() (ntos_wm_client.get_dark) when repainting. */
+void wm_set_dark(struct wm *wm, int dark);
+int  wm_is_dark(const struct wm *wm);
 
 #endif

@@ -20,17 +20,42 @@ static void scene(struct hostwm *h)
 int main(int argc, char **argv)
 {
     int dark = 0, w = 1024, hgt = 768, headless = 0;
-    const char *out = NULL;
+    const char *out = NULL, *app = NULL, *data = "host/testdata";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--theme") && i + 1 < argc) dark = !strcmp(argv[++i], "dark");
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &w, &hgt);
         else if (!strcmp(argv[i], "--headless")) headless = 1;
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
+        else if (!strcmp(argv[i], "--app") && i + 1 < argc) app = argv[++i];
+        else if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
     }
     static struct hostwm h;
     if (hostwm_init(&h, w, hgt, dark ? &ntos_theme_dark : &ntos_theme_light, 1)) return 1;
     h.clock = (struct shell_time){ 9, 41, 3, 15, 5 };
-    scene(&h);
+    hostwm_populate(&h, data);
+    if (!app) scene(&h);
+    if (headless && app) {
+        const char *arg = NULL;
+        if (!strcmp(app, "editor")) arg = "/documents/notes.txt";
+        else if (!strcmp(app, "imgview")) arg = "/pictures/photo.jpg";
+        else if (!strcmp(app, "files")) arg = "/documents";
+        struct app *a = hostwm_launch_app(&h, app, arg);
+        if (!a) return 1;
+        hostwm_settle(&h);
+        if (!strcmp(app, "editor")) {
+            hostwm_press(&h, 0x09, NTOS_MOD_CTRL);              /* Ctrl+F */
+            hostwm_type(&h, "ntos");
+            hostwm_settle(&h);
+        } else if (!strcmp(app, "files")) {
+            hostwm_app_click(&h, a, 120, 44 + 38 + 26 + 32 * 2 + 10, NTOS_BTN_LEFT);
+        }
+        hostwm_mouse(&h, w * 3 / 4, hgt - 120);
+        hostwm_settle(&h);
+        if (!out || host_save_image(&h.screen, out)) return 1;
+        printf("wrote %s (%dx%d)\n", out, w, hgt);
+        hostwm_shutdown(&h);
+        return 0;
+    }
     if (headless) {
         shell_show_about(&h.sh);
         for (int i = 0; i < 4; i++) { h.now_ms += 500; hostwm_step(&h); }

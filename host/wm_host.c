@@ -7,6 +7,7 @@
 #include "../gui/widgets.h"
 
 #define CANARY 2779096485u
+#define MAX_PATH_HOST 520
 #ifdef _WIN32
 #include <windows.h>
 static uint64_t real_ms(void) { return GetTickCount64(); }
@@ -58,20 +59,58 @@ static void be_present(void *ctx, const struct ntos_rect *r, int n)
 }
 static uint64_t be_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
 
-/* ------------------------------------------------------------------ shell env */
-static void env_launch(void *ctx, const char *id)
+/* ------------------------------------------------------------------ app services */
+static void *env_realloc(void *ctx, void *p, size_t n)
+{
+    struct hostwm *h = ctx;
+    size_t *hdr = p ? (size_t *)((char *)p - 16) : NULL;
+    if (!n) {
+        if (hdr) { h->mem_live -= *hdr; free(hdr); }
+        return NULL;
+    }
+    size_t old = hdr ? *hdr : 0;
+    char *np = realloc(hdr, n + 16);
+    if (!np) return NULL;
+    *(size_t *)np = n;
+    h->mem_live += n - old;
+    return np + 16;
+}
+
+static uint64_t env_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
+static void env_sleep(void *ctx, int ms) { (void)ctx; host_sleep_ms(ms); }
+
+static int clip_set(void *ctx, const char *s, size_t n)
+{
+    struct hostwm *h = ctx;
+    char *nb = realloc(h->clip_buf, n + 1);
+    if (!nb) return -NTOS_ENOMEM;
+    memcpy(nb, s, n); nb[n] = 0;
+    h->clip_buf = nb; h->clip_len = n;
+    return 0;
+}
+
+static size_t clip_get(void *ctx, char *buf, size_t cap)
+{
+    struct hostwm *h = ctx;
+    size_t n = h->clip_len < cap ? h->clip_len : cap;
+    if (buf && n) memcpy(buf, h->clip_buf, n);
+    return h->clip_len;
+}
+
+static void env_launch2(void *ctx, const char *id, const char *arg)
 {
     struct hostwm *h = ctx;
     h->launched++;
     strncpy(h->last_launch, id, sizeof h->last_launch - 1);
-    static const struct { const char *id, *title; int kind, w, ch; } t[] = {
-        { "files", "Files", FA_PANEL, 520, 360 }, { "notes", "Notes", FA_TEXT, 480, 320 },
-        { "terminal", "Terminal", FA_TEXT, 560, 340 }, { "imageview", "Image viewer", FA_ANIM, 420, 300 },
-        { "settings", "Settings", FA_PANEL, 560, 420 } };
-    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
-        if (!strcmp(t[i].id, id))
-            hostwm_app(h, t[i].kind, t[i].title, NTOS_WIN_POS_AUTO, NTOS_WIN_POS_AUTO, t[i].w, t[i].ch,
-                       NTOS_WIN_DECORATED | NTOS_WIN_RESIZABLE);
+    hostwm_launch_app(h, id, arg);
+}
+
+static void env_launch(void *ctx, const char *id) { env_launch2(ctx, id, NULL); }
+
+static void env_settings_changed(void *ctx)
+{
+    struct hostwm *h = ctx;
+    if (h->sh.bar) shell_set_clock24(&h->sh, h->settings.clock24);
 }
 
 static void env_time(void *ctx, struct shell_time *t)
@@ -98,6 +137,12 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     if (!h->wm) return -1;
     wm_set_theme(h->wm, th);
     wm_client_direct(&h->cl, h->wm);
+    h->settings.clock24 = 1;
+    h->clip.ctx = h; h->clip.set = clip_set; h->clip.get = clip_get;
+    if (hostfs_reset(&h->fs, hostwm_fsroot()) < 0) return -3;
+    h->env.ctx = h; h->env.wm = h->cl; h->env.fs = &h->fs; h->env.clip = &h->clip; h->env.settings = &h->settings;
+    h->env.realloc = env_realloc; h->env.now_ms = env_now; h->env.sleep_ms = env_sleep;
+    h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
         struct shell_env env = { h, env_launch, env_time };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
@@ -107,6 +152,9 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
 
 void hostwm_shutdown(struct hostwm *h)
 {
+    for (int i = 0; i < h->nreal; i++) app_destroy(h->real[i]);
+    h->nreal = 0;
+    free(h->clip_buf); h->clip_buf = NULL;
     wm_shutdown(h->wm);
     h->wm = NULL;
     free(h->screen_mem);
@@ -254,6 +302,13 @@ static void fakeapp_poll(struct fakeapp *a)
 int hostwm_step(struct hostwm *h)
 {
     for (int i = 0; i < h->napps; i++) if (!h->apps[i].closed) fakeapp_poll(&h->apps[i]);
+    for (int i = 0; i < h->nreal; i++) {
+        if (!app_pump(h->real[i])) {
+            app_destroy(h->real[i]);
+            memmove(&h->real[i], &h->real[i + 1], (size_t)(h->nreal - i - 1) * sizeof h->real[0]);
+            h->nreal--; i--;
+        }
+    }
     if (h->sh.bar) shell_poll(&h->sh);
     return wm_tick(h->wm);
 }
@@ -301,7 +356,7 @@ void hostwm_key(struct hostwm *h, uint32_t key, uint32_t cp, uint16_t mods, int 
 
 void hostwm_set_theme(struct hostwm *h, const struct ntos_theme *th)
 {
-    wm_set_theme(h->wm, th);
+    wm_set_dark(h->wm, th == &ntos_theme_dark);
     if (h->sh.bar) shell_set_theme(&h->sh, th);
     for (int i = 0; i < h->napps; i++) fakeapp_draw(&h->apps[i]);
 }
@@ -324,4 +379,113 @@ long long hostwm_verify_full(struct hostwm *h)
     free(snap);
     (void)diff;
     return d2;
+}
+
+/* ------------------------------------------------------------------ real apps */
+const char *hostwm_fsroot(void)
+{
+    static char root[MAX_PATH_HOST];
+    if (!root[0]) {
+        char exe[MAX_PATH_HOST];
+        DWORD n = GetModuleFileNameA(NULL, exe, sizeof exe);
+        while (n > 0 && exe[n - 1] != '\\' && exe[n - 1] != '/') n--;
+        exe[n] = 0;
+        snprintf(root, sizeof root, "%sfsroot", exe);
+    }
+    return root;
+}
+
+struct app *hostwm_launch_app(struct hostwm *h, const char *id, const char *arg)
+{
+    const struct app_def *d = app_find(id);
+    if (!d || h->nreal >= HOSTWM_MAX_REAL) return NULL;
+    struct app *a = app_create(&h->env, d, arg);
+    if (a) h->real[h->nreal++] = a;
+    return a;
+}
+
+struct app *hostwm_find_app(struct hostwm *h, const char *id)
+{
+    for (int i = h->nreal - 1; i >= 0; i--) if (!strcmp(h->real[i]->def->id, id)) return h->real[i];
+    return NULL;
+}
+
+void hostwm_settle(struct hostwm *h) { h->now_ms += 700; for (int i = 0; i < 3; i++) hostwm_step(h); }
+
+void hostwm_press(struct hostwm *h, uint32_t key, uint16_t mods)
+{
+    hostwm_key(h, key, 0, mods, 1);
+    hostwm_key(h, key, 0, mods, 0);
+    hostwm_step(h);
+}
+
+void hostwm_type(struct hostwm *h, const char *text)
+{
+    int n = 0;
+    for (const char *p = text; *p; p++) {
+        if (*p == '\n') hostwm_key(h, 0x28, 0, 0, 1);
+        else if (*p == '\t') hostwm_key(h, 0x2B, 0, 0, 1);
+        else hostwm_key(h, 0, (unsigned char)*p, 0, 1);
+        if (++n % 8 == 0) hostwm_step(h);
+    }
+    hostwm_step(h);
+}
+
+void hostwm_app_pos(struct hostwm *h, struct app *a, int x, int y, int *sx, int *sy)
+{
+    struct wm_win_info wi;
+    memset(&wi, 0, sizeof wi);
+    wm_window_info(h->wm, a->win, &wi);
+    struct ntos_rect c = ntos_ui_window_client(&wi.rect);
+    *sx = c.x + x; *sy = c.y + y;
+}
+
+void hostwm_app_move(struct hostwm *h, struct app *a, int x, int y)
+{
+    int sx, sy;
+    hostwm_app_pos(h, a, x, y, &sx, &sy);
+    hostwm_mouse(h, sx, sy);
+}
+
+void hostwm_app_click(struct hostwm *h, struct app *a, int x, int y, int button)
+{
+    hostwm_app_move(h, a, x, y);
+    hostwm_button(h, button, 1);
+    hostwm_button(h, button, 0);
+    hostwm_step(h);
+}
+
+static const char SAMPLE_NOTES[] =
+    "NTOS notes\n"
+    "==========\n"
+    "\n"
+    "NTOS is a small operating system that boots from a single floppy image and runs entirely from RAM.\n"
+    "The desktop, the window manager and every app you see here are written in plain C with no libc.\n"
+    "\n"
+    "Things to do\n"
+    "  - finish the network stack\n"
+    "  - port the browser engine\n"
+    "  - write more apps, then write the documentation for them\n"
+    "\n"
+    "int main(void)\n"
+    "{\n"
+    "    return ntos_boot(); /* the whole system in one call */\n"
+    "}\n"
+    "\n"
+    "Tabs\talign\tnicely, and accented letters like \xc3\xa9 \xc3\xa8 \xc3\xbc are kept as UTF-8.\n";
+
+void hostwm_populate(struct hostwm *h, const char *testdata_dir)
+{
+    struct app_fs *fs = &h->fs;
+    fs->mkdir(fs->ctx, "/documents");
+    fs->mkdir(fs->ctx, "/documents/projects");
+    fs->mkdir(fs->ctx, "/pictures");
+    fs->mkdir(fs->ctx, "/music");
+    fs_write_file(fs, "/documents/notes.txt", SAMPLE_NOTES, sizeof SAMPLE_NOTES - 1);
+    fs_write_file(fs, "/documents/todo.md", "# Todo\n\n- [ ] boot\n- [ ] draw\n- [x] compile\n", 43);
+    fs_write_file(fs, "/documents/letter.txt", "Dear NTOS,\n\nHello from the editor.\n", 35);
+    fs_write_file(fs, "/documents/projects/readme.txt", "A project.\n", 11);
+    fs_write_file(fs, "/readme.txt", "Welcome to NTOS.\n", 17);
+    fs_write_file(fs, "/documents/data.bin", "\x01\x02\x03\x04", 4);
+    if (testdata_dir) hostfs_import(fs, testdata_dir, "/pictures");
 }

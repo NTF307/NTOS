@@ -326,7 +326,7 @@ def check_gui(text, outdir):
         return False, "start menu screenshot is identical to the idle desktop"
     if about[2] == menu[2]:
         return False, "About window screenshot is identical to the menu screenshot"
-    mpx = pix(menu, 150, 500)                                    # inside the open start menu panel
+    mpx = pix(menu, 150, 540)                                    # inside the open start menu panel (first item row, right of its label)
     if not near(mpx, (0xF7, 0xF5, 0xF2), 10):
         return False, f"start menu panel pixel {mpx}"
     for n in ("desktop", "menu", "about"):

@@ -107,7 +107,7 @@ def build_uefi():
 
 
 USER_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-Os", "-ffreestanding", "-fno-stack-protector", "-fno-pic", "-fno-pie",
-               "-mno-red-zone", "-ffunction-sections", "-fdata-sections", "-fno-builtin", "-I", str(ROOT / "include"),
+               "-mno-red-zone", "-ffunction-sections", "-fdata-sections", "-fno-builtin", "-DNTOS_FONT_NO_BUILTIN", "-I", str(ROOT / "include"),
                "-I", str(ROOT / "lib" / "u" / "include"), "-I", str(ROOT / "lib" / "include"),
                "-I", str(ROOT / "tls"), "-I", str(ROOT / "http"), "-I", str(ROOT / "third_party" / "bearssl" / "inc")]
 
@@ -162,6 +162,8 @@ def build_ramdisk(apps=None):
     (root / "etc").mkdir(parents=True, exist_ok=True)
     (root / "etc" / "motd.txt").write_text("Welcome to NTOS.\n")
     (root / "etc" / "version").write_text("ntos 0.0.1-boot\n")
+    (root / "fonts").mkdir(exist_ok=True)                 # shared UI font atlas: /sys/fonts/ui.fnt
+    run([sys.executable, str(ROOT / "tools" / "mkfont.py"), "--blob", str(root / "fonts" / "ui.fnt")])
     out = BUILD / "RAMDISK.IMG"
     args = ["-o", str(out), "--root", str(root)]
     for name, elf in (apps or {}).items():

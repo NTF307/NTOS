@@ -39,6 +39,17 @@ def main():
     else:
         passed += 1
 
+    import mkfixtures
+    with tempfile.TemporaryDirectory() as td:
+        extra = mkfixtures.make(Path(td) / "extra")
+        subprocess.run([sys.executable, str(ROOT / "tools" / "mkfont.py"), "--blob", str(Path(td) / "ui.fnt")], check=True, capture_output=True)
+        r = run("apps", HERE / "testdata", extra, Path(td) / "ui.fnt")
+        print(r.stdout.strip() or r.stderr.strip())
+        if r.returncode:
+            failed += 1; fails.append("app tests")
+        else:
+            passed += 1
+
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         conf = fz = 0

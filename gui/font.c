@@ -1,17 +1,71 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include <string.h>
+#include <ntos/types.h>
 #include "font.h"
+
+/* ---- font atlas: linked-in fallback and/or a blob mapped at run time (format: docs in font.h) ---- */
+#define NTOS_FONT_NFONTS 5          /* blob font ids: 0 ui_12, 1 ui_14, 2 ui_20, 3 ui_b14, 4 mono_13 */
+static struct ntos_font g_rt[NTOS_FONT_NFONTS];
+static int g_rt_ok;
+
+static uint32_t rd16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
+static uint32_t rd32(const uint8_t *p) { return rd16(p) | rd16(p + 2) << 16; }
+
+static uint32_t crc32(const uint8_t *p, size_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+int ntos_font_init(const void *atlas, size_t len)
+{
+    const uint8_t *b = atlas;
+    struct ntos_font f[NTOS_FONT_NFONTS];
+    if (!b || ((uintptr_t)b & 3) || len < NTOS_FNT_HDR + NTOS_FONT_NFONTS * NTOS_FNT_DIRENT) return -NTOS_EINVAL;
+    if (memcmp(b, "NTFN", 4) || rd16(b + 4) != NTOS_FNT_VERSION || rd16(b + 6) != NTOS_FNT_HDR) return -NTOS_EINVAL;
+    if (rd32(b + 8) != len || rd16(b + 16) != NTOS_FONT_NFONTS) return -NTOS_EINVAL;
+    if (rd16(b + 18) != NTOS_FONT_FIRST || rd16(b + 20) != NTOS_FONT_LAST || rd32(b + 24) != NTOS_FNT_HDR) return -NTOS_EINVAL;
+    if (crc32(b + NTOS_FNT_HDR, len - NTOS_FNT_HDR) != rd32(b + 12)) return -NTOS_EINVAL;
+    uint32_t tab_len = (NTOS_FONT_LAST - NTOS_FONT_FIRST + 1) * (uint32_t)sizeof(struct ntos_glyph);
+    for (int i = 0; i < NTOS_FONT_NFONTS; i++) {
+        const uint8_t *d = b + NTOS_FNT_HDR + i * NTOS_FNT_DIRENT;
+        uint32_t to = rd32(d + 4), tl = rd32(d + 8), bo = rd32(d + 12), bl = rd32(d + 16);
+        if (d[0] != i || tl != tab_len || (to & 3) || (bo & 3)) return -NTOS_EINVAL;
+        if (to < NTOS_FNT_HDR || to > len || tl > len - to || bo > len || bl > len - bo || bl > 65536) return -NTOS_EINVAL;
+        f[i].ascent = d[1]; f[i].descent = d[2]; f[i].mono = d[3];
+        f[i].glyphs = b + to; f[i].bitmaps = b + bo;
+        /* every glyph's bitmap must lie inside the font's bitmap area */
+        const struct ntos_glyph *g = (const struct ntos_glyph *)(b + to);
+        for (uint32_t k = 0; k < tab_len / sizeof *g; k++)
+            if (g[k].w && (uint32_t)g[k].off + (uint32_t)g[k].h * (((uint32_t)g[k].w + 1) >> 1) > bl) return -NTOS_EINVAL;
+    }
+    memcpy(g_rt, f, sizeof f);
+    g_rt_ok = 1;
+    return 0;
+}
+
+#ifdef NTOS_FONT_NO_BUILTIN
+/* provided by lib/u: maps /sys/fonts/ui.fnt and calls ntos_font_init() */
+extern int ntos_font_load_shared(void) __attribute__((weak));
+#endif
 
 const struct ntos_font *ntos_font_get(enum ntos_font_id id)
 {
-    switch (id) {
-    case NTOS_FONT_UI_SMALL: return &ntos_font_ui_12;
-    case NTOS_FONT_UI_LARGE: return &ntos_font_ui_20;
-    case NTOS_FONT_UI_BOLD:  return &ntos_font_ui_b14;
-    case NTOS_FONT_MONO:     return &ntos_font_mono_13;
-    default:                 return &ntos_font_ui_14;
-    }
+    int i = id == NTOS_FONT_UI_SMALL ? 0 : id == NTOS_FONT_UI_LARGE ? 2 : id == NTOS_FONT_UI_BOLD ? 3 : id == NTOS_FONT_MONO ? 4 : 1;
+    if (g_rt_ok) return &g_rt[i];
+#ifndef NTOS_FONT_NO_BUILTIN
+    static const struct ntos_font *const b[NTOS_FONT_NFONTS] = {
+        &ntos_font_ui_12, &ntos_font_ui_14, &ntos_font_ui_20, &ntos_font_ui_b14, &ntos_font_mono_13 };
+    return b[i];
+#else
+    if (!ntos_font_load_shared || ntos_font_load_shared() != 0) return 0;      /* first use: map the shared atlas */
+    return &g_rt[i];
+#endif
 }
 
 uint32_t ntos_utf8_next(const char **sp, const char *end)

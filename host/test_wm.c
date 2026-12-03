@@ -344,7 +344,7 @@ static void test_shell(void)
     CHECK((surf_px(&h, h.sh.bar, 600, 10) >> 24) != 255 && (px(&h, 600, BAR_Y + 10) >> 24) == 255);
     CHECK(h.sh.ntask == 1 && h.sh.task[0].id == a->id);
 
-    /* start menu: open, pick Notes */
+    /* start menu: open, pick Text Editor */
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = BAR_Y + NTOS_TASKBAR_H / 2;
     hostwm_click(&h, sx, sy); settle(&h);
     CHECK(h.sh.menu != 0);
@@ -355,10 +355,10 @@ static void test_shell(void)
     CHECK(h.sh.menu == 0);
     hostwm_click(&h, sx, sy); settle(&h);
     mi = info(&h, h.sh.menu);
-    int item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 1 * NTOS_MENU_ITEM_H + 12;      /* second entry: Notes */
+    int item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 1 * NTOS_MENU_ITEM_H + 12;      /* second entry: Text Editor */
     hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
-    CHECK(h.sh.menu == 0 && h.launched == 1 && !strcmp(h.last_launch, "notes"));
-    CHECK(h.napps == 2 && wm_focus_id(h.wm) == h.apps[1].id);
+    CHECK(h.sh.menu == 0 && h.launched == 1 && !strcmp(h.last_launch, "editor"));
+    CHECK(h.nreal == 1 && wm_focus_id(h.wm) == h.real[0]->win);
     CHECK(h.sh.ntask == 2);
 
     /* Esc closes the menu; clicking elsewhere closes it too */
@@ -374,7 +374,7 @@ static void test_shell(void)
     /* About via the menu; its close button destroys it */
     hostwm_click(&h, sx, sy); settle(&h);
     mi = info(&h, h.sh.menu);
-    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 5 * NTOS_MENU_ITEM_H + 10 + 12;
+    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 4 * NTOS_MENU_ITEM_H + 10 + 12;
     hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
     CHECK(h.sh.menu == 0 && h.sh.about != 0);
     struct wm_win_info ab = info(&h, h.sh.about);
