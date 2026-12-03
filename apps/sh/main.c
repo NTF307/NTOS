@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Minimal shell. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig net.
+/* Minimal shell. Usage: sh [-c line]. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig net.
  * `echo text > file` and `>>` redirect echo/cat output. Anything else runs /sys/bin/<name> (or a path). */
 #include <ntos.h>
 #include <stdio.h>
@@ -198,10 +198,15 @@ static int exec_line(char *line)
     return rc;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    char line[1024];
+    if (argc >= 3 && !strcmp(argv[1], "-c")) {                 /* sh -c "command": run one line and exit (used by the claude app) */
+        strncpy(line, argv[2], sizeof line - 1);
+        line[sizeof line - 1] = 0;
+        return exec_line(line);
+    }
     puts("NTOS shell - type help");
-    char line[256];
     for (;;) {
         char cwd[128];
         sys_getcwd(cwd, sizeof cwd);

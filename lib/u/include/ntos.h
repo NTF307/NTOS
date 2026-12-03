@@ -6,6 +6,7 @@
 
 #include <ntos/types.h>
 #include <ntos/syscall.h>
+#include <ntos/gfx.h>          /* NTOS_TIMEOUT_INFINITE */
 
 long sys_call6(long nr, long a, long b, long c, long d, long e, long f);
 
@@ -20,6 +21,9 @@ NTOS_NORETURN void sys_thread_exit(void);
 int  sys_futex_wait(volatile uint32_t *addr, uint32_t expected, uint64_t timeout_ms);
 int  sys_futex_wake(volatile uint32_t *addr, int count);
 int  sys_kill(int pid);
+int  sys_pipe(int fds[2]);                                           /* fds[0] read end, fds[1] write end */
+int  sys_spawn_ex(const char *path, const char *const *argv, const int fds[3]);   /* child fd i = dup of fds[i]; -1 = inherit */
+int  sys_wait_ex(int pid, int *status, uint64_t timeout_ms);         /* 0 = still running at the timeout; NTOS_TIMEOUT_INFINITE blocks */
 
 void *sys_mmap(void *hint, size_t len, int prot);       /* NULL on failure */
 int  sys_munmap(void *addr, size_t len);

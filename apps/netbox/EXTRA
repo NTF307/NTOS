@@ -1,3 +1,4 @@
+apps/claude/src/*.c
 tls/tls.c
 tls/trust_anchors.c
 http/http.c

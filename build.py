@@ -148,7 +148,12 @@ def build_apps():
         elf = outdir / (d.name + ".elf")
         run([toolchain.tool("ld.lld"), "-T", ROOT / "lib" / "u" / "user.ld", "-z", "max-page-size=4096", "--gc-sections",
              "-static", "-s", "-o", elf, *objs, *libobjs])
-        apps[d.name] = elf
+        aliases = d / "ALIASES"                  # multi-call binary: the ramdisk gets one name per line, all the same file
+        if aliases.exists():
+            for name in aliases.read_text().split():
+                apps[name] = elf
+        else:
+            apps[d.name] = elf
     return apps
 
 

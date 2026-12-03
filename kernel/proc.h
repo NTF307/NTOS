@@ -47,6 +47,8 @@ extern volatile int g_user_ok;
 /* proc.c */
 int  proc_spawn(struct proc *parent, const char *path, const struct kargs *args);   /* pid or -errno */
 int  proc_wait(struct proc *me, int pid, int *status);
+int  proc_wait_to(struct proc *me, int pid, int *status, int64_t timeout_ms);
+int  proc_spawn_ex(struct proc *parent, const char *path, const struct kargs *args, struct file **over);
 int  proc_kill(int pid);
 void proc_mark_dead(struct proc *p, int code);       /* first cause wins; threads exit at their next check */
 NTOS_NORETURN void proc_thread_exit(void);

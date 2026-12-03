@@ -200,6 +200,53 @@ static void test_memory(void)
 }
 
 /* ---- processes ----------------------------------------------------------------------------------------------------- */
+static void test_pipes(void)
+{
+    int pf[2];
+    char buf[64];
+    CHECK(sys_pipe(pf) == 0 && pf[0] >= 0 && pf[1] >= 0 && pf[0] != pf[1]);
+    CHECK(sys_write(pf[1], "abc", 3) == 3 && sys_read(pf[0], buf, sizeof buf) == 3 && !memcmp(buf, "abc", 3));
+    struct ntos_pollfd pl[2] = { { pf[0], NTOS_POLLIN, 0 }, { pf[1], NTOS_POLLOUT, 0 } };
+    CHECK(sys_poll(pl, 2, 0) == 1 && pl[1].revents == NTOS_POLLOUT && pl[0].revents == 0);   /* empty: not readable, writable */
+    sys_write(pf[1], "z", 1);
+    pl[0].revents = pl[1].revents = 0;
+    CHECK(sys_poll(pl, 2, 100) == 2 && (pl[0].revents & NTOS_POLLIN));
+    sys_read(pf[0], buf, 1);
+    CHECK(sys_close(pf[1]) == 0 && sys_read(pf[0], buf, sizeof buf) == 0);                    /* EOF once the writer is gone */
+    CHECK(sys_close(pf[0]) == 0);
+    CHECK(sys_pipe(pf) == 0 && sys_close(pf[0]) == 0 && sys_write(pf[1], "x", 1) == -NTOS_EPIPE);
+    sys_close(pf[1]);
+
+    /* a child's stdout/stderr come back through the pipe; SYS_SPAWN_EX dups fds[i] onto the child's 0/1/2 */
+    CHECK(sys_pipe(pf) == 0);
+    int cfds[3] = { -1, pf[1], pf[1] };
+    const char *argv[3] = { "/sys/bin/test", "child-say", 0 };
+    int pid = sys_spawn_ex("/sys/bin/test", argv, cfds), st = -1;
+    CHECK(pid > 0);
+    sys_close(pf[1]);                                                                         /* parent's copy: EOF when the child exits */
+    char out[128];
+    long n = 0, k;
+    while ((k = sys_read(pf[0], out + n, sizeof out - 1 - (size_t)n)) > 0) n += k;
+    out[n > 0 ? n : 0] = 0;
+    CHECK(strstr(out, "child says hi") && strstr(out, "child err"));
+    CHECK(sys_wait_ex(pid, &st, NTOS_TIMEOUT_INFINITE) == pid && st == 7);
+    sys_close(pf[0]);
+
+    /* timeout, kill, and EOF after a killed writer */
+    CHECK(sys_pipe(pf) == 0);
+    int sfds[3] = { -1, pf[1], -1 };
+    const char *sargv[3] = { "/sys/bin/test", "child-sleep", 0 };
+    pid = sys_spawn_ex("/sys/bin/test", sargv, sfds);
+    CHECK(pid > 0);
+    sys_close(pf[1]);
+    CHECK(sys_wait_ex(pid, &st, 100) == 0);                                                   /* still running at the timeout */
+    CHECK(sys_kill(pid) == 0);
+    CHECK(sys_read(pf[0], buf, sizeof buf) == 0);                                             /* the killed child's end closed: EOF */
+    CHECK(sys_wait_ex(pid, &st, NTOS_TIMEOUT_INFINITE) == pid && st == 137);
+    sys_close(pf[0]);
+    CHECK(sys_spawn_ex("/sys/bin/test", argv, (int[3]){ 77, -1, -1 }) == -NTOS_EBADF);
+}
+
 static void test_processes(void)
 {
     int st = -1;
@@ -345,11 +392,14 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "child-segv")) { *(volatile int *)0 = 1; return 3; }
         if (!strcmp(argv[1], "child-spin")) { for (;;) sink++; }
         if (!strcmp(argv[1], "child-unmap")) return child_unmap();
+        if (!strcmp(argv[1], "child-say")) { printf("child says hi\n"); fprintf(stderr, "child err\n"); return 7; }
+        if (!strcmp(argv[1], "child-sleep")) { sys_sleep_ms(20000); return 0; }
     }
     test_files();
     test_pointers();
     test_memory();
     test_processes();
+    test_pipes();
     test_threads();
     test_misc();
     char msg[96];

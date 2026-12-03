@@ -57,17 +57,22 @@ def build(items):
     strtab_off = HDR.size + ENT.size * count
     data_start = (strtab_off + len(strtab) + 15) & ~15
     blobs, entries, pos = [], [], data_start
+    placed = {}                                          # identical files share one copy of the data (multi-call binaries)
     for n in names:
         host, is_dir = items[n]
         if is_dir:
             entries.append(ENT.pack(name_off[n], FLAG_DIR, 0, 0, 0, 0))
             continue
         data = Path(host).read_bytes()
+        flags = FLAG_EXEC if (Path(n).suffix.lower() in EXEC_EXT or n.startswith("bin/")) else 0
+        if data and data in placed and not n.startswith("fonts/"):
+            entries.append(ENT.pack(name_off[n], flags, placed[data], len(data), len(data), zlib.crc32(data)))
+            continue
         if n.startswith("fonts/"):                       # mapped zero-copy by SYS_MAP_FILE: keep page aligned
             pos = (pos + 4095) & ~4095
-        flags = FLAG_EXEC if (Path(n).suffix.lower() in EXEC_EXT or n.startswith("bin/")) else 0
         entries.append(ENT.pack(name_off[n], flags, pos, len(data), len(data), zlib.crc32(data)))
         blobs.append((pos, data))
+        placed.setdefault(data, pos)
         pos = (pos + len(data) + 15) & ~15
     total = pos
     out = bytearray(total)

@@ -81,12 +81,24 @@ static void *be_alloc(void *c, size_t n) { (void)c; return kmalloc(n); }
 static void be_free(void *c, void *p) { (void)c; kfree(p); }
 static uint64_t be_now(void *c) { (void)c; return time_ms(); }
 static uint32_t be_random(void *c) { (void)c; uint32_t v; random_bytes(&v, sizeof v); return v; }
+static volatile uint32_t poll_seq;               /* bumped on any network or pipe state change; SYS_POLL sleeps on it */
+static struct waitq poll_wq = WAITQ_INIT;
+
+void poll_wake(void)
+{
+    spin_lock(&poll_wq.lock);
+    poll_seq++;
+    waitq_wake_all(&poll_wq);
+    spin_unlock(&poll_wq.lock);
+}
+
 static void be_wake(void *c)
 {
     (void)c;
     spin_lock(&gen_wq.lock);
     waitq_wake_all(&gen_wq);
     spin_unlock(&gen_wq.lock);
+    poll_wake();
 }
 static const struct net_backend backend = { 0, be_alloc, be_free, be_now, be_random, be_wake };
 
@@ -269,54 +281,49 @@ ssize_t netfile_write(struct file *f, const void *buf, size_t n, int user)
 /* ---- system calls ------------------------------------------------------------------------------------------ */
 static int64_t sys_poll(struct proc *p, uint64_t upfds, int nfds, int64_t timeout_ms)
 {
-    struct ntos_pollfd pf[MAXPOLL];
+    struct ntos_pollfd pf[MAXPOLL], sp[MAXPOLL];
     struct file *files[MAXPOLL];
+    int map[MAXPOLL], nsock = 0;
     if (nfds < 0 || nfds > MAXPOLL) return -NTOS_EINVAL;
     if (nfds && copy_from_user(pf, (const void *)upfds, (size_t)nfds * sizeof pf[0])) return -NTOS_EFAULT;
-    int sockfd[MAXPOLL], nsock = 0, ready = 0;
-    struct ntos_pollfd sp[MAXPOLL];
-    int map[MAXPOLL];
     for (int i = 0; i < nfds; i++) {
         files[i] = fd_get(p, pf[i].fd);
-        pf[i].revents = 0;
-        if (!files[i]) { pf[i].revents = NTOS_POLLERR; ready++; continue; }
-        if (files[i]->sock) {
-            sp[nsock] = pf[i]; sp[nsock].fd = files[i]->sock - 1;
-            sockfd[nsock] = i; map[nsock] = i; nsock++;
-        } else {                                          /* plain files are always ready */
-            pf[i].revents = (int16_t)(pf[i].events & (NTOS_POLLIN | NTOS_POLLOUT));
-            if (pf[i].revents) ready++;
-        }
+        if (files[i] && files[i]->sock) { sp[nsock] = pf[i]; sp[nsock].fd = files[i]->sock - 1; map[nsock++] = i; }
     }
-    (void)sockfd;
     uint64_t t0 = time_ms();
     int64_t r = 0;
     for (;;) {
-        uint32_t gen = 0;
-        int n = 0;
+        spin_lock(&poll_wq.lock);
+        uint32_t seq = poll_seq;                          /* read before looking: a later change wakes us */
+        spin_unlock(&poll_wq.lock);
+        int cnt = 0;
+        for (int i = 0; i < nfds; i++) {
+            struct file *f = files[i];
+            pf[i].revents = 0;
+            if (!f) pf[i].revents = NTOS_POLLERR;
+            else if (f->sock) continue;
+            else if (f->pipe) pf[i].revents = (int16_t)pipe_revents(f, pf[i].events);
+            else pf[i].revents = (int16_t)(pf[i].events & (NTOS_POLLIN | NTOS_POLLOUT));       /* plain files are always ready */
+            if (pf[i].revents) cnt++;
+        }
         if (nsock && stack) {
             mutex_lock(&net_mx);
-            n = net_poll_fds(stack, sp, nsock);
-            gen = gen_now();
+            cnt += net_poll_fds(stack, sp, nsock);
             mutex_unlock(&net_mx);
+            for (int k = 0; k < nsock; k++) pf[map[k]].revents = sp[k].revents;
         }
-        if (ready + n > 0) { r = ready + n; break; }
-        if (timeout_ms == 0 || p->killed) { r = 0; break; }
+        if (cnt > 0) { r = cnt; break; }
+        if (timeout_ms == 0 || p->killed) break;
         uint64_t left = 0;
         if (timeout_ms > 0) {
             uint64_t el = time_ms() - t0;
-            if (el >= (uint64_t)timeout_ms) { r = 0; break; }
+            if (el >= (uint64_t)timeout_ms) break;
             left = (uint64_t)timeout_ms - el;
         }
-        if (nsock && stack) wait_gen(p, gen, left);
-        else {                                            /* nothing network to wait for: just sleep */
-            struct waitq wq = WAITQ_INIT;
-            spin_lock(&wq.lock);
-            proc_wait_on(&wq, left);
-            spin_unlock(&wq.lock);
-        }
+        spin_lock(&poll_wq.lock);
+        if (poll_seq == seq && !p->killed) proc_wait_on(&poll_wq, left);
+        spin_unlock(&poll_wq.lock);
     }
-    for (int k = 0; k < nsock; k++) pf[map[k]].revents = sp[k].revents;
     for (int i = 0; i < nfds; i++) if (files[i]) file_unref(files[i]);
     if (nfds && copy_to_user((void *)upfds, pf, (size_t)nfds * sizeof pf[0])) return -NTOS_EFAULT;
     return r;

@@ -362,6 +362,158 @@ class HttpHost:
         self.srv.server_close()
 
 
+class MockClaude:
+    """Mock Anthropic Messages API on 0.0.0.0 (plain HTTP). Round 1 streams thinking + text + a read_file tool_use whose
+    input_json_delta is split into many chunks; round 2 must carry the tool_result and gets the final text. Every request
+    is checked (headers, body shape); problems are collected in self.errors."""
+    KEY = "mock-key-not-a-real-key"
+
+    def __init__(self):
+        import http.server
+        import socketserver
+        import threading
+        self.errors, self.requests = [], []
+        mock = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(h, *a):
+                pass
+
+            def do_POST(h):
+                body = h.rfile.read(int(h.headers.get("Content-Length", "0")))
+                mock.handle(h, body)
+        self.srv = socketserver.ThreadingTCPServer(("0.0.0.0", 0), Handler)
+        self.srv.daemon_threads = True
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def bad(self, msg):
+        self.errors.append(msg)
+
+    def check_request(self, h, req):
+        if h.path != "/v1/messages":
+            self.bad("path " + h.path)
+        if h.headers.get("x-api-key") != self.KEY:
+            self.bad("x-api-key header missing or wrong")
+        if h.headers.get("anthropic-version") != "2026-10-21":
+            self.bad("anthropic-version is %r" % h.headers.get("anthropic-version"))
+        if h.headers.get("content-type") != "application/json":
+            self.bad("content-type is %r" % h.headers.get("content-type"))
+        if req.get("model") != "claude-opus-5-5":
+            self.bad("model %r" % req.get("model"))
+        if req.get("stream") is not True:
+            self.bad("stream is not true")
+        if req.get("max_tokens") != 16000:
+            self.bad("max_tokens %r" % req.get("max_tokens"))
+        for k in ("temperature", "top_p", "top_k", "tool_choice", "thinking"):
+            if k in req:
+                self.bad("request must not contain " + k)
+        if req.get("output_config") != {"effort": "medium"}:
+            self.bad("output_config %r" % req.get("output_config"))
+        tools = req.get("tools") or []
+        if sorted(t.get("name") for t in tools) != ["list_dir", "read_file", "run_command", "write_file"]:
+            self.bad("tools %r" % [t.get("name") for t in tools])
+        if not all(t.get("eager_input_streaming") is True for t in tools):
+            self.bad("a tool lacks eager_input_streaming")
+        sysb = req.get("system")
+        if not (isinstance(sysb, list) and sysb and sysb[0].get("cache_control") == {"type": "ephemeral"}):
+            self.bad("system block lacks cache_control ephemeral")
+        msgs = req.get("messages") or []
+        if not msgs or msgs[0].get("role") != "user":
+            self.bad("first message is not a user message")
+        for m in msgs[:-1]:
+            if m.get("role") == "assistant" and isinstance(m.get("content"), list) and m["content"] and m["content"][-1].get("type") == "text" and False:
+                pass
+
+    def handle(self, h, raw):
+        import json
+        try:
+            req = json.loads(raw)
+        except ValueError:
+            self.bad("body is not JSON")
+            req = {}
+        self.check_request(h, req)
+        msgs = req.get("messages") or []
+        self.requests.append(len(msgs))
+        round2 = len(msgs) >= 3
+        if round2:
+            last = msgs[-1]
+            blocks = last.get("content") if isinstance(last.get("content"), list) else []
+            tr = [b for b in blocks if b.get("type") == "tool_result"]
+            if last.get("role") != "user" or len(tr) != 1 or tr[0].get("tool_use_id") != "toolu_01MOCK" or "ntos 0." not in str(tr[0].get("content")):
+                self.bad("round 2 lacks the read_file tool_result with the version text: %r" % (blocks,))
+            asst = msgs[-2]
+            types = [b.get("type") for b in asst.get("content", [])] if isinstance(asst.get("content"), list) else []
+            if types != ["thinking", "text", "tool_use"]:
+                self.bad("assistant turn not kept as received: %r" % types)
+            elif not asst["content"][0].get("signature", "").startswith("EqQB"):
+                self.bad("thinking signature lost")
+            elif asst["content"][2].get("input") != {"path": "/sys/etc/version"}:
+                self.bad("tool_use input %r" % asst["content"][2].get("input"))
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.send_header("Transfer-Encoding", "chunked")
+        h.end_headers()
+
+        def ev(name, obj):
+            return ("event: %s\ndata: %s\n\n" % (name, json.dumps(obj, separators=(",", ":")))).encode()
+
+        def chunk(b):
+            h.wfile.write(b"%x\r\n" % len(b) + b + b"\r\n")
+            h.wfile.flush()
+            time.sleep(0.02)
+        usage = {"input_tokens": 25, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1200, "output_tokens": 1}
+        chunk(ev("message_start", {"type": "message_start", "message": {"id": "msg_m", "type": "message", "role": "assistant", "content": [],
+                                                                   "model": "claude-opus-5-5", "stop_reason": None, "usage": usage}}))
+        if not round2:
+            chunk(ev("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}))
+            chunk(ev("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Read the file."}}))
+            chunk(ev("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "EqQBCgIYAhIMmocksignature"}}))
+            chunk(ev("content_block_stop", {"type": "content_block_stop", "index": 0}))
+            chunk(ev("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}))
+            for t in ("Let me ", "look at ", "the file."):
+                chunk(ev("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": t}}))
+            chunk(ev("content_block_stop", {"type": "content_block_stop", "index": 1}))
+            chunk(ev("content_block_start", {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_01MOCK", "name": "read_file", "input": {}}}))
+            for piece in ("", '{"pa', 'th": "/s', "ys/e", "tc/ver", 'sion"', "}"):
+                chunk(ev("content_block_delta", {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": piece}}))
+            chunk(ev("content_block_stop", {"type": "content_block_stop", "index": 2}))
+            reason = "tool_use"
+        else:
+            chunk(ev("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}))
+            for t in ("The file says ", "mock-round-two-ok."):
+                chunk(ev("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}}))
+            chunk(ev("content_block_stop", {"type": "content_block_stop", "index": 0}))
+            reason = "end_turn"
+        chunk(ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}, "usage": {"output_tokens": 20}}))
+        chunk(ev("message_stop", {"type": "message_stop"}))
+        h.wfile.write(b"0\r\n\r\n")
+        h.wfile.flush()
+
+
+def check_claude(text, mock):
+    if mock.errors:
+        return False, "mock server saw: " + "; ".join(mock.errors[:3])
+    if mock.requests != [1, 3]:
+        return False, "expected 2 requests with 1 then 3 messages, got %r" % (mock.requests,)
+    m = re.search(r"^NTOS: claude turn stop=end_turn in=25 out=20 cache_read=1200 cache_create=0$", text, re.M)
+    if not m:
+        return False, "no final usage line with stop=end_turn cache_read=1200"
+    if "NTOS: claude ok" not in text:
+        return False, "no 'NTOS: claude ok'"
+    if "mock-round-two-ok." not in text or "[tool: read_file]" not in text:
+        return False, "console output lacks the streamed text / tool notice"
+    if MockClaude.KEY in text:
+        return False, "the API key appeared in the serial output"
+    return True, "2 requests (tool_use then end_turn), headers+body validated, cache_read=1200, key not printed"
+
+
 def check_fetch(text, want_status=None, want_bytes=None, want_crc=None):
     m = re.search(r"^NTOS: fetch ok status=(\d+) bytes=(\d+) crc32=([0-9a-f]{8})$", text, re.M)
     if not m:
@@ -429,7 +581,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -516,6 +668,23 @@ def main():
                     report(f"fetch http {kind} smp=2", ok, info, text, err)
             finally:
                 host.close()
+        if want("claude"):
+            mock = MockClaude()
+            try:
+                cimg = Path(tmp) / "ntos-claude.img"
+                with_cmdline(IMG, f"claudetest=http://10.0.2.2:{mock.port}", cimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.errors[:]
+                    del mock.requests[:]
+                    text, err = boot(kind, cimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or "NTOS: claude ok" in t,
+                                     a.verbose, f"claude-{kind}", cpu="max")
+                    ok, info = check_claude(text, mock)
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"claude mock api {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
         if want("tls"):
             if not internet_up():
                 print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")
