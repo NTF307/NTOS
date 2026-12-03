@@ -1260,13 +1260,22 @@ static int fk_request(void *c, const struct cg_conf *cf, const char *body, size_
     return rc;
 }
 
-static size_t fk_run_tool(void *c, const struct cl_call *call, char *out, size_t cap, int *is_err)
+static int g_cmd_pumps, g_cmd_stop_at;
+static void (*g_cmd_hook)(struct app *a, int n);
+static size_t fk_run_tool(void *c, const struct cl_call *call, char *out, size_t cap, int *is_err, int (*pump)(void *), void *pu)
 {
     (void)c; (void)cap;
     if (FK.tool_calls < 8) snprintf(FK.tools[FK.tool_calls], 32, "%s", cl_tool_name(call->tool));
     FK.tool_calls++;
     *is_err = 0;
-    const char *t = call->tool == CL_T_READ_FILE ? "NTOS 0.0.1\nbuild 42\n" : call->tool == CL_T_RUN_COMMAND ? "hi there\n" : "wrote 5 bytes";
+    if (call->tool == CL_T_RUN_COMMAND && g_cmd_stop_at) {          /* a slow command: the window must stay live meanwhile */
+        for (int i = 0; i < 20; i++) {
+            g_cmd_pumps++;
+            if (g_cmd_hook) g_cmd_hook(FK.app, i);
+            if (pump(pu)) { strcpy(out, "partial output" "\n[command stopped by the user and killed]"); *is_err = 1; return strlen(out); }
+        }
+    }
+    const char *t = call->tool == CL_T_READ_FILE ? "NTOS 0.0.1-boot\r\n\x01\x02" : call->tool == CL_T_RUN_COMMAND ? "hi there\n" : "wrote 5 bytes";
     strcpy(out, t);
     return strlen(t);
 }
@@ -1349,6 +1358,16 @@ static const char *DONE_SSE =
     "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
     "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n"
     "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+static const char *RUN_SSE =
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m3\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-opus-5-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}}\n\n"
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_R1\",\"name\":\"run_command\",\"input\":{}}}\n\n"
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\": \\\"sleep 9\\\"}\"}}\n\n"
+    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":30}}\n\n"
+    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+static void cmd_esc(struct app *a, int i) { (void)a; if (i == 3) hostwm_press(&H, 0x29, 0); }
 
 static void on_chunk_esc(struct app *a, int idx) { (void)a; if (idx == 5) hostwm_press(&H, 0x29, 0); }
 static void on_chunk_btn(struct app *a, int idx)
@@ -1476,6 +1495,37 @@ static void test_claude_gui(void)
     CHECK(hostwm_verify_full(&H) == 0);
     hostwm_type(&H, "n"); hostwm_settle(&H);
     CHECK(FK.tool_calls == 1 && FK.nreq == 2 && body_has(1, "NTOS 0.0.1") && body_has(1, "toolu_02DEF"));
+    claude_end();
+
+    /* ---- tool output is cleaned: no CR, no control characters (they drew as '?'), no trailing blank line */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push("tool_use.sse", NULL, 200, NULL);
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    say("show the version");
+    CHECK(tx_has(a, "NTOS 0.0.1-boot"));
+    CHECK(!strchr(g_tx, '\r') && !strchr(g_tx, 1) && !strchr(g_tx, 2));
+    claude_end();
+
+    /* ---- run_command keeps the window live (pump is called) and finishes normally */
+    a = claude_start(&ntos_theme_light, KEY);
+    g_cmd_stop_at = 1; g_cmd_pumps = 0; g_cmd_hook = NULL;
+    fk_push(NULL, RUN_SSE, 200, NULL);
+    fk_push(NULL, DONE_SSE, 200, NULL);
+    say("run it");
+    hostwm_type(&H, "y"); hostwm_settle(&H);
+    CHECK(g_cmd_pumps == 20 && FK.nreq == 2 && tx_has(a, "hi there"));
+    claude_end();
+
+    /* ---- Esc while the command runs: the pump reports it, the command is stopped, the turn ends idle */
+    a = claude_start(&ntos_theme_light, KEY);
+    g_cmd_stop_at = 1; g_cmd_pumps = 0; g_cmd_hook = cmd_esc;
+    fk_push(NULL, RUN_SSE, 200, NULL);
+    fk_push(NULL, DONE_SSE, 200, NULL);
+    say("run it");
+    hostwm_type(&H, "y"); hostwm_settle(&H);
+    cg_info(a, &in);
+    CHECK(g_cmd_pumps == 4 && FK.nreq == 1 && !in.busy && tx_has(a, "stopped"));
+    g_cmd_stop_at = 0; g_cmd_hook = NULL;
     claude_end();
 
     /* ---- stop reasons and errors */

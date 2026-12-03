@@ -32,7 +32,8 @@ struct cg_backend {
      * (status reported through on_status), -1 on transport failure (message in err), -2 when aborted. */
     int  (*request)(void *ctx, const struct cg_conf *c, const char *body, size_t len, struct cg_stream *st, char *err, size_t errcap);
     /* Runs a validated tool call; output in out (cap bytes, NUL terminated); returns the length. */
-    size_t (*run_tool)(void *ctx, const struct cl_call *call, char *out, size_t cap, int *is_err);
+    /* pump() keeps the window alive while a command runs; when it returns nonzero the tool should stop (and be killed) */
+    size_t (*run_tool)(void *ctx, const struct cl_call *call, char *out, size_t cap, int *is_err, int (*pump)(void *user), void *user);
     void (*log)(void *ctx, const char *msg);
 };
 

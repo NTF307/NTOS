@@ -40,7 +40,7 @@ struct cg {
     struct cg_conf conf;
     struct cg_item *items; int n, cap;
     struct cl_hist hist; size_t mark_len; int mark_n;
-    int state, round, stop, in_tick, in_req;
+    int state, round, stop, in_tick, in_req, in_tool;
     struct cl_turn turn; int have_turn;
     int tool_item[CL_MAX_BLOCKS]; int ntool;
     int tb_i, awaiting;
@@ -109,6 +109,18 @@ static struct cg_item *add_note(struct app *a, const char *text, int err)
     it->err = err;
     G(a)->follow = 1;
     return it;
+}
+
+/* Text for the screen: control characters never reach the font (they would draw as '?'); tabs become spaces. */
+static void put_clean(struct cj_buf *b, const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\n') cj_putc(b, '\n');
+        else if (c == '\r') continue;
+        else if (c < 0x20 || c == 0x7f) cj_putc(b, ' ');
+        else cj_putc(b, (char)c);
+    }
 }
 
 /* ---- text layout ------------------------------------------------------------------------------------------------- */
@@ -395,7 +407,7 @@ static void ev_text(void *u, const char *s, size_t n)
         g->cur_assist = g->n - 1;
     }
     g->cur_think = -1;
-    cj_put(&g->items[g->cur_assist].text, s, n);
+    put_clean(&g->items[g->cur_assist].text, s, n);
     a->dirty = 1;
 }
 static void ev_think(void *u, const char *s, size_t n)
@@ -407,7 +419,7 @@ static void ev_think(void *u, const char *s, size_t n)
         g->cur_think = g->n - 1;
         g->cur_assist = -1;
     }
-    cj_put(&g->items[g->cur_think].text, s, n);
+    put_clean(&g->items[g->cur_think].text, s, n);
     a->dirty = 1;
 }
 static void ev_tool(void *u, const char *name)
@@ -601,10 +613,10 @@ static void set_summary(struct cg_item *it, const struct cl_call *c)
 static void fill_args(struct cg_item *it, const struct cl_call *c)
 {
     cj_buf_reset(&it->text);
-    if (c->tool == CL_T_RUN_COMMAND) { cj_puts(&it->text, "$ "); cj_puts(&it->text, c->command ? c->command : ""); }
+    if (c->tool == CL_T_RUN_COMMAND) { cj_puts(&it->text, "$ "); put_clean(&it->text, c->command ? c->command : "", c->command ? strlen(c->command) : 0); }
     else {
-        cj_puts(&it->text, "path: "); cj_puts(&it->text, c->path ? c->path : "");
-        if (c->tool == CL_T_WRITE_FILE) { cj_puts(&it->text, "\n"); cj_puts(&it->text, c->content ? c->content : ""); }
+        cj_puts(&it->text, "path: "); put_clean(&it->text, c->path ? c->path : "", c->path ? strlen(c->path) : 0);
+        if (c->tool == CL_T_WRITE_FILE) { cj_puts(&it->text, "\n"); put_clean(&it->text, c->content ? c->content : "", c->content ? strlen(c->content) : 0); }
     }
 }
 
@@ -633,6 +645,35 @@ static void add_result(struct app *a, const struct cl_block *b, const char *text
     g->nres++;
 }
 
+static int tool_pump(void *u)
+{
+    struct app *a = u;
+    if (!app_pump(a)) return 1;                                 /* the window was closed */
+    return G(a)->stop;
+}
+
+static void cancel_tools(struct app *a)
+{
+    struct cg *g = G(a);
+    struct cl_turn *t = &g->turn;
+    if (g->awaiting >= 0 && g->items[g->awaiting].decision == DEC_NONE) g->items[g->awaiting].decision = DEC_DENY;
+    for (int i = g->tb_i; i < t->nblocks; i++) {
+        const struct cl_block *b = &t->blocks[i];
+        if (b->type != CLB_TOOL_USE || !b->id) continue;
+        add_result(a, b, "cancelled by the user", 21, 1);
+    }
+    for (int i = 0; i < g->ntool; i++) {
+        int st = g->items[g->tool_item[i]].status;
+        if (st == TS_RUN || st == TS_WAIT) g->items[g->tool_item[i]].status = TS_DENIED;
+    }
+    if (g->nres) cl_hist_add_tool_results(&g->hist, g->res, g->nres);
+    for (int i = 0; i < g->nres; i++) app_free(a, g->res_own[i]);
+    g->nres = 0;
+    turn_end_cleanup(g);
+    add_note(a, "Stopped.", 0);
+    finish_chat(a);
+}
+
 static void tools_step(struct app *a)
 {
     struct cg *g = G(a);
@@ -653,7 +694,7 @@ static void tools_step(struct app *a)
         app_cat(tool_out, sizeof tool_out, msg);
         n = strlen(tool_out);
         is_err = 1;
-        if (it) { cj_puts(&it->res, tool_out); it->status = TS_ERR; app_copy(it->sum, sizeof it->sum, "(invalid input)"); }
+        if (it) { put_clean(&it->res, tool_out, n); it->status = TS_ERR; app_copy(it->sum, sizeof it->sum, "(invalid input)"); }
         add_result(a, b, tool_out, n, 1);
         g->tb_i++;
         return;
@@ -666,7 +707,7 @@ static void tools_step(struct app *a)
             if (!ap) { cl_call_free(&c); return; }
             it = ord < g->ntool ? &g->items[g->tool_item[ord]] : NULL;    /* the array may have moved */
             app_copy(ap->name, sizeof ap->name, c.tool == CL_T_WRITE_FILE ? "Allow Claude to write this file?" : "Allow Claude to run this command?");
-            cj_puts(&ap->text, c.tool == CL_T_WRITE_FILE ? c.path : c.command);
+            { const char *d = c.tool == CL_T_WRITE_FILE ? c.path : c.command; put_clean(&ap->text, d, strlen(d)); }
             ap->ref = ord;
             if (it) it->status = TS_WAIT;
             g->awaiting = g->n - 1;
@@ -684,19 +725,23 @@ static void tools_step(struct app *a)
         is_err = 1;
         app_copy(tool_out, sizeof tool_out, "the user denied this action");
         n = strlen(tool_out);
-        if (it) { cj_puts(&it->res, tool_out); it->status = TS_DENIED; }
+        if (it) { put_clean(&it->res, tool_out, n); it->status = TS_DENIED; }
     } else {
-        n = cg_backend->run_tool(cg_backend->ctx, &c, tool_out, CL_TOOL_OUT_MAX, &is_err);
+        g->stop = 0; g->in_tool = 1;
+        n = cg_backend->run_tool(cg_backend->ctx, &c, tool_out, CL_TOOL_OUT_MAX, &is_err, tool_pump, a);
+        g->in_tool = 0;
+        if (a->quit) { cl_call_free(&c); return; }
         n = cl_truncate(tool_out, n);
         tool_out[n] = 0;
         scrub(g, tool_out, n);
-        if (it) { cj_put(&it->res, tool_out, n); it->status = is_err ? TS_ERR : TS_DONE; }
+        if (it) { put_clean(&it->res, tool_out, n); it->status = is_err ? TS_ERR : TS_DONE; }
     }
     add_result(a, b, tool_out, n, is_err);
     cl_call_free(&c);
     g->tb_i++;
     g->follow = 1;
     a->dirty = 1;
+    if (g->stop) cancel_tools(a);                               /* Stop was pressed while the command ran */
 }
 
 static void tick(struct app *a, uint64_t now)
@@ -778,7 +823,7 @@ static void send_message(struct app *a)
     memcpy(text, s + st, n - st);
     text[n - st] = 0;
     struct cg_item *it = item_new(a, IT_USER);
-    if (it) cj_put(&it->text, text, n - st);
+    if (it) put_clean(&it->text, text, n - st);
     g->mark_len = g->hist.msgs.len; g->mark_n = g->hist.n;
     cl_hist_add_user_text(&g->hist, text);
     app_free(a, text);
@@ -813,24 +858,8 @@ static void stop_now(struct app *a)
 {
     struct cg *g = G(a);
     if (!busy(g)) return;
-    if (g->state == S_TOOLS) {                                  /* cancel what is left: every pending call gets an error result */
-        struct cl_turn *t = &g->turn;
-        if (g->awaiting >= 0 && g->items[g->awaiting].decision == DEC_NONE) g->items[g->awaiting].decision = DEC_DENY;
-        for (int i = g->tb_i; i < t->nblocks; i++) {
-            const struct cl_block *b = &t->blocks[i];
-            if (b->type != CLB_TOOL_USE || !b->id) continue;
-            add_result(a, b, "cancelled by the user", 21, 1);
-        }
-        for (int i = 0; i < g->ntool; i++) if (g->items[g->tool_item[i]].status == TS_RUN) g->items[g->tool_item[i]].status = TS_DENIED;
-        if (g->nres) cl_hist_add_tool_results(&g->hist, g->res, g->nres);
-        for (int i = 0; i < g->nres; i++) app_free(a, g->res_own[i]);
-        g->nres = 0;
-        turn_end_cleanup(g);
-        add_note(a, "Stopped.", 0);
-        finish_chat(a);
-        return;
-    }
-    g->stop = 1;
+    if (g->state == S_TOOLS && !g->in_tool) { cancel_tools(a); return; }
+    g->stop = 1;                                                /* a running request or command notices it in its pump */
 }
 
 /* ---- painting ----------------------------------------------------------------------------------------------------- */
