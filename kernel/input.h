@@ -25,6 +25,12 @@ void input_set_notify(void (*fn)(void));               /* called after every pos
 int  input_get(struct ntos_event *ev, int wait);       /* 1 = got one; wait != 0 blocks (thread context) */
 void input_set_screen(int w, int h);
 
+/* Input sources other than PS/2 (USB HID). Thread or IRQ context. */
+void input_key(uint8_t usage, int down);              /* HID keyboard usage ID (page 0x07) */
+/* Relative mouse in USB sense: +dy = down, +wheel = away from user (scroll up).
+ * buttons: bit0 left, bit1 right, bit2 middle; pass the previous mask so presses/releases are derived. */
+void input_mouse_rel(int dx, int dy, uint8_t buttons_now, uint8_t buttons_prev, int wheel);
+
 /* console.c */
 void console_init(void);
 void console_write(const char *s, size_t n);
