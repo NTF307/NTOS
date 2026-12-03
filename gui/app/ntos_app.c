@@ -108,6 +108,22 @@ static long au_write(void *ctx, int h, const void *pcm, size_t n) { (void)ctx; r
 static void au_close(void *ctx, int h) { (void)ctx; sys_close(h); }
 static void au_volume(void *ctx, int h, int pct) { (void)ctx; sys_audio_volume(h, pct); }
 static void e_log(void *ctx, const char *line) { (void)ctx; sys_debug_log(line); }
+static int e_kbd_layout(void *ctx, const char *set, char *cur, size_t n)
+{
+    (void)ctx;
+    int r = sys_kbd_layout(set, cur, n);
+    if (r == 0 && set) {                                       /* persists as a file on the RAM disk; init applies it at boot */
+        sys_mkdir("/config");
+        int fd = sys_open("/config/keyboard.conf", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+        if (fd >= 0) {
+            char line[64];
+            sys_write(fd, set, strlen(set)); sys_write(fd, "\n", 1); sys_close(fd);
+            snprintf(line, sizeof line, "NTOS: keyboard layout %s saved to /config/keyboard.conf", set);
+            sys_debug_log(line);
+        }
+    }
+    return r;
+}
 static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
 
 int ntos_app_main(const struct app_def *def, int argc, char **argv)
@@ -123,7 +139,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.wm.set_dark = e_set_dark;
     env.fs = &fs; env.clip = &clip; env.settings = &settings;
     env.realloc = e_realloc; env.now_ms = e_now; env.sleep_ms = e_sleep;
-    env.audio = &audio; env.log = e_log;
+    env.audio = &audio; env.log = e_log; env.kbd_layout = e_kbd_layout;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;

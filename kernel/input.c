@@ -47,6 +47,7 @@ int input_get(struct ntos_event *ev, int wait)
 
 /* ---- layout ------------------------------------------------------------------------------------------------ */
 static int cur_layout;                                /* index into kernel/keymap.c; 0 = us */
+static int keylog;                                    /* keylog=1 on the command line: every typed character goes to the log (qemutest) */
 static uint8_t dead_key;                              /* pending dead key (KM_DEAD_*) */
 static ntos_spinlock src_lock = SPINLOCK_INIT;        /* PS/2 IRQ vs USB thread vs the layout syscall: mods/pointer/layout state */
 
@@ -121,15 +122,20 @@ static void key_event(uint8_t usage, int down)
     uint32_t cps[2] = { 0, 0 };
     int ncp = 1;
     if (down && usage < KBD_USAGES && !(kmods & (NTOS_MOD_ALT | NTOS_MOD_SUPER)))
-        ncp = keymap_translate(&dead_key, cur_layout, usage, (kmods & NTOS_MOD_SHIFT) != 0, (kmods & NTOS_MOD_CTRL) != 0, altgr, caps,
-                               &ev.key, cps);
+    {
+        uint8_t k = usage;
+        ncp = keymap_translate(&dead_key, cur_layout, usage, (kmods & NTOS_MOD_SHIFT) != 0, (kmods & NTOS_MOD_CTRL) != 0, altgr, caps, &k, cps);
+        ev.key = k;
+    }
     if (ncp == 2) {                                       /* an accent that did not combine: it comes first, as its own event */
         struct ntos_event first = ev;
         first.key = 0; first.codepoint = cps[0];
+        if (keylog) kprintf("NTOS: keylog U+%04X key=00\n", (unsigned)cps[0]);
         input_post(&first);
         cps[0] = cps[1];
     }
     ev.codepoint = ncp ? cps[0] : 0;                      /* a dead key is still a key event, without a character */
+    if (keylog && ev.codepoint && down) kprintf("NTOS: keylog U+%04X key=%02X\n", (unsigned)ev.codepoint, ev.key);
     input_post(&ev);
 }
 
@@ -333,10 +339,9 @@ static int dev_send(int mouse, uint8_t b)               /* returns the device's 
 
 int input_init(void)
 {
+    keylog = cmdline_get("keylog") != 0;
     {   const char *ln = cmdline_get("layout");            /* layout=de etc.; Settings changes it later */
-        if (ln && input_set_layout(ln)) kprintf("NTOS: input: unknown layout '%.8s'
-
-", ln);
+        if (ln && input_set_layout(ln)) kprintf("NTOS: input: unknown layout '%.8s'\r\n", ln);
     }
     mx = scr_w / 2; my = scr_h / 2;
     {   const char *ma = cmdline_get("mouseaccel");
@@ -397,7 +402,7 @@ int input_init(void)
     if (mouse && irq_register_isa(12, irq_handler, 0)) mouse = 0;
     for (int i = 0; i < 16 && (inb(P_CMD) & 1); i++) inb(P_DATA);
     if (!kbd) { kprintf("NTOS: input: no PS/2 keyboard\n"); return -1; }
-    kprintf("NTOS: input: PS/2 keyboard (set 2, layout %s)%s\n", layout->name,
+    kprintf("NTOS: input: PS/2 keyboard (set 2, layout %s)%s\n", input_layout_name(),
             !mouse ? ", no mouse" : vmmouse ? ", VMware absolute mouse (vmmouse)" : mouse_id == 3 ? ", mouse with wheel" : ", mouse");
     return 0;
 }

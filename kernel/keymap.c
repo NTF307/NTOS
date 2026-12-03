@@ -91,7 +91,7 @@ static const struct kme no[] = {                           /* Norwegian: Swedish
     { 0x2D, { '+', '?' } }, { 0x2E, { '\\', DG, DA } }, { 0x33, { 0xF8, 0xD8 } }, { 0x34, { 0xE6, 0xC6 } }, { 0x35, { '|', 0xA7 } },
 };
 static const struct kme dk[] = {                           /* Danish */
-    { 0x2D, { '+', '?' } }, { 0x2E, { DA, DG, '|' } }, { 0x64, { '<', '>', '\' } }, { 0x33, { 0xE6, 0xC6 } }, { 0x34, { 0xF8, 0xD8 } }, { 0x35, { 0xBD, 0xA7 } },
+    { 0x2D, { '+', '?' } }, { 0x2E, { DA, DG, '|' } }, { 0x64, { '<', '>', '\\' } }, { 0x33, { 0xE6, 0xC6 } }, { 0x34, { 0xF8, 0xD8 } }, { 0x35, { 0xBD, 0xA7 } },
 };
 
 #define L(nm, arr, par) { nm, arr, (uint8_t)(sizeof arr / sizeof arr[0]), par }
@@ -173,7 +173,7 @@ int keymap_translate(uint8_t *dead, int layout, uint8_t usage, int shift, int ct
         uint32_t l = cp | 0x20;
         int az = l >= 'a' && l <= 'z';
         if (az && !altgr) *key = (uint8_t)(0x04 + (l - 'a'));
-        cp = (az || cp == '[' || cp == ']' || cp == '\') ? (cp & 0x1F) : 0;
+        cp = (az || cp == '[' || cp == ']' || cp == '\\') ? (cp & 0x1F) : 0;
         *dead = 0;
     }
     if (cp >= 0x20 || KM_IS_DEAD(cp)) return keymap_feed(dead, cp, cps);

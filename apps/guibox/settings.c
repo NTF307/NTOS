@@ -7,8 +7,17 @@
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
 
-enum { P_APPEARANCE, P_TIME, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_ABOUT, P_COUNT };
-static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Network", "Sound", "Display", "Storage", "About" };
+enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_ABOUT, P_COUNT };
+static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Network", "Sound", "Display", "Storage", "About" };
+
+/* layout ids are the kernel's (kernel/keymap.c) */
+static const struct { const char *id, *label; } KB[] = {
+    { "us", "English (US)" }, { "uk", "English (UK)" }, { "de", "Deutsch (German)" }, { "fr", "Fran\xC3\xA7" "ais (French)" },
+    { "es", "Espa\xC3\xB1" "ol (Spanish)" }, { "it", "Italiano (Italian)" }, { "se", "Svenska (Swedish)" },
+    { "no", "Norsk (Norwegian)" }, { "dk", "Dansk (Danish)" },
+};
+#define NKB ((int)(sizeof KB / sizeof KB[0]))
+#define KB_ROW 36
 enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR };
 
 #define SIDE_W 184
@@ -35,6 +44,29 @@ static void set_clock24(struct app *a, int v)
     if (a->env->settings) a->env->settings->clock24 = v;
     if (a->env->settings_changed) a->env->settings_changed(a->env->ctx);
     app_invalidate(a);
+}
+
+static struct ntos_rect main_rect(struct app *a);
+
+static int kb_current(struct app *a)
+{
+    char cur[16] = "us";
+    if (a->env->kbd_layout) a->env->kbd_layout(a->env->ctx, 0, cur, sizeof cur);
+    for (int i = 0; i < NKB; i++) if (!strcmp(cur, KB[i].id)) return i;
+    return 0;
+}
+
+static void kb_set(struct app *a, int i)
+{
+    if (i < 0 || i >= NKB || !a->env->kbd_layout) return;
+    a->env->kbd_layout(a->env->ctx, KB[i].id, 0, 0);
+    app_invalidate(a);
+}
+
+static struct ntos_rect kb_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x, m.y + 74 + i * KB_ROW, m.w > 420 ? 420 : m.w, KB_ROW - 4);
 }
 
 static int clock24(struct app *a) { return a->env->settings ? a->env->settings->clock24 : 1; }
@@ -294,6 +326,19 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         }
         break;
     }
+    case P_KEYBOARD: {
+        heading(gc, th, &m, "Keyboard", "Layout for the built-in and USB keyboards. The change applies at once.");
+        int cur = kb_current(a);
+        for (int i = 0; i < NKB; i++) {
+            struct ntos_rect r = kb_rect(a, i);
+            int sel = cur == i;
+            ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, sel ? th->accent_soft : app_hot(a, &r) ? th->surface_alt : th->surface, th->border);
+            circle(gc, r.x + 20, r.y + r.h / 2, 7, sel ? th->accent : th->bg, sel ? 0 : th->border);
+            if (sel) circle(gc, r.x + 20, r.y + r.h / 2, 3, th->accent_text, 0);
+            ntos_font_draw(gc, f, r.x + 40, r.y + (r.h - ntos_font_height(f)) / 2, KB[i].label, -1, th->text);
+        }
+        break;
+    }
     case P_NETWORK:
         heading(gc, th, &m, "Network", NULL);
         note(gc, th, m.x, m.y + 40, m.w > 460 ? 460 : m.w, "Networking is not available yet. Wired and wireless connections will be configured here.");
@@ -343,6 +388,8 @@ static int event(struct app *a, const struct ntos_event *e)
         }
         if (s->page == P_APPEARANCE)
             for (int i = 0; i < 2; i++) { struct ntos_rect c = card_rect(a, i); if (ntos_rect_contains(&c, e->x, e->y)) { set_dark(a, i); return 1; } }
+        if (s->page == P_KEYBOARD)
+            for (int i = 0; i < NKB; i++) { struct ntos_rect r = kb_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { kb_set(a, i); return 1; } }
         if (s->page == P_TIME)
             for (int i = 0; i < 2; i++) { struct ntos_rect r = radio_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { set_clock24(a, i); return 1; } }
     } else if (e->type == NTOS_EV_MOUSE_WHEEL && s->page == P_STORAGE) {
@@ -355,6 +402,7 @@ static int event(struct app *a, const struct ntos_event *e)
         if (e->key == KEY_UP) { s->page = (s->page + P_COUNT - 1) % P_COUNT; if (s->page == P_STORAGE) refresh_drives(a); return 1; }
         if (s->page == P_APPEARANCE && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_dark(a, e->key == KEY_RIGHT); return 1; }
         if (s->page == P_TIME && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_clock24(a, e->key == KEY_RIGHT); return 1; }
+        if (s->page == P_KEYBOARD && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { kb_set(a, (kb_current(a) + NKB + (e->key == KEY_RIGHT ? 1 : -1)) % NKB); return 1; }
     }
     return 0;
 }

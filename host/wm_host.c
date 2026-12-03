@@ -82,6 +82,7 @@ static long fa_write(void *ctx, int hd, const void *pcm, size_t n);
 static void fa_close(void *ctx, int hd);
 static void fa_volume(void *ctx, int hd, int pct);
 static void env_log(void *ctx, const char *line);
+static int env_kbd(void *ctx, const char *set, char *cur, size_t n);
 static uint64_t env_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
 static void env_sleep(void *ctx, int ms) { (void)ctx; host_sleep_ms(ms); }
 
@@ -156,7 +157,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.ctx = h; h->env.wm = h->cl; h->env.fs = &h->fs; h->env.clip = &h->clip; h->env.settings = &h->settings;
     h->env.realloc = env_realloc; h->env.now_ms = env_now; h->env.sleep_ms = env_sleep;
     h->audio = (struct app_audio){ h, fa_open, fa_status, fa_write, fa_close, fa_volume };
-    h->env.audio = &h->audio; h->env.log = env_log;
+    h->env.audio = &h->audio; h->env.log = env_log; h->env.kbd_layout = env_kbd;
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
         struct shell_env env = { h, env_launch, env_time, env_now, env_power };
@@ -477,6 +478,22 @@ static long fa_write(void *ctx, int hd, const void *pcm, size_t n)
     for (size_t i = 0; i < frames * (size_t)a->ch; i++) { uint64_t k = a->written * (uint64_t)a->ch + i; if (k < 8) a->first[k] = (int16_t)(p[2 * i] | p[2 * i + 1] << 8); }
     a->written += frames; a->total_bytes += frames * fsz;
     return (long)(frames * fsz);
+}
+
+static int env_kbd(void *ctx, const char *set, char *cur, size_t n)
+{
+    struct hostwm *h = ctx;
+    if (!h->kbd[0]) strcpy(h->kbd, "us");
+    if (cur && n < 16) return -22;
+    if (set) {
+        static const char *const ok[] = { "us", "uk", "de", "fr", "es", "it", "se", "no", "dk" };
+        int found = 0;
+        for (unsigned i = 0; i < sizeof ok / sizeof ok[0]; i++) if (!strcmp(set, ok[i])) found = 1;
+        if (!found) return -2;
+        snprintf(h->kbd, sizeof h->kbd, "%s", set); h->kbd_sets++;
+    }
+    if (cur) strcpy(cur, h->kbd);
+    return 0;
 }
 
 static void env_log(void *ctx, const char *line)
