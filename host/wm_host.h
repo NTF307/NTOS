@@ -28,6 +28,17 @@ struct fakeapp {
     uint64_t draws;
 };
 
+/* fake mixer for the video player: consumes written frames in real time of the fake clock (h->now_ms) */
+struct hostaudio {
+    int no_device, open, opens, closes, ch, vol;
+    uint32_t rate, cap;
+    uint64_t played, written, last_ms;
+    uint64_t total_bytes, over_room;                  /* over_room: bytes the app wrote beyond what fitted (would have blocked) */
+    uint32_t crc;
+    int16_t first[8];
+    int stalled;                                      /* 1: the mixer stops consuming */
+};
+
 struct hostwm {
     struct ntos_surface screen;
     uint32_t *screen_mem;
@@ -49,6 +60,9 @@ struct hostwm {
     struct app_fs fs;
     struct app_clip clip;
     struct app_settings settings;
+    struct app_audio audio;
+    struct hostaudio au;
+    char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;
     struct app *real[HOSTWM_MAX_REAL]; int nreal;
     size_t mem_live;                                  /* bytes allocated through the apps' allocator */

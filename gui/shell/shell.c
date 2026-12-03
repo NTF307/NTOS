@@ -9,7 +9,7 @@
 
 const struct shell_app shell_apps[] = {
     { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" },
-    { "Settings", "settings" }, { "Claude", "claude-gui" }, { "About NTOS", "about" },
+    { "Settings", "settings" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" },
 };
 const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 

@@ -6,15 +6,15 @@
 #include <stdio.h>
 #include "../../gui/app/ntos_app.h"
 
-extern const struct app_def app_editor, app_files, app_imgview, app_settings;
+extern const struct app_def app_editor, app_files, app_imgview, app_settings, app_video;
 
 int main(int argc, char **argv)
 {
     const char *b = argc > 0 && argv[0] ? strrchr(argv[0], '/') : 0;
     b = b ? b + 1 : (argc > 0 && argv[0] ? argv[0] : "");
-    static const struct app_def *const all[] = { &app_editor, &app_files, &app_imgview, &app_settings };
+    static const struct app_def *const all[] = { &app_editor, &app_files, &app_imgview, &app_settings, &app_video };
     for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++)
         if (!strcmp(b, all[i]->id)) return ntos_app_main(all[i], argc, argv);
-    printf("guibox: run as editor, files, imgview or settings (got '%s')\n", b);
+    printf("guibox: run as editor, files, imgview, settings or video (got '%s')\n", b);
     return 2;
 }

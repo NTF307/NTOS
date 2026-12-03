@@ -169,6 +169,12 @@ def build_ramdisk(apps=None):
     (root / "etc" / "version").write_text("ntos 0.0.1-boot\n")
     (root / "fonts").mkdir(exist_ok=True)                 # shared UI font atlas: /sys/fonts/ui.fnt
     run([sys.executable, str(ROOT / "tools" / "mkfont.py"), "--blob", str(root / "fonts" / "ui.fnt")])
+    demo = ROOT / "assets" / "video" / "demo.avi"          # demo clip for the video player: /sys/videos/demo.avi (tools/mkavi.py)
+    if demo.exists():
+        (root / "videos").mkdir(exist_ok=True)
+        shutil.copy(demo, root / "videos" / "demo.avi")
+    else:
+        print("note: assets/video/demo.avi not found, the RAM disk has no demo clip")
     out = BUILD / "RAMDISK.IMG"
     args = ["-o", str(out), "--root", str(root)]
     for name, elf in (apps or {}).items():

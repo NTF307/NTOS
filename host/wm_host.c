@@ -76,6 +76,12 @@ static void *env_realloc(void *ctx, void *p, size_t n)
     return np + 16;
 }
 
+static int fa_open(void *ctx, uint32_t rate, int ch);
+static int fa_status(void *ctx, int hd, struct app_audio_status *st);
+static long fa_write(void *ctx, int hd, const void *pcm, size_t n);
+static void fa_close(void *ctx, int hd);
+static void fa_volume(void *ctx, int hd, int pct);
+static void env_log(void *ctx, const char *line);
 static uint64_t env_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
 static void env_sleep(void *ctx, int ms) { (void)ctx; host_sleep_ms(ms); }
 
@@ -142,6 +148,8 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     if (hostfs_reset(&h->fs, hostwm_fsroot()) < 0) return -3;
     h->env.ctx = h; h->env.wm = h->cl; h->env.fs = &h->fs; h->env.clip = &h->clip; h->env.settings = &h->settings;
     h->env.realloc = env_realloc; h->env.now_ms = env_now; h->env.sleep_ms = env_sleep;
+    h->audio = (struct app_audio){ h, fa_open, fa_status, fa_write, fa_close, fa_volume };
+    h->env.audio = &h->audio; h->env.log = env_log;
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
         struct shell_env env = { h, env_launch, env_time };
@@ -410,6 +418,69 @@ struct app *hostwm_find_app(struct hostwm *h, const char *id)
     return NULL;
 }
 
+/* ---- fake audio ---- */
+static uint64_t au_now(struct hostwm *h) { return h->real_time ? real_ms() : h->now_ms; }
+
+static void au_advance(struct hostwm *h)
+{
+    struct hostaudio *a = &h->au;
+    uint64_t now = au_now(h);
+    if (a->open && !a->stalled && now > a->last_ms) {
+        uint64_t can = (now - a->last_ms) * a->rate / 1000;
+        uint64_t have = a->written - a->played;
+        a->played += can < have ? can : have;
+        if (can >= have) a->last_ms = now;                       /* underrun: the clock restarts with new data */
+        else a->last_ms += can * 1000 / a->rate;
+    } else if (a->open) a->last_ms = now;
+}
+
+static int fa_open(void *ctx, uint32_t rate, int ch)
+{
+    struct hostwm *h = ctx;
+    struct hostaudio *a = &h->au;
+    if (a->no_device) return -NTOS_ENODEV;
+    if (rate < 8000 || rate > 48000 || (ch != 1 && ch != 2) || a->open) return -NTOS_EINVAL;
+    a->open = 1; a->opens++; a->ch = ch; a->rate = rate; a->cap = rate / 10; a->played = a->written = 0; a->last_ms = au_now(h);
+    a->vol = 100; a->crc = 2166136261u; memset(a->first, 0, sizeof a->first);
+    return 7;
+}
+
+static int fa_status(void *ctx, int hd, struct app_audio_status *st)
+{
+    struct hostwm *h = ctx;
+    struct hostaudio *a = &h->au;
+    if (hd != 7 || !a->open) return -NTOS_EBADF;
+    au_advance(h);
+    st->played = a->played; st->written = a->written; st->queued = (uint32_t)(a->written - a->played);
+    st->capacity = a->cap; st->rate = a->rate; st->room = a->cap - st->queued;
+    return 0;
+}
+
+static long fa_write(void *ctx, int hd, const void *pcm, size_t n)
+{
+    struct hostwm *h = ctx;
+    struct hostaudio *a = &h->au;
+    if (hd != 7 || !a->open) return -NTOS_EBADF;
+    au_advance(h);
+    size_t fsz = (size_t)a->ch * 2, frames = n / fsz;
+    uint32_t room = a->cap - (uint32_t)(a->written - a->played);
+    if (frames > room) { a->over_room += (frames - room) * fsz; frames = room; }
+    const uint8_t *p = pcm;
+    for (size_t i = 0; i < frames * fsz; i++) a->crc = (a->crc ^ p[i]) * 16777619u;
+    for (size_t i = 0; i < frames * (size_t)a->ch; i++) { uint64_t k = a->written * (uint64_t)a->ch + i; if (k < 8) a->first[k] = (int16_t)(p[2 * i] | p[2 * i + 1] << 8); }
+    a->written += frames; a->total_bytes += frames * fsz;
+    return (long)(frames * fsz);
+}
+
+static void env_log(void *ctx, const char *line)
+{
+    struct hostwm *h = ctx;
+    if (h->nlog < 8) snprintf(h->logs[h->nlog++], sizeof h->logs[0], "%s", line);
+}
+
+static void fa_close(void *ctx, int hd) { struct hostwm *h = ctx; if (hd == 7 && h->au.open) { h->au.open = 0; h->au.closes++; } }
+static void fa_volume(void *ctx, int hd, int pct) { struct hostwm *h = ctx; if (hd == 7) h->au.vol = pct; }
+
 void hostwm_settle(struct hostwm *h) { h->now_ms += 700; for (int i = 0; i < 3; i++) hostwm_step(h); }
 
 void hostwm_press(struct hostwm *h, uint32_t key, uint16_t mods)
@@ -487,5 +558,10 @@ void hostwm_populate(struct hostwm *h, const char *testdata_dir)
     fs_write_file(fs, "/documents/projects/readme.txt", "A project.\n", 11);
     fs_write_file(fs, "/readme.txt", "Welcome to NTOS.\n", 17);
     fs_write_file(fs, "/documents/data.bin", "\x01\x02\x03\x04", 4);
-    if (testdata_dir) hostfs_import(fs, testdata_dir, "/pictures");
+    if (testdata_dir) {
+        hostfs_import(fs, testdata_dir, "/pictures");
+        char vd[512];
+        snprintf(vd, sizeof vd, "%s/video", testdata_dir);
+        hostfs_import(fs, vd, "/videos");
+    }
 }
