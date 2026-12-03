@@ -23,6 +23,7 @@ Markers checked on every normal run (in this order):
   NTOS: vfs ok files=<n>          (n = files in /sys, > 0)
   NTOS: input ok                  (PS/2 controller + keyboard found)
   NTOS: user ok                   (PID 1 made its first syscall from ring 3)
+  NTOS: desktop ok windows=<n>    (the desktop shell is up: n >= 2, wallpaper + taskbar)
   NTOS: utest ok passed=<n> failed=0   (apps/test: files, spawn/wait, threads+futex, mmap, a deliberate
                                         user segfault that must only kill the child, TLB shootdown, ...)
 and no line containing "FAIL" or "PANIC".
@@ -46,12 +47,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import toolchain  # noqa: E402
 import mkfloppy   # noqa: E402
 
+ROOT = Path(__file__).resolve().parent.parent
 IMG = toolchain.BUILD / "ntos.img"
 KOK = re.compile(r"NTOS: kernel ok source=(\w+) fb=(\d+)x(\d+) mmap=(\d+) ramdisk=(\d+)")
 
@@ -68,9 +71,11 @@ def with_cmdline(img_path, text, out_path):
     Path(out_path).write_bytes(b.build(raw[:512], raw[512:64 * 512]))
 
 
-def machine_args(kind, img, smp, tmp, monitor_port=None):
+def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None):
     mon = f"tcp:127.0.0.1:{monitor_port},server,nowait" if monitor_port else "none"
     base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon]
+    if cpu:
+        base += ["-cpu", cpu]
     if kind == "bios-floppy":
         return base + ["-drive", f"if=floppy,format=raw,file={img},snapshot=on", "-boot", "a"]
     if kind == "bios-hdd":
@@ -98,40 +103,71 @@ def free_port():
 KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot"}
 
 
-def type_text(port, text):
-    """Type text into the guest through the QEMU monitor (`sendkey`)."""
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as c:
-        c.settimeout(2)
+class Monitor:
+    """QEMU human monitor over TCP: keys, mouse and screendumps."""
+
+    def __init__(self, port):
+        self.c = socket.create_connection(("127.0.0.1", port), timeout=10)
+        self.c.settimeout(1)
+        self.drain()
+
+    def drain(self):
         try:
-            c.recv(4096)
+            self.c.recv(4096)
         except OSError:
             pass
+
+    def cmd(self, text, wait=0.05):
+        self.c.sendall((text + chr(10)).encode())
+        time.sleep(wait)
+        self.drain()
+
+    def type(self, text):
         for ch in text:
-            c.sendall(f"sendkey {KEYNAMES.get(ch, ch)}\n".encode())
-            time.sleep(0.12)
-            try:
-                c.recv(4096)
-            except OSError:
-                pass
+            self.cmd("sendkey " + KEYNAMES.get(ch, ch), 0.12)
+
+    def move(self, dx, dy):
+        """Relative pointer motion, in chunks the PS/2 protocol can carry (run with mouseaccel=0 for 1 count = 1 px)."""
+        while dx or dy:
+            sx, sy = max(-100, min(100, dx)), max(-100, min(100, dy))
+            self.cmd(f"mouse_move {sx} {sy}")
+            dx -= sx
+            dy -= sy
+
+    def click(self):
+        self.cmd("mouse_button 1", 0.2)
+        self.cmd("mouse_button 0", 0.3)
+
+    def screendump(self, path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.cmd(f"screendump {path}", 1.0)
+
+    def close(self):
+        self.c.close()
 
 
-def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, keys=None):
-    """keys = (prompt_regex, text): once the prompt appears on serial, type text; keeps waiting for done_pred."""
+def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None):
+    """script = (ready_regex, fn(Monitor)): once ready_regex shows up on serial, fn drives the guest through the
+    monitor (keys, mouse, screendump); boot() keeps waiting for done_pred."""
     log = Path(tmp) / f"{label}.log"
     log.write_text("")
-    port = free_port() if keys else None
-    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port), "-serial", f"file:{log}"]
+    port = free_port() if script else None
+    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port, cpu), "-serial", f"file:{log}"]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     deadline = time.time() + timeout
     text = ""
-    typed = False
+    ran = False
     try:
         while time.time() < deadline:
             text = log.read_text(errors="replace")
-            if keys and not typed and re.search(keys[0], text):
-                typed = True
+            if script and not ran and re.search(script[0], text):
+                ran = True
                 time.sleep(0.5)
-                type_text(port, keys[1])
+                mon = Monitor(port)
+                try:
+                    script[1](mon)
+                finally:
+                    mon.close()
             if done_pred(text) or p.poll() is not None:
                 time.sleep(0.3)                       # let trailing lines land
                 text = log.read_text(errors="replace")
@@ -145,7 +181,7 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, keys=None):
     return text, err
 
 
-def check_normal(text, source, smp):
+def check_normal(text, source, smp, gui=True, hardening=False):
     """-> (ok, info)"""
     lines = [l.strip() for l in text.replace("\r", "").split("\n")]
     nt = [l for l in lines if l.startswith("NTOS")]
@@ -188,13 +224,108 @@ def check_normal(text, source, smp):
         if i < last and not rx.startswith("NTOS: sched"):
             return False, f"marker out of order: /{rx}/"
         last = max(last, i)
+    if gui:
+        d = re.search(r"^NTOS: desktop ok windows=(\d+)$", "\n".join(lines), re.M)
+        if not d or int(d.group(1)) < 2:
+            return False, "missing 'NTOS: desktop ok windows=<n>' (n >= 2: wallpaper + taskbar)"
+    if hardening and not re.search(r"NTOS: hardening: SMEP=1 SMAP=1", text):
+        return False, "SMEP/SMAP not enabled on a -cpu max run"
     online = sorted(int(x) for x in re.findall(r"^NTOS: cpu (\d+) online$", "\n".join(lines), re.M))
     if online != list(range(1, smp)):
         return False, f"cpu online lines {online}, wanted 1..{smp - 1}"
     mem = re.search(r"mem total=(\d+) free=(\d+)", text)
     ut = re.search(r"utest ok passed=(\d+)", text)
     vf = re.search(r"vfs ok files=(\d+)", text)
-    return True, f"{m.group(0)[6:]} | cpus={smp} | mem={mem.group(1)}/{mem.group(2)} MiB | sys files={vf.group(1)} utest passed={ut.group(1)}"
+    hd = re.search(r"NTOS: hardening: (.*)", text)
+    return True, f"{m.group(0)[6:]} | cpus={smp} | {hd.group(1).strip() if hd else ''} | mem={mem.group(1)}/{mem.group(2)} MiB | sys files={vf.group(1)} utest passed={ut.group(1)}"
+
+
+def read_ppm(path):
+    raw = Path(path).read_bytes()
+    parts = raw.split(None, 4)
+    assert parts[0] == b"P6", "not a P6 ppm"
+    w, h = int(parts[1]), int(parts[2])
+    return w, h, raw[len(raw) - w * h * 3:]
+
+
+def write_png(ppm, png):
+    w, h, px = read_ppm(ppm)
+    rows = b"".join(b"\0" + px[y * w * 3:(y + 1) * w * 3] for y in range(h))
+
+    def chunk(t, d):
+        return len(d).to_bytes(4, "big") + t + d + (zlib.crc32(t + d) & 0xFFFFFFFF).to_bytes(4, "big")
+    Path(png).parent.mkdir(parents=True, exist_ok=True)
+    Path(png).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0]))
+                          + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def pix(img, x, y):
+    w, _, px = img
+    o = (y * w + x) * 3
+    return px[o], px[o + 1], px[o + 2]
+
+
+def near(c, want, tol):
+    return all(abs(a - b) <= tol for a, b in zip(c, want))
+
+
+def check_desktop_pixels(ppm, dark):
+    """Known pixels of the idle desktop: taskbar colour and the brand tile on the start button."""
+    img = read_ppm(ppm)
+    w, h, _ = img
+    bar = pix(img, w // 2, h - 20)
+    want_bar = (0x0F, 0x0F, 0x10) if dark else (0xF2, 0xEF, 0xEA)
+    if not near(bar, want_bar, 16):
+        return False, f"taskbar pixel {bar} not near {want_bar}"
+    tile = pix(img, 20, h - 26)                                  # left of the fox, inside the deep-red tile
+    if not (tile[0] > 0x50 and tile[1] < 0x40 and tile[2] < 0x40):
+        return False, f"start tile pixel {tile} is not brand red"
+    wall = pix(img, w // 2, 10)
+    if dark and sum(wall) > 3 * 0x60:
+        return False, f"dark wallpaper pixel {wall} too bright"
+    if not dark and sum(wall) < 3 * 0xB0:
+        return False, f"light wallpaper pixel {wall} too dark"
+    return True, f"taskbar {bar} tile {tile} wallpaper {wall}"
+
+
+def gui_script(outdir):
+    shots = {}
+
+    def run(m):
+        time.sleep(1.5)
+        m.screendump(Path(outdir) / "gui-desktop.ppm")
+        m.move(-1100, -800)                                      # pointer to the top-left corner (mouseaccel=0)
+        m.move(34, 742)                                          # onto the start button
+        time.sleep(0.3)
+        m.click()
+        time.sleep(1.0)
+        m.screendump(Path(outdir) / "gui-menu.ppm")
+        m.move(60, -58)                                          # "About NTOS" is the last start-menu item
+        m.click()
+        time.sleep(2.0)
+        m.screendump(Path(outdir) / "gui-about.ppm")
+    return run, shots
+
+
+def check_gui(text, outdir):
+    if not re.search(r'NTOS: window created: id=\d+ title="About NTOS"', text):
+        return False, "serial log has no 'window created ... About NTOS' line (start menu click did not open the window)"
+    ok, info = check_desktop_pixels(Path(outdir) / "gui-desktop.ppm", False)
+    if not ok:
+        return False, info
+    menu = read_ppm(Path(outdir) / "gui-menu.ppm")
+    about = read_ppm(Path(outdir) / "gui-about.ppm")
+    desk = read_ppm(Path(outdir) / "gui-desktop.ppm")
+    if menu[2] == desk[2]:
+        return False, "start menu screenshot is identical to the idle desktop"
+    if about[2] == menu[2]:
+        return False, "About window screenshot is identical to the menu screenshot"
+    mpx = pix(menu, 150, 500)                                    # inside the open start menu panel
+    if not near(mpx, (0xF7, 0xF5, 0xF2), 10):
+        return False, f"start menu panel pixel {mpx}"
+    for n in ("desktop", "menu", "about"):
+        write_png(Path(outdir) / f"gui-{n}.ppm", Path(outdir) / f"gui-{n}.png")
+    return True, "start menu opened, About NTOS created and drawn; " + info
 
 
 SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
@@ -230,7 +361,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,shell,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,shell,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -257,28 +388,60 @@ def main():
         runs = []
         for kind, source in (("bios-floppy", "bios"), ("bios-hdd", "bios"), ("uefi", "uefi")):
             for smp in (1, 4):
-                runs.append((kind, source, smp))
-        runs.append(("bios-q35", "bios", 4))
-        for kind, source, smp in runs:
-            if not want(kind) or (a.smp and a.smp != smp):
+                runs.append((kind, source, smp, None))
+        runs.append(("bios-q35", "bios", 4, None))
+        runs.append(("bios-floppy", "bios", 4, "max"))            # -cpu max: RDRAND/RDSEED, SMEP/SMAP/UMIP
+        for kind, source, smp, cpu in runs:
+            tag = "bios-max" if cpu else kind
+            if not (want(tag) or (not cpu and want(kind))) or (a.smp and a.smp != smp):
                 continue
-            name = f"{kind} smp={smp}"
+            name = f"{tag} smp={smp}"
             text, err = boot(kind, IMG, smp, a.timeout or (150 if kind == "uefi" else 90), tmp,
                              lambda t: ("NTOS: utest" in t or "FAIL" in t or "PANIC" in t),
-                             a.verbose, f"{kind}-{smp}")
-            ok, info = check_normal(text, source, smp)
+                             a.verbose, f"{tag}-{smp}", cpu=cpu)
+            ok, info = check_normal(text, source, smp, gui=True, hardening=bool(cpu))
             report(name, ok, info, text, err)
+        qdir = ROOT / "build" / "qemu"
+        qdir.mkdir(parents=True, exist_ok=True)
         if want("shell"):
+            shell_img = Path(tmp) / "ntos-console.img"
+            with_cmdline(IMG, "console=1", shell_img)
             for kind, source in (("bios-floppy", "bios"), ("uefi", "uefi")):
                 if a.smp and a.smp != 4:
                     continue
-                text, err = boot(kind, IMG, 4, a.timeout or (180 if kind == "uefi" else 120), tmp,
+                text, err = boot(kind, shell_img, 4, a.timeout or (180 if kind == "uefi" else 120), tmp,
                                  lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos-kbd-test") >= 2 and "ntos 0." in t,
-                                 a.verbose, f"shell-{kind}", keys=(r"ntos:/> ", SHELL_KEYS))
+                                 a.verbose, f"shell-{kind}", script=(r"ntos:/> ", lambda m: m.type(SHELL_KEYS)))
                 ok, info = check_shell(text)
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"shell {kind} smp=4", ok, info, text, err)
+        if want("gui"):
+            gui_img = Path(tmp) / "ntos-gui.img"
+            with_cmdline(IMG, "mouseaccel=0", gui_img)
+            run, _ = gui_script(qdir)
+            text, err = boot("bios-floppy", gui_img, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or 'title="About NTOS"' in t,
+                             a.verbose, "gui", script=("NTOS: desktop ok", run), cpu="max")
+            time.sleep(2)
+            ok, info = check_gui(text, qdir)
+            if ok and ("FAIL" in text or "PANIC" in text):
+                ok, info = False, "error line in serial output"
+            report("gui bios-floppy smp=2", ok, info, text, err)
+        if want("shots"):
+            for theme in ("light", "dark"):
+                img = IMG
+                if theme == "dark":
+                    img = Path(tmp) / "ntos-dark.img"
+                    with_cmdline(IMG, "theme=dark", img)
+                ppm = qdir / f"desktop-{theme}.ppm"
+                text, err = boot("bios-floppy", img, 2, a.timeout or 120, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or "NTOS: utest" in t, a.verbose, f"shot-{theme}",
+                                 script=("NTOS: desktop ok", lambda m, ppm=ppm: (time.sleep(2.0), m.screendump(ppm))))
+                ok, info = check_desktop_pixels(ppm, theme == "dark") if ppm.exists() else (False, "no screendump")
+                if ok:
+                    write_png(ppm, qdir / f"desktop-{theme}.png")
+                report(f"desktop {theme}", ok, info + f" -> build/qemu/desktop-{theme}.png" if ok else info, text, err)
         if want("panic") and not a.no_panic:
             variant = Path(tmp) / "ntos-panic.img"
             with_cmdline(IMG, "panictest=1", variant)

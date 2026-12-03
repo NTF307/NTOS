@@ -289,7 +289,7 @@ static void test_misc(void)
     CHECK(memcmp(a, z, 32) != 0 && memcmp(a, b, 32) != 0);
     struct ntos_sysinfo si;
     CHECK(sys_sysinfo(&si) == 0 && si.cpu_count >= 1 && si.total_ram > si.free_ram && si.free_ram > (1 << 20));
-    CHECK(sys_call6(SYS_WIN_CREATE, 0, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
+    { long r = sys_call6(SYS_WIN_CREATE, 0, 0, 0, 0, 0, 0); CHECK(r == -NTOS_ENOSYS || r == -NTOS_EFAULT); }
     CHECK(sys_call6(SYS_SOCKET, 1, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
     CHECK(sys_call6(0x7777, 0, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
 }
