@@ -262,6 +262,54 @@ int fs_unique_name(const struct app_fs *fs, const char *dir, const char *base, c
     return -NTOS_EEXIST;
 }
 
+/* ---- drives ---- */
+int fs_drive_list(const struct app_fs *fs, struct fs_drive *out, int max)
+{
+    if (!fs->drives) return 0;
+    int n = fs->drives(fs->ctx, out, max);
+    return n < 0 ? 0 : n;
+}
+
+int fs_drive_of(const struct fs_drive *d, int n, const char *path)
+{
+    int best = -1;
+    size_t bl = 0;
+    for (int i = 0; i < n; i++) {
+        size_t l = strlen(d[i].path);
+        if (strncmp(path, d[i].path, l)) continue;
+        if (l > 1 && path[l] && path[l] != '/') continue;
+        if (best < 0 || l > bl) { best = i; bl = l; }
+    }
+    return best;
+}
+
+uint64_t fs_ram_budget_left(const struct app_fs *fs, uint64_t *budget)
+{
+    uint64_t total = 0, fr = 0, used = 0;
+    struct fs_drive d[FS_DRIVES_MAX];
+    if (!fs->ram_info || fs->ram_info(fs->ctx, &total, &fr) < 0) { if (budget) *budget = 0; return 0; }
+    int n = fs_drive_list(fs, d, FS_DRIVES_MAX);
+    for (int i = 0; i < n; i++) if (!(d[i].flags & FS_DRV_RO)) used += d[i].total;
+    uint64_t b = total / 4 * 3;
+    if (budget) *budget = b;
+    return used >= b ? 0 : b - used;
+}
+
+const char *fs_error_text(int err)
+{
+    switch (err < 0 ? -err : err) {
+    case NTOS_ENOSPC: return "Over the RAM-drive budget";
+    case NTOS_ENOMEM: return "Not enough free RAM to reserve";
+    case NTOS_EBUSY: return "Files are open or in use";
+    case NTOS_EEXIST: return "A drive with that name exists";
+    case NTOS_EINVAL: return "Invalid name or size";
+    case NTOS_EPERM: return "Not allowed";
+    case NTOS_ENOENT: return "No such drive";
+    case NTOS_EXDEV: return "Different drive";
+    default: return "Operation failed";
+    }
+}
+
 void fs_format_size(uint64_t n, char *out, size_t cap)
 {
     char tmp[32];
