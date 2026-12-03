@@ -80,6 +80,11 @@ enum ntos_syscall {
     SYS_POWER         = 0x32,  /* (int action: NTOS_POWER_OFF | NTOS_POWER_RESTART) -> does not return on success;
                                   -EINVAL: unknown action; -EIO: the machine neither powered off nor reset
                                   (the kernel logs why; the caller may halt). The desktop asks windows to close first */
+    SYS_KBD_LAYOUT    = 0x33,  /* (const char *set_name or NULL, char *cur_out or NULL, size_t cur_len) -> 0.
+                                  Live keyboard layout for PS/2 and USB: "us" "uk" "de" "fr" "es" "it" "se" "no" "dk".
+                                  cur_out is checked first: -EINVAL if cur_len < NTOS_KBD_LAYOUT_MAX (nothing changes).
+                                  Non-NULL set_name selects a layout (-ENOENT: unknown, nothing changes); non-NULL
+                                  cur_out then receives the active name, NUL-terminated. Both NULL = no-op */
 
     /* time / misc: 0x40 */
     SYS_TIME_MS       = 0x40,  /* monotonic ms since boot */
@@ -149,6 +154,8 @@ struct ntos_audio_status {
 /* SYS_POWER actions */
 #define NTOS_POWER_OFF     0
 #define NTOS_POWER_RESTART 1
+
+#define NTOS_KBD_LAYOUT_MAX 16   /* SYS_KBD_LAYOUT name buffer, NUL included */
 
 /* SYS_OPEN flags */
 #define NTOS_O_READ    0x1
