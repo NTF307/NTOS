@@ -77,6 +77,9 @@ enum ntos_syscall {
     SYS_RAMDRIVE_DESTROY = 0x30, /* (const char *name) -> 0: unmounts a user drive and frees all its
                                   files; -EBUSY while any of its files is open, -EPERM for root/home */
     SYS_RAMDRIVE_LIST = 0x31,  /* (struct ntos_statfs *out, int max) -> count: every drive, mount order */
+    SYS_POWER         = 0x32,  /* (int action: NTOS_POWER_OFF | NTOS_POWER_RESTART) -> does not return on success;
+                                  -EINVAL: unknown action; -EIO: the machine neither powered off nor reset
+                                  (the kernel logs why; the caller may halt). The desktop asks windows to close first */
 
     /* time / misc: 0x40 */
     SYS_TIME_MS       = 0x40,  /* monotonic ms since boot */
@@ -142,6 +145,10 @@ struct ntos_audio_status {
     uint32_t capacity;    /* ring size in frames (rate / 10) */
     uint32_t rate;        /* the stream's sample rate */
 };
+
+/* SYS_POWER actions */
+#define NTOS_POWER_OFF     0
+#define NTOS_POWER_RESTART 1
 
 /* SYS_OPEN flags */
 #define NTOS_O_READ    0x1
