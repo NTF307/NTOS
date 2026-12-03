@@ -41,6 +41,7 @@ uses). OVMF needs a writable copy of the NVRAM vars file, made fresh for each ru
 Exit status is non-zero if any run fails.
 """
 import argparse
+import json
 import re
 import shutil
 import socket
@@ -109,10 +110,35 @@ KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot"}
 class Monitor:
     """QEMU human monitor over TCP: keys, mouse and screendumps."""
 
-    def __init__(self, port):
+    def __init__(self, port, qmp_port=None):
         self.c = socket.create_connection(("127.0.0.1", port), timeout=10)
         self.c.settimeout(1)
         self.drain()
+        self.qmp_port, self.q = qmp_port, None
+
+    def qmp(self, execute, arguments=None):
+        """One QMP command (HMP cannot send absolute pointer events)."""
+        if self.q is None:
+            self.q = socket.create_connection(("127.0.0.1", self.qmp_port), timeout=10)
+            self.q.settimeout(2)
+            self.q.recv(4096)                                    # greeting
+            self.q.sendall(b'{"execute":"qmp_capabilities"}\n')
+            self.q.recv(4096)
+        msg = {"execute": execute}
+        if arguments:
+            msg["arguments"] = arguments
+        self.q.sendall((json.dumps(msg) + "\n").encode())
+        time.sleep(0.05)
+        try:
+            self.q.recv(65536)
+        except OSError:
+            pass
+
+    def move_abs(self, x, y, w=1024, h=768):
+        """Absolute pointer position in screen pixels (vmmouse / usb-tablet); QEMU's abs axis is 0..0x7FFF."""
+        self.qmp("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": x * 0x7FFF // (w - 1)}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 0x7FFF // (h - 1)}}]})
 
     def drain(self):
         try:
@@ -147,6 +173,8 @@ class Monitor:
 
     def close(self):
         self.c.close()
+        if self.q:
+            self.q.close()
 
 
 def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000"):
@@ -155,7 +183,10 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
     log = Path(tmp) / f"{label}.log"
     log.write_text("")
     port = free_port() if script else None
+    qport = free_port() if script else None
     cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port, cpu, nic), "-serial", f"file:{log}"]
+    if qport:
+        cmd += ["-qmp", f"tcp:127.0.0.1:{qport},server,nowait"]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     deadline = time.time() + timeout
     text = ""
@@ -166,7 +197,7 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
             if script and not ran and re.search(script[0], text):
                 ran = True
                 time.sleep(0.5)
-                mon = Monitor(port)
+                mon = Monitor(port, qport)
                 try:
                     script[1](mon)
                 finally:
@@ -294,19 +325,28 @@ def check_desktop_pixels(ppm, dark):
     return True, f"taskbar {bar} tile {tile} wallpaper {wall}"
 
 
-def gui_script(outdir):
+def gui_script(outdir, absolute=False):
+    """Start button -> menu -> "About NTOS". absolute=True drives the VMware absolute pointer (vmmouse):
+    positions are sent as QMP absolute events (HMP mouse_move only produces relative motion)."""
     shots = {}
+
+    def goto(m, x, y, rel):
+        if absolute:
+            m.move_abs(x, y)
+        else:
+            m.move(*rel)
 
     def run(m):
         time.sleep(1.5)
         m.screendump(Path(outdir) / "gui-desktop.ppm")
-        m.move(-1100, -800)                                      # pointer to the top-left corner (mouseaccel=0)
-        m.move(34, 742)                                          # onto the start button
+        if not absolute:
+            m.move(-1100, -800)                                  # pointer to the top-left corner (mouseaccel=0)
+        goto(m, 34, 742, (34, 742))                              # onto the start button
         time.sleep(0.3)
         m.click()
         time.sleep(1.0)
         m.screendump(Path(outdir) / "gui-menu.ppm")
-        m.move(60, -58)                                          # "About NTOS" is the last start-menu item
+        goto(m, 94, 684, (60, -58))                              # "About NTOS" is the last start-menu item
         m.click()
         time.sleep(2.0)
         m.screendump(Path(outdir) / "gui-about.ppm")
@@ -700,7 +740,7 @@ def main():
                 report("fetch https api.anthropic.com", ok, "TLS 1.2 handshake + HTTP response: " + info if ok else info, text, err)
         if want("gui"):
             gui_img = Path(tmp) / "ntos-gui.img"
-            with_cmdline(IMG, "mouseaccel=0", gui_img)
+            with_cmdline(IMG, "mouseaccel=0 vmmouse=0", gui_img)     # relative PS/2 path (QEMU has vmport on)
             run, _ = gui_script(qdir)
             text, err = boot("bios-floppy", gui_img, 2, a.timeout or 150, tmp,
                              lambda t: "FAIL" in t or "PANIC" in t or 'title="About NTOS"' in t,
@@ -710,6 +750,22 @@ def main():
             if ok and ("FAIL" in text or "PANIC" in text):
                 ok, info = False, "error line in serial output"
             report("gui bios-floppy smp=2", ok, info, text, err)
+        for kind in ("bios-floppy", "uefi"):
+            if not want(f"vmmouse {kind}") and not want("vmmouse"):
+                continue
+            run, _ = gui_script(qdir, absolute=True)                 # default cmdline: vmmouse on (VMware pointer)
+            text, err = boot(kind, IMG, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or 'title="About NTOS"' in t,
+                             a.verbose, f"vmmouse-{kind}", script=("NTOS: desktop ok", run), cpu="max")
+            time.sleep(2)
+            ok, info = check_gui(text, qdir)
+            if ok and "VMware absolute mouse" not in text:
+                ok, info = False, "kernel did not switch the PS/2 mouse to vmmouse absolute mode"
+            if ok and "vmmouse input seen" not in text:
+                ok, info = False, "no vmmouse packets arrived"
+            if ok and ("FAIL" in text or "PANIC" in text):
+                ok, info = False, "error line in serial output"
+            report(f"vmmouse {kind} smp=2", ok, "absolute pointer: " + info if ok else info, text, err)
         if want("shots"):
             for theme in ("light", "dark"):
                 img = IMG

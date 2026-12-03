@@ -223,6 +223,78 @@ static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel)
     if (wheel) { ev.type = NTOS_EV_MOUSE_WHEEL; ev.button = 0; ev.wheel = (int8_t)-wheel; input_post(&ev); }
 }
 
+/* ---- VMware absolute pointer ("vmmouse", the VMware backdoor I/O port) ----------------------------------------
+ * Under VMware (and QEMU's vmport) the PS/2 mouse can be switched to absolute mode: the host then puts pointer
+ * packets in a queue read through the backdoor port, and the PS/2 aux byte only signals that the queue changed.
+ * The pointer follows the host cursor without being captured. Protocol constants are the documented ones. */
+#define VMB_MAGIC   0x564D5868u          /* "VMXh" */
+#define VMB_PORT    0x5658
+#define VMB_GETVERSION 10
+#define VMM_DATA    39
+#define VMM_STATUS  40
+#define VMM_COMMAND 41
+#define VMM_ENABLE        0x45414552u
+#define VMM_DISABLE       0x000000F5u
+#define VMM_REQ_ABSOLUTE  0x53424152u
+#define VMM_VERSION_ID    0x3442554Au
+#define VMM_ERROR         0xFFFF0000u
+#define VMM_RELATIVE      0x00010000u
+static int vmmouse;                       /* 1 = absolute packets come from the backdoor */
+
+struct vmb { uint32_t a, b, c, d; };
+static void vmb_call(uint32_t cmd, uint32_t arg, struct vmb *r)
+{
+    uint32_t a = VMB_MAGIC, b = arg, c = cmd, d = VMB_PORT;
+    __asm__ volatile("inl %%dx, %%eax" : "+a"(a), "+b"(b), "+c"(c), "+d"(d) :: "memory");
+    r->a = a; r->b = b; r->c = c; r->d = d;
+}
+
+static int vmmouse_enable(void)
+{
+    struct vmb r;
+    vmb_call(VMB_GETVERSION, ~VMB_MAGIC, &r);
+    if (r.b != VMB_MAGIC || r.a == 0xFFFFFFFFu) return 0;          /* no backdoor: not VMware/vmport */
+    vmb_call(VMM_COMMAND, VMM_ENABLE, &r);
+    vmb_call(VMM_STATUS, 0, &r);
+    if ((r.a & VMM_ERROR) == VMM_ERROR || (r.a & 0xFFFF) == 0) return 0;
+    vmb_call(VMM_DATA, 1, &r);
+    if (r.a != VMM_VERSION_ID) { vmb_call(VMM_COMMAND, VMM_DISABLE, &r); return 0; }
+    vmb_call(VMM_COMMAND, VMM_REQ_ABSOLUTE, &r);
+    return 1;
+}
+
+static void vmmouse_poll(void)
+{
+    static int seen;
+    for (int n = 0; n < 16; n++) {
+        struct vmb r;
+        vmb_call(VMM_STATUS, 0, &r);
+        if ((r.a & VMM_ERROR) == VMM_ERROR) {                       /* host reset the device: re-arm */
+            vmb_call(VMM_COMMAND, VMM_DISABLE, &r);
+            vmmouse = vmmouse_enable();
+            return;
+        }
+        if ((r.a & 0xFFFF) < 4) return;
+        vmb_call(VMM_DATA, 4, &r);
+        uint8_t now = (uint8_t)(((r.a & 0x20) ? 1 : 0) | ((r.a & 0x10) ? 2 : 0) | ((r.a & 0x08) ? 4 : 0));
+        int wheel = (int8_t)(uint8_t)r.d;                             /* +: towards the user (PS/2 sense) */
+        spin_lock(&src_lock);
+        if (r.a & VMM_RELATIVE) {
+            mouse_report((int32_t)r.b, -(int32_t)r.c, now, mbtn, wheel);
+        } else {                                                      /* 0..0xFFFF across the screen */
+            int x = (int)((uint64_t)(r.b & 0xFFFF) * (uint64_t)scr_w / 0x10000u);
+            int y = (int)((uint64_t)(r.c & 0xFFFF) * (uint64_t)scr_h / 0x10000u);
+            int sa = mouse_accel;
+            mouse_accel = 0;
+            mouse_report(x - mx, my - y, now, mbtn, wheel);           /* PS/2 sense: +dy is up */
+            mouse_accel = sa;
+        }
+        spin_unlock(&src_lock);
+        mbtn = now;
+        if (!seen) { seen = 1; kprintf("NTOS: input: vmmouse input seen\n"); }
+    }
+}
+
 /* ---- controller ---------------------------------------------------------------------------------------------- */
 static void irq_handler(void *ctx)
 {
@@ -232,7 +304,9 @@ static void irq_handler(void *ctx)
         if (!(st & 1)) break;
         uint8_t b = inb(P_DATA);
         random_add_entropy(((uint64_t)b << 8) | st);
-        if (st & 0x20) mouse_byte(b); else kbd_byte(b);
+        if (!(st & 0x20)) kbd_byte(b);
+        else if (vmmouse) vmmouse_poll();             /* the aux byte is only a doorbell in absolute mode */
+        else mouse_byte(b);
     }
 }
 
@@ -316,11 +390,15 @@ int input_init(void)
     wr_cmd(0x60); wr_data((uint8_t)cfg);
     if (!mouse) wr_cmd(0xA7);
 
+    if (mouse) {                                          /* VMware/vmport: absolute pointer, unless vmmouse=0 */
+        const char *vm = cmdline_get("vmmouse");
+        if (!(vm && vm[0] == '0')) vmmouse = vmmouse_enable();
+    }
     if (kbd && irq_register_isa(1, irq_handler, 0)) kbd = 0;
     if (mouse && irq_register_isa(12, irq_handler, 0)) mouse = 0;
     for (int i = 0; i < 16 && (inb(P_CMD) & 1); i++) inb(P_DATA);
     if (!kbd) { kprintf("NTOS: input: no PS/2 keyboard\n"); return -1; }
     kprintf("NTOS: input: PS/2 keyboard (set 2, layout %s)%s\n", layout->name,
-            mouse ? (mouse_id == 3 ? ", mouse with wheel" : ", mouse") : ", no mouse");
+            !mouse ? ", no mouse" : vmmouse ? ", VMware absolute mouse (vmmouse)" : mouse_id == 3 ? ", mouse with wheel" : ", mouse");
     return 0;
 }
