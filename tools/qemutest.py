@@ -72,13 +72,15 @@ def with_cmdline(img_path, text, out_path):
     Path(out_path).write_bytes(b.build(raw[:512], raw[512:64 * 512]))
 
 
-def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", hostfwd=None):
+def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", hostfwd=None, extra=None):
     mon = f"tcp:127.0.0.1:{monitor_port},server,nowait" if monitor_port else "none"
     base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon]
     if cpu:
         base += ["-cpu", cpu]
     if nic:                                                      # user-mode networking: gateway 10.0.2.2, DNS 10.0.2.3
         base += ["-netdev", "user,id=n0", "-device", f"{nic},netdev=n0"]
+    if extra:                                                    # e.g. audio: -audiodev wav + the sound card
+        base += list(extra)
     if kind == "bios-floppy":
         return base + ["-drive", f"if=floppy,format=raw,file={img},snapshot=on", "-boot", "a"]
     if kind == "bios-hdd":
@@ -149,13 +151,13 @@ class Monitor:
         self.c.close()
 
 
-def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000"):
+def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000", extra=None):
     """script = (ready_regex, fn(Monitor)): once ready_regex shows up on serial, fn drives the guest through the
     monitor (keys, mouse, screendump); boot() keeps waiting for done_pred."""
     log = Path(tmp) / f"{label}.log"
     log.write_text("")
     port = free_port() if script else None
-    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port, cpu, nic), "-serial", f"file:{log}"]
+    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port, cpu, nic, None, extra), "-serial", f"file:{log}"]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     deadline = time.time() + timeout
     text = ""
@@ -528,6 +530,95 @@ def check_claude_gui(text, mock):
     return True, "window typed into with sendkey: 2 requests (tool_use then end_turn), key not logged"
 
 
+AUDIO_CARDS = {
+    "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
+    "ac97": ["-device", "AC97,audiodev=snd0"],
+}
+
+
+def audio_args(card, wav):
+    return ["-audiodev", f"wav,id=snd0,path={wav},out.frequency=48000"] + AUDIO_CARDS[card]
+
+
+def load_wav(path):
+    import struct
+    raw = Path(path).read_bytes()
+    if len(raw) < 44 or raw[:4] != b"RIFF":
+        return None, 0, "no WAV was captured (%d bytes)" % len(raw)
+    ch, rate, bits = struct.unpack_from("<HIxxxxxxH", raw, 22)
+    i = raw.find(b"data", 12)
+    if i < 0 or bits != 16 or ch != 2:
+        return None, 0, "unexpected capture format %d ch %d bit" % (ch, bits)
+    pcm = raw[i + 8:]
+    n = len(pcm) // 4
+    return struct.unpack("<%dh" % (2 * n), pcm[:n * 4])[0::2], rate, ""
+
+
+def tone_amp(x, rate, hz):
+    """Goertzel: amplitude of the hz component of x."""
+    import math
+    w = 2 * math.cos(2 * math.pi * hz / rate)
+    s1 = s2 = 0.0
+    for v in x:
+        s1, s2 = v + w * s1 - s2, s1
+    p = s1 * s1 + s2 * s2 - w * s1 * s2
+    return 2 * math.sqrt(max(p, 0)) / len(x)
+
+
+def analyze_wav(path, want_hz):
+    """Single tone: non-silent, frequency by zero crossings, no 10 ms dropout. -> (ok, info)"""
+    left, rate, why = load_wav(path)
+    if left is None:
+        return False, why
+    idx = [k for k, v in enumerate(left) if abs(v) > 3000]
+    if not idx:
+        return False, "the capture is silent (%d frames)" % len(left)
+    a, b = idx[0], idx[-1]
+    dur = (b - a) / rate
+    if dur < 1.2:
+        return False, "tone lasted %.2f s, expected about 1.5 s" % dur
+    a += rate // 10                                          # skip the edges
+    b -= rate // 10
+    zc = sum(1 for k in range(a + 1, b) if (left[k - 1] < 0) != (left[k] < 0))
+    hz = zc / 2 / ((b - a) / rate)
+    if abs(hz - want_hz) > want_hz * 0.05:
+        return False, "frequency %.1f Hz, wanted %d Hz" % (hz, want_hz)
+    win = rate // 100
+    for k in range(a, b - win, win):
+        if max(abs(v) for v in left[k:k + win]) < 1000:
+            return False, "dropout at %.3f s" % (k / rate)
+    return True, "%d Hz measured (%.1f), %.2f s of tone, peak %d, no dropouts" % (want_hz, hz, dur, max(abs(v) for v in left[a:b]))
+
+
+def analyze_mix(path):
+    """Three streams: 440 Hz @100% stereo 48k, 1000 Hz @50% stereo 48k, 2000 Hz @25% mono 11.025k (resampled).
+    Each component must come out at its own amplitude (16000 / 8000 / 4000 +-20%)."""
+    left, rate, why = load_wav(path)
+    if left is None:
+        return False, why
+    win = rate // 100
+    loud = [k for k in range(0, len(left) - win, win) if max(abs(v) for v in left[k:k + win]) > 20000]    # all three playing
+    if not loud or (loud[-1] - loud[0]) < rate * 7 // 10:
+        return False, "the three streams never played together for 0.7 s"
+    mid = (loud[0] + loud[-1]) // 2
+    seg = left[mid - rate * 3 // 10: mid + rate * 3 // 10]
+    got = [(hz, tone_amp(seg, rate, hz), want) for hz, want in ((440, 16000), (1000, 8000), (2000, 4000))]
+    for hz, amp, want in got:
+        if abs(amp - want) > want * 0.2:
+            return False, "%d Hz component %.0f, wanted about %d" % (hz, amp, want)
+    return True, "mixed streams: " + ", ".join("%d Hz %.0f" % (h, m) for h, m, _ in got) + " (wanted 16000/8000/4000, resampler included)"
+
+
+def analyze_sat(path):
+    left, rate, why = load_wav(path)
+    if left is None:
+        return False, why
+    pk = max(left)
+    if pk != 32767 or min(left) < 0:
+        return False, "two 30000 streams gave max %d min %d (wanted a clip at 32767, no wrap)" % (pk, min(left))
+    return True, "two streams of 30000 saturate at 32767 without wrapping"
+
+
 def check_fetch(text, want_status=None, want_bytes=None, want_crc=None):
     m = re.search(r"^NTOS: fetch ok status=(\d+) bytes=(\d+) crc32=([0-9a-f]{8})$", text, re.M)
     if not m:
@@ -595,7 +686,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,claudegui,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -667,6 +758,28 @@ def main():
                              a.verbose, "shellnet", script=(r"ntos:/> ", lambda m: m.type(NET_KEYS)), cpu="max")
             ok, info = check_shellnet(text)
             report("shell net (ping, ifconfig)", ok, info, text, err)
+        NL = chr(10)
+        if want("claudekey"):                       # typing the API key at claude's prompt must not echo it to serial/screen
+            ck_img = Path(tmp) / "ntos-claudekey.img"
+            with_cmdline(IMG, "console=1", ck_img)
+            secret = "zzsecretkey42"
+
+            def ck_script(m):
+                m.type("claude" + NL)
+                time.sleep(4)
+                m.type(secret + NL)
+                time.sleep(3)
+            text, err = boot("bios-floppy", ck_img, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t,
+                             a.verbose, "claudekey", script=(r"ntos:/> ", ck_script), cpu="max")
+            if "Paste your Anthropic API key" not in text:
+                ok, info = False, "the key prompt never appeared"
+            elif secret in text:
+                ok, info = False, "the typed key was echoed to the serial output"
+            elif "*" * len(secret) not in text:
+                ok, info = False, "no masked echo (%d x '*') seen" % len(secret)
+            else:
+                ok, info = True, "key typed at the prompt shows as %d '*' on serial, never in clear" % len(secret)
+            report("claude key prompt does not echo", ok, info, text, err)
         if want("fetch"):
             host = HttpHost(tmp)
             try:
@@ -728,6 +841,36 @@ def main():
                     report(f"claude gui {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
+
+
+        if want("audio"):
+            plan = [                                        # (card, kind, playtest=, checker, label)
+                ("intel-hda", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("intel-hda", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("ac97", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("ac97", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("intel-hda", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
+                ("ac97", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
+                ("ac97", "uefi", "wav", lambda w: analyze_wav(w, 800), "WAV file (22.05 kHz mono)"),
+                ("intel-hda", "bios-floppy", "sat", analyze_sat, "saturation"),
+            ]
+            for card, kind, pt, checker, what in plan:
+                wav = Path(tmp) / f"cap-{card}-{kind}-{pt}.wav"
+                aimg = Path(tmp) / f"ntos-audio-{card}-{kind}-{pt}.img"
+                with_cmdline(IMG, "playtest=" + pt, aimg)
+                need = 1 if pt in ("440", "wav") else 3 if pt == "mix" else 2
+                text, err = boot(kind, aimg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or t.count("NTOS: play ok") >= need,
+                                 a.verbose, f"audio-{card}-{kind}-{pt}", cpu="max", extra=audio_args(card, wav),
+                                 script=(r"NTOS: play (ok|FAIL)", lambda m: (time.sleep(2), m.cmd("quit", 1))))
+                time.sleep(0.5)
+                if text.count("NTOS: play ok") < need:
+                    ok, info = False, "play did not finish: " + ("; ".join(l for l in text.splitlines() if "audio" in l or "hda" in l or "ac97" in l or "play" in l) or "no audio lines")
+                else:
+                    ok, info = checker(wav) if wav.exists() else (False, "no capture file")
+                if ok and ("FAIL" in text or "PANIC" in text):
+                    ok, info = False, "error line in serial output"
+                report(f"audio {card} {kind} {what}", ok, info, text, err)
         if want("tls"):
             if not internet_up():
                 print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")
