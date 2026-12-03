@@ -437,7 +437,9 @@ int claude_main(int argc, char **argv)
     }
     if (!S.key[0]) {
         printf("No API key found in %s.\n", CONF_PATH);
+        sys_write(1, "\033[?8h", 5);                   /* tty: echo '*' instead of the typed characters until Enter */
         read_line("Paste your Anthropic API key (kept in RAM only): ", S.key, sizeof S.key);
+        sys_write(1, "\033[?8l", 5);
         if (!S.key[0]) return 1;
         conf_save();
     }

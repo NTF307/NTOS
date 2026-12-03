@@ -34,6 +34,7 @@ struct file {
     int sock;                          /* socket index + 1 (netsrv.c), 0 = not a socket */
     struct kpipe *pipe;                /* pipe end (pipe.c) */
     int pipe_w;                        /* 1 = write end */
+    int aud;                           /* audio stream slot + 1 (audio.c), 0 = not an audio stream */
     uint64_t pos;                      /* byte offset; directory index for directories */
 };
 
@@ -80,6 +81,11 @@ void poll_wake(void);                  /* netsrv.c: wake SYS_POLL sleepers (pipe
 ssize_t netfile_read(struct file *f, void *buf, size_t n, int user);
 ssize_t netfile_write(struct file *f, const void *buf, size_t n, int user);
 void netfile_close(int sock);
+
+/* audio streams as files (audio.c) */
+void audiofile_close(int slot);
+ssize_t audiofile_write(struct file *f, const void *buf, size_t n, int user);
+int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2);
 struct proc;
 int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 void net_start(void);

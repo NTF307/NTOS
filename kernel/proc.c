@@ -634,6 +634,20 @@ void proc_start_init(int gui)
         arg[k] = 0;
         if (k > 10) kargs_add(&a, arg);
     }
+    {   const char *u = cmdline_get("playtest");          /* playtest=HZ: init plays a tone of that frequency (qemutest) */
+        char arg[32] = "--playtest=";
+        size_t k = strlen(arg);
+        while (u && *u && *u != ' ' && k < sizeof arg - 1) arg[k++] = *u++;
+        arg[k] = 0;
+        if (k > 11) kargs_add(&a, arg);
+    }
+    {   const char *u = cmdline_get("claudegui");         /* claudegui=BASE_URL: init opens the Claude window against a mock server (qemutest) */
+        char arg[160] = "--claudegui=";
+        size_t k = strlen(arg);
+        while (u && *u && *u != ' ' && k < sizeof arg - 1) arg[k++] = *u++;
+        arg[k] = 0;
+        if (k > 12) kargs_add(&a, arg);
+    }
     {   const char *u = cmdline_get("claudetest");        /* claudetest=BASE_URL: init runs a one-shot claude against a mock server (qemutest) */
         char arg[160] = "--claudetest=";
         size_t k = strlen(arg);

@@ -32,6 +32,48 @@ static void nettest(const char *url)
     sys_wait(pid, &status);
 }
 
+/* claudegui=<base url>: open the Claude window against a mock API server; does not wait (qemutest types into it) */
+static void claudegui(const char *base)
+{
+    char burl[200], key[] = "--key=mock-key-not-a-real-key";
+    snprintf(burl, sizeof burl, "--base-url=%s", base);
+    const char *argv[4] = { "/sys/bin/claude-gui", key, burl, 0 };
+    int pid = sys_spawn(argv[0], argv);
+    if (pid < 0) printf("init: cannot start claude-gui (%d)\n", pid);
+}
+
+/* playtest=<hz>: play a 1.5 s tone through the mixer (qemutest records it with -audiodev wav) */
+static void playtest(const char *hz)
+{
+    if (!strcmp(hz, "mix")) {                    /* 440 Hz stereo, 1000 Hz stereo at half volume, 2000 Hz mono at 11.025 kHz at a quarter */
+        const char *a1[6] = { "/sys/bin/play", "-t", "440", "1500", "100", 0 };
+        const char *a2[6] = { "/sys/bin/play", "-t", "1000", "1500", "50", 0 };
+        const char *a3[7] = { "/sys/bin/play", "-m", "11025", "2000", "1500", "25", 0 };
+        int p1 = sys_spawn(a1[0], a1), p2 = sys_spawn(a2[0], a2), p3 = sys_spawn(a3[0], a3), st = 0;
+        sys_wait(p1, &st); sys_wait(p2, &st); sys_wait(p3, &st);
+        return;
+    }
+    if (!strcmp(hz, "wav")) {                    /* make a 22.05 kHz mono 800 Hz WAV in /tmp, then play that file */
+        const char *a1[7] = { "/sys/bin/play", "-mkwav", "/tmp/t.wav", "800", "1500", "22050", 0 };
+        const char *a2[3] = { "/sys/bin/play", "/tmp/t.wav", 0 };
+        int st = 0, p1 = sys_spawn(a1[0], a1);
+        sys_wait(p1, &st);
+        int p2 = sys_spawn(a2[0], a2);
+        sys_wait(p2, &st);
+        return;
+    }
+    if (!strcmp(hz, "sat")) {                    /* two constant 30000 streams: the sum must clip at 32767, not wrap */
+        const char *a1[5] = { "/sys/bin/play", "-dc", "30000", "600", 0 };
+        int p1 = sys_spawn(a1[0], a1), p2 = sys_spawn(a1[0], a1), st = 0;
+        sys_wait(p1, &st); sys_wait(p2, &st);
+        return;
+    }
+    const char *argv[5] = { "/sys/bin/play", "-t", hz, "1500", 0 };
+    int pid = sys_spawn(argv[0], argv), status = 0;
+    if (pid < 0) { printf("init: cannot start play (%d)\n", pid); return; }
+    sys_wait(pid, &status);
+}
+
 /* claudetest=<base url>: one-shot claude against a mock API server; the key is a dummy, not a real secret */
 static void claudetest(const char *base)
 {
@@ -46,12 +88,14 @@ static void claudetest(const char *base)
 int main(int argc, char **argv)
 {
     int gui = 0, dark = 0;
-    const char *nt = 0, *ct = 0;
+    const char *nt = 0, *ct = 0, *pt = 0, *cgu = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gui")) gui = 1;
         if (!strcmp(argv[i], "--dark")) dark = 1;
         if (!strncmp(argv[i], "--nettest=", 10)) nt = argv[i] + 10;
         if (!strncmp(argv[i], "--claudetest=", 13)) ct = argv[i] + 13;
+        if (!strncmp(argv[i], "--playtest=", 11)) pt = argv[i] + 11;
+        if (!strncmp(argv[i], "--claudegui=", 12)) cgu = argv[i] + 12;
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
     struct ntos_stat st;
@@ -61,6 +105,8 @@ int main(int argc, char **argv)
         if (have_test) run("/sys/bin/test");           /* runs while the desktop is already on screen */
         if (nt) nettest(nt);
         if (ct) claudetest(ct);
+        if (cgu) claudegui(cgu);
+        if (pt) playtest(pt);
         for (;;) {
             int status = 0;
             int pid = sys_wait(-1, &status);
@@ -74,6 +120,7 @@ int main(int argc, char **argv)
     if (have_test) run("/sys/bin/test");
     if (nt) nettest(nt);
     if (ct) claudetest(ct);
+    if (pt) playtest(pt);
     for (;;) {
         int status = run("/sys/bin/sh");
         printf("init: shell exited with status %d, restarting\n", status);
