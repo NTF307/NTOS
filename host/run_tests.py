@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 NTF307 and NTOS contributors
+"""Run the hosted test-suite: C unit tests, decoder conformance vs. independently generated
+references (and Pillow for JPEG), and mutation fuzzing. Prints pass/fail counts."""
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+import imggen  # noqa: E402
+
+EXE = ROOT / "build" / "host" / "ntos_host_test.exe"
+JPEG_TOL = {"jpeg-444": (4, 0.8), "jpeg-sub": (96, 5.0)}   # (max abs diff, mean abs diff)
+
+
+def run(*args):
+    return subprocess.run([str(EXE), *map(str, args)], capture_output=True, text=True)
+
+
+def main():
+    passed = failed = 0
+    fails = []
+
+    r = run("unit")
+    print(r.stdout.strip())
+    if r.returncode:
+        failed += 1; fails.append("unit tests")
+    else:
+        passed += 1
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        conf = fz = 0
+        for name, data, exp, kind in imggen.all_cases():
+            ext = "png" if name.startswith("png") else "bmp" if name.startswith("bmp") else "jpg"
+            f = td / f"{name}.{ext}"; f.write_bytes(data)
+            out = td / f"{name}.raw"
+            r = run("decode", f, out)
+            line = r.stdout.strip()
+            ok = False
+            if r.returncode == 0 and kind == "unsupported":
+                ok = line.startswith("ERR")
+            elif r.returncode == 0 and line.startswith("OK"):
+                got = out.read_bytes()
+                if kind == "exact":
+                    ok = got == exp
+                    if not ok and len(got) == len(exp):
+                        i = next(i for i in range(len(got)) if got[i] != exp[i])
+                        line = f"first diff at byte {i}: got {got[i]} want {exp[i]}"
+                elif len(got) == len(exp):
+                    mx, mean = JPEG_TOL[kind]
+                    diffs = [abs(a - b) for a, b in zip(got, exp)]
+                    # ignore alpha bytes (always 255 in both)
+                    d = max(diffs); m = sum(diffs) / len(diffs)
+                    ok = d <= mx and m <= mean
+                    line = f"max {d} mean {m:.2f} (limit {mx}/{mean})"
+            conf += 1
+            if ok:
+                passed += 1
+            else:
+                failed += 1; fails.append(name); print(f"FAIL {name}: {line}")
+            # fuzz a representative subset (all formats/variants would be slow)
+            if kind != "unsupported" and (conf % 7 == 0 or name.startswith("jpeg") or "pillow" in name):
+                r = run("fuzz", f)
+                fz += 1
+                if r.returncode == 0:
+                    passed += 1
+                else:
+                    failed += 1; fails.append("fuzz " + name); print(r.stdout.strip() or r.stderr.strip() or f"crash rc={r.returncode}")
+        print(f"decoder conformance cases: {conf}; fuzzed inputs: {fz}")
+    print(f"TOTAL: {passed} passed, {failed} failed")
+    if fails:
+        print("failures:", ", ".join(fails[:20]))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
