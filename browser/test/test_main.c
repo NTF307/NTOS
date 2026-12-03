@@ -9,11 +9,13 @@ static void m_free(void *c, void *p) { (void)c; free(p); }
 const struct b_mem bt_mem = { 0, m_alloc, m_free };
 
 void test_html(void);
+void test_css(void);
 
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
     test_html();
+    test_css();
     printf("browser tests: %d checks, %d failures\n", bt_checks, bt_fails);
     return bt_fails ? 1 : 0;
 }
