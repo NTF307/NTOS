@@ -8,6 +8,10 @@
 #include "kernel.h"
 #include <ntos/syscall.h>
 
+#ifndef SYS_PING
+#define SYS_PING 0x8D   /* pending approval: see syscall.h */
+#endif
+
 enum { VN_FILE = 1, VN_DIR, VN_DEV };
 enum { DEV_CONSOLE = 1, DEV_NULL, DEV_ZERO, DEV_RANDOM };
 

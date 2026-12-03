@@ -57,6 +57,23 @@ void sys_debug_log(const char *s) { S2(SYS_DEBUG_LOG, s, strlen(s)); }
 int  sys_sysinfo(struct ntos_sysinfo *si) { return (int)S1(SYS_SYSINFO, si); }
 int  sys_random(void *b, size_t n) { return (int)S2(SYS_RANDOM, b, n); }
 
+/* ---- network ------------------------------------------------------------------------------------------ */
+int  sys_socket(int type) { return (int)S1(SYS_SOCKET, type); }
+int  sys_connect(int fd, uint32_t ip, uint16_t port) { return (int)S3(SYS_CONNECT, fd, ip, port); }
+int  sys_bind(int fd, uint32_t ip, uint16_t port) { return (int)S3(SYS_BIND, fd, ip, port); }
+int  sys_listen(int fd, int backlog) { return (int)S2(SYS_LISTEN, fd, backlog); }
+int  sys_accept(int fd, uint32_t *ip, uint16_t *port) { return (int)S3(SYS_ACCEPT, fd, ip, port); }
+long sys_send(int fd, const void *b, size_t n, int fl) { return sys_call6(SYS_SEND, fd, (long)b, (long)n, fl, 0, 0); }
+long sys_recv(int fd, void *b, size_t n, int fl) { return sys_call6(SYS_RECV, fd, (long)b, (long)n, fl, 0, 0); }
+long sys_sendto(int fd, const void *b, size_t n, int fl, uint32_t ip, uint16_t port) { return sys_call6(SYS_SENDTO, fd, (long)b, (long)n, fl, ip, port); }
+long sys_recvfrom(int fd, void *b, size_t n, int fl, uint32_t *ip, uint16_t *port) { return sys_call6(SYS_RECVFROM, fd, (long)b, (long)n, fl, (long)ip, (long)port); }
+int  sys_dns_resolve(const char *host, uint32_t *ip) { return (int)S2(SYS_DNS_RESOLVE, host, ip); }
+int  sys_net_info(struct ntos_net_info *ni) { return (int)S1(SYS_NET_INFO, ni); }
+int  sys_poll(struct ntos_pollfd *fds, int n, int64_t timeout_ms) { return (int)S3(SYS_POLL, fds, n, timeout_ms); }
+int  sys_shutdown(int fd, int how) { return (int)S2(SYS_SHUTDOWN, fd, how); }
+int  sys_ping(uint32_t ip, uint16_t seq, uint16_t len, uint32_t timeout_ms, uint32_t *rtt)
+{ return (int)sys_call6(SYS_PING, ip, ((long)seq << 16) | len, timeout_ms, (long)rtt, 0, 0); }
+
 /* ---- threads and locks -------------------------------------------------------------------------------- */
 struct tstart { void (*fn)(void *); void *arg; };
 

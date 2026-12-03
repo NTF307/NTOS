@@ -18,6 +18,7 @@ static struct ntos_netdev *devs[MAXDEV];
 static int ndevs;
 static struct ntos_netdev *active;               /* the NIC the stack runs on */
 static net_t *stack;
+static struct mutex ping_mx = MUTEX_INIT;
 static struct mutex net_mx = MUTEX_INIT;         /* guards the stack: rx, timers, socket API */
 static struct waitq netq = WAITQ_INIT;           /* wakes the network thread (frames, link, kick); also guards the ring */
 static struct waitq gen_wq = WAITQ_INIT;         /* socket callers sleeping on net_generation */
@@ -436,6 +437,30 @@ int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint6
         return copy_to_user((void *)a0, &ni, sizeof ni) ? -NTOS_EFAULT : 0;
     }
     case SYS_POLL: return sys_poll(p, a0, (int)a1, (int64_t)a2);
+    case SYS_PING: {                                         /* (ip_be, seq << 16 | payload_len, timeout_ms, uint32 *rtt_ms) */
+        uint16_t seq = (uint16_t)(a1 >> 16), plen = (uint16_t)a1 ? (uint16_t)a1 : 32;
+        uint32_t rtt = 0;
+        mutex_lock(&ping_mx);                                /* the stack tracks one outstanding echo request */
+        mutex_lock(&net_mx);
+        r = net_ping_send(stack, (uint32_t)a0, seq, plen);
+        mutex_unlock(&net_mx);
+        uint64_t t0 = time_ms(), tmo = a2 ? a2 : 3000;
+        while (r == 0) {
+            uint16_t rs;
+            uint32_t from;
+            mutex_lock(&net_mx);
+            r = net_ping_result(stack, &rs, &rtt, &from);
+            uint32_t gen = gen_now();
+            mutex_unlock(&net_mx);
+            if (r != -NTOS_EAGAIN) { if (r == 0 && rs != seq) r = -NTOS_EAGAIN; else break; }
+            if (p->killed) { r = -NTOS_EAGAIN; break; }
+            if (time_ms() - t0 >= tmo) { r = -NTOS_ETIMEDOUT; break; }
+            wait_gen(p, gen, 100);
+        }
+        mutex_unlock(&ping_mx);
+        if (r == 0 && a3 && copy_to_user((void *)a3, &rtt, 4)) return -NTOS_EFAULT;
+        return r;
+    }
     }
     return -NTOS_ENOSYS;
 }

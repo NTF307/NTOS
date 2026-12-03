@@ -254,7 +254,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_RANDOM: return sys_random(a0, a1);
     default:
         if ((nr >= SYS_WIN_CREATE && nr <= SYS_WIN_WORK_AREA)) return gfx_syscall(p, nr, a0, a1, a2, a3);
-        if (nr >= SYS_SOCKET && nr <= SYS_SHUTDOWN) return net_syscall(p, nr, a0, a1, a2, a3, a4, a5);
+        if (nr >= SYS_SOCKET && nr <= SYS_PING) return net_syscall(p, nr, a0, a1, a2, a3, a4, a5);
         return -NTOS_ENOSYS;
     }
 }

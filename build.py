@@ -108,7 +108,8 @@ def build_uefi():
 
 USER_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-Os", "-ffreestanding", "-fno-stack-protector", "-fno-pic", "-fno-pie",
                "-mno-red-zone", "-ffunction-sections", "-fdata-sections", "-fno-builtin", "-I", str(ROOT / "include"),
-               "-I", str(ROOT / "lib" / "u" / "include"), "-I", str(ROOT / "lib" / "include")]
+               "-I", str(ROOT / "lib" / "u" / "include"), "-I", str(ROOT / "lib" / "include"),
+               "-I", str(ROOT / "tls"), "-I", str(ROOT / "http"), "-I", str(ROOT / "third_party" / "bearssl" / "inc")]
 
 
 def build_apps():
@@ -130,13 +131,19 @@ def build_apps():
         if not d.is_dir() or not srcs:
             continue
         extra = d / "EXTRA"                      # more sources from elsewhere in the repo (repo-relative, one per line)
-        if extra.exists():
-            srcs += [ROOT / l.strip() for l in extra.read_text().splitlines() if l.strip()]
+        if extra.exists():                       # lines may be globs (third_party/bearssl/src/**/*.c)
+            for l in extra.read_text().splitlines():
+                l = l.strip()
+                if l:
+                    srcs += sorted(ROOT.glob(l)) if any(ch in l for ch in "*?[") else [ROOT / l]
         objs = []
         for s in srcs:
             o = OBJ / "apps" / d.name / (s.parent.name + "_" + s.name + ".o")
             o.parent.mkdir(parents=True, exist_ok=True)
-            run([clang, *ELF_TARGET, *USER_CFLAGS, "-c", s, "-o", o])
+            if "third_party" in s.parts and o.exists() and o.stat().st_mtime > max(s.stat().st_mtime, Path(__file__).stat().st_mtime):
+                objs.append(o)                   # vendored code: rebuild only when the source or build.py changed
+                continue
+            run([clang, *ELF_TARGET, *USER_CFLAGS, "-I", str(ROOT / "third_party" / "bearssl" / "src"), "-c", s, "-o", o])
             objs.append(o)
         elf = outdir / (d.name + ".elf")
         run([toolchain.tool("ld.lld"), "-T", ROOT / "lib" / "u" / "user.ld", "-z", "max-page-size=4096", "--gc-sections",

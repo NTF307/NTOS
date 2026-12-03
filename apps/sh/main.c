@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Minimal shell. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit.
+/* Minimal shell. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig net.
  * `echo text > file` and `>>` redirect echo/cat output. Anything else runs /sys/bin/<name> (or a path). */
 #include <ntos.h>
 #include <stdio.h>
@@ -92,9 +92,33 @@ static int cmd_date(void)
     return 0;
 }
 
+static void ip_out(const char *label, uint32_t ip_be)
+{
+    const uint8_t *b = (const uint8_t *)&ip_be;
+    printf("  %-8s %u.%u.%u.%u\n", label, b[0], b[1], b[2], b[3]);
+}
+
+/* ifconfig / net: the stack's view of the first NIC (SYS_NET_INFO) */
+static int cmd_net(void)
+{
+    struct ntos_net_info ni;
+    int r = sys_net_info(&ni);
+    if (r < 0) { printf("net: error %d\n", r); return 1; }
+    printf("eth0  mac %02x:%02x:%02x:%02x:%02x:%02x  %s\n", ni.mac[0], ni.mac[1], ni.mac[2], ni.mac[3], ni.mac[4], ni.mac[5],
+           ni.configured ? (ni.dhcp ? "configured (DHCP)" : "configured (static)") : "not configured");
+    if (!ni.configured) return 0;
+    ip_out("ip", ni.ip_be);
+    ip_out("mask", ni.mask_be);
+    ip_out("gateway", ni.gateway_be);
+    ip_out("dns", ni.dns_be[0]);
+    if (ni.dns_be[1]) ip_out("dns", ni.dns_be[1]);
+    if (ni.dhcp) printf("  lease    %u s left\n", (unsigned)ni.lease_left_s);
+    return 0;
+}
+
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -163,6 +187,7 @@ static int exec_line(char *line)
     else if (!strcmp(c, "cd")) { int r = sys_chdir(argc > 1 ? argv[1] : "/"); if (r) { printf("cd: error %d\n", r); rc = 1; } }
     else if (!strcmp(c, "pwd")) { char b[256]; sys_getcwd(b, sizeof b); out(b); out("\n"); }
     else if (!strcmp(c, "mem")) rc = cmd_mem();
+    else if (!strcmp(c, "ifconfig") || !strcmp(c, "net")) rc = cmd_net();
     else if (!strcmp(c, "uptime")) rc = cmd_uptime();
     else if (!strcmp(c, "cpus")) rc = cmd_cpus();
     else if (!strcmp(c, "date")) rc = cmd_date();

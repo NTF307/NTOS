@@ -531,6 +531,13 @@ void proc_start_init(int gui)
     {   const char *t = cmdline_get("theme");
         if (t && !strncmp(t, "dark", 4)) kargs_add(&a, "--dark");
     }
+    {   const char *u = cmdline_get("nettest");            /* nettest=URL: init fetches it once the desktop/shell is up (qemutest) */
+        char arg[160] = "--nettest=";
+        size_t k = strlen(arg);
+        while (u && *u && *u != ' ' && k < sizeof arg - 1) arg[k++] = *u++;
+        arg[k] = 0;
+        if (k > 10) kargs_add(&a, arg);
+    }
     int r = proc_spawn(0, "/sys/bin/init", &a);
     if (r < 0) kprintf("NTOS: cannot start /sys/bin/init (error %d)\n", r);
 }

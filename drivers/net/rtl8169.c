@@ -55,7 +55,6 @@ struct r169 {
 
 static inline uint8_t  rd8(struct r169 *r, uint32_t o) { return *(volatile uint8_t *)(r->mmio + o); }
 static inline uint16_t rd16(struct r169 *r, uint32_t o) { return *(volatile uint16_t *)(r->mmio + o); }
-static inline uint32_t rd32(struct r169 *r, uint32_t o) { return *(volatile uint32_t *)(r->mmio + o); }
 static inline void wr8(struct r169 *r, uint32_t o, uint8_t v) { *(volatile uint8_t *)(r->mmio + o) = v; }
 static inline void wr16(struct r169 *r, uint32_t o, uint16_t v) { *(volatile uint16_t *)(r->mmio + o) = v; }
 static inline void wr32(struct r169 *r, uint32_t o, uint32_t v) { *(volatile uint32_t *)(r->mmio + o) = v; }
