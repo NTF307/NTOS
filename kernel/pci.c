@@ -217,7 +217,7 @@ int irq_register(struct ntos_pci_dev *d, ntos_irq_handler h, void *ctx)
         e[0] = 0xFEE00000u | (dest << 12); e[1] = 0; e[2] = (uint32_t)v; e[3] = 0;
         wr16(d, n->msix + 2, (uint16_t)((ctl | 0x8000) & ~0x4000));    /* enable, unmask */
         pci_write32(d, 4, (pci_read32(d, 4) & 0xFFFF) | (1u << 10));   /* INTx off */
-        n->vector = (uint8_t)v; n->irq_mode = 2;
+        n->vector = (uint8_t)v; n->irq_mode = 2; kprintf("NTOS: pci %02x:%02x.%u: MSI-X vector %d\n", d->bus, d->slot, d->func, v);
         return 0;
     }
 try_msi:
@@ -231,7 +231,7 @@ try_msi:
         else pci_write32(d, n->msi + 8, (uint32_t)v);
         wr16(d, n->msi + 2, (uint16_t)((ctl & ~0x70) | 1));
         pci_write32(d, 4, (pci_read32(d, 4) & 0xFFFF) | (1u << 10));
-        n->vector = (uint8_t)v; n->irq_mode = 1;
+        n->vector = (uint8_t)v; n->irq_mode = 1; kprintf("NTOS: pci %02x:%02x.%u: MSI vector %d\n", d->bus, d->slot, d->func, v);
         return 0;
     }
     /* legacy INTx. Without an AML interpreter we cannot read _PRT, so use the

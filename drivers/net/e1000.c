@@ -45,6 +45,9 @@
 #define IC_RXDMT0 (1u << 4)
 #define IC_RXO    (1u << 6)
 #define IC_RXT0   (1u << 7)
+#define IC_RXQ0   (1u << 20)         /* MSI-X causes (82574) */
+#define IC_TXQ0   (1u << 22)
+#define IC_OTHER  (1u << 24)
 
 #define NRX 128
 #define NTX 64
@@ -107,8 +110,8 @@ static void e1k_irq(void *ctx)
 {
     struct e1k *e = ctx;
     uint32_t icr = rd(e, R_ICR);                        /* read clears */
-    if (icr & (IC_RXT0 | IC_RXDMT0 | IC_RXO)) e1k_rx(e);
-    if (icr & IC_LSC) netdev_link_changed(&e->dev, !!(rd(e, R_STATUS) & ST_LU), 1000);
+    if (icr & (IC_RXT0 | IC_RXDMT0 | IC_RXO | IC_RXQ0)) e1k_rx(e);
+    if (icr & (IC_LSC | IC_OTHER)) netdev_link_changed(&e->dev, !!(rd(e, R_STATUS) & ST_LU), 1000);
 }
 
 static uint16_t eeprom_read(struct e1k *e, int word)
@@ -183,7 +186,7 @@ static int e1k_probe(struct ntos_pci_dev *pd)
     e->dev.speed_mbps = 1000;
     int r = irq_register(pd, e1k_irq, e);
     if (r) { kprintf("e1000: no interrupt (%d), driver disabled\n", r); return r; }
-    wr(e, R_IMS, IC_LSC | IC_RXDMT0 | IC_RXO | IC_RXT0);
+    wr(e, R_IMS, IC_LSC | IC_RXDMT0 | IC_RXO | IC_RXT0 | (e->e1000e ? IC_RXQ0 | IC_OTHER : 0));
     pd->driver_data = e;
     return netdev_register(&e->dev);
 }
