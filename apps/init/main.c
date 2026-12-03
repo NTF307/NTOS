@@ -32,6 +32,16 @@ static void nettest(const char *url)
     sys_wait(pid, &status);
 }
 
+/* claudegui=<base url>: open the Claude window against a mock API server; does not wait (qemutest types into it) */
+static void claudegui(const char *base)
+{
+    char burl[200], key[] = "--key=mock-key-not-a-real-key";
+    snprintf(burl, sizeof burl, "--base-url=%s", base);
+    const char *argv[4] = { "/sys/bin/claude-gui", key, burl, 0 };
+    int pid = sys_spawn(argv[0], argv);
+    if (pid < 0) printf("init: cannot start claude-gui (%d)\n", pid);
+}
+
 /* playtest=<hz>: play a 1.5 s tone through the mixer (qemutest records it with -audiodev wav) */
 static void playtest(const char *hz)
 {
@@ -78,13 +88,14 @@ static void claudetest(const char *base)
 int main(int argc, char **argv)
 {
     int gui = 0, dark = 0;
-    const char *nt = 0, *ct = 0, *pt = 0;
+    const char *nt = 0, *ct = 0, *pt = 0, *cgu = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gui")) gui = 1;
         if (!strcmp(argv[i], "--dark")) dark = 1;
         if (!strncmp(argv[i], "--nettest=", 10)) nt = argv[i] + 10;
         if (!strncmp(argv[i], "--claudetest=", 13)) ct = argv[i] + 13;
         if (!strncmp(argv[i], "--playtest=", 11)) pt = argv[i] + 11;
+        if (!strncmp(argv[i], "--claudegui=", 12)) cgu = argv[i] + 12;
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
     struct ntos_stat st;
@@ -94,6 +105,7 @@ int main(int argc, char **argv)
         if (have_test) run("/sys/bin/test");           /* runs while the desktop is already on screen */
         if (nt) nettest(nt);
         if (ct) claudetest(ct);
+        if (cgu) claudegui(cgu);
         if (pt) playtest(pt);
         for (;;) {
             int status = 0;
