@@ -63,9 +63,14 @@ void ntos_icon_draw(struct ntos_gc *gc, const struct ntos_theme *th, int icon, i
     case NTOS_ICON_FILE:
     case NTOS_ICON_TEXT:
     case NTOS_ICON_IMAGE:
+    case NTOS_ICON_VIDEO:
         page(&c, th->text_dim, th->surface);
         if (icon == NTOS_ICON_TEXT)
             for (int i = 0; i < 4; i++) rrect(&c, 31, 40 + i * 12, i == 3 ? 24 : 38, 5, 2, th->text_dim);
+        if (icon == NTOS_ICON_VIDEO) {
+            static const int16_t PL[] = { 38, 40, 38, 74, 66, 57 };
+            poly(&c, PL, 3, th->accent);
+        }
         if (icon == NTOS_ICON_IMAGE) {
             poly(&c, MOUNT, 5, th->accent);
             circle(&c, 40, 38, 7, th->accent);
@@ -126,6 +131,13 @@ void ntos_icon_draw(struct ntos_gc *gc, const struct ntos_theme *th, int icon, i
         circle(&c, 36, 45, 5, th->accent); circle(&c, 50, 45, 5, th->accent); circle(&c, 64, 45, 5, th->accent);
         break;
     }
+    case NTOS_ICON_APP_VIDEO: {
+        static const int16_t PL[] = { 40, 36, 40, 66, 66, 51 };
+        tile(&c);
+        rrect(&c, 16, 24, 68, 52, 8, cream);
+        poly(&c, PL, 3, th->accent);
+        break;
+    }
     case NTOS_ICON_APP_ABOUT:
         ntos_logo_tile(gc, th, x, y, size, 0);
         break;
@@ -162,6 +174,7 @@ static int ext_in(const char *name, const char *list)
 int ntos_icon_for_name(const char *name)
 {
     if (ext_in(name, "png,jpg,jpeg,bmp")) return NTOS_ICON_IMAGE;
+    if (ext_in(name, "avi")) return NTOS_ICON_VIDEO;
     if (ext_in(name, "txt,md,c,h,py,log,ini,cfg,json,xml,html,css,js,asm,sh,csv,conf")) return NTOS_ICON_TEXT;
     return NTOS_ICON_FILE;
 }
@@ -174,6 +187,7 @@ int ntos_icon_for_app_id(const char *id)
     if (!strcmp(id, "settings")) return NTOS_ICON_APP_SETTINGS;
     if (!strcmp(id, "about")) return NTOS_ICON_APP_ABOUT;
     if (!strcmp(id, "claude-gui")) return NTOS_ICON_APP_CLAUDE;
+    if (!strcmp(id, "video")) return NTOS_ICON_APP_VIDEO;
     return NTOS_ICON_APP_GENERIC;
 }
 
@@ -187,6 +201,7 @@ int ntos_icon_for_title(const char *t)
 {
     if (ends_with(t, "Text Editor")) return NTOS_ICON_APP_EDITOR;
     if (ends_with(t, "Image Viewer")) return NTOS_ICON_APP_IMGVIEW;
+    if (ends_with(t, "Video Player")) return NTOS_ICON_APP_VIDEO;
     if (ends_with(t, "Files")) return NTOS_ICON_APP_FILES;
     if (ends_with(t, "Settings")) return NTOS_ICON_APP_SETTINGS;
     if (ends_with(t, "About NTOS")) return NTOS_ICON_APP_ABOUT;

@@ -919,7 +919,7 @@ int app_run(const struct app_env *env, const struct app_def *def, const char *ar
 {
     struct app *a = app_create(env, def, arg);
     if (!a) return -NTOS_ENOMEM;
-    while (app_pump(a)) if (env->sleep_ms) env->sleep_ms(env->ctx, 10);
+    while (app_pump(a)) if (env->sleep_ms) env->sleep_ms(env->ctx, a->wants_fast ? 8 : 60);
     app_destroy(a);
     return 0;
 }

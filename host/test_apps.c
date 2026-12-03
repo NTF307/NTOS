@@ -10,6 +10,7 @@
 #include "wm_host.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
+#include "../gui/video/avi.h"
 #include "../apps/netbox/claude_gui.h"
 
 static int g_pass, g_fail;
@@ -1694,8 +1695,8 @@ static void test_claude_gui_more(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 6 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
-          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "about"));
+    CHECK(shell_app_count == 7 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
+          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "video") && !strcmp(shell_apps[6].id, "about"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -1807,6 +1808,367 @@ static void test_font_blob(const char *path)
     free(bad);                                  /* the good blob stays: the fonts point into it for the rest of the run */
 }
 
+/* ------------------------------------------------------------------ video player */
+static int g_live;
+static void *cnt_ra(void *c, void *p, size_t sz)
+{
+    (void)c;
+    if (!sz) { if (p) g_live--; free(p); return NULL; }
+    if (!p) g_live++;
+    return p ? realloc(p, sz) : malloc(sz);
+}
+
+static void vrun(int total_ms, int step_ms)
+{
+    for (int t = 0; t < total_ms; t += step_ms) { H.now_ms += (uint64_t)step_ms; hostwm_step(&H); }
+}
+
+static struct app *vstart(const char *file)
+{
+    char path[96];
+    snprintf(path, sizeof path, "/videos/%s", file);
+    struct app *a = hostwm_launch_app(&H, "video", path);
+    hostwm_step(&H);
+    return a;
+}
+
+static void vshot(const char *name)
+{
+    const char *dir = getenv("NTOS_VIDEO_SHOTS");
+    if (!dir) return;
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s.png", dir, name);
+    host_save_image(&H.screen, path);
+}
+
+static void video_demux(void)
+{
+    size_t n;
+    fresh(&ntos_theme_light);
+    char *d = slurp_h("/videos/clip_adpcm.avi", &n);
+    CHECK(d != NULL);
+    struct avi av;
+    CHECK(avi_open(&av, d, n, cnt_ra, NULL) == 0);
+    CHECK(av.w == 64 && av.h == 48 && av.nv == 20 && av.has_audio && av.afmt == 0x11 && av.ach == 1 && av.arate == 11025 && av.aspb == 505);
+    CHECK(av.duration_ms == 2000 && avi_frame_ms(&av, 10) == 1000 && avi_frame_at(&av, 1050) == 10 && avi_frame_at(&av, 999999) == 19);
+    int mono = 1;
+    for (uint32_t i = 0; i < av.na; i++) if (av.acum[i + 1] < av.acum[i]) mono = 0;
+    CHECK(mono && av.acum[av.na] >= 22050 && av.acum[av.na] < 22050 + 2 * 505);
+    CHECK(avi_audio_chunk_at(&av, 0) == 0 && avi_audio_chunk_at(&av, av.acum[av.na]) <= av.na - 1);
+    /* the first ADPCM blocks decode to the test tune: starts at 0, peaks near the synthesised amplitude */
+    int16_t pcm[1024];
+    int peak = 0, got = 0;
+    for (uint32_t i = 0; i < 10 && i < av.na; i++) {
+        int f = adpcm_ima_block(av.d + av.a[i].off, av.ablock, 1, pcm, 1024);
+        if (i == 0) CHECK(f == 505 && pcm[0] == 0);
+        for (int k = 0; k < f; k++) { int m = pcm[k] < 0 ? -pcm[k] : pcm[k]; if (m > peak) peak = m; }
+        got += f;
+    }
+    CHECK(got > 1000 && peak > 5000 && peak < 12000);
+    CHECK(adpcm_ima_block(av.d + av.a[0].off, av.ablock, 1, pcm, 100) == 0);            /* output buffer too small */
+    avi_close(&av);
+    CHECK(g_live == 0);
+
+    /* truncated: the complete chunks are kept; too short: refused */
+    CHECK(avi_open(&av, d, n / 2, cnt_ra, NULL) == 0 && av.nv > 0 && av.nv < 20);
+    avi_close(&av);
+    CHECK(avi_open(&av, d, 100, cnt_ra, NULL) < 0 && avi_open(&av, d, 0, cnt_ra, NULL) < 0 && avi_open(&av, "RIFFxxxxWAVE", 12, cnt_ra, NULL) < 0);
+    /* another codec: a clear error naming it */
+    char *c = malloc(n);
+    memcpy(c, d, n);
+    for (size_t i = 0; i + 4 <= n; i++) if (!memcmp(c + i, "MJPG", 4)) memcpy(c + i, "H264", 4);
+    CHECK(avi_open(&av, c, n, cnt_ra, NULL) == -NTOS_ENOSYS && av.vfourcc == ('H' | '2' << 8 | '6' << 16 | '4' << 24));
+    /* silly dimensions */
+    memcpy(c, d, n);
+    for (size_t i = 0; i + 8 < n; i++) if (!memcmp(c + i, "strf", 4)) { c[i + 8 + 4] = (char)0xFF; c[i + 8 + 5] = (char)0xFF; break; }
+    CHECK(avi_open(&av, c, n, cnt_ra, NULL) == -NTOS_EINVAL);
+    free(c);
+    /* fuzz: flipped bytes and cuts never crash and never produce entries outside the file */
+    int ok = 1, opened = 0;
+    for (int it = 0; it < 600; it++) {
+        char *m = malloc(n);
+        memcpy(m, d, n);
+        int flips = 1 + (int)(rnd() % 6);
+        for (int k = 0; k < flips; k++) m[rnd() % (n < 2048 ? n : 2048)] ^= (char)(1u << (rnd() % 8));
+        size_t cut = (it & 3) == 0 ? rnd() % n : n;
+        if (avi_open(&av, m, cut, cnt_ra, NULL) == 0) {
+            opened++;
+            for (uint32_t i = 0; i < av.nv; i++) if ((uint64_t)av.v[i].off + av.v[i].size > cut) { ok = 0; printf("  v[%u] off=%u size=%u cut=%zu it=%d\n", i, av.v[i].off, av.v[i].size, cut, it); }
+            for (uint32_t i = 0; i < av.na; i++) if ((uint64_t)av.a[i].off + av.a[i].size > cut) { ok = 0; printf("  a[%u] off=%u size=%u cut=%zu it=%d\n", i, av.a[i].off, av.a[i].size, cut, it); }
+            if (av.w < 1 || av.h < 1 || av.w > AVI_MAX_DIM || av.h > AVI_MAX_DIM || !av.nv) { ok = 0; printf("  dims %d %d nv %u\n", av.w, av.h, av.nv); }
+            avi_close(&av);
+        }
+        free(m);
+    }
+    if (!(ok && opened > 100 && g_live == 0)) printf("  demux fuzz: ok=%d opened=%d live=%d\n", ok, opened, g_live);
+    CHECK(ok && opened > 100 && g_live == 0);
+    free(d);
+
+    /* the other fixtures */
+    static const struct { const char *f; int w, h, audio, fmt, ch; uint32_t rate; } F[] = {
+        { "clip_adpcm_st.avi", 64, 48, 1, 0x11, 2, 22050 }, { "clip_pcm16.avi", 48, 32, 1, 1, 2, 8000 },
+        { "clip_pcm8.avi", 48, 32, 1, 1, 1, 8000 }, { "clip_silent.avi", 48, 32, 0, 0, 0, 0 }, { "clip_wide.avi", 160, 90, 1, 0x11, 1, 8000 } };
+    for (unsigned i = 0; i < sizeof F / sizeof F[0]; i++) {
+        char p[64];
+        snprintf(p, sizeof p, "/videos/%s", F[i].f);
+        d = slurp_h(p, &n);
+        CHECK(d && avi_open(&av, d, n, cnt_ra, NULL) == 0);
+        CHECK(av.w == F[i].w && av.h == F[i].h && av.has_audio == F[i].audio && (!F[i].audio || (av.afmt == (uint32_t)F[i].fmt && av.ach == (uint32_t)F[i].ch && av.arate == F[i].rate)));
+        if (F[i].fmt == 0x11 && F[i].ch == 2) {                         /* stereo ADPCM: both channels decode */
+            int f = adpcm_ima_block(av.d + av.a[1].off, av.ablock, 2, pcm, 512);
+            CHECK(f == (int)av.aspb && f > 0);
+        }
+        avi_close(&av);
+        free(d);
+    }
+    CHECK(g_live == 0);
+    finish();
+}
+
+static void video_play(void)
+{
+    struct video_info vi;
+    /* normal playback with sound: 20 frames, shown on time, none dropped, the mixer is never over-filled */
+    fresh(&ntos_theme_light);
+    struct app *a = vstart("clip_adpcm.avi");
+    CHECK(a != NULL);
+    video_info(a, &vi);
+    CHECK(vi.loaded && !vi.failed && vi.playing && vi.w == 64 && vi.h == 48 && vi.nframes == 20 && vi.has_audio && !vi.silent && vi.dur_ms == 2000);
+    CHECK(title_is(a, "clip_adpcm.avi - Video Player"));
+    CHECK(H.au.open && H.au.rate == 11025 && H.au.ch == 1 && H.au.opens == 1 && H.au.vol == 80);
+    vrun(1000, 20);
+    video_info(a, &vi);
+    int64_t drift = (int64_t)vi.pos_ms - (int64_t)(H.au.played * 1000 / H.au.rate);
+    CHECK(vi.playing && vi.pos_ms > 700 && vi.pos_ms < 1300 && drift >= -150 && drift <= 150);      /* video follows the audio clock */
+    CHECK(vi.shown >= 8 && vi.shown <= 13 && vi.dropped == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    vshot("video-light-playing");
+    vrun(2500, 20);
+    video_info(a, &vi);
+    CHECK(vi.ended && !vi.playing && vi.shown == 19 && vi.dropped == 0 && !H.au.open && H.au.closes == 1);
+    CHECK(H.au.over_room == 0 && H.au.total_bytes >= 2u * 22050 - 2u * 505 && H.au.total_bytes <= 2u * (22050 + 2 * 505));
+    CHECK(H.nlog == 1 && !strncmp(H.logs[0], "NTOS: video ok frames=20 dropped=0 bad=0 audio=yes", 50));
+    vshot("video-light-ended");
+    /* Space on an ended video plays it again from the start */
+    hostwm_press(&H, KEY_SPACE, 0); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(vi.playing && !vi.ended && vi.pos_ms < 200 && H.au.opens == 2 && H.au.open);
+    /* pause: the stream is closed, the position holds; resume continues from there */
+    vrun(600, 20);
+    hostwm_press(&H, KEY_SPACE, 0); hostwm_step(&H);
+    video_info(a, &vi);
+    uint64_t held = vi.pos_ms;
+    CHECK(!vi.playing && !H.au.open && held > 400 && held < 800);
+    vrun(1000, 20);
+    video_info(a, &vi);
+    CHECK(vi.pos_ms == held && !vi.playing);
+    hostwm_press(&H, KEY_SPACE, 0); hostwm_step(&H);
+    vrun(300, 20);
+    video_info(a, &vi);
+    CHECK(vi.playing && vi.pos_ms >= held + 150 && vi.pos_ms < held + 500 && H.au.open && H.au.opens == 3);
+    /* keys: back / forward 5 s, restart */
+    hostwm_press(&H, KEY_RIGHT, 0); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(vi.pos_ms >= 1900 && vi.pos_ms <= 2000);                                      /* clamped to the end */
+    vrun(200, 20);
+    video_info(a, &vi);
+    CHECK(vi.ended);
+    hostwm_press(&H, KEY_HOME, 0); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(!vi.ended && vi.pos_ms < 100 && vi.shown == 0);
+    /* volume keys and mute */
+    hostwm_press(&H, KEY_SPACE, 0); hostwm_step(&H);                                    /* play */
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_DOWN, 0); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(vi.vol == 60 && H.au.vol == 60);
+    hostwm_type(&H, "m"); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(vi.vol == 0 && H.au.vol == 0);
+    hostwm_type(&H, "m"); hostwm_step(&H);
+    hostwm_press(&H, KEY_UP, 0); hostwm_step(&H);
+    CHECK(H.au.vol == 70);
+    /* hide the controls and bring them back */
+    hostwm_type(&H, "f"); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(vi.ui_hidden);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(!vi.ui_hidden);
+    /* mouse: click the picture = play/pause; click the seek bar jumps; the volume slider sets the level */
+    struct ntos_rect c = a->content;
+    hostwm_app_click(&H, a, c.x + c.w / 2, c.y + c.h / 3, NTOS_BTN_LEFT);
+    video_info(a, &vi);
+    CHECK(!vi.playing);
+    int bar_y = c.y + c.h - 56, play_x = c.x + NTOS_SPACE_M, time_x = play_x + 72 + NTOS_SPACE_M, seek_x = time_x + 118 + NTOS_SPACE_S;
+    int vol_x = c.x + c.w - NTOS_SPACE_M - 90, seek_w = vol_x - NTOS_SPACE_M - seek_x;
+    hostwm_app_click(&H, a, seek_x + seek_w * 3 / 4, bar_y + 28, NTOS_BTN_LEFT);
+    video_info(a, &vi);
+    CHECK(vi.pos_ms >= 1400 && vi.pos_ms <= 1600 && vi.shown >= 14 && vi.shown <= 16 && !vi.playing);
+    hostwm_app_click(&H, a, vol_x + 45, bar_y + 28, NTOS_BTN_LEFT);
+    video_info(a, &vi);
+    CHECK(vi.vol >= 48 && vi.vol <= 52);
+    hostwm_app_click(&H, a, play_x + 30, bar_y + 28, NTOS_BTN_LEFT);                    /* the Play button */
+    video_info(a, &vi);
+    CHECK(vi.playing && H.au.open && H.au.vol >= 48 && H.au.vol <= 52);
+    /* dragging the seek bar */
+    hostwm_app_move(&H, a, seek_x + 10, bar_y + 28);
+    hostwm_button(&H, NTOS_BTN_LEFT, 1);
+    hostwm_app_move(&H, a, seek_x + seek_w / 2, bar_y + 28); hostwm_step(&H);
+    hostwm_button(&H, NTOS_BTN_LEFT, 0); hostwm_step(&H);
+    video_info(a, &vi);
+    CHECK(vi.pos_ms >= 800 && vi.pos_ms <= 1250);
+    /* Ctrl+W while playing: the stream is closed, nothing leaks (finish checks) */
+    ctrl(0x1A); hostwm_step(&H);
+    CHECK(!H.au.open);
+    finish();
+
+    /* late frames are dropped, not queued: a stalled UI (500 ms between pumps) skips frames and still ends */
+    fresh(&ntos_theme_light);
+    H.au.no_device = 1;
+    a = vstart("clip_adpcm.avi");
+    vrun(4000, 500);
+    video_info(a, &vi);
+    CHECK(vi.ended && vi.shown == 19 && vi.dropped >= 8 && vi.dropped <= 19);
+    CHECK(H.au.over_room == 0 && H.nlog == 1);
+    finish();
+
+    /* a UI that is a little slow with sound: the ring (100 ms) still keeps up, so nothing is dropped */
+    fresh(&ntos_theme_light);
+    a = vstart("clip_adpcm.avi");
+    vrun(2600, 60);
+    video_info(a, &vi);
+    CHECK(vi.ended && vi.dropped <= 2 && H.au.over_room == 0);
+    finish();
+
+    /* a mixer that stops: the clock waits for the sound (no runaway video), then carries on */
+    fresh(&ntos_theme_light);
+    a = vstart("clip_adpcm.avi");
+    vrun(300, 20);
+    H.au.stalled = 1;
+    vrun(1500, 20);
+    video_info(a, &vi);
+    uint64_t st_pos = vi.pos_ms;
+    CHECK(vi.playing && st_pos < 500 && H.au.over_room == 0);
+    H.au.stalled = 0;
+    vrun(3000, 20);
+    video_info(a, &vi);
+    CHECK(vi.ended && vi.shown == 19);
+    finish();
+
+    /* no sound card: silent playback on the system clock */
+    fresh(&ntos_theme_light);
+    H.au.no_device = 1;
+    a = vstart("clip_adpcm.avi");
+    video_info(a, &vi);
+    CHECK(vi.playing && vi.has_audio && vi.silent && !H.au.open);
+    vrun(1000, 20);
+    video_info(a, &vi);
+    CHECK(vi.pos_ms >= 900 && vi.pos_ms <= 1100);
+    vrun(1500, 20);
+    video_info(a, &vi);
+    CHECK(vi.ended && vi.shown == 19 && H.au.opens == 0 && !strncmp(H.logs[0], "NTOS: video ok frames=20 dropped=0 bad=0 audio=none", 50));
+    finish();
+
+    /* a video without an audio track; PCM 8 / 16-bit; stereo ADPCM */
+    static const struct { const char *f; uint32_t rate; int ch; uint32_t bytes; } K[] = {
+        { "clip_silent.avi", 0, 0, 0 }, { "clip_pcm8.avi", 8000, 1, 8000 * 2 }, { "clip_pcm16.avi", 8000, 2, 8000 * 4 }, { "clip_adpcm_st.avi", 22050, 2, 22050 * 4 } };
+    for (unsigned i = 0; i < sizeof K / sizeof K[0]; i++) {
+        fresh(&ntos_theme_light);
+        a = vstart(K[i].f);
+        video_info(a, &vi);
+        CHECK(vi.playing && vi.has_audio == (K[i].rate != 0));
+        CHECK(H.au.open == (K[i].rate != 0) && (!K[i].rate || (H.au.rate == K[i].rate && H.au.ch == K[i].ch)));
+        vrun(2500, 20);
+        video_info(a, &vi);
+        CHECK(vi.ended && vi.shown == vi.nframes - 1 && vi.dropped == 0 && H.au.over_room == 0);
+        CHECK(H.au.total_bytes + 4 * 2048 >= K[i].bytes && H.au.total_bytes <= K[i].bytes + 4 * 2048 && !H.au.open);
+        finish();
+    }
+
+    /* picture scaling and the dark theme */
+    fresh(&ntos_theme_dark);
+    a = vstart("clip_wide.avi");
+    vrun(500, 20);
+    CHECK(hostwm_verify_full(&H) == 0);
+    vshot("video-dark-playing");
+    finish();
+}
+
+static void video_errors(void)
+{
+    struct video_info vi;
+    size_t n;
+    fresh(&ntos_theme_light);
+    char *d = slurp_h("/videos/clip_adpcm.avi", &n);
+    char *c = malloc(n);
+    memcpy(c, d, n);
+    for (size_t i = 0; i + 4 <= n; i++) if (!memcmp(c + i, "MJPG", 4)) memcpy(c + i, "H264", 4);
+    fs_write_file(&H.fs, "/videos/h264.avi", c, n);
+    fs_write_file(&H.fs, "/videos/cut.avi", d, 60);
+    fs_write_file(&H.fs, "/videos/text.avi", "this is not a video\n", 20);
+    fs_write_file(&H.fs, "/videos/half.avi", d, n / 2);
+    free(c); free(d);
+    struct app *a = vstart("h264.avi");
+    video_info(a, &vi);
+    CHECK(vi.failed && !vi.loaded && strstr(vi.err, "H264") && strstr(vi.err, "MJPEG"));
+    CHECK(hostwm_verify_full(&H) == 0);
+    vshot("video-light-error");
+    hostwm_press(&H, KEY_SPACE, 0); hostwm_step(&H);                                    /* nothing to play: no crash */
+    ctrl(0x1A); hostwm_step(&H);
+    a = vstart("cut.avi"); video_info(a, &vi); CHECK(vi.failed && vi.err[0]); ctrl(0x1A); hostwm_step(&H);
+    a = vstart("text.avi"); video_info(a, &vi); CHECK(vi.failed && vi.err[0]); ctrl(0x1A); hostwm_step(&H);
+    a = vstart("missing.avi"); video_info(a, &vi); CHECK(vi.failed && vi.err[0]); ctrl(0x1A); hostwm_step(&H);
+    a = vstart("half.avi");                                                             /* cut short: plays what is there */
+    video_info(a, &vi);
+    CHECK(vi.loaded && vi.nframes > 3 && vi.nframes < 20);
+    vrun(3000, 20);
+    video_info(a, &vi);
+    CHECK(vi.ended && !H.au.open);
+    /* opening another file from the same window replaces the first one */
+    a = hostwm_launch_app(&H, "video", NULL);
+    video_info(a, &vi);
+    CHECK(!vi.loaded && !vi.failed);
+    CHECK(hostwm_verify_full(&H) == 0);
+    ctrl(0x12); hostwm_step(&H);                                                        /* Ctrl+O file dialog */
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_step(&H);
+    /* opened from Files by extension */
+    CHECK(!strcmp(app_for_file("x.AVI"), "video") && app_find("video") == &app_video);
+    ctrl(0x1A); hostwm_step(&H);
+    finish();
+}
+
+/* the whole app under random input while a video plays: nothing crashes, nothing leaks, the mixer is never over-filled */
+static void video_fuzz(void)
+{
+    for (uint32_t seed = 1; seed <= 4; seed++) {
+        rng = seed * 2654435761u + 7;
+        fresh(seed & 1 ? &ntos_theme_light : &ntos_theme_dark);
+        struct app *a = vstart(seed & 2 ? "clip_adpcm_st.avi" : "clip_pcm16.avi");
+        for (int i = 0; i < 1500 && a; i++) {
+            uint32_t r = rnd();
+            struct ntos_rect c = a->content;
+            switch (r % 9) {
+            case 0: hostwm_app_click(&H, a, c.x + (int)(rnd() % (uint32_t)c.w), c.y + (int)(rnd() % (uint32_t)c.h), NTOS_BTN_LEFT); break;
+            case 1: hostwm_press(&H, KEY_SPACE, 0); break;
+            case 2: hostwm_press(&H, KEY_LEFT + (int)(rnd() % 2) * 0, 0); break;
+            case 3: hostwm_press(&H, KEY_RIGHT, 0); break;
+            case 4: hostwm_press(&H, KEY_UP + (int)(rnd() % 2) * (KEY_DOWN - KEY_UP), 0); break;
+            case 5: hostwm_type(&H, rnd() & 1 ? "m" : "f"); break;
+            case 6: hostwm_press(&H, KEY_HOME, 0); break;
+            case 7: H.au.stalled = (int)(rnd() & 1); break;
+            default: break;
+            }
+            H.now_ms += 5 + rnd() % 60;
+            hostwm_step(&H);
+            if (!hostwm_find_app(&H, "video")) a = NULL;
+        }
+        CHECK(H.au.over_room == 0);
+        finish();
+    }
+}
+
 int test_apps_run(const char *testdata, const char *extra, const char *fnt)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1825,6 +2187,10 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_storage();
     test_claude_gui();
     test_claude_gui_more();
+    video_demux();
+    video_play();
+    video_errors();
+    video_fuzz();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
     printf("apps: %d passed, %d failed\n", g_pass, g_fail);

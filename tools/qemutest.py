@@ -570,6 +570,29 @@ def check_claude_gui(text, mock):
     return True, "window typed into with sendkey: 2 requests (tool_use then end_turn), key not logged"
 
 
+def check_video(text, wav):
+    m = re.search(r"^NTOS: video ok frames=(\d+) dropped=(\d+) bad=(\d+) audio=(\w+)$", text, re.M)
+    if not m:
+        return False, "no 'NTOS: video ok' line (the player did not run to the end)"
+    frames, dropped, bad, audio = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+    if frames != 45 or bad:
+        return False, "frames=%d bad=%d, expected 45 frames and none bad" % (frames, bad)
+    if audio != "yes":
+        return False, "audio=" + audio
+    if dropped > 12:
+        return False, "%d of 45 frames dropped" % dropped
+    left, rate, why = load_wav(wav)
+    if left is None:
+        return False, why
+    loud = [k for k, v in enumerate(left) if abs(v) > 1500]
+    if not loud:
+        return False, "the capture is silent (%d frames)" % len(left)
+    dur = (loud[-1] - loud[0]) / rate
+    if dur < 3.0:
+        return False, "sound lasted %.2f s, expected about 4.5 s" % dur
+    return True, "45 frames, %d dropped, %.1f s of sound captured from the mixer" % (dropped, dur)
+
+
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
@@ -952,6 +975,34 @@ def main():
             if ok and ("FAIL" in text or "PANIC" in text):
                 ok, info = False, "error line in serial output"
             report(f"vmmouse {kind} smp=2", ok, "absolute pointer: " + info if ok else info, text, err)
+        for kind in ("bios-floppy", "uefi"):
+            if not want(f"video {kind}") and not want("video"):
+                continue
+            wav = Path(tmp) / f"video-{kind}.wav"
+            shot = ROOT / "build" / "qemu" / f"video-{kind}.ppm"
+
+            def drive(m, shot=shot):
+                time.sleep(1.5)
+                m.move_abs(34, 742)                                      # start button
+                time.sleep(0.3)
+                m.click()
+                time.sleep(1.0)
+                m.move_abs(94, 650)                                      # "Video Player": the item above About
+                m.click()
+                time.sleep(2.0)
+                m.cmd("sendkey ctrl-o", 0.5)
+                time.sleep(1.0)
+                m.type("/sys/videos/demo.avi" + chr(10))
+                time.sleep(2.0)
+                m.screendump(shot)
+            text, err = boot(kind, IMG, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: video ok" in t,
+                             a.verbose, f"video-{kind}", script=("NTOS: desktop ok", drive), cpu="max", extra=audio_args("intel-hda", wav))
+            time.sleep(1.0)
+            ok, info = check_video(text, wav) if wav.exists() else (False, "no capture file")
+            if ok and ("FAIL" in text or "PANIC" in text):
+                ok, info = False, "error line in serial output"
+            report(f"video {kind} smp=2", ok, info, text, err)
         if want("shots"):
             for theme in ("light", "dark"):
                 img = IMG
