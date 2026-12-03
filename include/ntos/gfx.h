@@ -59,6 +59,8 @@ enum {
     NTOS_WINP_FLAGS,
     NTOS_WINP_VISIBLE,
     NTOS_WINP_CURSOR,      /* enum ntos_cursor */
+    NTOS_WINP_THEME,       /* win = 0 (global): value 0 = light, 1 = dark; redraws every window */
+    NTOS_WINP_ICON,        /* taskbar icon id 1..255 (gui/icons.h enum ntos_icon), 0 = none */
 };
 
 enum ntos_cursor { NTOS_CURSOR_ARROW, NTOS_CURSOR_IBEAM, NTOS_CURSOR_HAND,
@@ -107,6 +109,7 @@ struct ntos_event {
 #define NTOS_WINS_MAXIMIZED 0x2
 #define NTOS_WINS_FOCUSED   0x4
 #define NTOS_WINS_TASKBAR   0x8   /* normal decorated window that belongs on a taskbar */
+#define NTOS_WINS_ICON(state) (((state) >> 16) & 0xFF)   /* NTOS_WINP_ICON value, in bits 16..23 */
 
 struct ntos_win_info {
     int32_t  id;
@@ -121,7 +124,8 @@ struct ntos_win_info {
 struct ntos_screen_info {
     int32_t width, height;
     int32_t work_x, work_y, work_w, work_h;   /* minus taskbar */
-    uint32_t reserved[2];
+    uint32_t dark;                            /* current theme: 1 = dark (NTOS_WINP_THEME) */
+    uint32_t reserved;
 };
 
 #endif
