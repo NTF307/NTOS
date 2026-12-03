@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Streaming DEFLATE decoder (RFC 1951). No allocation: the 32 KB window lives in the
  * caller-provided state. Output is delivered through a sink callback in chunks. */
 #ifndef NTOS_GUI_INFLATE_H

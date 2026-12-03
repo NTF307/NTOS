@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /*
  * NTOS image decoders: BMP, PNG, baseline JPEG -> ARGB8888 (straight alpha).
  * Freestanding, no malloc: query the size and work memory first, then decode into

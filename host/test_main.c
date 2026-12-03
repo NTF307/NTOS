@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Hosted test driver.
  *   ntos_host_test unit                 draw / font / geometry unit tests
  *   ntos_host_test decode in.img out.raw  decode to raw ARGB (prints "OK w h" or "ERR code")

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /*
  * NTOS GUI theme: the ONLY place colours and visual metrics live.
  *

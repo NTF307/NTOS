@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Windows host shim: shows an ntos_surface in a Win32 window and feeds input as
  * struct ntos_event, or (headless) just saves screenshots. Host-only, never built for the OS. */
 #ifndef NTOS_HOST_H

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Stateless widget painters: draw a widget in a given state; the caller owns state
  * and event handling. Used by apps and by the kernel compositor (window chrome). */
 #ifndef NTOS_GUI_WIDGETS_H

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* NTOS GUI fonts: pre-rasterised 4 bpp coverage atlases (see tools/mkfont.py). */
 #ifndef NTOS_GUI_FONT_H
 #define NTOS_GUI_FONT_H

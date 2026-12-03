@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Desktop mock-up built only from the gui/ toolkit.
  *   demo_desktop.exe                       interactive window (T = toggle theme, Esc = quit)
  *   demo_desktop.exe --headless --theme light|dark --out file.png [--data dir]

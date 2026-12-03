@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 NTF307 and NTOS contributors
 """Test image generation (Pillow + hand-written PNG/BMP encoders).
 import warnings
 warnings.filterwarnings("ignore")

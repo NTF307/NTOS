@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Baseline / extended-sequential Huffman JPEG, 8-bit, 1 or 3 components, any h/v sampling
  * up to 4x4 (nearest chroma upsampling), restart intervals. Progressive: not supported. */
 #include <string.h>

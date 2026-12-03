@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 NTF307 and NTOS contributors
 """Run the hosted test-suite: C unit tests, decoder conformance vs. independently generated
 references (and Pillow for JPEG), and mutation fuzzing. Prints pass/fail counts."""
 import subprocess
