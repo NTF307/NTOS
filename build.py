@@ -48,11 +48,25 @@ def cc(src, out, target, extra=()):
     return out
 
 
+def nasm_obj(src, out, extra=()):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    run([toolchain.tool("nasm"), "-f", "elf64", *extra, src, "-o", out])
+    return out
+
+
 def build_kernel():
-    objs = [cc(s, OBJ / "kernel" / (s.stem + ".o"), ELF_TARGET, ["-mcmodel=kernel"])
-            for s in sorted((ROOT / "kernel").glob("*.c"))]
-    objs.append(cc(ROOT / "lib" / "string.c", OBJ / "kernel" / "string.o", ELF_TARGET, ["-mcmodel=kernel", "-fno-builtin"]))
-    objs.append(cc(ROOT / "lib" / "kprintf.c", OBJ / "kernel" / "kprintf.o", ELF_TARGET, ["-mcmodel=kernel"]))
+    kflags = ["-mcmodel=kernel", "-fno-omit-frame-pointer", "-Wno-address-of-packed-member"]
+    kdir = ROOT / "kernel"
+    objs = []
+    for s in sorted(kdir.rglob("*.c")):
+        objs.append(cc(s, OBJ / "kernel" / (s.relative_to(kdir).as_posix().replace("/", "_") + ".o"), ELF_TARGET, kflags))
+    objs.append(cc(ROOT / "lib" / "string.c", OBJ / "kernel" / "lib_string.o", ELF_TARGET, kflags + ["-fno-builtin"]))
+    objs.append(cc(ROOT / "lib" / "kprintf.c", OBJ / "kernel" / "lib_kprintf.o", ELF_TARGET, kflags))
+    arch = kdir / "arch" / "x86_64"
+    tramp = BUILD / "ap_tramp.bin"
+    run([toolchain.tool("nasm"), "-f", "bin", "-DTRAMP_BASE=0x8000", arch / "ap_tramp.asm", "-o", tramp])
+    objs.append(nasm_obj(arch / "entry.asm", OBJ / "kernel" / "entry.o"))
+    objs.append(nasm_obj(arch / "ap_tramp_blob.asm", OBJ / "kernel" / "ap_tramp_blob.o", ["-I", str(BUILD) + "/"]))
     out = BUILD / "NTOS.SYS"
     run([toolchain.tool("ld.lld"), "-T", ROOT / "kernel" / "kernel.ld", "-z", "max-page-size=4096",
          "--gc-sections", "-static", "-o", out, *objs])

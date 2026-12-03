@@ -130,6 +130,22 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (read_file(root, u"NTOS.SYS", &kfile, &ksize)) { say(u"NTOS: cannot read NTOS.SYS\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR; }
     if (read_file(root, u"RAMDISK.IMG", &rd, &rdsize)) { rd = 0; rdsize = 0; }
 
+    void *cmd = 0; uint64_t cmdsize = 0;
+    if (read_file(root, u"CMDLINE.TXT", &cmd, &cmdsize) == EFI_SUCCESS && cmdsize < 1024) {
+        ((char *)cmd)[cmdsize] = 0;                      /* read_file over-allocates a page */
+    } else if (li->LoadOptionsSize >= 2 && li->LoadOptions) {
+        cmd = alloc_pages(1, EfiLoaderData, 0xFFFFFFFFull, 0);     /* UCS-2 load options -> ASCII */
+        if (cmd) {
+            const CHAR16 *w = li->LoadOptions;
+            uint32_t n = li->LoadOptionsSize / 2, i = 0;
+            for (; i < n && i < 1000 && w[i]; i++) ((char *)cmd)[i] = (char)w[i];
+            ((char *)cmd)[i] = 0;
+            cmdsize = i;
+        }
+    } else {
+        cmd = 0; cmdsize = 0;
+    }
+
     struct kimg k;
     if (elf_probe(kfile, ksize, &k) < 0) { say(u"NTOS: bad kernel ELF\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR; }
     uint64_t kphys = KERNEL_PHYS;
@@ -175,6 +191,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bm_add((uint64_t)(uintptr_t)bi, 4096, NTOS_MEM_BOOTDATA);
     bm_add((uint64_t)(uintptr_t)mm, MMAP_PAGES * 4096ull, NTOS_MEM_BOOTDATA);
     if (rdsize) bm_add((uint64_t)(uintptr_t)rd, NTOS_ALIGN_UP(rdsize, 4096), NTOS_MEM_BOOTDATA);
+    if (cmd && cmdsize) bm_add((uint64_t)(uintptr_t)cmd, 4096, NTOS_MEM_BOOTDATA);
     uint64_t fb_lo = 0, fb_hi = 0;
     if (bi->fb.phys_addr) {
         fb_lo = bi->fb.phys_addr; fb_hi = fb_lo + (uint64_t)bi->fb.pitch * bi->fb.height;
@@ -192,6 +209,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bi->mmap_count = n;
     bi->ramdisk_addr = rdsize ? (uint64_t)(uintptr_t)rd : 0;
     bi->ramdisk_size = rdsize;
+    bi->cmdline_addr = (cmd && cmdsize) ? (uint64_t)(uintptr_t)cmd : 0;
 
     struct ptctx pc;
     pt_init(&pc, ptpool, PT_PAGES);

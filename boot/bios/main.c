@@ -15,6 +15,7 @@ struct bios_params {            /* layout shared with stage2.asm (PARAMS) */
     uint32_t pitch;             /* from VBE 4F06, 0 if unknown */
     uint32_t kernel_addr, kernel_size;
     uint32_t ramdisk_addr, ramdisk_size;
+    uint32_t cmdline_addr, cmdline_size;
 };
 
 struct e820 { uint64_t base, len; uint32_t type, attr; };
@@ -33,6 +34,7 @@ struct __attribute__((packed)) vbe_mode {
 #define PT_POOL       0x40000
 #define PT_PAGES      32
 #define STACK_TOP     0x80000
+#define CMDLINE_ADDR  0x30800
 #define KERNEL_PHYS   0x100000ull
 
 static NTOS_NORETURN void die(const char *msg)
@@ -138,6 +140,14 @@ void bios_boot_main(struct bios_params *p)
     bi->ramdisk_addr = p->ramdisk_size ? p->ramdisk_addr : 0;
     bi->ramdisk_size = p->ramdisk_size;
     bi->boot_drive = (uint8_t)p->drive;
+    if (p->cmdline_size) {                         /* CMDLINE.TXT -> NUL-terminated ASCII in BOOTDATA */
+        char *dst = (char *)CMDLINE_ADDR;
+        const char *src = (const char *)(uintptr_t)p->cmdline_addr;
+        uint32_t n = p->cmdline_size < 1000 ? p->cmdline_size : 1000, i = 0;
+        for (; i < n && src[i] && src[i] != '\r' && src[i] != '\n'; i++) dst[i] = src[i];
+        dst[i] = 0;
+        bi->cmdline_addr = CMDLINE_ADDR;
+    }
 
     struct ptctx pc;
     pt_init(&pc, (void *)PT_POOL, PT_PAGES);
