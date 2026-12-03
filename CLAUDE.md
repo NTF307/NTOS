@@ -1,0 +1,47 @@
+# NTOS — rules for every Claude session working in this repo
+
+NTOS is a small x86_64 OS that boots from one 1.44 MB floppy image (BIOS or UEFI)
+and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
+
+## Team & ownership
+- **ntos-63 (coordinator)** owns `include/ntos/` (frozen interfaces), `docs/`,
+  `CLAUDE.md`, merges into `main`, and pushes to GitHub. Only the coordinator pushes.
+- **Workers** each work on their own branch in their own git worktree under
+  `.worktrees/<name>` and only edit the directories assigned to them.
+- Need a change in `include/ntos/` or another worker's directory? Do NOT edit
+  it. Message the coordinator (`ntos-63`) with the exact proposed change and why.
+- When a task is done: commit on your branch, run the tests, then message
+  ntos-63 with the branch name, what works, test output (pass/fail counts),
+  and anything left undone. Don't merge into main yourself.
+
+## Toolchain (native Windows, no WSL)
+- clang/lld (LLVM 23), NASM 3, QEMU 11, Python 3.12. Paths are discovered by
+  `tools/toolchain.py` — import it instead of hardcoding paths.
+- Kernel/userspace C: `--target=x86_64-unknown-elf -ffreestanding -fno-stack-protector
+  -fno-pic -mno-red-zone -mcmodel=kernel (kernel only) -Os -std=c11 -Wall -Wextra`.
+  No libc in the OS; use `lib/`.
+- UEFI loader: `--target=x86_64-unknown-windows -ffreestanding -fshort-wchar
+  -mno-red-zone`, linked with `lld-link /subsystem:efi_application`.
+- Hosted (Windows) builds of portable code: plain clang for Windows, under `host/`.
+- Build scripts are Python, runnable from PowerShell in the repo root.
+
+## Code rules
+- C11 + NASM (Intel syntax). Assembly only where C cannot do it.
+- Size matters: the whole floppy image must stay <= 1,474,560 bytes. Every
+  milestone report includes the size of each produced binary.
+- Portable code (GUI toolkit, decoders, net stack, TLS, apps logic) must not
+  include kernel internals: only `include/ntos/*.h` and `lib/`. That's what
+  lets it be built and tested on Windows under `host/`.
+- GUI colors live only in `gui/theme.h`. After any visual change, grep for hex
+  color literals outside the theme module and fix any found.
+- Third-party code: permissive licenses only (MIT/BSD/ISC/zlib/public domain).
+  Vendor it under `third_party/<name>/` with its LICENSE file, and note it in
+  `docs/THIRD_PARTY.md`.
+- No secrets in the repo (API keys go in a runtime config on the RAM disk, never committed).
+
+## Testing
+- `python tools/qemutest.py` boots the image headless in QEMU (BIOS and UEFI)
+  and checks serial output for expected markers. Every boot-affecting change
+  must pass it before you report done.
+- Hosted unit tests live next to the code they test and run via the host build.
+- Report real pass/fail counts; never claim something works without running it.

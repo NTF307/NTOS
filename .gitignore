@@ -1,0 +1,12 @@
+build/
+.worktrees/
+__pycache__/
+*.pyc
+*.o
+*.obj
+*.elf
+*.efi
+*.img
+*.log
+.vscode/
+*.local.*

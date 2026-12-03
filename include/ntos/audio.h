@@ -1,0 +1,37 @@
+/*
+ * NTOS audio device interface: between sound drivers (HDA, AC'97) and the
+ * kernel mixer. FROZEN interface.
+ *
+ * The mixer always feeds drivers 48000 Hz, 2-channel, signed 16-bit LE PCM;
+ * resampling/mixing of app streams happens in the mixer.
+ */
+#ifndef NTOS_AUDIO_H
+#define NTOS_AUDIO_H
+
+#include <ntos/types.h>
+
+#define NTOS_AUDIO_RATE     48000
+#define NTOS_AUDIO_CHANNELS 2
+
+struct ntos_audiodev;
+
+struct ntos_audiodev_ops {
+    int  (*start)(struct ntos_audiodev *dev);
+    void (*stop)(struct ntos_audiodev *dev);
+    void (*set_volume)(struct ntos_audiodev *dev, uint8_t percent);
+};
+
+struct ntos_audiodev {
+    char  name[16];
+    const struct ntos_audiodev_ops *ops;
+    void *priv;
+    uint32_t period_frames;   /* frames per period the driver requests */
+};
+
+int audiodev_register(struct ntos_audiodev *dev);
+
+/* Called by the driver from its IRQ/work handler when a period is free:
+ * the mixer writes `frames` frames of s16le stereo into buf. */
+void audiodev_fill(struct ntos_audiodev *dev, int16_t *buf, uint32_t frames);
+
+#endif

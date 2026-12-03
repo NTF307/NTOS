@@ -1,0 +1,108 @@
+/*
+ * NTOS graphics + window protocol. FROZEN interface.
+ *
+ * Model: the compositor runs inside the kernel (like KolibriOS, for size).
+ * Each window owns a shared pixel surface mapped into the app's address space;
+ * the app draws into it (via the gui/ toolkit or directly) and calls
+ * SYS_WIN_PRESENT with dirty rects. The compositor draws decorations
+ * (title bar, borders, shadows) itself, so surfaces hold client area only.
+ *
+ * Canonical pixel format everywhere above the display driver:
+ *   32-bit ARGB8888, little-endian uint32: 0xAARRGGBB.
+ *   Alpha is straight (not premultiplied) in toolkit APIs; surfaces presented
+ *   to the compositor are opaque unless NTOS_WIN_TRANSPARENT is set.
+ */
+#ifndef NTOS_GFX_H
+#define NTOS_GFX_H
+
+#include <ntos/types.h>
+
+typedef uint32_t ntos_color;   /* 0xAARRGGBB */
+
+struct ntos_rect {
+    int32_t x, y;
+    int32_t w, h;
+};
+
+struct ntos_surface {
+    uint32_t   *pixels;    /* ARGB8888 */
+    int32_t     width;
+    int32_t     height;
+    int32_t     stride;    /* in pixels, >= width */
+    int32_t     reserved;
+};
+
+/* window flags */
+#define NTOS_WIN_DECORATED   0x1   /* compositor draws title bar + border */
+#define NTOS_WIN_RESIZABLE   0x2
+#define NTOS_WIN_TRANSPARENT 0x4   /* use surface alpha */
+#define NTOS_WIN_TOPMOST     0x8   /* panels, menus, notifications */
+#define NTOS_WIN_NOFOCUS     0x10
+#define NTOS_WIN_DESKTOP     0x20  /* the desktop/wallpaper layer */
+
+struct ntos_win_desc {
+    const char *title;
+    int32_t     x, y;        /* NTOS_WIN_POS_AUTO to let the compositor place it */
+    int32_t     width, height;  /* client area */
+    uint32_t    flags;
+    uint32_t    reserved;
+};
+#define NTOS_WIN_POS_AUTO  (-0x7FFFFFFF)
+
+/* SYS_WIN_SET properties */
+enum {
+    NTOS_WINP_TITLE = 1,   /* value = (uint64)(const char *) */
+    NTOS_WINP_POS,         /* value = (uint64)(x & 0xFFFFFFFF) | (uint64)y << 32 */
+    NTOS_WINP_SIZE,        /* value = w | h << 32; surface is re-mapped, re-query it */
+    NTOS_WINP_FLAGS,
+    NTOS_WINP_VISIBLE,
+    NTOS_WINP_CURSOR,      /* enum ntos_cursor */
+};
+
+enum ntos_cursor { NTOS_CURSOR_ARROW, NTOS_CURSOR_IBEAM, NTOS_CURSOR_HAND,
+                   NTOS_CURSOR_WAIT, NTOS_CURSOR_RESIZE_H, NTOS_CURSOR_RESIZE_V };
+
+/* events */
+enum ntos_event_type {
+    NTOS_EV_NONE = 0,
+    NTOS_EV_KEY_DOWN,      /* key, mods, codepoint (0 if non-printing) */
+    NTOS_EV_KEY_UP,
+    NTOS_EV_MOUSE_MOVE,    /* x, y relative to client area */
+    NTOS_EV_MOUSE_DOWN,    /* button */
+    NTOS_EV_MOUSE_UP,
+    NTOS_EV_MOUSE_WHEEL,   /* wheel: +up / -down */
+    NTOS_EV_RESIZE,        /* x=width y=height: re-query surface, redraw */
+    NTOS_EV_CLOSE,         /* user clicked close */
+    NTOS_EV_FOCUS,         /* button = 1 gained, 0 lost */
+    NTOS_EV_REDRAW,        /* compositor lost contents, present everything */
+    NTOS_EV_TIMER,
+};
+
+#define NTOS_MOD_SHIFT 0x1
+#define NTOS_MOD_CTRL  0x2
+#define NTOS_MOD_ALT   0x4
+#define NTOS_MOD_SUPER 0x8
+
+#define NTOS_BTN_LEFT   1
+#define NTOS_BTN_RIGHT  2
+#define NTOS_BTN_MIDDLE 3
+
+struct ntos_event {
+    uint32_t type;         /* enum ntos_event_type */
+    int32_t  window;
+    int32_t  x, y;
+    uint32_t key;          /* USB HID keyboard usage ID (page 0x07), e.g. 0x04 = A */
+    uint32_t codepoint;    /* Unicode, for text input */
+    uint16_t mods;
+    uint8_t  button;
+    int8_t   wheel;
+    uint32_t reserved;
+};
+
+struct ntos_screen_info {
+    int32_t width, height;
+    int32_t work_x, work_y, work_w, work_h;   /* minus taskbar */
+    uint32_t reserved[2];
+};
+
+#endif

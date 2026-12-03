@@ -1,0 +1,130 @@
+/*
+ * NTOS system call ABI. FROZEN interface: numbers are never reused; add new
+ * calls at the end of their block.
+ *
+ * Invocation: the `syscall` instruction.
+ *   rax = call number
+ *   args: rdi, rsi, rdx, r10, r8, r9
+ *   return: rax  (>= 0 success, < 0 is -NTOS_Exxx)
+ *   clobbered: rcx, r11 (by the instruction itself); all others preserved
+ *
+ * User programs: static ELF64, linked at NTOS_USER_BASE, entry
+ *   void _start(int argc, char **argv)   (System V ABI, rsp 16-byte aligned)
+ */
+#ifndef NTOS_SYSCALL_H
+#define NTOS_SYSCALL_H
+
+#include <ntos/types.h>
+
+#define NTOS_USER_BASE  0x0000000000400000ull
+#define NTOS_USER_TOP   0x00007FFFFFFFF000ull
+
+enum ntos_syscall {
+    /* process / thread: 0x00 */
+    SYS_EXIT          = 0x00,  /* (int code) */
+    SYS_SPAWN         = 0x01,  /* (const char *path, const char *const *argv) -> pid */
+    SYS_WAIT          = 0x02,  /* (int pid, int *status) -> pid */
+    SYS_GETPID        = 0x03,
+    SYS_YIELD         = 0x04,
+    SYS_SLEEP_MS      = 0x05,  /* (uint64 ms) */
+    SYS_THREAD_CREATE = 0x06,  /* (void (*fn)(void *), void *arg, void *stack_top) -> tid */
+    SYS_THREAD_EXIT   = 0x07,
+    SYS_FUTEX_WAIT    = 0x08,  /* (uint32 *addr, uint32 expected, uint64 timeout_ms) */
+    SYS_FUTEX_WAKE    = 0x09,  /* (uint32 *addr, int count) */
+    SYS_KILL          = 0x0A,  /* (int pid) */
+
+    /* memory: 0x10 */
+    SYS_MMAP          = 0x10,  /* (void *hint, size_t len, int prot) -> addr */
+    SYS_MUNMAP        = 0x11,  /* (void *addr, size_t len) */
+
+    /* files: 0x20 (paths are absolute or relative to cwd; / is RAM fs, /sys is ramdisk) */
+    SYS_OPEN          = 0x20,  /* (const char *path, int flags) -> fd */
+    SYS_CLOSE         = 0x21,
+    SYS_READ          = 0x22,  /* (int fd, void *buf, size_t n) */
+    SYS_WRITE         = 0x23,  /* (int fd, const void *buf, size_t n) */
+    SYS_SEEK          = 0x24,  /* (int fd, int64 off, int whence) -> new offset */
+    SYS_STAT          = 0x25,  /* (const char *path, struct ntos_stat *st) */
+    SYS_READDIR       = 0x26,  /* (int fd, struct ntos_dirent *ents, size_t max) -> count */
+    SYS_MKDIR         = 0x27,
+    SYS_UNLINK        = 0x28,
+    SYS_RENAME        = 0x29,
+    SYS_CHDIR         = 0x2A,
+    SYS_GETCWD        = 0x2B,  /* (char *buf, size_t n) */
+
+    /* time / misc: 0x40 */
+    SYS_TIME_MS       = 0x40,  /* monotonic ms since boot */
+    SYS_RTC_TIME      = 0x41,  /* wall clock, unix seconds */
+    SYS_DEBUG_LOG     = 0x42,  /* (const char *s, size_t n) -> serial/kernel log */
+    SYS_SYSINFO       = 0x43,  /* (struct ntos_sysinfo *) */
+    SYS_RANDOM        = 0x44,  /* (void *buf, size_t n): RDRAND/RDSEED + entropy pool */
+
+    /* GUI: 0x60 (see gfx.h) */
+    SYS_WIN_CREATE    = 0x60,  /* (const struct ntos_win_desc *) -> window id */
+    SYS_WIN_DESTROY   = 0x61,
+    SYS_WIN_SURFACE   = 0x62,  /* (int win, struct ntos_surface *out): maps pixel buffer */
+    SYS_WIN_PRESENT   = 0x63,  /* (int win, const struct ntos_rect *dirty, int n) */
+    SYS_WIN_EVENT     = 0x64,  /* (struct ntos_event *ev, uint64 timeout_ms) -> 1/0 */
+    SYS_WIN_SET       = 0x65,  /* (int win, int prop, uint64 value) title/size/pos/flags */
+    SYS_SCREEN_INFO   = 0x66,  /* (struct ntos_screen_info *) */
+    SYS_CLIPBOARD_SET = 0x67,
+    SYS_CLIPBOARD_GET = 0x68,
+
+    /* network: 0x80 (BSD-like, IPv4 first) */
+    SYS_SOCKET        = 0x80,  /* (int type: 1=TCP 2=UDP) -> fd */
+    SYS_CONNECT       = 0x81,  /* (int fd, uint32 ip_be, uint16 port) */
+    SYS_BIND          = 0x82,
+    SYS_LISTEN        = 0x83,
+    SYS_ACCEPT        = 0x84,
+    SYS_SEND          = 0x85,  /* (int fd, const void *, size_t, int flags) */
+    SYS_RECV          = 0x86,
+    SYS_SENDTO        = 0x87,
+    SYS_RECVFROM      = 0x88,
+    SYS_DNS_RESOLVE   = 0x89,  /* (const char *host, uint32 *ip_be) */
+    SYS_NET_INFO      = 0x8A,  /* (struct ntos_net_info *) */
+    SYS_POLL          = 0x8B,  /* (struct ntos_pollfd *, int n, int64 timeout_ms) */
+
+    /* audio: 0xA0 */
+    SYS_AUDIO_OPEN    = 0xA0,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM */
+    SYS_AUDIO_WRITE   = 0xA1,
+    SYS_AUDIO_VOLUME  = 0xA2,
+};
+
+/* SYS_OPEN flags */
+#define NTOS_O_READ    0x1
+#define NTOS_O_WRITE   0x2
+#define NTOS_O_CREATE  0x4
+#define NTOS_O_TRUNC   0x8
+#define NTOS_O_APPEND  0x10
+#define NTOS_O_DIR     0x20
+
+/* SYS_MMAP prot */
+#define NTOS_PROT_READ  0x1
+#define NTOS_PROT_WRITE 0x2
+#define NTOS_PROT_EXEC  0x4
+
+struct ntos_stat {
+    uint64_t size;
+    uint32_t mode;      /* NTOS_S_DIR | NTOS_S_FILE, NTOS_S_RO */
+    uint32_t reserved;
+    uint64_t mtime;     /* unix seconds */
+};
+#define NTOS_S_FILE 0x1
+#define NTOS_S_DIR  0x2
+#define NTOS_S_RO   0x4
+
+struct ntos_dirent {
+    char     name[56];
+    uint32_t mode;
+    uint32_t reserved;
+    uint64_t size;
+};
+
+struct ntos_sysinfo {
+    uint64_t total_ram, free_ram;
+    uint32_t cpu_count;
+    uint32_t reserved;
+    uint64_t uptime_ms;
+    char     version[32];
+};
+
+#endif
