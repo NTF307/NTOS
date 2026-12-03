@@ -3,6 +3,7 @@
 /* System call dispatch (ABI: include/ntos/syscall.h). GUI, network and audio
  * calls return -NTOS_ENOSYS until those subsystems exist. */
 #include "proc.h"
+#include <ntos/gfx.h>
 
 void kargs_init(struct kargs *a) { a->argc = 0; a->argv[0] = 0; a->buf[0] = 0; }
 
@@ -25,13 +26,32 @@ static int user_path(const char *u, char *k)
     return n < 0 ? n : (n == 0 ? -NTOS_ENOENT : 0);
 }
 
+static int64_t sys_spawn_ex(struct proc *p, uint64_t upath, uint64_t uargv, uint64_t ufds);
+
 static int64_t sys_spawn(struct proc *p, uint64_t upath, uint64_t uargv)
 {
+    return sys_spawn_ex(p, upath, uargv, 0);
+}
+
+static int64_t sys_spawn_ex(struct proc *p, uint64_t upath, uint64_t uargv, uint64_t ufds)
+{
+    struct file *over[3] = { 0, 0, 0 };
+    if (ufds) {
+        int32_t fds[3];
+        if (copy_from_user(fds, (const void *)ufds, sizeof fds)) return -NTOS_EFAULT;
+        for (int i = 0; i < 3; i++)
+            if (fds[i] >= 0 && !(over[i] = fd_get(p, fds[i]))) {
+                for (int k = 0; k < i; k++) if (over[k]) file_unref(over[k]);
+                return -NTOS_EBADF;
+            }
+    }
     char path[PATH_LEN];
     int r = user_path((const char *)upath, path);
-    if (r) return r;
-    struct kargs *a = kmalloc(sizeof *a);
-    if (!a) return -NTOS_ENOMEM;
+    struct kargs *a = r ? 0 : kmalloc(sizeof *a);
+    if (r || !a) {
+        for (int i = 0; i < 3; i++) if (over[i]) file_unref(over[i]);
+        return r ? r : -NTOS_ENOMEM;
+    }
     kargs_init(a);
     for (int i = 0; uargv; i++) {
         uint64_t sp;
@@ -46,8 +66,9 @@ static int64_t sys_spawn(struct proc *p, uint64_t upath, uint64_t uargv)
     }
     if (r >= 0 || r == 0) {
         if (!a->argc) kargs_add(a, path);
-        r = proc_spawn(p, path, a);
+        r = proc_spawn_ex(p, path, a, over);
     }
+    for (int i = 0; i < 3; i++) if (over[i]) file_unref(over[i]);     /* not consumed: failure */
     kfree(a);
     return r;
 }
@@ -205,6 +226,25 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         int r = proc_wait(p, (int)a0, &st);
         if (r > 0 && a1 && copy_to_user((void *)a1, &st, sizeof st)) return -NTOS_EFAULT;
         return r;
+    }
+    case SYS_WAIT_EX: {
+        int st = 0;
+        int r = proc_wait_to(p, (int)a0, &st, a2 == NTOS_TIMEOUT_INFINITE ? -1 : (int64_t)(a2 > 0x7FFFFFFFFFFFull ? 0x7FFFFFFFFFFFull : a2));
+        if (r > 0 && a1 && copy_to_user((void *)a1, &st, sizeof st)) return -NTOS_EFAULT;
+        return r;
+    }
+    case SYS_SPAWN_EX: return sys_spawn_ex(p, a0, a1, a2);
+    case SYS_PIPE: {
+        struct file *rd, *wr;
+        int r = pipe_create(&rd, &wr);
+        if (r) return r;
+        int32_t fds[2];
+        fds[0] = fd_alloc(p, rd);
+        if (fds[0] < 0) { file_unref(rd); file_unref(wr); return fds[0]; }
+        fds[1] = fd_alloc(p, wr);
+        if (fds[1] < 0) { fd_close(p, fds[0]); file_unref(wr); return fds[1]; }
+        if (copy_to_user((void *)a0, fds, sizeof fds)) { fd_close(p, fds[0]); fd_close(p, fds[1]); return -NTOS_EFAULT; }
+        return 0;
     }
     case SYS_GETPID: return p->pid;
     case SYS_YIELD: yield(); return 0;

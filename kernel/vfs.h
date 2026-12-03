@@ -28,6 +28,8 @@ struct file {
     int flags;
     struct vnode *vn;                  /* NULL for sockets */
     int sock;                          /* socket index + 1 (netsrv.c), 0 = not a socket */
+    struct kpipe *pipe;                /* pipe end (pipe.c) */
+    int pipe_w;                        /* 1 = write end */
     uint64_t pos;                      /* byte offset; directory index for directories */
 };
 
@@ -54,6 +56,15 @@ int  vfs_is_dir(const char *abs);
 /* whole-file helpers for the kernel (ELF loading): returns kmalloc'd buffer, caller kfree()s */
 void *vfs_read_all(const char *cwd, const char *path, size_t *size);
 const uint8_t *vfs_rom_data(struct file *f, size_t *size);   /* zero-copy data of a /sys file, or NULL */
+
+/* pipes (pipe.c) */
+struct kpipe;
+int  pipe_create(struct file **rd, struct file **wr);
+void pipe_end_closed(struct kpipe *k, int is_write);
+ssize_t pipe_read(struct file *f, void *buf, size_t n, int user);
+ssize_t pipe_write(struct file *f, const void *buf, size_t n, int user);
+int  pipe_revents(struct file *f, int events);
+void poll_wake(void);                  /* netsrv.c: wake SYS_POLL sleepers (pipe or network state changed) */
 
 /* sockets as files (netsrv.c) */
 ssize_t netfile_read(struct file *f, void *buf, size_t n, int user);

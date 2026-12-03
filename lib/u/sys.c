@@ -30,6 +30,9 @@ NTOS_NORETURN void sys_thread_exit(void) { S0(SYS_THREAD_EXIT); for (;;) {} }
 int  sys_futex_wait(volatile uint32_t *a, uint32_t e, uint64_t t) { return (int)S3(SYS_FUTEX_WAIT, a, e, t); }
 int  sys_futex_wake(volatile uint32_t *a, int n) { return (int)S2(SYS_FUTEX_WAKE, a, n); }
 int  sys_kill(int pid) { return (int)S1(SYS_KILL, pid); }
+int  sys_pipe(int fds[2]) { return (int)S1(SYS_PIPE, fds); }
+int  sys_spawn_ex(const char *path, const char *const *argv, const int fds[3]) { return (int)S3(SYS_SPAWN_EX, path, argv, fds); }
+int  sys_wait_ex(int pid, int *status, uint64_t timeout_ms) { return (int)S3(SYS_WAIT_EX, pid, status, timeout_ms); }
 
 void *sys_mmap(void *hint, size_t len, int prot)
 {

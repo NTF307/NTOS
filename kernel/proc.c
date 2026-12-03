@@ -169,6 +169,13 @@ static void proc_free_resources(struct proc *p)
 
 int proc_spawn(struct proc *parent, const char *path, const struct kargs *args)
 {
+    return proc_spawn_ex(parent, path, args, 0);
+}
+
+/* over[i] (i < 3, may be NULL) replaces the child's fd i; each non-NULL entry is consumed (set to NULL) once
+ * the child owns it, so the caller releases whatever is left after a failure. */
+int proc_spawn_ex(struct proc *parent, const char *path, const struct kargs *args, struct file **over)
+{
     size_t size;
     const char *cwd = parent ? parent->cwd : "/";
     uint8_t *img = vfs_read_all(cwd, path, &size);
@@ -205,6 +212,13 @@ int proc_spawn(struct proc *parent, const char *path, const struct kargs *args)
             if (vfs_open("/", "/dev/console", NTOS_O_READ | NTOS_O_WRITE, &f) == 0) p->fd[i] = f;
         }
     }
+    if (over)
+        for (int i = 0; i < 3; i++)
+            if (over[i]) {
+                if (p->fd[i]) file_unref(p->fd[i]);
+                p->fd[i] = over[i];
+                over[i] = 0;
+            }
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     for (int i = 0; i < 15 && base[i]; i++) p->name[i] = base[i];
@@ -309,8 +323,12 @@ void proc_thread_reaped(struct proc *p)
     }
 }
 
-int proc_wait(struct proc *me, int pid, int *status)
+int proc_wait(struct proc *me, int pid, int *status) { return proc_wait_to(me, pid, status, -1); }
+
+/* timeout_ms < 0: forever; returns 0 if it expires with the child still running */
+int proc_wait_to(struct proc *me, int pid, int *status, int64_t timeout_ms)
 {
+    uint64_t t0 = time_ms();
     spin_lock(&child_wq.lock);
     for (;;) {
         int have_child = 0;
@@ -331,7 +349,13 @@ int proc_wait(struct proc *me, int pid, int *status)
         spin_unlock(&proc_lock);
         if (!have_child) { spin_unlock(&child_wq.lock); return -NTOS_ENOENT; }
         if (me->killed) { spin_unlock(&child_wq.lock); return -NTOS_EAGAIN; }
-        proc_wait_on(&child_wq, 0);
+        uint64_t left = 0;
+        if (timeout_ms >= 0) {
+            uint64_t el = time_ms() - t0;
+            if (el >= (uint64_t)timeout_ms) { spin_unlock(&child_wq.lock); return 0; }
+            left = (uint64_t)timeout_ms - el;
+        }
+        proc_wait_on(&child_wq, left);
     }
 }
 
