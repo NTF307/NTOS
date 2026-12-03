@@ -123,9 +123,24 @@ enum ntos_syscall {
                                   seq_and_len = seq << 16 | payload_len (0..1400, 0 = 32 bytes) */
 
     /* audio: 0xA0 */
-    SYS_AUDIO_OPEN    = 0xA0,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM */
-    SYS_AUDIO_WRITE   = 0xA1,
-    SYS_AUDIO_VOLUME  = 0xA2,
+    SYS_AUDIO_OPEN    = 0xA0,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM. -ENODEV: no sound device;
+                                  -EINVAL: rate outside 8000..48000 or channels not 1/2; -EMFILE: 8 streams open */
+    SYS_AUDIO_WRITE   = 0xA1,  /* (fd, buf, bytes) -> bytes queued (whole frames). Blocks while the ~100 ms ring is
+                                  full; write at most status.room frames to never block */
+    SYS_AUDIO_VOLUME  = 0xA2,  /* (fd or -1 for master, percent 0..100) -> 0 */
+    SYS_AUDIO_STATUS  = 0xA3,  /* (fd, struct ntos_audio_status *out) -> 0. For A/V sync and non-blocking feeding */
+};
+
+/* SYS_AUDIO_STATUS. Frames are in the stream's own rate. The stream position (what is audible now, give or take
+ * one device period, ~10 ms) is played; written - played - queued = 0 always holds. A stream below 48 kHz keeps its
+ * last frame queued (the resampler needs the next one to interpolate) until more data arrives or it is closed. */
+struct ntos_audio_status {
+    uint64_t played;      /* frames the mixer has consumed since open */
+    uint64_t written;     /* frames queued by the app since open */
+    uint32_t queued;      /* written - played: still in the ring */
+    uint32_t room;        /* frames that can be written now without blocking */
+    uint32_t capacity;    /* ring size in frames (rate / 10) */
+    uint32_t rate;        /* the stream's sample rate */
 };
 
 /* SYS_OPEN flags */

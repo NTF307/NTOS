@@ -17,6 +17,7 @@ struct astream {
     uint32_t rate, ch, cap;              /* cap in frames */
     int16_t *buf;
     uint32_t rd, wr;                     /* monotonic frame counters; wr - rd = queued frames */
+    uint64_t played, written;            /* 64-bit totals for SYS_AUDIO_STATUS */
     uint32_t pos;                        /* 16.16 position inside the frame at rd */
     uint32_t vol;                        /* 0..100 */
     struct waitq wq;
@@ -65,7 +66,7 @@ void audiodev_fill(struct ntos_audiodev *dev, int16_t *buf, uint32_t frames)
             r += sr * (int32_t)s->vol / 100;
             s->pos += ((uint64_t)s->rate << 16) / NTOS_AUDIO_RATE;
             uint32_t adv = s->pos >> 16;
-            if (adv) { s->pos &= 0xFFFF; s->rd += adv > avail ? avail : adv; }
+            if (adv) { uint32_t a = adv > avail ? avail : adv; s->pos &= 0xFFFF; s->rd += a; s->played += a; }
         }
         buf[2 * i] = sat(l * (int32_t)master / 100);
         buf[2 * i + 1] = sat(r * (int32_t)master / 100);
@@ -84,7 +85,7 @@ void audiodev_fill(struct ntos_audiodev *dev, int16_t *buf, uint32_t frames)
 /* ---- streams as files ------------------------------------------------------------------------------------- */
 static int stream_new(struct proc *p, uint32_t rate, uint32_t ch)
 {
-    if (!adev) return -NTOS_ENOSYS;
+    if (!adev) return -NTOS_ENODEV;
     if (rate < 8000 || rate > NTOS_AUDIO_RATE || (ch != 1 && ch != 2)) return -NTOS_EINVAL;
     uint32_t cap = rate / BUF_MS_DIV;
     int16_t *buf = kmalloc((size_t)cap * ch * 2);
@@ -97,7 +98,7 @@ static int stream_new(struct proc *p, uint32_t rate, uint32_t ch)
     if (slot >= 0) {
         struct astream *s = &st[slot];
         s->used = 1; s->closing = 0; s->rate = rate; s->ch = ch; s->cap = cap; s->buf = buf;
-        s->rd = s->wr = 0; s->pos = 0; s->vol = 100;
+        s->rd = s->wr = 0; s->played = s->written = 0; s->pos = 0; s->vol = 100;
         s->wq = (struct waitq)WAITQ_INIT;
     }
     spin_unlock(&amx);
@@ -160,6 +161,7 @@ ssize_t audiofile_write(struct file *f, const void *ubuf, size_t n, int user)
             uint32_t fi = s->wr % s->cap;
             memcpy(&s->buf[fi * s->ch], tmp + o, fsz);
             s->wr++;
+            s->written++;
         }
         spin_unlock(&amx);
         done += c;
@@ -192,6 +194,20 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
         spin_lock(&amx); st[f->aud - 1].vol = v; spin_unlock(&amx);
         file_unref(f);
         return 0;
+    }
+    case SYS_AUDIO_STATUS: {
+        struct file *f = fd_get(p, (int)a0);
+        if (!f) return -NTOS_EBADF;
+        if (!f->aud) { file_unref(f); return -NTOS_EBADF; }
+        struct ntos_audio_status o;
+        memset(&o, 0, sizeof o);
+        spin_lock(&amx);
+        struct astream *s = &st[f->aud - 1];
+        o.played = s->played; o.written = s->written;
+        o.queued = s->wr - s->rd; o.capacity = s->cap; o.room = s->cap - o.queued; o.rate = s->rate;
+        spin_unlock(&amx);
+        file_unref(f);
+        return copy_to_user((void *)a1, &o, sizeof o) ? -NTOS_EFAULT : 0;
     }
     }
     return -NTOS_ENOSYS;

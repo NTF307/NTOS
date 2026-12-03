@@ -35,6 +35,7 @@ enum {
     NTOS_EBUSY     = 16,
     NTOS_EEXIST    = 17,
     NTOS_EXDEV     = 18,      /* rename across drives */
+    NTOS_ENODEV    = 19,      /* no such device (e.g. no sound card) */
     NTOS_ENOTDIR   = 20,
     NTOS_EISDIR    = 21,
     NTOS_EINVAL    = 22,

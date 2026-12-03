@@ -425,6 +425,18 @@ static void test_misc(void)
         CHECK(sys_send(1, "x", 1, 0) < 0);                    /* not a socket */
     }
     CHECK(sys_call6(0x7777, 0, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
+    {   /* audio: -ENODEV without a sound card; with one, a fresh stream reports an empty ring */
+        struct ntos_audio_status as;
+        int afd = sys_audio_open(48000, 2);
+        CHECK(afd >= 0 || afd == -NTOS_ENODEV);
+        if (afd >= 0) {
+            CHECK(sys_audio_status(afd, &as) == 0 && as.written == 0 && as.queued == 0 && as.rate == 48000 &&
+                  as.capacity == 4800 && as.room == 4800);
+            sys_close(afd);
+        }
+        CHECK(sys_audio_status(1, &as) == -NTOS_EBADF);              /* not an audio stream */
+        CHECK(sys_audio_open(1000, 2) == -NTOS_EINVAL || afd == -NTOS_ENODEV);
+    }
 }
 
 /* ---- child personalities ----------------------------------------------------------------------------------------------------- */

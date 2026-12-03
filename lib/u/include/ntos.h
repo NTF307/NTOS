@@ -78,6 +78,7 @@ int  sys_shutdown(int fd, int how);
 int  sys_audio_open(uint32_t rate, int channels);                  /* -> fd (also sys_write/sys_close) */
 long sys_audio_write(int fd, const void *buf, size_t n);            /* whole frames; blocks until queued */
 int  sys_audio_volume(int fd, int percent);                         /* fd -1 = master volume; 0..100 */
+int  sys_audio_status(int fd, struct ntos_audio_status *st);       /* position/room for A/V sync, never blocks */
 int  sys_ping(uint32_t ip_be, uint16_t seq, uint16_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms);
 
 /* threads: start fn(arg) on a new stack (mmap'd, never freed); returns tid or -errno */
