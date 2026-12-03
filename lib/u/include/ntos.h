@@ -55,6 +55,11 @@ uint64_t sys_rtc_time(void);
 void sys_debug_log(const char *s);
 int  sys_sysinfo(struct ntos_sysinfo *si);
 int  sys_random(void *buf, size_t n);
+/* RAM drives (see <ntos/syscall.h>) */
+int  sys_statfs(const char *path, struct ntos_statfs *out);
+int  sys_ramdrive_create(const char *name, uint64_t size, uint32_t flags);
+int  sys_ramdrive_destroy(const char *name);
+int  sys_ramdrive_list(struct ntos_statfs *out, int max);
 
 /* network (IPv4; ip_be = address bytes in network order as one uint32, ports in host order) */
 int  sys_socket(int type);                                           /* 1 = TCP, 2 = UDP -> fd (also usable with sys_read/sys_write/sys_close) */

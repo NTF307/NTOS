@@ -133,6 +133,11 @@ static int64_t sys_path1(struct proc *p, uint64_t upath, int op, uint64_t uout)
         return r ? r : copy_to_user((void *)uout, &st, sizeof st);
     }
     case SYS_MKDIR: return vfs_mkdir(cwd, path);
+    case SYS_STATFS: {
+        struct ntos_statfs sf;
+        r = vfs_statfs(cwd, path, &sf);
+        return r ? r : copy_to_user((void *)uout, &sf, sizeof sf);
+    }
     case SYS_UNLINK: return vfs_unlink(cwd, path);
     case SYS_CHDIR: {
         char abs[PATH_LEN];
@@ -161,6 +166,22 @@ static int64_t sys_rename(struct proc *p, uint64_t ufrom, uint64_t uto)
     strcpy(cwd, p->cwd);
     spin_unlock(&p->lock);
     return vfs_rename(cwd, a, b);
+}
+
+static int64_t sys_ramdrive(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
+{
+    if (nr == SYS_RAMDRIVE_LIST) {
+        int max = (int)a1, n = 0;
+        if (max < 0) return -NTOS_EINVAL;
+        struct ntos_statfs sf;
+        for (; n < max && vfs_drive_get(n, &sf) == 0; n++)
+            if (copy_to_user((struct ntos_statfs *)a0 + n, &sf, sizeof sf)) return -NTOS_EFAULT;
+        return n;
+    }
+    char name[24];
+    int r = strncpy_from_user(name, (const char *)a0, sizeof name);
+    if (r < 0) return r;
+    return nr == SYS_RAMDRIVE_CREATE ? vfs_ramdrive_create(name, a1, (uint32_t)a2) : vfs_ramdrive_destroy(name);
 }
 
 static void sleep_killable(struct proc *p, uint64_t ms)
@@ -278,6 +299,10 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_UNLINK: return sys_path1(p, a0, SYS_UNLINK, 0);
     case SYS_RENAME: return sys_rename(p, a0, a1);
     case SYS_CHDIR: return sys_path1(p, a0, SYS_CHDIR, 0);
+    case SYS_STATFS: return sys_path1(p, a0, SYS_STATFS, a1);
+    case SYS_RAMDRIVE_CREATE:
+    case SYS_RAMDRIVE_DESTROY:
+    case SYS_RAMDRIVE_LIST: return sys_ramdrive(nr, a0, a1, a2);
     case SYS_GETCWD: {
         char cwd[PATH_LEN];
         spin_lock(&p->lock);

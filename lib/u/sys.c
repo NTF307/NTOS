@@ -86,6 +86,10 @@ uint64_t sys_rtc_time(void) { return (uint64_t)S0(SYS_RTC_TIME); }
 void sys_debug_log(const char *s) { S2(SYS_DEBUG_LOG, s, strlen(s)); }
 int  sys_sysinfo(struct ntos_sysinfo *si) { return (int)S1(SYS_SYSINFO, si); }
 int  sys_random(void *b, size_t n) { return (int)S2(SYS_RANDOM, b, n); }
+int  sys_statfs(const char *p, struct ntos_statfs *o) { return (int)S2(SYS_STATFS, p, o); }
+int  sys_ramdrive_create(const char *n, uint64_t sz, uint32_t fl) { return (int)S3(SYS_RAMDRIVE_CREATE, n, sz, fl); }
+int  sys_ramdrive_destroy(const char *n) { return (int)S1(SYS_RAMDRIVE_DESTROY, n); }
+int  sys_ramdrive_list(struct ntos_statfs *o, int max) { return (int)S2(SYS_RAMDRIVE_LIST, o, max); }
 
 /* ---- network ------------------------------------------------------------------------------------------ */
 int  sys_socket(int type) { return (int)S1(SYS_SOCKET, type); }

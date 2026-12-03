@@ -70,6 +70,12 @@ void     pmm_free(paddr_t p, size_t pages);
 void     pmm_reclaim_loader(const struct ntos_mem_region *map, uint32_t n);
 uint64_t pmm_total_pages(void);
 uint64_t pmm_free_pages(void);
+/* Reservations: frames promised to reserved RAM drives. Ordinary allocations never take them. */
+int      pmm_reserve(uint64_t pages, uint64_t keep_free);  /* 0, or -ENOMEM if free-reserved < pages+keep_free */
+void     pmm_unreserve(uint64_t pages);
+paddr_t  pmm_alloc_reserved(void);                     /* zeroed frame taken out of the reservation */
+void     pmm_free_reserved(paddr_t p);                  /* frees it and puts it back into the reservation */
+uint64_t pmm_reserved_pages(void);
 uint64_t pmm_ram_top(void);
 
 /* ---- vmm.c ----------------------------------------------------------------- */
