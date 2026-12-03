@@ -22,6 +22,19 @@
 struct ntos_rect ntos_ui_window_frame(struct ntos_gc *gc, const struct ntos_theme *th,
                                       const struct ntos_rect *outer, const char *title,
                                       bool focused, int hover_btn);
+/* The two halves of the frame, for compositors that paint the client area separately:
+ * shadow outside `outer`, and the chrome (border, title bar, title, buttons) which also fills
+ * the body, so clip it to exclude the client rect. show_max=false hides the maximise button. */
+void ntos_ui_window_shadow(struct ntos_gc *gc, const struct ntos_theme *th,
+                           const struct ntos_rect *outer, bool focused);
+void ntos_ui_window_chrome(struct ntos_gc *gc, const struct ntos_theme *th,
+                           const struct ntos_rect *outer, const char *title,
+                           bool focused, int hover_btn, bool show_max);
+/* Client rectangle for a given outer rectangle (and the inverse size delta). */
+struct ntos_rect ntos_ui_window_client(const struct ntos_rect *outer);
+#define NTOS_WIN_CHROME_W  2
+#define NTOS_WIN_CHROME_H  (NTOS_TITLEBAR_H + 2)
+
 /* Hit-test boxes of title bar buttons (for the compositor). */
 void ntos_ui_titlebar_buttons(const struct ntos_rect *outer, struct ntos_rect *close,
                               struct ntos_rect *min, struct ntos_rect *max);

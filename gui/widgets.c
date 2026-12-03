@@ -13,19 +13,30 @@ void ntos_ui_titlebar_buttons(const struct ntos_rect *o, struct ntos_rect *close
     *min   = ntos_rect_make(x - 2 * (NTOS_TITLE_BTN + 2), o->y + m, NTOS_TITLE_BTN, NTOS_TITLE_BTN);
 }
 
-struct ntos_rect ntos_ui_window_frame(struct ntos_gc *gc, const struct ntos_theme *th,
-                                      const struct ntos_rect *outer, const char *title,
-                                      bool focused, int hover_btn)
+struct ntos_rect ntos_ui_window_client(const struct ntos_rect *o)
+{
+    return ntos_rect_make(o->x + 1, o->y + NTOS_TITLEBAR_H + 1, o->w - NTOS_WIN_CHROME_W,
+                          o->h - NTOS_WIN_CHROME_H);
+}
+
+void ntos_ui_window_shadow(struct ntos_gc *gc, const struct ntos_theme *th,
+                           const struct ntos_rect *o, bool focused)
+{
+    /* keep shadow under the rounded corners; the opaque body hides the rest */
+    struct ntos_rect hole = ntos_rect_inset(*o, NTOS_WIN_RADIUS);
+    ntos_shadow(gc, o, focused ? NTOS_SHADOW_BLUR : NTOS_SHADOW_BLUR_INACTIVE, 0,
+                focused ? NTOS_SHADOW_DY : NTOS_SHADOW_DY_INACTIVE,
+                focused ? th->shadow : th->shadow_inactive, &hole);
+}
+
+void ntos_ui_window_chrome(struct ntos_gc *gc, const struct ntos_theme *th,
+                           const struct ntos_rect *outer, const char *title,
+                           bool focused, int hover_btn, bool show_max)
 {
     const struct ntos_font *f = ntos_font_get(NTOS_FONT_TITLE);
     struct ntos_rect o = *outer;
     ntos_color tcol = focused ? th->title_active : th->title_inactive;
-    /* keep shadow under the rounded corners; the opaque body hides the rest */
-    struct ntos_rect shadow_hole = ntos_rect_inset(o, NTOS_WIN_RADIUS);
 
-    ntos_shadow(gc, &o, focused ? NTOS_SHADOW_BLUR : NTOS_SHADOW_BLUR_INACTIVE, 0,
-                focused ? NTOS_SHADOW_DY : NTOS_SHADOW_DY_INACTIVE,
-                focused ? th->shadow : th->shadow_inactive, &shadow_hole);
     /* body with border, then the title bar on top (top corners rounded) */
     ntos_round_rect(gc, &o, NTOS_WIN_RADIUS, th->bg, th->border);
     struct ntos_rect tb = ntos_rect_make(o.x + 1, o.y + 1, o.w - 2, NTOS_TITLEBAR_H - 1);
@@ -35,13 +46,15 @@ struct ntos_rect ntos_ui_window_frame(struct ntos_gc *gc, const struct ntos_them
     struct ntos_rect cb, mb, xb;
     ntos_ui_titlebar_buttons(&o, &cb, &mb, &xb);
     int ty = o.y + (NTOS_TITLEBAR_H - ntos_font_height(f)) / 2;
-    ntos_font_draw_ellipsis(gc, f, o.x + NTOS_SPACE_L, ty, title, -1, mb.x - o.x - NTOS_SPACE_L - NTOS_SPACE_S,
+    ntos_font_draw_ellipsis(gc, f, o.x + NTOS_SPACE_L, ty, title, -1,
+                            mb.x - o.x - NTOS_SPACE_L - NTOS_SPACE_S,
                             focused ? th->title_text_active : th->title_text_inactive);
 
     ntos_color ic = focused ? th->text_dim : th->text_disabled;
     struct ntos_rect *bs[3] = { &cb, &mb, &xb };
     for (int i = 0; i < 3; i++) {
         struct ntos_rect b = *bs[i];
+        if (i == 2 && !show_max) continue;
         bool hov = hover_btn == i + 1;
         ntos_color glyph = ic;
         if (hov) {
@@ -59,7 +72,15 @@ struct ntos_rect ntos_ui_window_frame(struct ntos_gc *gc, const struct ntos_them
             ntos_rect_outline(gc, &sq, glyph);
         }
     }
-    return ntos_rect_make(o.x + 1, o.y + NTOS_TITLEBAR_H + 1, o.w - 2, o.h - NTOS_TITLEBAR_H - 2);
+}
+
+struct ntos_rect ntos_ui_window_frame(struct ntos_gc *gc, const struct ntos_theme *th,
+                                      const struct ntos_rect *outer, const char *title,
+                                      bool focused, int hover_btn)
+{
+    ntos_ui_window_shadow(gc, th, outer, focused);
+    ntos_ui_window_chrome(gc, th, outer, title, focused, hover_btn, true);
+    return ntos_ui_window_client(outer);
 }
 
 void ntos_ui_button(struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r,

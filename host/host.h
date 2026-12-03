@@ -21,6 +21,8 @@ int  host_poll(struct ntos_event *ev);
 void host_present(const struct ntos_surface *s);
 void host_sleep_ms(int ms);
 int  host_quit_requested(void);
+/* high resolution timer, microseconds */
+double host_time_us(void);
 
 /* Headless / screenshot: PNG (uncompressed deflate) or BMP, chosen by extension. */
 int  host_save_image(const struct ntos_surface *s, const char *path);

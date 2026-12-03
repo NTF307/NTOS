@@ -51,6 +51,10 @@ uint32_t ntos_utf8_next(const char **s, const char *end);
 int ntos_font_adv8(const struct ntos_font *f, uint32_t cp);
 /* Width of a string in whole px. */
 int ntos_font_width(const struct ntos_font *f, const char *s, int len);
+/* Letter-spaced text: track8 = extra advance after every glyph, in 1/8 px. */
+int ntos_font_width_spaced(const struct ntos_font *f, const char *s, int len, int track8);
+int ntos_font_draw_spaced(struct ntos_gc *gc, const struct ntos_font *f, int x, int y,
+                          const char *s, int len, int track8, ntos_color color);
 /* How many bytes of s fit in max_w px (never splits a UTF-8 sequence). */
 int ntos_font_fit(const struct ntos_font *f, const char *s, int len, int max_w);
 

@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Hosted glue around the portable WM: memory backend with guard bands, fake client windows,
+ * input helpers. Used by the interactive demo, the scripted tests and the benchmark. */
+#ifndef NTOS_HOST_WM_HOST_H
+#define NTOS_HOST_WM_HOST_H
+
+#include "../gui/wm/wm_client.h"
+#include "../gui/shell/shell.h"
+#include "host.h"
+
+#define HOSTWM_MAX_APPS 24
+#define HOSTWM_GUARD    4       /* rows / padding px of canary around every surface */
+
+enum { FA_PANEL, FA_ANIM, FA_TEXT };
+
+struct hostwm;
+struct fakeapp {
+    struct hostwm *h;
+    int id, kind, focused, closed, ticks, w, ch;      /* ch = client height */
+    int bx, by, vx, vy;                               /* animation state */
+    char text[96]; int len;
+    int ncloses, nkeys, nresizes, nfocus_ev, ndown, nmove, nleave;          /* for tests */
+    uint32_t last_resize_w, last_resize_h;
+    uint64_t draws;
+};
+
+struct hostwm {
+    struct ntos_surface screen;
+    uint32_t *screen_mem;
+    struct wm *wm;
+    struct ntos_wm_client cl;
+    struct shell sh;
+    uint64_t now_ms;                                  /* fake clock unless real_time */
+    int real_time;
+    int present_calls, present_rects;
+    long long present_px;
+    int guard_violations;
+    int launched;                                     /* count of shell launch() calls */
+    char last_launch[32];
+    struct fakeapp apps[HOSTWM_MAX_APPS];
+    int napps;
+    struct shell_time clock;
+};
+
+/* w,h: screen size. th: initial theme. with_shell: create wallpaper + taskbar. */
+int  hostwm_init(struct hostwm *h, int w, int h_, const struct ntos_theme *th, int with_shell);
+void hostwm_shutdown(struct hostwm *h);
+/* run shell + fake clients + compositor once; returns rects presented */
+int  hostwm_step(struct hostwm *h);
+
+/* input helpers (absolute mouse; button state is tracked) */
+void hostwm_mouse(struct hostwm *h, int x, int y);
+void hostwm_button(struct hostwm *h, int button, int down);     /* at the current position */
+void hostwm_click(struct hostwm *h, int x, int y);
+void hostwm_key(struct hostwm *h, uint32_t key, uint32_t codepoint, uint16_t mods, int down);
+void hostwm_wheel(struct hostwm *h, int w);
+void hostwm_set_theme(struct hostwm *h, const struct ntos_theme *th);
+
+struct fakeapp *hostwm_app(struct hostwm *h, int kind, const char *title, int x, int y, int cw, int ch, uint32_t flags);
+struct fakeapp *hostwm_app_by_id(struct hostwm *h, int id);
+void fakeapp_draw(struct fakeapp *a);
+
+/* compare the incrementally composed screen with a from-scratch recomposite; returns number of
+ * differing pixels (0 = damage tracking is exact) */
+long long hostwm_verify_full(struct hostwm *h);
+int  hostwm_guards_ok(struct hostwm *h);
+
+#endif

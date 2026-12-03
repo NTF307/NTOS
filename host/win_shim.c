@@ -252,3 +252,12 @@ void host_present(const struct ntos_surface *s)
 
 void host_sleep_ms(int ms) { Sleep((DWORD)ms); }
 int host_quit_requested(void) { return g_quit; }
+
+double host_time_us(void)
+{
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1e6 / (double)f.QuadPart;
+}

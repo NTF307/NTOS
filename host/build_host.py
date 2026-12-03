@@ -18,7 +18,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from toolchain import tool  # noqa: E402
 
 OUT = ROOT / "build" / "host"
-GUI = sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c"))
+GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) +
+       sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")))
 WARN = ["-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Wno-unused-parameter"]
 
 
@@ -35,20 +36,32 @@ def build():
     common = ["-O2", "-std=c11", "-g", f"-I{ROOT / 'include'}", *WARN]
     run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "demo_desktop.c",
          "-o", OUT / "demo_desktop.exe", "-luser32", "-lgdi32"])
+    run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "demo_splash.c",
+         "-o", OUT / "demo_splash.exe", "-luser32", "-lgdi32"])
+    run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "demo_wm.c",
+         "-o", OUT / "demo_wm.exe", "-luser32", "-lgdi32"])
     san = ["-fsanitize=undefined", "-fno-sanitize-recover=undefined"]
     try:
-        run([clang, *common, *san, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "test_main.c",
+        run([clang, *common, *san, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_main.c",
              "-o", OUT / "ntos_host_test.exe", "-luser32", "-lgdi32"], stderr=subprocess.DEVNULL)
     except SystemExit:
-        run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "test_main.c",
+        run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_main.c",
              "-o", OUT / "ntos_host_test.exe", "-luser32", "-lgdi32"])
     print("host build OK ->", OUT)
 
 
 def shots():
     for t in ("light", "dark"):
+        for sz in ("1024x768", "1920x1080"):
+            run([OUT / "demo_splash.exe", "--theme", t, "--size", sz, "--progress", "300", "--out",
+                 OUT / f"splash_{t}_{sz}.png"])
+    run([OUT / "demo_splash.exe", "--theme", "light", "--size", "1024x768", "--out", OUT / "splash_light.png"])
+    run([OUT / "demo_splash.exe", "--theme", "dark", "--size", "1024x768", "--out", OUT / "splash_dark.png"])
+    for t in ("light", "dark"):
         run([OUT / "demo_desktop.exe", "--headless", "--theme", t, "--out", OUT / f"desktop_{t}.png",
              "--data", ROOT / "host" / "testdata"])
+    for t in ("light", "dark"):
+        run([OUT / "demo_wm.exe", "--headless", "--theme", t, "--out", OUT / f"wm_{t}.png"])
     try:
         from PIL import Image
         for t in ("light", "dark"):
@@ -78,6 +91,10 @@ def sizes():
     for r in rows:
         print(f"{r[0]:28} {r[1]:12} {r[2]:8} {r[3]:6}")
     print(f"{'TOTAL':28} {tot[0]:12} {tot[1]:8} {tot[2]:6}")
+    wmsh = sum(r[1] + r[2] for r in rows if "/wm/" in r[0].replace("\\", "/") or "/shell/" in r[0].replace("\\", "/"))
+    brand = sum(r[1] + r[2] for r in rows if Path(r[0]).stem in ("logo", "wordmark_data", "splash"))
+    print(f"gui/wm + gui/shell code+rodata+data: {wmsh} bytes")
+    print(f"logo + wordmark + splash code+data: {brand} bytes (budget 15360)")
     img = sum(r[1] for r in rows if "image" in r[0])
     print(f"image decoders (bmp+png+jpeg+inflate+dispatch) object code+rodata: {img} bytes")
 
