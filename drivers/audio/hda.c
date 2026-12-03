@@ -145,9 +145,9 @@ static int rings_init(struct hda *h)
     w16(h, CORBWP, 0);
     w16(h, RIRBWP, 0x8000);
     h->rirb_rp = 0;
-    w16(h, 0x5A, 1);                                                    /* RINTCNT */
     w8(h, CORBCTL, 0x02);                                               /* DMA run */
-    w8(h, RIRBCTL, 0x02);                                               /* DMA run, no interrupts: responses are polled */
+    w16(h, 0x5A, 0x80);
+    w8(h, RIRBCTL, 0x03);
     return 0;
 }
 
@@ -327,7 +327,7 @@ static int hda_probe(struct ntos_pci_dev *pd)
         if (pick_path(h) == 0) break;
         h->afg = 0;
     }
-    if (!h->afg) { kprintf("NTOS: hda: no codec with an output path (codecs=%#x)\n", codecs); h->pci = 0; return -NTOS_ENOENT; }
+    if (!h->afg) { kprintf("NTOS: hda: no codec with an output path (codecs=0x%x)\n", codecs); h->pci = 0; return -NTOS_ENOENT; }
     setup_path(h);
     for (uint32_t i = 0; i < NPER; i++) {
         uint64_t a = h->pcm_phys + (uint64_t)i * PER_BYTES;

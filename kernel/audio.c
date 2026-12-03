@@ -51,7 +51,11 @@ void audiodev_fill(struct ntos_audiodev *dev, int16_t *buf, uint32_t frames)
             struct astream *s = &st[k];
             if (!s->used) continue;
             uint32_t avail = s->wr - s->rd;
-            if (avail == 0 || (avail == 1 && !s->closing && s->rate != NTOS_AUDIO_RATE)) continue;
+            if (avail == 1 && s->rate != NTOS_AUDIO_RATE) {              /* interpolation needs a next frame: wait for it, or on close drop the stray one */
+                if (s->closing) s->rd = s->wr;
+                continue;
+            }
+            if (avail == 0) continue;
             uint32_t f0 = s->rd % s->cap, f1 = avail > 1 ? (s->rd + 1) % s->cap : f0;
             int32_t a0 = s->buf[f0 * s->ch], b0 = s->buf[f1 * s->ch];
             int32_t a1 = s->ch == 2 ? s->buf[f0 * 2 + 1] : a0, b1 = s->ch == 2 ? s->buf[f1 * 2 + 1] : b0;

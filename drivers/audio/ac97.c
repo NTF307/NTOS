@@ -105,7 +105,7 @@ static int ac_probe(struct ntos_pci_dev *pd)
     outw(a->nam + M_RESET, 0);
     udelay(1000);
     outw(a->nam + M_MASTER, 0x0000);                                      /* 0 dB, unmuted */
-    outw(a->nam + M_PCMOUT, 0x0808);                                      /* PCM out: 0 dB */
+    outw(a->nam + M_PCMOUT, 0x0000);                                      /* PCM out: 0 dB */
     if (inw(a->nam + M_EXTID) & 1) {                                      /* variable rate: pin it at 48 kHz */
         outw(a->nam + M_EXTCTL, inw(a->nam + M_EXTCTL) | 1);
         outw(a->nam + M_PCMRATE, NTOS_AUDIO_RATE);
@@ -124,7 +124,7 @@ static int ac_probe(struct ntos_pci_dev *pd)
     a->dev.period_frames = BUF_FRAMES;
     pd->driver_data = a;
     if (irq_register(pd, ac_irq, a)) kprintf("NTOS: ac97: no interrupt available\n");
-    kprintf("NTOS: ac97: mixer io %#x, bus master io %#x, 48000 Hz s16 stereo\n", a->nam, a->nabm);
+    kprintf("NTOS: ac97: mixer io 0x%x, bus master io 0x%x, 48000 Hz s16 stereo\n", a->nam, a->nabm);
     return audiodev_register(&a->dev);
 }
 
