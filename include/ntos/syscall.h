@@ -37,6 +37,10 @@ enum ntos_syscall {
     SYS_FUTEX_WAIT    = 0x08,  /* (uint32 *addr, uint32 expected, uint64 timeout_ms) */
     SYS_FUTEX_WAKE    = 0x09,  /* (uint32 *addr, int count) */
     SYS_KILL          = 0x0A,  /* (int pid) */
+    SYS_SPAWN_EX      = 0x0B,  /* (const char *path, const char *const *argv, const int32 fds[3]) -> pid:
+                                  child fd i (0=stdin 1=stdout 2=stderr) is a dup of fds[i]; -1 = inherit */
+    SYS_WAIT_EX       = 0x0C,  /* (int pid, int *status, uint64 timeout_ms) -> pid, or 0 if the child is
+                                  still running at timeout; NTOS_TIMEOUT_INFINITE blocks (= SYS_WAIT) */
 
     /* memory: 0x10 */
     SYS_MMAP          = 0x10,  /* (void *hint, size_t len, int prot) -> addr */
@@ -59,6 +63,9 @@ enum ntos_syscall {
     SYS_RENAME        = 0x29,
     SYS_CHDIR         = 0x2A,
     SYS_GETCWD        = 0x2B,  /* (char *buf, size_t n) */
+    SYS_PIPE          = 0x2C,  /* (int32 fds[2]) -> 0: fds[0] read end, fds[1] write end. 4 KiB ring;
+                                  read returns 0 (EOF) once all writers closed; write with no readers
+                                  -> -EPIPE; both ends work with SYS_POLL */
 
     /* time / misc: 0x40 */
     SYS_TIME_MS       = 0x40,  /* monotonic ms since boot */
