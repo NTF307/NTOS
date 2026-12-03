@@ -32,14 +32,26 @@ static void nettest(const char *url)
     sys_wait(pid, &status);
 }
 
+/* claudetest=<base url>: one-shot claude against a mock API server; the key is a dummy, not a real secret */
+static void claudetest(const char *base)
+{
+    char burl[200], key[] = "--key=mock-key-not-a-real-key";
+    snprintf(burl, sizeof burl, "--base-url=%s", base);
+    const char *argv[8] = { "/sys/bin/claude", "--yes", key, burl, "-p", "Read /sys/etc/version and tell me what it says.", 0, 0 };
+    int pid = sys_spawn(argv[0], argv), status = 0;
+    if (pid < 0) { printf("init: cannot start claude (%d)\n", pid); return; }
+    sys_wait(pid, &status);
+}
+
 int main(int argc, char **argv)
 {
     int gui = 0, dark = 0;
-    const char *nt = 0;
+    const char *nt = 0, *ct = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gui")) gui = 1;
         if (!strcmp(argv[i], "--dark")) dark = 1;
         if (!strncmp(argv[i], "--nettest=", 10)) nt = argv[i] + 10;
+        if (!strncmp(argv[i], "--claudetest=", 13)) ct = argv[i] + 13;
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
     struct ntos_stat st;
@@ -48,6 +60,7 @@ int main(int argc, char **argv)
         int dpid = start("/sys/bin/desktop", dark ? "--dark" : 0);
         if (have_test) run("/sys/bin/test");           /* runs while the desktop is already on screen */
         if (nt) nettest(nt);
+        if (ct) claudetest(ct);
         for (;;) {
             int status = 0;
             int pid = sys_wait(-1, &status);
@@ -60,6 +73,7 @@ int main(int argc, char **argv)
     }
     if (have_test) run("/sys/bin/test");
     if (nt) nettest(nt);
+    if (ct) claudetest(ct);
     for (;;) {
         int status = run("/sys/bin/sh");
         printf("init: shell exited with status %d, restarting\n", status);

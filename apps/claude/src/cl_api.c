@@ -262,9 +262,9 @@ int cl_call_parse(const char *name, const char *json, size_t len, struct cl_call
     out->timeout_ms = 30000;
     struct { const char *key; char **dst; int required; } want[3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
     switch (tool) {
-    case CL_T_READ_FILE: case CL_T_LIST_DIR: want[0] = (typeof(want[0])){ "path", &out->path, 1 }; break;
-    case CL_T_WRITE_FILE: want[0] = (typeof(want[0])){ "path", &out->path, 1 }; want[1] = (typeof(want[0])){ "content", &out->content, 1 }; break;
-    case CL_T_RUN_COMMAND: want[0] = (typeof(want[0])){ "command", &out->command, 1 }; break;
+    case CL_T_READ_FILE: case CL_T_LIST_DIR: want[0] = (__typeof__(want[0])){ "path", &out->path, 1 }; break;
+    case CL_T_WRITE_FILE: want[0] = (__typeof__(want[0])){ "path", &out->path, 1 }; want[1] = (__typeof__(want[0])){ "content", &out->content, 1 }; break;
+    case CL_T_RUN_COMMAND: want[0] = (__typeof__(want[0])){ "command", &out->command, 1 }; break;
     }
     for (int i = 0; i < 3; i++) {
         if (!want[i].key) continue;

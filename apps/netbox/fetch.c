@@ -57,7 +57,7 @@ static int wait_for_network(void)
     return -1;
 }
 
-int main(int argc, char **argv)
+int fetch_main(int argc, char **argv)
 {
     const char *url = 0, *out = 0;
     int quiet = 0;

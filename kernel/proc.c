@@ -634,6 +634,13 @@ void proc_start_init(int gui)
         arg[k] = 0;
         if (k > 10) kargs_add(&a, arg);
     }
+    {   const char *u = cmdline_get("claudetest");        /* claudetest=BASE_URL: init runs a one-shot claude against a mock server (qemutest) */
+        char arg[160] = "--claudetest=";
+        size_t k = strlen(arg);
+        while (u && *u && *u != ' ' && k < sizeof arg - 1) arg[k++] = *u++;
+        arg[k] = 0;
+        if (k > 13) kargs_add(&a, arg);
+    }
     int r = proc_spawn(0, "/sys/bin/init", &a);
     if (r < 0) kprintf("NTOS: cannot start /sys/bin/init (error %d)\n", r);
 }
