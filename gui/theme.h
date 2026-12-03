@@ -35,6 +35,8 @@
 #define NTOS_CHECK_SIZE     18
 #define NTOS_PROGRESS_H      6
 #define NTOS_SCROLL_W       10
+#define NTOS_MENU_ITEM_H    34
+#define NTOS_MENU_PAD        8
 
 /* ---- font roles (sizes live in fontdata; this maps role -> font) ---- */
 #define NTOS_FONT_BODY      NTOS_FONT_UI          /* 14 px */
@@ -64,6 +66,10 @@ struct ntos_theme {
     ntos_color btn, btn_hover, btn_press;
     /* taskbar */
     ntos_color taskbar, taskbar_border, taskbar_hover, taskbar_active;
+    /* mouse cursor */
+    ntos_color cursor_fill, cursor_edge;
+    /* popup menus */
+    ntos_color menu_bg, menu_border;
 };
 
 extern const struct ntos_theme ntos_theme_light, ntos_theme_dark;
@@ -84,6 +90,8 @@ const struct ntos_theme ntos_theme_light = {
     .btn = 0xFFFFFFFF,              .btn_hover = 0xFFF1F3F7,    .btn_press = 0xFFE4E7ED,
     .taskbar = 0xE6FAFBFD,          .taskbar_border = 0x26000000,
     .taskbar_hover = 0x14000000,    .taskbar_active = 0x24000000,
+    .cursor_fill = 0xFFFFFFFF,      .cursor_edge = 0xFF1E2430,
+    .menu_bg = 0xF5FFFFFF,          .menu_border = 0xFFD3D8E0,
 };
 const struct ntos_theme ntos_theme_dark = {
     .name = "dark",
@@ -100,6 +108,8 @@ const struct ntos_theme ntos_theme_dark = {
     .btn = 0xFF303544,              .btn_hover = 0xFF394058,    .btn_press = 0xFF272B38,
     .taskbar = 0xE61A1D26,          .taskbar_border = 0x33FFFFFF,
     .taskbar_hover = 0x1AFFFFFF,    .taskbar_active = 0x2EFFFFFF,
+    .cursor_fill = 0xFFFFFFFF,      .cursor_edge = 0xFF0B0D12,
+    .menu_bg = 0xF5262A34,          .menu_border = 0xFF3A404E,
 };
 #endif
 

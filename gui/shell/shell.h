@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/*
+ * The desktop shell: wallpaper, taskbar (start button, one button per window, clock),
+ * start menu and the "About NTOS" window. It is an ordinary window-manager client: it only
+ * uses the struct ntos_wm_client calls (create / surface / present / events / set) plus the
+ * few privileged ones (list, activate, minimize, work area). No allocation: the caller
+ * provides the struct shell storage.
+ */
+#ifndef NTOS_GUI_SHELL_H
+#define NTOS_GUI_SHELL_H
+
+#include "../wm/wm_client.h"
+
+#define NTOS_VERSION   "0.0.1"
+#define NTOS_COPYRIGHT "Copyright (C) 2026 NTF307 and NTOS contributors"
+#define NTOS_URL       "https://github.com/NTF307/NTOS"
+
+#define SHELL_MAX_TASKS 16
+#define SHELL_MAX_WINS  32
+
+struct shell_time { int hour, min, wday /* 0 = Sunday */, mday, mon /* 0 = January */; };
+
+struct shell_env {
+    void *ctx;
+    void (*launch)(void *ctx, const char *app_id);          /* start-menu entry chosen */
+    void (*get_time)(void *ctx, struct shell_time *t);       /* wall clock */
+};
+
+struct shell_app { const char *name; const char *id; };
+
+struct shell {
+    struct ntos_wm_client wm;
+    struct shell_env env;
+    const struct ntos_theme *th;
+    int w, h;                              /* screen size */
+    int wall, bar, menu, about;            /* window ids (0 = none) */
+    int hover;                             /* taskbar: 0 none, -1 start, k+1 task k */
+    int menu_hover, menu_sel;
+    int about_hover_close;
+    struct shell_time time, drawn_time;
+    struct { int id; struct ntos_rect r; } task[SHELL_MAX_TASKS];
+    int ntask;
+    struct wm_win_info snap[SHELL_MAX_WINS];
+    int nsnap;
+};
+
+/* 0 on success, negative errno on failure. Creates wallpaper + taskbar and sets the work area. */
+int  shell_init(struct shell *s, const struct ntos_wm_client *wm, const struct shell_env *env,
+                const struct ntos_theme *th);
+/* Handle pending events and refresh the taskbar. Call regularly (every frame / every event). */
+void shell_poll(struct shell *s);
+void shell_set_theme(struct shell *s, const struct ntos_theme *th);   /* repaint everything */
+void shell_show_about(struct shell *s);
+void shell_toggle_menu(struct shell *s);
+void shell_shutdown(struct shell *s);
+
+extern const struct shell_app shell_apps[];
+extern const int shell_app_count;
+
+#endif
