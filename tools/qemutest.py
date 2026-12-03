@@ -581,7 +581,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,claudekey,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -653,6 +653,28 @@ def main():
                              a.verbose, "shellnet", script=(r"ntos:/> ", lambda m: m.type(NET_KEYS)), cpu="max")
             ok, info = check_shellnet(text)
             report("shell net (ping, ifconfig)", ok, info, text, err)
+        NL = chr(10)
+        if want("claudekey"):                       # typing the API key at claude's prompt must not echo it to serial/screen
+            ck_img = Path(tmp) / "ntos-claudekey.img"
+            with_cmdline(IMG, "console=1", ck_img)
+            secret = "zzsecretkey42"
+
+            def ck_script(m):
+                m.type("claude" + NL)
+                time.sleep(4)
+                m.type(secret + NL)
+                time.sleep(3)
+            text, err = boot("bios-floppy", ck_img, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t,
+                             a.verbose, "claudekey", script=(r"ntos:/> ", ck_script), cpu="max")
+            if "Paste your Anthropic API key" not in text:
+                ok, info = False, "the key prompt never appeared"
+            elif secret in text:
+                ok, info = False, "the typed key was echoed to the serial output"
+            elif "*" * len(secret) not in text:
+                ok, info = False, "no masked echo (%d x '*') seen" % len(secret)
+            else:
+                ok, info = True, "key typed at the prompt shows as %d '*' on serial, never in clear" % len(secret)
+            report("claude key prompt does not echo", ok, info, text, err)
         if want("fetch"):
             host = HttpHost(tmp)
             try:
