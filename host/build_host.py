@@ -20,7 +20,7 @@ from toolchain import tool  # noqa: E402
 OUT = ROOT / "build" / "host"
 OS_ONLY = ("fs_ntos.c", "ntos_app.c")                 # need the NTOS user runtime
 HOST_APPS = ("editor", "imgview", "files", "settings", "video")   # apps/guibox/<name>.c; guibox/main.c is the OS entry point
-GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) + sorted((ROOT / "gui" / "video").glob("*.c")) +
+GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) + sorted((ROOT / "gui" / "video").glob("*.c")) + [ROOT / "kernel" / "power.c"] +
        sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
        [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +
        [ROOT / "apps" / "guibox" / (d + ".c") for d in HOST_APPS] +
@@ -40,7 +40,7 @@ def run(cmd, **kw):
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
     clang = tool("clang")
-    common = ["-O2", "-std=c11", "-g", f"-I{ROOT / 'include'}", *INC, *WARN]
+    common = ["-O2", "-std=c11", "-g", "-DNTOS_POWER_HOSTED", f"-I{ROOT / 'include'}", *INC, *WARN]
     run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "demo_desktop.c",
          "-o", OUT / "demo_desktop.exe", "-luser32", "-lgdi32"])
     run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "demo_splash.c",

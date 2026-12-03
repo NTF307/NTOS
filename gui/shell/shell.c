@@ -6,10 +6,11 @@
 #include "../about.h"
 #include "../widgets.h"
 #include "../logo.h"
+#include <ntos/syscall.h>
 
 const struct shell_app shell_apps[] = {
     { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" },
-    { "Settings", "settings" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" },
+    { "Settings", "settings" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" }, { "Shut Down...", "power" },
 };
 const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 
@@ -17,6 +18,8 @@ const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 #define MENU_MARGIN 18                     /* transparent margin that holds the shadow */
 #define ABOUT_W     460
 #define ABOUT_H     480
+#define POWER_W     460
+#define POWER_H     214
 
 /* ------------------------------------------------------------------ helpers */
 static bool get_gc(struct shell *s, int id, struct ntos_surface *surf, struct ntos_gc *gc)
@@ -165,7 +168,7 @@ static void draw_menu(struct shell *s)
     for (int i = 0; i < shell_app_count; i++) {
         struct ntos_rect it = ntos_rect_make(panel.x + NTOS_MENU_PAD, panel.y + NTOS_MENU_PAD + i * NTOS_MENU_ITEM_H,
                                              panel.w - 2 * NTOS_MENU_PAD, NTOS_MENU_ITEM_H - 2);
-        if (i == shell_app_count - 1) it.y += 10;                  /* separator gap before About */
+        if (i == shell_app_count - 1) it.y += 10;                  /* separator gap before Shut Down */
         if (i == s->menu_hover || i == s->menu_sel)
             ntos_round_rect(&gc, &it, NTOS_CTRL_RADIUS, i == s->menu_hover ? th->accent_soft : th->surface_alt, 0);
         ntos_icon_draw(&gc, th, ntos_icon_for_app_id(shell_apps[i].id), it.x + 8, it.y + (it.h - 22) / 2, 22);
@@ -205,6 +208,7 @@ static void menu_activate(struct shell *s, int i)
     const char *id = shell_apps[i].id;
     close_menu(s);
     if (!strcmp(id, "about")) shell_show_about(s);
+    else if (!strcmp(id, "power")) shell_show_power(s);
     else if (s->env.launch) s->env.launch(s->env.ctx, id);
 }
 
@@ -302,6 +306,168 @@ static void about_event(struct shell *s, const struct ntos_event *e)
     }
 }
 
+/* ------------------------------------------------------------------ shut down sheet */
+enum { PB_SHUT, PB_RESTART, PB_CANCEL, PB_COUNT };
+
+static struct ntos_rect power_btn(int i)
+{
+    static const int W[PB_COUNT] = { 116, 104, 96 };
+    int x = POWER_W - NTOS_SPACE_L;
+    for (int k = PB_COUNT - 1; k >= i; k--) x -= W[k] + (k == PB_COUNT - 1 ? 0 : NTOS_SPACE_S);
+    return ntos_rect_make(x, POWER_H - NTOS_SPACE_L - NTOS_CTRL_H, W[i], NTOS_CTRL_H);
+}
+
+static void draw_power(struct shell *s)
+{
+    struct ntos_surface surf; struct ntos_gc gc;
+    if (!get_gc(s, s->power_win, &surf, &gc)) return;
+    const struct ntos_theme *th = s->th;
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *h1 = ntos_font_get(NTOS_FONT_HEADING);
+    struct ntos_rect all = ntos_rect_make(0, 0, surf.width, surf.height);
+    ntos_fill_rect(&gc, &all, th->bg);
+    int x = NTOS_SPACE_L, y = NTOS_SPACE_L;
+    ntos_icon_draw(&gc, th, NTOS_ICON_POWER, x, y, 48);
+    int tx = x + 48 + NTOS_SPACE_L;
+    const char *head, *l1, *l2 = "";
+    if (s->power_error) {
+        head = "This computer could not be turned off";
+        l1 = "Nothing was lost: you can keep working. If the problem";
+        l2 = "persists, use the power button of the machine.";
+    } else if (s->power_action) {
+        head = s->power_action - 1 == NTOS_POWER_OFF ? "Shutting down..." : "Restarting...";
+        l1 = "Waiting for open apps to close.";
+    } else {
+        head = "What should the computer do?";
+        l1 = "Open apps are asked to close first.";
+    }
+    ntos_font_draw(&gc, h1, tx, y + 2, head, -1, th->text);
+    ntos_font_draw(&gc, f, tx, y + 2 + ntos_font_height(h1) + 10, l1, -1, th->text_dim);
+    if (l2[0]) ntos_font_draw(&gc, f, tx, y + 2 + ntos_font_height(h1) + 10 + ntos_font_line(f), l2, -1, th->text_dim);
+    if (!s->power_action) {
+        static const char *const L[PB_COUNT] = { "Shut down", "Restart", "Cancel" };
+        for (int i = 0; i < PB_COUNT; i++) {
+            if (s->power_error && i != PB_CANCEL) continue;
+            struct ntos_rect r = power_btn(i);
+            uint32_t st = 0;
+            if (i == s->power_sel) st |= NTOS_UI_DEFAULT | NTOS_UI_FOCUS;
+            if (i == s->power_hover) st |= NTOS_UI_HOVER;
+            ntos_ui_button(&gc, th, &r, s->power_error ? "Close" : L[i], st);
+        }
+    }
+    present(s, s->power_win);
+}
+
+static void close_power(struct shell *s)
+{
+    if (!s->power_win) return;
+    s->wm.destroy(s->wm.ctx, s->power_win);
+    s->power_win = 0; s->power_action = 0; s->power_error = 0; s->power_hover = -1;
+}
+
+void shell_show_power(struct shell *s)
+{
+    if (s->power_win) { s->wm.activate(s->wm.ctx, s->power_win); return; }
+    struct ntos_win_desc d = { "Shut down NTOS", NTOS_WIN_POS_AUTO, NTOS_WIN_POS_AUTO, POWER_W, POWER_H, NTOS_WIN_DECORATED, 0 };
+    s->power_win = s->wm.create(s->wm.ctx, &d);
+    if (s->power_win < 0) { s->power_win = 0; return; }
+    s->power_hover = -1; s->power_sel = PB_SHUT; s->power_action = 0; s->power_error = 0;
+    draw_power(s);
+}
+
+static int shell_own_window(const struct shell *s, int id)
+{
+    return id == s->wall || id == s->bar || id == s->menu || id == s->about || id == s->power_win;
+}
+
+void shell_power(struct shell *s, int action)
+{
+    if (action != NTOS_POWER_OFF && action != NTOS_POWER_RESTART) return;
+    if (s->power_action) return;
+    close_menu(s);
+    if (s->about) { s->wm.destroy(s->wm.ctx, s->about); s->about = 0; }
+    s->power_error = 0;
+    s->power_sent = 0;
+    s->power_action = 1 + action;
+    s->power_polls = 0;
+    s->power_deadline = s->env.now_ms ? s->env.now_ms(s->env.ctx) + 3000 : 0;
+    if (!s->power_win) {                                  /* started without the sheet: show the progress anyway */
+        struct ntos_win_desc d = { "Shut down NTOS", NTOS_WIN_POS_AUTO, NTOS_WIN_POS_AUTO, POWER_W, POWER_H, NTOS_WIN_DECORATED, 0 };
+        s->power_win = s->wm.create(s->wm.ctx, &d);
+        if (s->power_win < 0) s->power_win = 0;
+    }
+    int n = s->wm.list(s->wm.ctx, s->snap, SHELL_MAX_WINS);
+    s->nsnap = n;
+    for (int i = 0; i < n; i++)
+        if ((s->snap[i].state & WM_WIN_TASKBAR) && !shell_own_window(s, s->snap[i].id)) s->wm.request_close(s->wm.ctx, s->snap[i].id);
+    if (s->power_win) draw_power(s);
+}
+
+/* while apps close: go once none is left or after 3 s; if the machine does not go down, say so */
+static void power_step(struct shell *s)
+{
+    if (!s->power_action || s->power_sent) return;
+    int left = 0;
+    for (int i = 0; i < s->nsnap; i++)
+        if ((s->snap[i].state & WM_WIN_TASKBAR) && !shell_own_window(s, s->snap[i].id)) left++;
+    int late = s->env.now_ms ? s->env.now_ms(s->env.ctx) >= s->power_deadline : ++s->power_polls > 200;
+    if (left && !late) return;
+    int action = s->power_action - 1;
+    s->power_sent = 1;
+    int r = s->env.power ? s->env.power(s->env.ctx, action) : -1;
+    if (r >= 0) return;
+    s->power_sent = 0;
+    s->power_action = 0;
+    s->power_error = 1;
+    s->power_sel = PB_CANCEL;
+    if (s->power_win) draw_power(s);
+}
+
+static void power_pick(struct shell *s, int i)
+{
+    if (i == PB_CANCEL) close_power(s);
+    else shell_power(s, i == PB_SHUT ? NTOS_POWER_OFF : NTOS_POWER_RESTART);
+}
+
+static int power_btn_at(const struct shell *s, int x, int y)
+{
+    if (s->power_action) return -1;
+    for (int i = 0; i < PB_COUNT; i++) {
+        if (s->power_error && i != PB_CANCEL) continue;
+        struct ntos_rect r = power_btn(i);
+        if (ntos_rect_contains(&r, x, y)) return i;
+    }
+    return -1;
+}
+
+static void power_event(struct shell *s, const struct ntos_event *e)
+{
+    switch (e->type) {
+    case NTOS_EV_CLOSE:
+        if (!s->power_action) close_power(s);
+        break;
+    case NTOS_EV_MOUSE_MOVE: {
+        int hv = power_btn_at(s, e->x, e->y);
+        if (hv != s->power_hover) { s->power_hover = hv; draw_power(s); }
+        break;
+    }
+    case NTOS_EV_MOUSE_DOWN:
+        if (e->button == NTOS_BTN_LEFT) {
+            int b = power_btn_at(s, e->x, e->y);
+            if (b >= 0) power_pick(s, b);
+        }
+        break;
+    case NTOS_EV_KEY_DOWN:
+        if (s->power_action) break;
+        if (e->key == 0x29) close_power(s);                                           /* Esc */
+        else if (s->power_error) { if (e->key == 0x28) close_power(s); }
+        else if (e->key == 0x4F || e->key == 0x2B) { s->power_sel = (s->power_sel + 1) % PB_COUNT; draw_power(s); }      /* Right, Tab */
+        else if (e->key == 0x50) { s->power_sel = (s->power_sel + PB_COUNT - 1) % PB_COUNT; draw_power(s); }              /* Left */
+        else if (e->key == 0x28) power_pick(s, s->power_sel);                           /* Enter */
+        break;
+    case NTOS_EV_FOCUS: draw_power(s); break;
+    }
+}
+
 /* ------------------------------------------------------------------ taskbar events */
 static void bar_event(struct shell *s, const struct ntos_event *e)
 {
@@ -334,6 +500,7 @@ int shell_init(struct shell *s, const struct ntos_wm_client *wm, const struct sh
     memset(s, 0, sizeof *s);
     s->wm = *wm; s->env = *env; s->th = th;
     s->menu_hover = s->menu_sel = -1;
+    s->power_hover = -1;
     s->clock24 = 1;
     struct ntos_screen_info si;
     s->wm.screen_info(s->wm.ctx, &si);
@@ -364,6 +531,7 @@ void shell_set_theme(struct shell *s, const struct ntos_theme *th)
     draw_taskbar(s);
     if (s->menu) draw_menu(s);
     if (s->about) draw_about(s);
+    if (s->power_win) draw_power(s);
 }
 
 void shell_set_clock24(struct shell *s, int clock24)
@@ -377,9 +545,10 @@ void shell_shutdown(struct shell *s)
 {
     if (s->menu) s->wm.destroy(s->wm.ctx, s->menu);
     if (s->about) s->wm.destroy(s->wm.ctx, s->about);
+    if (s->power_win) s->wm.destroy(s->wm.ctx, s->power_win);
     if (s->bar) s->wm.destroy(s->wm.ctx, s->bar);
     if (s->wall) s->wm.destroy(s->wm.ctx, s->wall);
-    s->menu = s->about = s->bar = s->wall = 0;
+    s->menu = s->about = s->bar = s->wall = s->power_win = 0;
 }
 
 void shell_poll(struct shell *s)
@@ -389,6 +558,7 @@ void shell_poll(struct shell *s)
     while (s->bar && s->wm.next_event(s->wm.ctx, s->bar, &e)) bar_event(s, &e);
     while (s->menu && s->wm.next_event(s->wm.ctx, s->menu, &e)) menu_event(s, &e);
     while (s->about && s->wm.next_event(s->wm.ctx, s->about, &e)) about_event(s, &e);
+    while (s->power_win && s->wm.next_event(s->wm.ctx, s->power_win, &e)) power_event(s, &e);
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e)) { /* desktop click: nothing to do */ }
 
     if (s->wm.get_dark) {                                 /* system theme changed (Settings) */
@@ -405,4 +575,5 @@ void shell_poll(struct shell *s)
     }
     refresh_snapshot(s, &changed);
     if (changed) draw_taskbar(s);
+    power_step(s);
 }

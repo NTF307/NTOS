@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* ACPI table discovery: RSDP -> XSDT/RSDT -> MADT, HPET, MCFG, FADT. No AML. */
+/* ACPI table discovery: RSDP -> XSDT/RSDT -> MADT, HPET, MCFG, FADT (power registers). No AML interpreter;
+ * power.c scans the DSDT for the \_S5 object. */
 #include "kernel.h"
+#include "power.h"
 
 struct __attribute__((packed)) rsdp {
     char sig[8]; uint8_t csum; char oem[6]; uint8_t rev; uint32_t rsdt;
@@ -12,6 +14,19 @@ struct __attribute__((packed)) sdt {
 };
 
 struct acpi_info g_acpi;
+static struct acpi_fadt_info g_fadt;
+static const struct sdt *map_sdt_p(paddr_t p);
+
+const struct acpi_fadt_info *acpi_fadt(void) { return &g_fadt; }
+
+const uint8_t *acpi_dsdt(size_t *len)
+{
+    if (!g_fadt.valid || !g_fadt.dsdt) return 0;
+    const struct sdt *t = map_sdt_p(g_fadt.dsdt);
+    if (!t || memcmp(t->sig, "DSDT", 4)) return 0;
+    *len = t->len;
+    return (const uint8_t *)t;
+}
 
 /* Tables normally live in ACPI reclaim/NVS or usable RAM, all direct-mapped; if
  * firmware put one in reserved space, fall back to an uncached mapping. */
@@ -41,6 +56,41 @@ static const struct sdt *map_sdt(paddr_t p)
     h = acpi_map(p, h->len);
     if (!h || !csum_ok(h, h->len)) return 0;
     return h;
+}
+
+static const struct sdt *map_sdt_p(paddr_t p) { return map_sdt(p); }
+
+static uint32_t f32(const struct sdt *t, uint32_t off) { return t->len >= off + 4 ? *(const uint32_t *)((const uint8_t *)t + off) : 0; }
+static uint64_t f64(const struct sdt *t, uint32_t off) { return t->len >= off + 8 ? *(const uint64_t *)((const uint8_t *)t + off) : 0; }
+static uint8_t f8(const struct sdt *t, uint32_t off) { return t->len >= off + 1 ? ((const uint8_t *)t)[off] : 0; }
+
+static struct acpi_gas f_gas(const struct sdt *t, uint32_t off)
+{
+    struct acpi_gas g = { 0, 0, 0 };
+    if (t->len >= off + 12) {
+        const uint8_t *p = (const uint8_t *)t + off;
+        g.space = p[0]; g.width = p[1]; g.addr = *(const uint64_t *)(p + 4);
+    }
+    return g;
+}
+
+/* FADT: the fields the power code needs (ACPI 2.0+ extended fields win over the 32-bit ones) */
+static void parse_fadt(const struct sdt *t)
+{
+    memset(&g_fadt, 0, sizeof g_fadt);
+    g_fadt.smi_cmd = f32(t, 48);
+    g_fadt.acpi_enable = f8(t, 52);
+    g_fadt.acpi_disable = f8(t, 53);
+    g_fadt.pm1a = (struct acpi_gas){ 1, 16, f32(t, 64) };
+    g_fadt.pm1b = (struct acpi_gas){ 1, 16, f32(t, 68) };
+    struct acpi_gas xa = f_gas(t, 172), xb = f_gas(t, 184);
+    if (xa.addr && (xa.space == 0 || xa.space == 1)) g_fadt.pm1a = xa;
+    if (xb.addr && (xb.space == 0 || xb.space == 1)) g_fadt.pm1b = xb;
+    g_fadt.flags = f32(t, 112);
+    g_fadt.reset = f_gas(t, 116);
+    g_fadt.reset_value = f8(t, 128);
+    g_fadt.dsdt = f64(t, 140) ? f64(t, 140) : f32(t, 40);
+    g_fadt.valid = 1;
 }
 
 static void parse_madt(const struct sdt *t)
@@ -101,7 +151,7 @@ static void parse_table(const struct sdt *t)
 {
     if (!memcmp(t->sig, "APIC", 4)) parse_madt(t);
     else if (!memcmp(t->sig, "HPET", 4) && t->len >= 44) g_acpi.hpet_addr = *(const uint64_t *)((const uint8_t *)t + 44);
-    else if (!memcmp(t->sig, "FACP", 4)) g_acpi.have_fadt = 1;
+    else if (!memcmp(t->sig, "FACP", 4)) { g_acpi.have_fadt = 1; parse_fadt(t); }
     else if (!memcmp(t->sig, "MCFG", 4)) {
         for (const uint8_t *e = (const uint8_t *)t + 44; e + 16 <= (const uint8_t *)t + t->len && g_acpi.nmcfg < ACPI_MAX_MCFG; e += 16) {
             g_acpi.mcfg[g_acpi.nmcfg].base = *(const uint64_t *)e;
@@ -116,6 +166,7 @@ static void parse_table(const struct sdt *t)
 void acpi_init(void)
 {
     memset(&g_acpi, 0, sizeof g_acpi);
+    memset(&g_fadt, 0, sizeof g_fadt);
     g_acpi.lapic_addr = 0xFEE00000;
     if (!g_bi.rsdp_addr) { kprintf("NTOS: acpi: no RSDP\n"); goto fallback; }
     const struct rsdp *r = acpi_map(g_bi.rsdp_addr, sizeof *r);
