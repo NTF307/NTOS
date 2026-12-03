@@ -24,4 +24,7 @@ Build and run commands arrive with milestone 1.
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 ## License
-MIT — see [LICENSE](LICENSE).
+GNU GPL v3 or later, with attribution terms. See [LICENSE](LICENSE) and
+[NOTICE](NOTICE). You may use, change and share NTOS, including for money,
+but you must keep the source open, keep the credit to NTF307, and not present
+it as your own work.

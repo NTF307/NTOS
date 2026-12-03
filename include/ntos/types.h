@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* NTOS shared base types. FROZEN interface: changes go through the coordinator. */
 #ifndef NTOS_TYPES_H
 #define NTOS_TYPES_H

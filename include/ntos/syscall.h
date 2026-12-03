@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /*
  * NTOS system call ABI. FROZEN interface: numbers are never reused; add new
  * calls at the end of their block.

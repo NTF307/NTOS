@@ -38,6 +38,12 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
   font files may also be SIL OFL).
   Vendor it under `third_party/<name>/` with its LICENSE file, and note it in
   `docs/THIRD_PARTY.md`.
+- License: GPL-3.0-or-later with the attribution terms in `NOTICE`. Every
+  source file we write (C, headers, asm, Python) starts with these two lines,
+  in that language's comment syntax:
+      SPDX-License-Identifier: GPL-3.0-or-later
+      Copyright (C) 2026 NTF307 and NTOS contributors
+  Vendored third-party files keep their own headers unchanged.
 - No secrets in the repo (API keys go in a runtime config on the RAM disk, never committed).
 
 ## Testing
