@@ -7,9 +7,12 @@
 
 #include "../gui/wm/wm_client.h"
 #include "../gui/shell/shell.h"
+#include "../gui/app/apps.h"
+#include "hostfs.h"
 #include "host.h"
 
 #define HOSTWM_MAX_APPS 24
+#define HOSTWM_MAX_REAL 16
 #define HOSTWM_GUARD    4       /* rows / padding px of canary around every surface */
 
 enum { FA_PANEL, FA_ANIM, FA_TEXT };
@@ -41,6 +44,14 @@ struct hostwm {
     struct fakeapp apps[HOSTWM_MAX_APPS];
     int napps;
     struct shell_time clock;
+    /* real apps */
+    struct app_env env;
+    struct app_fs fs;
+    struct app_clip clip;
+    struct app_settings settings;
+    char *clip_buf; size_t clip_len;
+    struct app *real[HOSTWM_MAX_REAL]; int nreal;
+    size_t mem_live;                                  /* bytes allocated through the apps' allocator */
 };
 
 /* w,h: screen size. th: initial theme. with_shell: create wallpaper + taskbar. */
@@ -56,6 +67,20 @@ void hostwm_click(struct hostwm *h, int x, int y);
 void hostwm_key(struct hostwm *h, uint32_t key, uint32_t codepoint, uint16_t mods, int down);
 void hostwm_wheel(struct hostwm *h, int w);
 void hostwm_set_theme(struct hostwm *h, const struct ntos_theme *th);
+
+/* real apps (gui/app): launch by id ("editor", "imgview", "files", "settings"), arg = file/folder or NULL */
+struct app *hostwm_launch_app(struct hostwm *h, const char *id, const char *arg);
+struct app *hostwm_find_app(struct hostwm *h, const char *id);        /* newest live app with that id */
+void hostwm_type(struct hostwm *h, const char *text);                 /* characters; '\n' = Enter, '\t' = Tab */
+void hostwm_press(struct hostwm *h, uint32_t key, uint16_t mods);     /* key down + up */
+/* pointer position given in the app's client coordinates */
+void hostwm_app_pos(struct hostwm *h, struct app *a, int x, int y, int *sx, int *sy);
+void hostwm_app_click(struct hostwm *h, struct app *a, int x, int y, int button);
+void hostwm_app_move(struct hostwm *h, struct app *a, int x, int y);
+void hostwm_settle(struct hostwm *h);                                 /* a few steps, advancing the fake clock */
+const char *hostwm_fsroot(void);
+/* sample files for demos and tests: /documents, /pictures (copied from testdata_dir), /music, /readme.txt */
+void hostwm_populate(struct hostwm *h, const char *testdata_dir);                                      /* sandbox directory */
 
 struct fakeapp *hostwm_app(struct hostwm *h, int kind, const char *title, int x, int y, int cw, int ch, uint32_t flags);
 struct fakeapp *hostwm_app_by_id(struct hostwm *h, int id);

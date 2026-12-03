@@ -2,12 +2,14 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include <string.h>
 #include "shell.h"
+#include "../icons.h"
+#include "../about.h"
 #include "../widgets.h"
 #include "../logo.h"
 
 const struct shell_app shell_apps[] = {
-    { "Files", "files" }, { "Notes", "notes" }, { "Terminal", "terminal" },
-    { "Image viewer", "imageview" }, { "Settings", "settings" }, { "About NTOS", "about" },
+    { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" },
+    { "Settings", "settings" }, { "About NTOS", "about" },
 };
 const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 
@@ -31,26 +33,6 @@ static void clear(struct ntos_surface *surf)
 }
 
 static void present(struct shell *s, int id) { s->wm.present(s->wm.ctx, id, NULL, 0); }
-
-/* draw text wrapped at word boundaries; returns the y after the last line */
-static int draw_wrapped(struct ntos_gc *gc, const struct ntos_font *f, int x, int y, int w,
-                        const char *text, ntos_color color)
-{
-    int len = (int)strlen(text);
-    while (len > 0) {
-        int n = ntos_font_fit(f, text, len, w);
-        if (n < len) {
-            int k = n;
-            while (k > 0 && text[k] != ' ') k--;
-            if (k > 0) n = k;
-        }
-        ntos_font_draw(gc, f, x, y, text, n, color);
-        y += ntos_font_line(f);
-        text += n; len -= n;
-        while (len > 0 && *text == ' ') { text++; len--; }
-    }
-    return y;
-}
 
 /* ------------------------------------------------------------------ wallpaper */
 static void draw_wallpaper(struct shell *s)
@@ -95,9 +77,15 @@ static void draw_taskbar(struct shell *s)
     ntos_logo_tile(&gc, th, sb.x + (sb.w - ts) / 2, sb.y, ts, sc);
 
     /* clock + tray */
-    char t[8], d[16];
+    char t[12], d[16];
     int n = 0;
-    n += fmt2(t + n, s->time.hour); t[n++] = ':'; n += fmt2(t + n, s->time.min); t[n] = 0;
+    int hr = s->time.hour;
+    if (!s->clock24) hr = hr % 12 ? hr % 12 : 12;
+    if (s->clock24) n += fmt2(t + n, hr);
+    else { if (hr >= 10) t[n++] = (char)('0' + hr / 10); t[n++] = (char)('0' + hr % 10); }
+    t[n++] = ':'; n += fmt2(t + n, s->time.min);
+    if (!s->clock24) { t[n++] = ' '; t[n++] = s->time.hour >= 12 ? 'P' : 'A'; t[n++] = 'M'; }
+    t[n] = 0;
     int dn = 0;
     const char *dw = k_days[(unsigned)s->time.wday % 7], *mo = k_months[(unsigned)s->time.mon % 12];
     for (int i = 0; dw[i]; i++) d[dn++] = dw[i];
@@ -140,10 +128,9 @@ static void draw_taskbar(struct shell *s)
         s->task[k].id = wi->id; s->task[k].r = it;
         ntos_color bg = focused ? th->taskbar_active : (s->hover == k + 1) ? th->taskbar_active : th->taskbar_hover;
         ntos_round_rect(&gc, &it, NTOS_CTRL_RADIUS, bg, 0);
-        struct ntos_rect ic = ntos_rect_make(it.x + 10, it.y + (it.h - 16) / 2, 16, 16);
-        ntos_round_rect(&gc, &ic, 5, focused ? th->accent : th->text_dim, 0);
-        ntos_font_draw_ellipsis(&gc, f, it.x + 34, it.y + (it.h - ntos_font_height(f)) / 2, wi->title, -1,
-                                it.w - 34 - 8, mini ? th->text_dim : th->text);
+        ntos_icon_draw(&gc, th, ntos_icon_for_title(wi->title), it.x + 8, it.y + (it.h - 20) / 2, 20);
+        ntos_font_draw_ellipsis(&gc, f, it.x + 36, it.y + (it.h - ntos_font_height(f)) / 2, wi->title, -1,
+                                it.w - 36 - 8, mini ? th->text_dim : th->text);
         struct ntos_rect u = focused ? ntos_rect_make(it.x + it.w / 2 - 10, it.y + it.h - 3, 20, 3)
                                      : ntos_rect_make(it.x + it.w / 2 - 3, it.y + it.h - 3, 6, 3);
         ntos_round_rect(&gc, &u, 1, focused ? th->accent : th->text_dim, 0);
@@ -180,9 +167,8 @@ static void draw_menu(struct shell *s)
         if (i == shell_app_count - 1) it.y += 10;                  /* separator gap before About */
         if (i == s->menu_hover || i == s->menu_sel)
             ntos_round_rect(&gc, &it, NTOS_CTRL_RADIUS, i == s->menu_hover ? th->accent_soft : th->surface_alt, 0);
-        struct ntos_rect ic = ntos_rect_make(it.x + 10, it.y + (it.h - 16) / 2, 16, 16);
-        ntos_round_rect(&gc, &ic, 5, i == shell_app_count - 1 ? th->text_dim : th->accent, 0);
-        ntos_font_draw(&gc, f, it.x + 36, it.y + (it.h - ntos_font_height(f)) / 2, shell_apps[i].name, -1, th->text);
+        ntos_icon_draw(&gc, th, ntos_icon_for_app_id(shell_apps[i].id), it.x + 8, it.y + (it.h - 22) / 2, 22);
+        ntos_font_draw(&gc, f, it.x + 40, it.y + (it.h - ntos_font_height(f)) / 2, shell_apps[i].name, -1, th->text);
         if (i == shell_app_count - 2)
             ntos_hline(&gc, panel.x + NTOS_MENU_PAD + 4, it.y + it.h + 4, panel.w - 2 * NTOS_MENU_PAD - 8, th->border);
     }
@@ -263,39 +249,11 @@ static void draw_about(struct shell *s)
     struct ntos_surface surf; struct ntos_gc gc;
     if (!get_gc(s, s->about, &surf, &gc)) return;
     const struct ntos_theme *th = s->th;
-    const struct ntos_font *b = ntos_font_get(NTOS_FONT_BODY),
-                           *cap_f = ntos_font_get(NTOS_FONT_CAPTION), *bold = ntos_font_get(NTOS_FONT_TITLE);
     struct ntos_rect all = ntos_rect_make(0, 0, surf.width, surf.height);
     ntos_fill_rect(&gc, &all, th->bg);
     int x = NTOS_SPACE_L, w = surf.width - 2 * NTOS_SPACE_L, y = NTOS_SPACE_L;
 
-    int lh = 76, lw = ntos_logo_width(lh);
-    ntos_logo_draw(&gc, th, s->th == &ntos_theme_dark ? NTOS_LOGO_DARK : NTOS_LOGO_LIGHT, x, y, lh);
-    int tx = x + lw + NTOS_SPACE_L, cap = 30;
-    ntos_wordmark_draw(&gc, th, tx, y + 8, cap);
-    ntos_font_draw(&gc, b, tx, y + 8 + cap + 14, "NTF Operating System", -1, th->text_dim);
-    ntos_font_draw(&gc, cap_f, tx, y + 8 + cap + 14 + ntos_font_line(b), "Version " NTOS_VERSION, -1, th->text_dim);
-    y += lh + NTOS_SPACE_L;
-    ntos_hline(&gc, x, y, w, th->border);
-    y += NTOS_SPACE_M;
-
-    ntos_font_draw(&gc, b, x, y, NTOS_COPYRIGHT, -1, th->text);
-    y += ntos_font_line(b);
-    ntos_font_draw(&gc, b, x, y, NTOS_URL, -1, th->link);
-    y += ntos_font_line(b) + NTOS_SPACE_M;
-
-    y = draw_wrapped(&gc, cap_f, x, y, w,
-                     "NTOS is free software, licensed under the GNU General Public License, version 3 or "
-                     "(at your option) any later version (GPL-3.0-or-later). This program comes with "
-                     "ABSOLUTELY NO WARRANTY; without even the implied warranty of MERCHANTABILITY or "
-                     "FITNESS FOR A PARTICULAR PURPOSE. See the LICENSE and NOTICE files for details.",
-                     th->text_dim);
-    y += NTOS_SPACE_M;
-
-    ntos_font_draw(&gc, bold, x, y, "Credits", -1, th->text);
-    y += ntos_font_line(bold);
-    y = draw_wrapped(&gc, cap_f, x, y, w, "Inter - Copyright 2020 The Inter Project Authors. SIL Open Font License 1.1.", th->text_dim);
-    y = draw_wrapped(&gc, cap_f, x, y, w, "JetBrains Mono - Copyright 2020 The JetBrains Mono Project Authors. SIL Open Font License 1.1.", th->text_dim);
+    ntos_about_paint(&gc, th, s->th == &ntos_theme_dark, x, y, w);
 
     struct ntos_rect ok = ntos_rect_make(surf.width - NTOS_SPACE_L - 96, surf.height - NTOS_SPACE_L - NTOS_CTRL_H, 96, NTOS_CTRL_H);
     ntos_ui_button(&gc, th, &ok, "Close", NTOS_UI_DEFAULT | (s->about_hover_close ? NTOS_UI_HOVER : 0));
@@ -375,6 +333,7 @@ int shell_init(struct shell *s, const struct ntos_wm_client *wm, const struct sh
     memset(s, 0, sizeof *s);
     s->wm = *wm; s->env = *env; s->th = th;
     s->menu_hover = s->menu_sel = -1;
+    s->clock24 = 1;
     struct ntos_screen_info si;
     s->wm.screen_info(s->wm.ctx, &si);
     s->w = si.width; s->h = si.height;
@@ -406,6 +365,13 @@ void shell_set_theme(struct shell *s, const struct ntos_theme *th)
     if (s->about) draw_about(s);
 }
 
+void shell_set_clock24(struct shell *s, int clock24)
+{
+    if (s->clock24 == clock24) return;
+    s->clock24 = clock24;
+    draw_taskbar(s);
+}
+
 void shell_shutdown(struct shell *s)
 {
     if (s->menu) s->wm.destroy(s->wm.ctx, s->menu);
@@ -424,6 +390,10 @@ void shell_poll(struct shell *s)
     while (s->about && s->wm.next_event(s->wm.ctx, s->about, &e)) about_event(s, &e);
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e)) { /* desktop click: nothing to do */ }
 
+    if (s->wm.get_dark) {                                 /* system theme changed (Settings) */
+        int dark = s->wm.get_dark(s->wm.ctx);
+        if (dark != (s->th == &ntos_theme_dark)) shell_set_theme(s, dark ? &ntos_theme_dark : &ntos_theme_light);
+    }
     bool changed = false;
     if (s->env.get_time) {
         s->env.get_time(s->env.ctx, &s->time);

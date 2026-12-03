@@ -39,6 +39,16 @@ def main():
     else:
         passed += 1
 
+    import mkfixtures
+    with tempfile.TemporaryDirectory() as td:
+        extra = mkfixtures.make(Path(td) / "extra")
+        r = run("apps", HERE / "testdata", extra)
+        print(r.stdout.strip() or r.stderr.strip())
+        if r.returncode:
+            failed += 1; fails.append("app tests")
+        else:
+            passed += 1
+
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         conf = fz = 0
