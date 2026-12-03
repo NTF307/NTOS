@@ -106,7 +106,8 @@ void console_write(const char *s, size_t n)
 /* ---- tty ---------------------------------------------------------------------------------------------- */
 #define LINE_MAX 256
 #define RING 2048
-static ntos_spinlock tty_lock = SPINLOCK_INIT;
+static struct waitq tty_wq = WAITQ_INIT;
+#define tty_lock (tty_wq.lock)
 static char line[LINE_MAX], ring[RING];
 static uint32_t line_len, rhead, rtail;
 static int eof_pending;
@@ -154,7 +155,9 @@ ssize_t tty_read(void *buf, size_t n, int user)
         }
         if (eof) return 0;
         if (p && p->killed) return -NTOS_EAGAIN;
-        sleep_ms(2);
+        spin_lock(&tty_lock);
+        if (rtail == rhead && !eof_pending) proc_wait_on(&tty_wq, 0);       /* woken by tty_char() */
+        spin_unlock(&tty_lock);
     }
 }
 
@@ -181,6 +184,7 @@ static void tty_char(uint32_t cp)
         line[line_len++] = (char)cp;
         echo[0] = (char)cp; en = 1;
     }
+    waitq_wake_all(&tty_wq);
     spin_unlock(&tty_lock);
     if (en) tty_out(echo, en);
 }

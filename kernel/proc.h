@@ -26,6 +26,10 @@ struct proc {
     char name[16];
     volatile int state, exit_code, killed, nthreads;
     uint64_t mmap_next;
+    struct thread *threads;            /* all live threads (under lock) */
+    int shell;                         /* owns the desktop window: may use the privileged window calls */
+    struct waitq win_wq;               /* window events for any window of this process */
+    uint32_t win_seq;
     ntos_spinlock lock;                /* fd table, cwd, mmap_next */
     struct proc *next;
 };
@@ -50,6 +54,7 @@ int  proc_thread_create(uint64_t fn, uint64_t arg, uint64_t stack_top);
 NTOS_NORETURN void proc_user_fault(struct regs *r, const char *what);   /* trap.c: ring-3 exception */
 int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot);
 int  proc_munmap(struct proc *p, uint64_t addr, size_t len);
+int  proc_wait_on(struct waitq *wq, uint64_t ms);  /* wq->lock held; interruptible, <= 200 ms per call; 1 = timed out */
 int  futex_wait(uint64_t uaddr, uint32_t expected, uint64_t timeout_ms);
 int  futex_wake(uint64_t uaddr, int count);
 void proc_start_init(void);                          /* spawns /sys/bin/init as PID 1 */

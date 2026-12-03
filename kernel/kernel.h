@@ -198,6 +198,9 @@ struct thread {
     void *arg;
     char name[16];
     struct proc *proc;             /* owning process (user threads), else NULL */
+    struct thread *pnext;          /* process thread list */
+    int tw, timed_out;             /* in an interruptible (timed) wait / the wait timed out */
+    struct cpu *sleep_cpu;         /* whose sleepers list holds a timed waiter */
     uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, user threads only */
 };
 struct cpu {
@@ -239,7 +242,9 @@ void sched_start_cpu_idle(struct cpu *c);     /* AP: become idle thread, never r
 struct thread *thread_create(const char *name, void (*fn)(void *), void *arg);
 struct thread *thread_create_proc(const char *name, void (*fn)(void *), void *arg, struct proc *p);
 uint64_t proc_cr3(struct proc *p);
-void proc_thread_reaped(struct proc *p);       /* proc.c, from the scheduler when a user thread is freed */
+void proc_thread_reaped(struct proc *p);
+void proc_thread_link(struct proc *p, struct thread *t);
+void proc_thread_unlink(struct thread *t);       /* proc.c, from the scheduler when a user thread is freed */
 NTOS_NORETURN void thread_exit(void);
 void schedule(void);
 void yield(void);
@@ -247,6 +252,10 @@ void sched_tick(void);                        /* timer interrupt on every CPU */
 void waitq_wait(struct waitq *wq);            /* hold wq->lock; blocks, returns with lock held */
 void waitq_wake_one(struct waitq *wq);        /* hold wq->lock */
 void waitq_wake_all(struct waitq *wq);
+/* Interruptible wait: hold wq->lock; ms == 0 waits forever. Returns with the lock held: 1 = timed out, 0 = woken
+ * by waitq_wake_* or by thread_interrupt() (callers re-check their condition and whether the process died). */
+int  waitq_wait_timeout(struct waitq *wq, uint64_t ms);
+void thread_interrupt(struct thread *t);      /* wakes a thread blocked in waitq_wait_timeout */
 void mutex_lock(struct mutex *m);
 void mutex_unlock(struct mutex *m);
 void thread_wake(struct thread *t);

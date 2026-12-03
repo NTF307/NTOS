@@ -75,6 +75,7 @@ static struct thread *steal(struct cpu *me)
 static void reap(struct thread *t)
 {
     struct proc *pr = t->proc;
+    if (pr) proc_thread_unlink(t);
     kstack_free(t->kstack_top);
     kfree(t);
     if (pr) proc_thread_reaped(pr);
@@ -162,8 +163,11 @@ void sched_tick(void)
             if (t->wake_ms <= now) {
                 *pp = t->snext;
                 t->snext = 0;
-                t->state = TS_READY;
-                rq_push(c, t);
+                if (t->state == TS_SLEEPING || (t->state == TS_BLOCKED && t->tw)) {
+                    if (t->state == TS_BLOCKED) t->timed_out = 1;      /* timed waiter still blocked: timeout */
+                    t->state = TS_READY;
+                    rq_push(c, t);
+                }                                                       /* else: already woken, just unlink */
             } else {
                 pp = &t->snext;
             }
@@ -234,6 +238,7 @@ static struct thread *thread_alloc(const char *name, void (*fn)(void *), void *a
     for (int i = 0; i < 15 && name[i]; i++) { t->name[i] = name[i]; t->name[i + 1] = 0; }
     t->fn = fn; t->arg = arg;
     t->proc = pr;
+    if (pr) proc_thread_link(pr, t);
     if (pr) { uint16_t *fcw = (uint16_t *)t->fpu; *fcw = 0x37F; *(uint32_t *)(t->fpu + 24) = 0x1F80; }
     prepare_stack(t, fn, arg);
     return t;
@@ -395,3 +400,63 @@ static void worker(void *arg)
 }
 
 void workq_init(void) { thread_create("kworker", worker, 0); }
+
+/* ---- interruptible timed waits ------------------------------------------------------------------ */
+int waitq_wait_timeout(struct waitq *wq, uint64_t ms)
+{
+    struct thread *t = current();
+    struct cpu *c = cpu_self();
+    t->wnext = 0;
+    if (wq->tail) wq->tail->wnext = t; else wq->head = t;
+    wq->tail = t;
+    t->timed_out = 0;
+    t->tw = 1;
+    t->sleep_cpu = 0;
+    raw_lock(&c->rq_lock);
+    t->state = TS_BLOCKED;
+    if (ms) {
+        t->wake_ms = time_ms() + ms;
+        t->snext = c->sleepers;
+        c->sleepers = t;
+        t->sleep_cpu = c;
+    }
+    raw_unlock(&c->rq_lock);
+    spin_unlock(&wq->lock);
+    schedule();
+    spin_lock(&wq->lock);
+    if (t->sleep_cpu) {                                   /* still on the sleepers list if a waker got here first */
+        struct cpu *sc = t->sleep_cpu;
+        raw_lock(&sc->rq_lock);
+        for (struct thread **pp = &sc->sleepers; *pp; pp = &(*pp)->snext)
+            if (*pp == t) { *pp = t->snext; break; }
+        t->snext = 0;
+        raw_unlock(&sc->rq_lock);
+        t->sleep_cpu = 0;
+    }
+    for (struct thread **pp = &wq->head, *prev = 0; *pp; prev = *pp, pp = &(*pp)->wnext)     /* leave the wait queue if still on it */
+        if (*pp == t) {
+            *pp = t->wnext;
+            if (wq->tail == t) wq->tail = prev;
+            break;
+        }
+    t->wnext = 0;
+    t->tw = 0;
+    return t->timed_out;
+}
+
+void thread_interrupt(struct thread *t)
+{
+    uint64_t fl = irq_save();
+    struct cpu *home = t->cpu, *me = cpu_self();
+    raw_lock(&home->rq_lock);
+    int woke = 0;
+    if (t->state == TS_BLOCKED && t->tw) {
+        t->state = TS_READY;
+        rq_push(home, t);
+        woke = 1;
+    }
+    int idle = home->cur == home->idle;
+    raw_unlock(&home->rq_lock);
+    if (woke && home != me && idle) apic_send_ipi(home->apic_id, VEC_IPI_RESCHED);
+    irq_restore(fl);
+}

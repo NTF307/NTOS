@@ -144,12 +144,15 @@ static int64_t sys_rename(struct proc *p, uint64_t ufrom, uint64_t uto)
 
 static void sleep_killable(struct proc *p, uint64_t ms)
 {
+    struct waitq wq = WAITQ_INIT;
     uint64_t end = time_ms() + ms;
+    spin_lock(&wq.lock);
     while (!p->killed) {
         uint64_t now = time_ms();
         if (now >= end) break;
-        sleep_ms(end - now > 20 ? 20 : end - now);
+        proc_wait_on(&wq, end - now);
     }
+    spin_unlock(&wq.lock);
 }
 
 static int64_t sys_sysinfo(uint64_t uout)
