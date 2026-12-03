@@ -12,17 +12,16 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../claude/src/cl_api.h"
+#include "claude_shared.h"
 
 #define CONF_PATH "/config/claude.conf"
 
 static struct http_client client;                 /* ~65 KB */
 static char sse_buf[65536];
-static char out_buf[CL_TOOL_OUT_MAX + 128];
+char claude_out_buf[CL_TOOL_OUT_MAX + 128];
+#define out_buf claude_out_buf
 
-static struct {
-    char key[256], model[64], effort[16], base[200];
-    int auto_approve, debug, yes_prompt_mode;
-} S = { "", "", "medium", "https://api.anthropic.com", 0, 0, 0 };
+struct claude_settings S = { "", "", "medium", "https://api.anthropic.com", 0, 0, 0 };
 
 static int ends_nl = 1;
 
@@ -52,7 +51,7 @@ static void conf_apply(const char *k, const char *v)
     else if (!strcmp(k, "base_url")) set(S.base, sizeof S.base, v);
 }
 
-static void conf_load(void)
+void conf_load(void)
 {
     int fd = sys_open(CONF_PATH, NTOS_O_READ);
     if (fd < 0) return;
@@ -72,7 +71,7 @@ static void conf_load(void)
     }
 }
 
-static void conf_save(void)
+void conf_save(void)
 {
     sys_mkdir("/config");
     int fd = sys_open(CONF_PATH, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
@@ -169,7 +168,7 @@ static int send_request(const struct cj_buf *body, struct cl_turn *turn)
 }
 
 /* ---- tools -------------------------------------------------------------------------------------------------------- */
-static size_t tool_read_file(const char *path, int *err)
+size_t tool_read_file(const char *path, int *err)
 {
     int fd = sys_open(path, NTOS_O_READ);
     if (fd < 0) { *err = 1; return (size_t)snprintf(out_buf, CL_TOOL_OUT_MAX, "cannot open %s (error %d)", path, fd); }
@@ -184,7 +183,7 @@ static size_t tool_read_file(const char *path, int *err)
     return n;
 }
 
-static size_t tool_write_file(const char *path, const char *data, int *err)
+size_t tool_write_file(const char *path, const char *data, int *err)
 {
     int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
     if (fd < 0) { *err = 1; return (size_t)snprintf(out_buf, CL_TOOL_OUT_MAX, "cannot create %s (error %d)", path, fd); }
@@ -198,7 +197,7 @@ static size_t tool_write_file(const char *path, const char *data, int *err)
     return (size_t)snprintf(out_buf, CL_TOOL_OUT_MAX, "wrote %zu bytes to %s", len, path);
 }
 
-static size_t tool_list_dir(const char *path, int *err)
+size_t tool_list_dir(const char *path, int *err)
 {
     int fd = sys_open(path, NTOS_O_READ);
     if (fd < 0) { *err = 1; return (size_t)snprintf(out_buf, CL_TOOL_OUT_MAX, "cannot open %s (error %d)", path, fd); }
@@ -217,7 +216,7 @@ static size_t tool_list_dir(const char *path, int *err)
     return n;
 }
 
-static size_t tool_run_command(const char *cmd, long long timeout_ms, int *err)
+size_t tool_run_command(const char *cmd, long long timeout_ms, int *err)
 {
     int pf[2];
     if (sys_pipe(pf) < 0) { *err = 1; return (size_t)snprintf(out_buf, CL_TOOL_OUT_MAX, "cannot create a pipe"); }
@@ -410,7 +409,7 @@ static int slash(char *line)
     return 0;
 }
 
-static int wait_for_network(void)
+int wait_for_network(void)
 {
     for (int i = 0; i < 200; i++) {
         struct ntos_net_info ni;

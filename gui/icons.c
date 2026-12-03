@@ -118,6 +118,14 @@ void ntos_icon_draw(struct ntos_gc *gc, const struct ntos_theme *th, int icon, i
         circle(&c, 64, 50, 11, th->accent);  circle(&c, 64, 50, 8, cream);
         circle(&c, 46, 68, 11, th->accent);  circle(&c, 46, 68, 8, cream);
         break;
+    case NTOS_ICON_APP_CLAUDE: {
+        static const int16_t TAIL[] = { 30, 62, 30, 82, 50, 62 };
+        tile(&c);
+        rrect(&c, 18, 22, 64, 46, 10, cream);
+        poly(&c, TAIL, 3, cream);
+        circle(&c, 36, 45, 5, th->accent); circle(&c, 50, 45, 5, th->accent); circle(&c, 64, 45, 5, th->accent);
+        break;
+    }
     case NTOS_ICON_APP_ABOUT:
         ntos_logo_tile(gc, th, x, y, size, 0);
         break;
@@ -165,6 +173,7 @@ int ntos_icon_for_app_id(const char *id)
     if (!strcmp(id, "imgview")) return NTOS_ICON_APP_IMGVIEW;
     if (!strcmp(id, "settings")) return NTOS_ICON_APP_SETTINGS;
     if (!strcmp(id, "about")) return NTOS_ICON_APP_ABOUT;
+    if (!strcmp(id, "claude-gui")) return NTOS_ICON_APP_CLAUDE;
     return NTOS_ICON_APP_GENERIC;
 }
 
@@ -181,5 +190,6 @@ int ntos_icon_for_title(const char *t)
     if (ends_with(t, "Files")) return NTOS_ICON_APP_FILES;
     if (ends_with(t, "Settings")) return NTOS_ICON_APP_SETTINGS;
     if (ends_with(t, "About NTOS")) return NTOS_ICON_APP_ABOUT;
+    if (!strcmp(t, "Claude")) return NTOS_ICON_APP_CLAUDE;
     return NTOS_ICON_APP_GENERIC;
 }

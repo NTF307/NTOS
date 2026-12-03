@@ -8,6 +8,7 @@
 
 int fetch_main(int argc, char **argv);
 int claude_main(int argc, char **argv);
+int claude_gui_main(int argc, char **argv);
 
 int main(int argc, char **argv)
 {
@@ -15,6 +16,7 @@ int main(int argc, char **argv)
     b = b ? b + 1 : (argc > 0 && argv[0] ? argv[0] : "");
     if (!strcmp(b, "fetch")) return fetch_main(argc, argv);
     if (!strcmp(b, "claude")) return claude_main(argc, argv);
-    printf("netbox: run as 'fetch' or 'claude' (got '%s')\n", b);
+    if (!strcmp(b, "claude-gui")) return claude_gui_main(argc, argv);
+    printf("netbox: run as 'fetch', 'claude' or 'claude-gui' (got '%s')\n", b);
     return 2;
 }
