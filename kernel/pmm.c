@@ -20,6 +20,7 @@ static uint64_t *bm;                 /* virtual after pmm_use_direct_map(), phys
 static uint64_t bm_phys;
 static uint64_t nframes, nwords;
 static uint64_t total_pages, free_cnt, hint;
+static uint64_t reserved_cnt;           /* free frames promised to reserved RAM drives (pmm_reserve) */
 static ntos_spinlock pmm_lock = SPINLOCK_INIT;
 static int bm_virtual;
 
@@ -38,6 +39,7 @@ static int is_ram(uint32_t t)
 uint64_t pmm_ram_top(void) { return nframes * PAGE_SIZE; }
 uint64_t pmm_total_pages(void) { return total_pages; }
 uint64_t pmm_free_pages(void) { return free_cnt; }
+uint64_t pmm_reserved_pages(void) { return reserved_cnt; }
 
 static void free_range_nolock(uint64_t first, uint64_t count)
 {
@@ -134,6 +136,7 @@ static paddr_t alloc_locked(uint64_t count, uint64_t align, uint64_t limit)
         f = find_run(count, align, lim, 0);
     }
     if (f == ~0ull) return 0;
+    if (free_cnt < count + reserved_cnt) return 0;   /* would eat into a drive's reservation */
     for (uint64_t i = 0; i < count; i++) setb(f + i);
     free_cnt -= count;
     if (count == 1) hint = f + 1;
@@ -158,9 +161,8 @@ paddr_t pmm_alloc_zeroed(void)
     return p;
 }
 
-void pmm_free(paddr_t p, size_t pages)
+static void free_locked(paddr_t p, size_t pages)
 {
-    spin_lock(&pmm_lock);
     uint64_t f = p / PAGE_SIZE;
     for (size_t i = 0; i < pages; i++) {
         if (f + i >= nframes) panic("pmm_free: frame %llx out of range", (unsigned long long)(f + i));
@@ -169,5 +171,50 @@ void pmm_free(paddr_t p, size_t pages)
         free_cnt++;
     }
     if (f < hint) hint = f;
+}
+
+void pmm_free(paddr_t p, size_t pages)
+{
+    spin_lock(&pmm_lock);
+    free_locked(p, pages);
+    spin_unlock(&pmm_lock);
+}
+
+/* ---- reservations (RAM drives created with "reserve now") ------------------------------- */
+int pmm_reserve(uint64_t pages, uint64_t keep_free)
+{
+    spin_lock(&pmm_lock);
+    int ok = free_cnt >= reserved_cnt + pages + keep_free;
+    if (ok) reserved_cnt += pages;
+    spin_unlock(&pmm_lock);
+    return ok ? 0 : -NTOS_ENOMEM;
+}
+
+void pmm_unreserve(uint64_t pages)
+{
+    spin_lock(&pmm_lock);
+    reserved_cnt = pages > reserved_cnt ? 0 : reserved_cnt - pages;
+    spin_unlock(&pmm_lock);
+}
+
+paddr_t pmm_alloc_reserved(void)
+{
+    spin_lock(&pmm_lock);
+    paddr_t p = 0;
+    if (reserved_cnt) {
+        reserved_cnt--;                    /* the frame stops being "promised" and becomes used */
+        p = alloc_locked(1, 1, 0);
+        if (!p) reserved_cnt++;
+    }
+    spin_unlock(&pmm_lock);
+    if (p) memset(bm_virtual ? P2V(p) : (void *)(uintptr_t)p, 0, PAGE_SIZE);
+    return p;
+}
+
+void pmm_free_reserved(paddr_t p)
+{
+    spin_lock(&pmm_lock);
+    free_locked(p, 1);
+    reserved_cnt++;
     spin_unlock(&pmm_lock);
 }

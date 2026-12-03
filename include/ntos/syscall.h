@@ -66,6 +66,17 @@ enum ntos_syscall {
     SYS_PIPE          = 0x2C,  /* (int32 fds[2]) -> 0: fds[0] read end, fds[1] write end. 4 KiB ring;
                                   read returns 0 (EOF) once all writers closed; write with no readers
                                   -> -EPIPE; both ends work with SYS_POLL */
+    /* 0x2D reserved (SYS_DUP) */
+    SYS_STATFS        = 0x2E,  /* (const char *path, struct ntos_statfs *out): the drive holding path */
+    SYS_RAMDRIVE_CREATE = 0x2F, /* (const char *name, uint64 size_bytes, uint32 flags: NTOS_RD_*) -> 0.
+                                  Mounts a new RAM drive at /ram/<name> (name: 1..15 of [a-z0-9_-]).
+                                  With NTOS_RD_RESIZE, changes the size of an existing drive instead
+                                  (any drive: "root", "home" or a user drive); never below its use.
+                                  -EEXIST, -ENOENT, -ENOSPC (over the RAM-drive budget), -ENOMEM
+                                  (reserve: not enough free RAM), -EINVAL */
+    SYS_RAMDRIVE_DESTROY = 0x30, /* (const char *name) -> 0: unmounts a user drive and frees all its
+                                  files; -EBUSY while any of its files is open, -EPERM for root/home */
+    SYS_RAMDRIVE_LIST = 0x31,  /* (struct ntos_statfs *out, int max) -> count: every drive, mount order */
 
     /* time / misc: 0x40 */
     SYS_TIME_MS       = 0x40,  /* monotonic ms since boot */
@@ -139,6 +150,26 @@ struct ntos_stat {
 #define NTOS_S_FILE 0x1
 #define NTOS_S_DIR  0x2
 #define NTOS_S_RO   0x4
+
+/* RAM drives (SYS_STATFS / SYS_RAMDRIVE_*). Sizes are bytes; usage is counted in 4 KiB pages
+ * plus a small per-file/directory overhead. Drives are on demand (RAM is taken as files grow)
+ * unless created with NTOS_RD_RESERVE, which sets the whole size aside immediately. The sum of
+ * all drive sizes is capped at 3/4 of physical RAM. */
+#define NTOS_RD_RESERVE 0x1
+#define NTOS_RD_RESIZE  0x2
+
+#define NTOS_FS_RAM       0x1   /* writable RAM drive */
+#define NTOS_FS_RO        0x2   /* read-only (/sys) */
+#define NTOS_FS_RESERVED  0x4   /* whole size set aside */
+#define NTOS_FS_USER      0x8   /* user-created: can be destroyed */
+
+struct ntos_statfs {
+    uint64_t total, used, free;   /* free = what can still be written right now (also limited by RAM) */
+    uint32_t flags;               /* NTOS_FS_* */
+    uint32_t reserved;
+    char     name[16];            /* "root", "sys", "home", or the user drive name */
+    char     path[48];            /* mount point: "/", "/sys", "/home", "/ram/<name>" */
+};
 
 struct ntos_dirent {
     char     name[56];

@@ -136,6 +136,69 @@ static void test_files(void)
 }
 
 /* ---- kernel pointer validation --------------------------------------------------------------------------- */
+static void test_ramdrive(void)
+{
+    struct ntos_statfs sf, list[16];
+    char buf[4096];
+    CHECK(sys_statfs("/", &sf) == 0 && !strcmp(sf.name, "root") && sf.total > 0 && (sf.flags & NTOS_FS_RAM));
+    CHECK(sys_statfs("/sys/bin", &sf) == 0 && !strcmp(sf.name, "sys") && (sf.flags & NTOS_FS_RO) && sf.free == 0);
+    CHECK(sys_statfs("/home", &sf) == 0 && !strcmp(sf.name, "home") && !strcmp(sf.path, "/home"));
+    int n0 = sys_ramdrive_list(list, 16);
+    CHECK(n0 >= 3);
+    CHECK(sys_ramdrive_create("Bad!", 1 << 20, 0) == -NTOS_EINVAL);
+    CHECK(sys_ramdrive_create("tiny", 4096, 0) == -NTOS_EINVAL);
+    CHECK(sys_ramdrive_create("huge", 1ull << 39, 0) == -NTOS_ENOSPC);     /* over the 3/4-of-RAM budget */
+    /* on-demand 256 KiB drive */
+    CHECK(sys_ramdrive_create("ut", 256 * 1024, 0) == 0);
+    CHECK(sys_ramdrive_create("ut", 256 * 1024, 0) == -NTOS_EEXIST);
+    CHECK(sys_ramdrive_list(list, 16) == n0 + 1);
+    CHECK(sys_statfs("/ram/ut", &sf) == 0 && sf.total == 256 * 1024 && (sf.flags & NTOS_FS_USER) && !(sf.flags & NTOS_FS_RESERVED));
+    uint64_t used0 = sf.used;
+    int fd = sys_open("/ram/ut/f", NTOS_O_WRITE | NTOS_O_CREATE);
+    CHECK(fd >= 0);
+    memset(buf, 'x', sizeof buf);
+    long total = 0, w;
+    while ((w = sys_write(fd, buf, sizeof buf)) > 0) total += w;
+    CHECK(w == -NTOS_ENOSPC);                                             /* full drive: ENOSPC, not RAM exhaustion */
+    CHECK(total > 200 * 1024 && total < 256 * 1024);
+    CHECK(sys_statfs("/ram/ut", &sf) == 0 && sf.free < 4096 && sf.used > used0);
+    CHECK(sys_ramdrive_destroy("ut") == -NTOS_EBUSY);                     /* file still open */
+    CHECK(sys_close(fd) == 0);
+    CHECK(sys_rename("/ram/ut/f", "/tmp/f") == -NTOS_EXDEV);
+    CHECK(sys_ramdrive_create("ut", 128 * 1024, NTOS_RD_RESIZE) == -NTOS_EBUSY);   /* below its use */
+    CHECK(sys_ramdrive_create("ut", 512 * 1024, NTOS_RD_RESIZE) == 0);
+    fd = sys_open("/ram/ut/f", NTOS_O_WRITE | NTOS_O_APPEND);
+    CHECK(fd >= 0 && sys_write(fd, buf, sizeof buf) == sizeof buf);       /* room again after the resize */
+    sys_close(fd);
+    struct ntos_stat st;
+    CHECK(sys_stat("/ram/ut/f", &st) == 0 && st.size == (uint64_t)total + sizeof buf);
+    CHECK(sys_mkdir("/ram/other") == -NTOS_EPERM);                        /* /ram holds drives only */
+    CHECK(sys_unlink("/ram/ut") == -NTOS_EPERM);
+    CHECK(sys_ramdrive_destroy("home") == -NTOS_EPERM);
+    CHECK(sys_ramdrive_destroy("ut") == 0);
+    CHECK(sys_stat("/ram/ut", &st) == -NTOS_ENOENT);
+    CHECK(sys_ramdrive_list(list, 16) == n0);
+    /* reserved drive: frames are set aside at once and come back on destroy */
+    struct ntos_sysinfo si0, si1, si2;
+    sys_sysinfo(&si0);
+    CHECK(sys_ramdrive_create("res", 1 << 20, NTOS_RD_RESERVE) == 0);
+    CHECK(sys_statfs("/ram/res", &sf) == 0 && (sf.flags & NTOS_FS_RESERVED) && sf.free + sf.used == 1 << 20);
+    fd = sys_open("/ram/res/a", NTOS_O_WRITE | NTOS_O_CREATE);
+    CHECK(fd >= 0 && sys_write(fd, buf, sizeof buf) == sizeof buf);
+    CHECK(sys_seek(fd, 100000, 0) == 100000 && sys_write(fd, "z", 1) == 1);  /* sparse write: hole reads as zeros */
+    sys_close(fd);
+    fd = sys_open("/ram/res/a", NTOS_O_READ);
+    CHECK(fd >= 0 && sys_seek(fd, 50000, 0) == 50000 && sys_read(fd, buf, 16) == 16 && buf[0] == 0 && buf[15] == 0);
+    CHECK(sys_seek(fd, 100000, 0) == 100000 && sys_read(fd, buf, 4) == 1 && buf[0] == 'z');
+    sys_close(fd);
+    sys_sysinfo(&si1);
+    CHECK(sys_ramdrive_create("res", 2 << 20, NTOS_RD_RESIZE) == 0);
+    CHECK(sys_ramdrive_destroy("res") == 0);
+    sys_sysinfo(&si2);
+    CHECK(si2.free_ram + 64 * 4096 >= si0.free_ram);                     /* no frames leaked */
+    (void)si1;
+}
+
 static void test_pointers(void)
 {
     char buf[16];
@@ -347,6 +410,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "child-unmap")) return child_unmap();
     }
     test_files();
+    test_ramdrive();
     test_pointers();
     test_memory();
     test_processes();

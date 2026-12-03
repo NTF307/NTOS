@@ -13,14 +13,18 @@ enum { DEV_CONSOLE = 1, DEV_NULL, DEV_ZERO, DEV_RANDOM };
 
 struct vnode {
     uint8_t  type, ro, dev, unlinked;
-    uint32_t refs;                     /* open files + cwd users: keeps unlinked nodes alive */
+    uint8_t  vol;                      /* RAM drive (index into vfs.c's volume table) */
+    uint8_t  volroot;                  /* mount point of `vol`: charged to the parent's drive */
+    uint32_t refs;                     /* open files: keeps unlinked nodes alive */
     char    *name;
     struct vnode *parent, *child, *sibling;
     uint64_t mtime;
-    /* regular files: data is owned (kmalloc) unless `rom` (points into the ramdisk) */
-    uint8_t *data;
+    /* regular files: data lives in npg owned 4 KiB frames (pg[], physical) unless `rom`
+     * (points into the ramdisk) */
+    paddr_t *pg;
+    uint32_t npg, pgcap;
     const uint8_t *rom;
-    size_t   size, cap;
+    size_t   size;
 };
 
 struct file {
@@ -33,6 +37,12 @@ struct file {
 
 void vfs_init(void);                   /* builds /, /dev, mounts the ramdisk at /sys */
 int  vfs_sys_files(void);              /* number of regular files in /sys */
+
+/* RAM drives: "/" (root), "/sys" (read-only), "/home" and user drives under /ram/<name> */
+int  vfs_statfs(const char *cwd, const char *path, struct ntos_statfs *out);
+int  vfs_drive_get(int idx, struct ntos_statfs *out);    /* idx-th live drive; -ENOENT past the end */
+int  vfs_ramdrive_create(const char *name, uint64_t size, uint32_t flags);
+int  vfs_ramdrive_destroy(const char *name);
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */
 int  vfs_open(const char *cwd, const char *path, int flags, struct file **out);
