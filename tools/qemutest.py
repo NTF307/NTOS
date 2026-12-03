@@ -556,6 +556,20 @@ def check_claude(text, mock):
     return True, "2 requests (tool_use then end_turn), headers+body validated, cache_read=1200, key not printed"
 
 
+def check_claude_gui(text, mock):
+    if mock.errors:
+        return False, "mock server saw: " + "; ".join(mock.errors[:3])
+    if mock.requests != [1, 3]:
+        return False, "expected 2 requests with 1 then 3 messages, got %r" % (mock.requests,)
+    if not re.search(r"^NTOS: claude-gui turn stop=end_turn in=25 out=20$", text, re.M):
+        return False, "no final usage line with stop=end_turn"
+    if "NTOS: claude-gui ok" not in text:
+        return False, "no 'NTOS: claude-gui ok'"
+    if MockClaude.KEY in text:
+        return False, "the API key appeared in the serial output"
+    return True, "window typed into with sendkey: 2 requests (tool_use then end_turn), key not logged"
+
+
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
@@ -712,7 +726,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,claudekey,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -838,6 +852,37 @@ def main():
                     report(f"claude mock api {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
+        if want("claudegui"):
+            mock = MockClaude()
+            try:
+                gimg = Path(tmp) / "ntos-claudegui.img"
+                with_cmdline(IMG, f"claudegui=http://10.0.2.2:{mock.port}", gimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.errors[:]
+                    del mock.requests[:]
+                    shot = ROOT / "build" / "qemu" / f"claude-gui-{kind}.ppm"
+
+                    def drive(m, shot=shot):
+                        time.sleep(2.5)                                   # the window is up and painted
+                        m.type("read the version file")
+                        m.type("\n")
+                        for _ in range(60):                               # until the second reply has been drawn
+                            time.sleep(0.5)
+                            if len(mock.requests) >= 2:
+                                break
+                        time.sleep(2.0)
+                        m.screendump(shot)
+                    text, err = boot(kind, gimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or "NTOS: claude-gui ok" in t,
+                                     a.verbose, f"claudegui-{kind}", script=(r'window created: id=\d+ title="Claude"', drive), cpu="max")
+                    ok, info = check_claude_gui(text, mock)
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"claude gui {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+
         if want("audio"):
             plan = [                                        # (card, kind, playtest=, checker, label)
                 ("intel-hda", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),

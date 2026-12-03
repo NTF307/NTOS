@@ -374,7 +374,7 @@ static void test_shell(void)
     /* About via the menu; its close button destroys it */
     hostwm_click(&h, sx, sy); settle(&h);
     mi = info(&h, h.sh.menu);
-    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 4 * NTOS_MENU_ITEM_H + 10 + 12;
+    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 5 * NTOS_MENU_ITEM_H + 10 + 12;
     hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
     CHECK(h.sh.menu == 0 && h.sh.about != 0);
     struct wm_win_info ab = info(&h, h.sh.about);
