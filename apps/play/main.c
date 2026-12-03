@@ -155,6 +155,15 @@ int main(int argc, char **argv)
         return 2;
     }
     sys_sleep_ms(250);                                      /* let the mixer play out what is queued */
+    if (!rc && out_fd >= 0) {                               /* SYS_AUDIO_STATUS: the ring (100 ms) must have drained */
+        struct ntos_audio_status as;
+        if (sys_audio_status(out_fd, &as) != 0 || as.written != total_frames || as.played + as.queued != as.written ||
+            as.queued > (as.rate != 48000) || as.capacity != as.rate / 10 || as.room != as.capacity - as.queued) {
+            printf("play: bad audio status written=%lu played=%lu queued=%u room=%u cap=%u rate=%u\n",
+                   (unsigned long)as.written, (unsigned long)as.played, as.queued, as.room, as.capacity, as.rate);
+            rc = 1;
+        }
+    }
     sys_close(out_fd);
     char m[64];
     snprintf(m, sizeof m, rc ? "NTOS: play FAIL" : "NTOS: play ok frames=%lu", total_frames);

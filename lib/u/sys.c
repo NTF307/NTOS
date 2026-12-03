@@ -112,6 +112,7 @@ int  sys_ping(uint32_t ip, uint16_t seq, uint16_t len, uint32_t timeout_ms, uint
 int  sys_audio_open(uint32_t rate, int channels) { return (int)S2(SYS_AUDIO_OPEN, rate, channels); }
 long sys_audio_write(int fd, const void *buf, size_t n) { return (long)S3(SYS_AUDIO_WRITE, fd, buf, n); }
 int  sys_audio_volume(int fd, int percent) { return (int)S2(SYS_AUDIO_VOLUME, fd, percent); }   /* fd -1 = master */
+int  sys_audio_status(int fd, struct ntos_audio_status *st) { return (int)S2(SYS_AUDIO_STATUS, fd, st); }
 
 /* ---- threads and locks -------------------------------------------------------------------------------- */
 struct tstart { void (*fn)(void *); void *arg; };
