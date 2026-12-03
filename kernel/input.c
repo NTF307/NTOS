@@ -148,7 +148,7 @@ static void kbd_byte(uint8_t b)
     else if (b < sizeof set2) usage = set2[b];
     int down = !sc_break;
     sc_e0 = sc_break = 0;
-    if (usage) key_event(usage, down);
+    if (usage) input_key(usage, down);
 }
 
 /* ---- mouse ------------------------------------------------------------------------------------------------ */
@@ -162,6 +162,9 @@ static int accel(int d)
     return d < 0 ? -m : m;
 }
 static uint8_t mpkt[4], mbtn;
+static ntos_spinlock src_lock = SPINLOCK_INIT;        /* PS/2 IRQ vs USB thread: shared mods/pointer state */
+
+static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel);
 
 static void mouse_byte(uint8_t b)
 {
@@ -173,6 +176,31 @@ static void mouse_byte(uint8_t b)
     if (mpkt[0] & 0x10) dx -= 256;
     if (mpkt[0] & 0x20) dy -= 256;
     if (mouse_id == 3) { wheel = mpkt[3] & 15; if (wheel & 8) wheel -= 16; }
+    uint8_t now = mpkt[0] & 7;
+    spin_lock(&src_lock);
+    mouse_report(dx, dy, now, mbtn, wheel);
+    spin_unlock(&src_lock);
+    mbtn = now;
+}
+
+/* Exported for other input sources (USB HID). Same decoding as PS/2. */
+void input_key(uint8_t usage, int down)
+{
+    spin_lock(&src_lock);
+    key_event(usage, down);
+    spin_unlock(&src_lock);
+}
+
+void input_mouse_rel(int dx, int dy, uint8_t buttons_now, uint8_t buttons_prev, int wheel)
+{
+    spin_lock(&src_lock);
+    mouse_report(dx, -dy, buttons_now, buttons_prev, -wheel);   /* USB: +y is down, +wheel is up */
+    spin_unlock(&src_lock);
+}
+
+/* dy and wheel in PS/2 sense: +dy up, +wheel down. buttons: bit0 left, bit1 right, bit2 middle. */
+static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel)
+{
     if (mouse_accel) { dx = accel(dx); dy = accel(dy); }
     mx += dx; my -= dy;
     if (mx < 0) mx = 0;
@@ -184,7 +212,7 @@ static void mouse_byte(uint8_t b)
     ev.mods = kmods;
     ev.x = mx; ev.y = my;
     if (dx || dy) { ev.type = NTOS_EV_MOUSE_MOVE; input_post(&ev); }
-    uint8_t now = mpkt[0] & 7, diff = (uint8_t)(now ^ mbtn);
+    uint8_t diff = (uint8_t)((now ^ prev) & 7);
     static const uint8_t btn_id[3] = { NTOS_BTN_LEFT, NTOS_BTN_RIGHT, NTOS_BTN_MIDDLE };
     for (int i = 0; i < 3; i++)
         if (diff & (1 << i)) {
@@ -192,7 +220,6 @@ static void mouse_byte(uint8_t b)
             ev.button = btn_id[i];
             input_post(&ev);
         }
-    mbtn = now;
     if (wheel) { ev.type = NTOS_EV_MOUSE_WHEEL; ev.button = 0; ev.wheel = (int8_t)-wheel; input_post(&ev); }
 }
 
