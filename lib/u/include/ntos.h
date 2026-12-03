@@ -7,10 +7,6 @@
 #include <ntos/types.h>
 #include <ntos/syscall.h>
 
-#ifndef SYS_PING
-#define SYS_PING 0x8D   /* pending approval: see syscall.h */
-#endif
-
 long sys_call6(long nr, long a, long b, long c, long d, long e, long f);
 
 NTOS_NORETURN void sys_exit(int code);
@@ -27,6 +23,15 @@ int  sys_kill(int pid);
 
 void *sys_mmap(void *hint, size_t len, int prot);       /* NULL on failure */
 int  sys_munmap(void *addr, size_t len);
+/* Zero-copy read-only view of a whole /sys file (SYS_MAP_FILE): NULL on failure, *len gets the size.
+ * ntos_map_file() opens, maps and closes in one go; unmap with sys_munmap(page-aligned base, len). */
+const void *sys_map_file(int fd, uint64_t *len);
+const void *ntos_map_file(const char *path, size_t *len);
+
+/* Shared UI font atlas (/sys/fonts/ui.fnt, generated at build time). ntos_font_load_shared() maps it and
+ * hands it to gui/font.c through ntos_font_init(atlas, len) (0 or -NTOS_EINVAL). If the program does not
+ * link gui/font.c with that entry point, the call is a no-op returning -NTOS_ENOSYS. */
+int  ntos_font_load_shared(void);
 
 int  sys_open(const char *path, int flags);
 int  sys_close(int fd);

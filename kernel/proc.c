@@ -281,6 +281,7 @@ void proc_check_killed(void)
 static void proc_teardown(void *arg)
 {
     struct proc *p = arg;
+    proc_fmap_release(p);
     gfx_proc_exit(p);                                            /* before the address space goes: surfaces are not ours to free */
     proc_free_resources(p);
     spin_lock(&proc_lock);
@@ -416,10 +417,81 @@ int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot)
     return r ? r : (int64_t)va;
 }
 
+/* ---- SYS_MAP_FILE: read-only, zero-copy view of a /sys file (the ramdisk's own frames) ---------------------------- */
+int64_t proc_map_file(struct proc *p, int fd, uint64_t ulen)
+{
+    struct file *f = fd_get(p, fd);
+    if (!f) return -NTOS_EBADF;
+    size_t size = 0;
+    const uint8_t *rom = vfs_rom_data(f, &size);
+    file_unref(f);                                                    /* the ramdisk outlives every file object */
+    if (!rom || !size) return -NTOS_EINVAL;
+    paddr_t phys = V2P(rom);
+    size_t off = phys & (PAGE_SIZE - 1), pages = (off + size + PAGE_SIZE - 1) / PAGE_SIZE;
+    int slot = -1;
+    spin_lock(&p->lock);
+    for (int i = 0; i < 4; i++) if (!p->fmap[i].va) { slot = i; p->fmap[i].va = 1; break; }   /* reserve */
+    spin_unlock(&p->lock);
+    if (slot < 0) return -NTOS_EMFILE;
+    uint64_t va = proc_va_alloc(p, pages);
+    int r = va ? 0 : -NTOS_ENOMEM;
+    size_t done = 0;
+    for (; r == 0 && done < pages; done++)
+        if (vmm_map(p->as, va + done * PAGE_SIZE, (phys & ~(uint64_t)(PAGE_SIZE - 1)) + done * PAGE_SIZE, VM_USER)) r = -NTOS_ENOMEM;   /* no W, no X */
+    if (r == 0 && ulen && copy_to_user((void *)ulen, &(uint64_t){ size }, 8)) r = -NTOS_EFAULT;
+    spin_lock(&p->lock);
+    if (r == 0) { p->fmap[slot].va = va; p->fmap[slot].pages = (uint32_t)pages; }
+    else p->fmap[slot].va = 0;
+    spin_unlock(&p->lock);
+    if (r) {
+        for (size_t i = 0; i < done; i++) vmm_unmap(p->as, va + i * PAGE_SIZE);
+        if (done) vmm_shootdown(p->as, va, done);
+        return r;
+    }
+    return (int64_t)(va + off);
+}
+
+static int fmap_hit(struct proc *p, uint64_t addr, size_t len, int unmap)
+{
+    int hit = 0;
+    for (int i = 0; i < 4; i++) {
+        uint64_t va;
+        uint32_t pages;
+        spin_lock(&p->lock);
+        va = p->fmap[i].va; pages = p->fmap[i].pages;
+        spin_unlock(&p->lock);
+        if (va <= 1 || !(addr < va + (uint64_t)pages * PAGE_SIZE && addr + len > va)) continue;
+        hit = 1;
+        if (unmap) {
+            spin_lock(&p->lock);
+            p->fmap[i].va = 0;
+            spin_unlock(&p->lock);
+            for (uint32_t k = 0; k < pages; k++) vmm_unmap(p->as, va + (uint64_t)k * PAGE_SIZE);
+            vmm_shootdown(p->as, va, pages);
+        }
+    }
+    return hit;
+}
+
+void proc_fmap_release(struct proc *p)
+{
+    for (int i = 0; i < 4; i++)
+        if (p->fmap[i].va > 1) {
+            for (uint32_t k = 0; k < p->fmap[i].pages; k++) vmm_unmap(p->as, p->fmap[i].va + (uint64_t)k * PAGE_SIZE);
+            p->fmap[i].va = 0;
+        }
+}
+
 int proc_munmap(struct proc *p, uint64_t addr, size_t len)
 {
     if ((addr & (PAGE_SIZE - 1)) || !len || addr < USER_MMAP_BASE || !USER_OK(addr, len)) return -NTOS_EINVAL;
     if (gfx_range_shared(p, addr, len)) return -NTOS_EINVAL;         /* window surfaces belong to the compositor */
+    if (fmap_hit(p, addr, len, 0)) {                                  /* a file mapping goes away whole, or not at all */
+        for (int i = 0; i < 4; i++)
+            if ((p->fmap[i].va & ~(uint64_t)(PAGE_SIZE - 1)) == addr && p->fmap[i].va > 1 && len >= (uint64_t)p->fmap[i].pages * PAGE_SIZE)
+                return fmap_hit(p, addr, len, 1) ? 0 : -NTOS_EINVAL;
+        return -NTOS_EINVAL;
+    }
     as_unmap_free(p->as, addr, (len + PAGE_SIZE - 1) / PAGE_SIZE);
     return 0;
 }

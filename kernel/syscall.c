@@ -218,6 +218,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         return proc_kill((int)a0);
 
     case SYS_MMAP: return proc_mmap(p, a0, a1, (int)a2);
+    case SYS_MAP_FILE: return proc_map_file(p, (int)a0, a1);
     case SYS_MUNMAP: return proc_munmap(p, a0, a1);
 
     case SYS_OPEN: return sys_open(p, a0, (int)a1);

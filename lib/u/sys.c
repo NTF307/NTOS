@@ -37,6 +37,33 @@ void *sys_mmap(void *hint, size_t len, int prot)
     return r < 0 ? 0 : (void *)r;
 }
 int  sys_munmap(void *addr, size_t len) { return (int)S2(SYS_MUNMAP, addr, len); }
+const void *sys_map_file(int fd, uint64_t *len)
+{
+    long r = S2(SYS_MAP_FILE, fd, len);
+    return r < 0 ? 0 : (const void *)r;
+}
+
+const void *ntos_map_file(const char *path, size_t *len)
+{
+    int fd = sys_open(path, NTOS_O_READ);
+    if (fd < 0) return 0;
+    uint64_t n = 0;
+    const void *p = sys_map_file(fd, &n);
+    sys_close(fd);                                        /* the mapping stays */
+    if (p && len) *len = (size_t)n;
+    return p;
+}
+
+/* gui/font.c provides ntos_font_init(); weak here so programs without the toolkit still link */
+__attribute__((weak)) int ntos_font_init(const void *atlas, size_t len);
+int ntos_font_load_shared(void)
+{
+    if (!ntos_font_init) return -NTOS_ENOSYS;
+    size_t len = 0;
+    const void *a = ntos_map_file("/sys/fonts/ui.fnt", &len);
+    if (!a) return -NTOS_ENOENT;
+    return ntos_font_init(a, len);
+}
 
 int  sys_open(const char *p, int fl) { return (int)S2(SYS_OPEN, p, fl); }
 int  sys_close(int fd) { return (int)S1(SYS_CLOSE, fd); }
