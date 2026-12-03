@@ -22,3 +22,6 @@ Status: **milestone 1 in progress** (boot to a framebuffer in QEMU).
 Build and run commands arrive with milestone 1.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+
+## License
+MIT — see [LICENSE](LICENSE).
