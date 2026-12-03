@@ -90,15 +90,19 @@ enum ntos_syscall {
     SYS_CONNECT       = 0x81,  /* (int fd, uint32 ip_be, uint16 port) */
     SYS_BIND          = 0x82,
     SYS_LISTEN        = 0x83,
-    SYS_ACCEPT        = 0x84,
+    SYS_ACCEPT        = 0x84,  /* (int fd, uint32 *ip_be, uint16 *port) -> new fd; pointers may be NULL */
     SYS_SEND          = 0x85,  /* (int fd, const void *, size_t, int flags) */
     SYS_RECV          = 0x86,
-    SYS_SENDTO        = 0x87,
-    SYS_RECVFROM      = 0x88,
+    SYS_SENDTO        = 0x87,  /* (int fd, const void *, size_t, int flags, uint32 ip_be, uint16 port) */
+    SYS_RECVFROM      = 0x88,  /* (int fd, void *, size_t, int flags, uint32 *ip_be, uint16 *port) */
     SYS_DNS_RESOLVE   = 0x89,  /* (const char *host, uint32 *ip_be) */
     SYS_NET_INFO      = 0x8A,  /* (struct ntos_net_info *) */
     SYS_POLL          = 0x8B,  /* (struct ntos_pollfd *, int n, int64 timeout_ms) -> ready count */
     SYS_SHUTDOWN      = 0x8C,  /* (int fd, int how: NTOS_SHUT_*) */
+    SYS_PING          = 0x8D,  /* (uint32 ip_be, uint32 seq_and_len, uint32 timeout_ms, uint32 *rtt_ms_out)
+                                  -> 0 on reply, -ETIMEDOUT, -EHOSTUNREACH (no address/route).
+                                  Blocking, one ICMP echo per call; callers are serialised.
+                                  seq_and_len = seq << 16 | payload_len (0..1400, 0 = 32 bytes) */
 
     /* audio: 0xA0 */
     SYS_AUDIO_OPEN    = 0xA0,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM */

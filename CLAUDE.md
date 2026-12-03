@@ -50,5 +50,8 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
 - `python tools/qemutest.py` boots the image headless in QEMU (BIOS and UEFI)
   and checks serial output for expected markers. Every boot-affecting change
   must pass it before you report done.
+- `python tools/usbtest.py` boots with qemu-xhci + USB keyboard/mouse (BIOS/UEFI) and
+  checks enumeration, typed input, mouse input and hot-unplug. Run it after any
+  change to kernel/usb/, kernel/input.c or the PCI/scheduler code.
 - Hosted unit tests live next to the code they test and run via the host build.
 - Report real pass/fail counts; never claim something works without running it.
