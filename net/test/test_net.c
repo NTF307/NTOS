@@ -93,7 +93,7 @@ static void test_dhcp(void)
         s->node[NODE_A].stack = net_create(&be, &s->node[NODE_A].dev, 0); }
     s->lease_s = 60; s->delay_ms = 2;
     net_up(NA(s));
-    struct net_info ni;
+    struct ntos_net_info ni;
     bool bound = WAIT_UNTIL(s, (net_info_get(NA(s), &ni), ni.configured), 5000);
     CHECK(bound);
     CHECK_EQ(ni.ip_be, IP4(10, 0, 0, 101)); CHECK_EQ(ni.mask_be, IP4(255, 255, 255, 0));
@@ -173,11 +173,11 @@ static void test_udp(void)
     s->delay_ms = 1;
     int a = net_socket(NA(s), NET_SOCK_UDP), b = net_socket(NB(s), NET_SOCK_UDP), b2 = net_socket(NB(s), NET_SOCK_UDP);
     CHECK_EQ(net_bind(NB(s), b, 0, 7000), 0);
-    CHECK_EQ(net_bind(NB(s), b2, 0, 7000), -NET_EADDRINUSE);
+    CHECK_EQ(net_bind(NB(s), b2, 0, 7000), -NTOS_EADDRINUSE);
     CHECK_EQ(net_bind(NA(s), a, 0, 0), 0);
     CHECK_EQ(net_sendto(NA(s), a, "hello", 5, 0, B_IP, 7000), 5);
     char buf[64]; uint32_t rip; uint16_t rp;
-    CHECK(WAIT_UNTIL(s, net_poll_fds(NB(s), &(struct net_pollfd){b, NET_POLLIN, 0}, 1) == 1, 2000));
+    CHECK(WAIT_UNTIL(s, net_poll_fds(NB(s), &(struct ntos_pollfd){b, NTOS_POLLIN, 0}, 1) == 1, 2000));
     CHECK_EQ(net_recvfrom(NB(s), b, buf, 3, 0, &rip, &rp), 3);                 /* truncates */
     CHECK(memcmp(buf, "hel", 3) == 0); CHECK_EQ(rip, A_IP); CHECK(rp >= 49152);
     CHECK_EQ(net_recv(NB(s), b, buf, 64, 0), EAGAIN_);
@@ -287,7 +287,7 @@ static void test_backlog(void)
     int l2 = net_socket(NB(s), NET_SOCK_TCP); net_bind(NB(s), l2, 0, 91); net_listen(NB(s), l2, 4);
     int x = net_socket(NA(s), NET_SOCK_TCP); CHECK_EQ(t_connect(s, x, B_IP, 91, 5000), 0);
     net_close(NB(s), l2); sim_advance(s, 100);
-    char b[4]; CHECK_EQ(net_recv(NA(s), x, b, 4, 0), -NET_ECONNRESET);
+    char b[4]; CHECK_EQ(net_recv(NA(s), x, b, 4, 0), -NTOS_ECONNRESET);
     { int u = net_socket(NB(s), NET_SOCK_UDP); CHECK_EQ(net_listen(NB(s), u, 1), -NTOS_EINVAL); net_close(NB(s), u); }
     for (int i = 0; i < 4; i++) { net_close(NA(s), c[i]); net_close(NB(s), acc[i]); }
     net_close(NA(s), x); net_close(NB(s), lf);
@@ -304,8 +304,8 @@ static void test_close_variants(void)
     /* half close */
     CHECK(pair(s, 100, &lf, &ca, &cb));
     CHECK_EQ(net_send(NA(s), ca, "req", 3, 0), 3);
-    CHECK_EQ(net_shutdown(NA(s), ca, NET_SHUT_WR), 0);
-    CHECK_EQ(net_send(NA(s), ca, "x", 1, 0), -NET_EPIPE);
+    CHECK_EQ(net_shutdown(NA(s), ca, NTOS_SHUT_WR), 0);
+    CHECK_EQ(net_send(NA(s), ca, "x", 1, 0), -NTOS_EPIPE);
     CHECK_EQ(t_recv(s, NB(s), cb, buf, 32, 1000), 3);
     CHECK_EQ(t_recv(s, NB(s), cb, buf, 32, 1000), 0);
     CHECK_EQ(net_send(NB(s), cb, "response", 8, 0), 8);
@@ -324,7 +324,7 @@ static void test_close_variants(void)
     int lf2, c2, d2; CHECK(pair(s, 102, &lf2, &c2, &d2));
     net_send(NA(s), c2, "unread", 6, 0); sim_advance(s, 50);
     net_close(NB(s), d2); sim_advance(s, 50);
-    CHECK_EQ(net_recv(NA(s), c2, buf, 32, 0), -NET_ECONNRESET);
+    CHECK_EQ(net_recv(NA(s), c2, buf, 32, 0), -NTOS_ECONNRESET);
     net_close(NA(s), c2);
     /* abort of an idle connection by a peer RST while we are reading */
     sim_advance(s, 120000);
@@ -354,7 +354,7 @@ static bool bulk_run(struct sim *s, int ca, int cb, struct bulk *b, uint64_t lim
                 if (r <= 0) break;
                 b->sent[dir] += (size_t)r;
             }
-            if (b->sent[dir] == b->want[dir] && !shut[dir]) { net_shutdown(tx, tf, NET_SHUT_WR); shut[dir] = true; }
+            if (b->sent[dir] == b->want[dir] && !shut[dir]) { net_shutdown(tx, tf, NTOS_SHUT_WR); shut[dir] = true; }
             for (;;) {
                 ssize_t r = net_recv(rx, rf, buf, sizeof buf, 0);
                 if (r <= 0) break;
@@ -537,7 +537,7 @@ static void test_fuzz(void)
         s->node[NODE_A].stack = net_create(&be, &s->node[NODE_A].dev, 0); }
     s->lease_s = 120;
     net_up(NA(s));
-    struct net_info ni; CHECK(WAIT_UNTIL(s, (net_info_get(NA(s), &ni), ni.configured), 5000));
+    struct ntos_net_info ni; CHECK(WAIT_UNTIL(s, (net_info_get(NA(s), &ni), ni.configured), 5000));
     uint32_t ip; dns(s, "example.test", &ip, 5000);
     net_ping_send(NA(s), B_IP, 1, 64); sim_advance(s, 100);
     int lf, ca, cb; CHECK(pair(s, 7777, &lf, &ca, &cb));
@@ -578,7 +578,7 @@ static void test_fuzz(void)
             net_send(NA(s), fa, data, 1000, 0); net_recv(NB(s), fb, rb, sizeof rb, 0);
             net_recv(NA(s), fa, rb, sizeof rb, 0); net_send(NB(s), fb, data, 500, 0);
             net_accept(NB(s), flf, 0, 0);
-            struct net_pollfd pf = { fa, NET_POLLIN | NET_POLLOUT, 0 }; net_poll_fds(NA(s), &pf, 1);
+            struct ntos_pollfd pf = { fa, NTOS_POLLIN | NTOS_POLLOUT, 0 }; net_poll_fds(NA(s), &pf, 1);
         }
         if (i % 500 == 0) sim_step(s, 5);
         if (i % 4000 == 0) sim_advance(s, 400);

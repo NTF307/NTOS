@@ -37,6 +37,33 @@ void *sys_mmap(void *hint, size_t len, int prot)
     return r < 0 ? 0 : (void *)r;
 }
 int  sys_munmap(void *addr, size_t len) { return (int)S2(SYS_MUNMAP, addr, len); }
+const void *sys_map_file(int fd, uint64_t *len)
+{
+    long r = S2(SYS_MAP_FILE, fd, len);
+    return r < 0 ? 0 : (const void *)r;
+}
+
+const void *ntos_map_file(const char *path, size_t *len)
+{
+    int fd = sys_open(path, NTOS_O_READ);
+    if (fd < 0) return 0;
+    uint64_t n = 0;
+    const void *p = sys_map_file(fd, &n);
+    sys_close(fd);                                        /* the mapping stays */
+    if (p && len) *len = (size_t)n;
+    return p;
+}
+
+/* gui/font.c provides ntos_font_init(); weak here so programs without the toolkit still link */
+__attribute__((weak)) int ntos_font_init(const void *atlas, size_t len);
+int ntos_font_load_shared(void)
+{
+    if (!ntos_font_init) return -NTOS_ENOSYS;
+    size_t len = 0;
+    const void *a = ntos_map_file("/sys/fonts/ui.fnt", &len);
+    if (!a) return -NTOS_ENOENT;
+    return ntos_font_init(a, len);
+}
 
 int  sys_open(const char *p, int fl) { return (int)S2(SYS_OPEN, p, fl); }
 int  sys_close(int fd) { return (int)S1(SYS_CLOSE, fd); }
@@ -56,6 +83,23 @@ uint64_t sys_rtc_time(void) { return (uint64_t)S0(SYS_RTC_TIME); }
 void sys_debug_log(const char *s) { S2(SYS_DEBUG_LOG, s, strlen(s)); }
 int  sys_sysinfo(struct ntos_sysinfo *si) { return (int)S1(SYS_SYSINFO, si); }
 int  sys_random(void *b, size_t n) { return (int)S2(SYS_RANDOM, b, n); }
+
+/* ---- network ------------------------------------------------------------------------------------------ */
+int  sys_socket(int type) { return (int)S1(SYS_SOCKET, type); }
+int  sys_connect(int fd, uint32_t ip, uint16_t port) { return (int)S3(SYS_CONNECT, fd, ip, port); }
+int  sys_bind(int fd, uint32_t ip, uint16_t port) { return (int)S3(SYS_BIND, fd, ip, port); }
+int  sys_listen(int fd, int backlog) { return (int)S2(SYS_LISTEN, fd, backlog); }
+int  sys_accept(int fd, uint32_t *ip, uint16_t *port) { return (int)S3(SYS_ACCEPT, fd, ip, port); }
+long sys_send(int fd, const void *b, size_t n, int fl) { return sys_call6(SYS_SEND, fd, (long)b, (long)n, fl, 0, 0); }
+long sys_recv(int fd, void *b, size_t n, int fl) { return sys_call6(SYS_RECV, fd, (long)b, (long)n, fl, 0, 0); }
+long sys_sendto(int fd, const void *b, size_t n, int fl, uint32_t ip, uint16_t port) { return sys_call6(SYS_SENDTO, fd, (long)b, (long)n, fl, ip, port); }
+long sys_recvfrom(int fd, void *b, size_t n, int fl, uint32_t *ip, uint16_t *port) { return sys_call6(SYS_RECVFROM, fd, (long)b, (long)n, fl, (long)ip, (long)port); }
+int  sys_dns_resolve(const char *host, uint32_t *ip) { return (int)S2(SYS_DNS_RESOLVE, host, ip); }
+int  sys_net_info(struct ntos_net_info *ni) { return (int)S1(SYS_NET_INFO, ni); }
+int  sys_poll(struct ntos_pollfd *fds, int n, int64_t timeout_ms) { return (int)S3(SYS_POLL, fds, n, timeout_ms); }
+int  sys_shutdown(int fd, int how) { return (int)S2(SYS_SHUTDOWN, fd, how); }
+int  sys_ping(uint32_t ip, uint16_t seq, uint16_t len, uint32_t timeout_ms, uint32_t *rtt)
+{ return (int)sys_call6(SYS_PING, ip, ((long)seq << 16) | len, timeout_ms, (long)rtt, 0, 0); }
 
 /* ---- threads and locks -------------------------------------------------------------------------------- */
 struct tstart { void (*fn)(void *); void *arg; };

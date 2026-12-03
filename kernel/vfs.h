@@ -26,7 +26,8 @@ struct vnode {
 struct file {
     volatile int refs;
     int flags;
-    struct vnode *vn;
+    struct vnode *vn;                  /* NULL for sockets */
+    int sock;                          /* socket index + 1 (netsrv.c), 0 = not a socket */
     uint64_t pos;                      /* byte offset; directory index for directories */
 };
 
@@ -53,6 +54,14 @@ int  vfs_is_dir(const char *abs);
 /* whole-file helpers for the kernel (ELF loading): returns kmalloc'd buffer, caller kfree()s */
 void *vfs_read_all(const char *cwd, const char *path, size_t *size);
 const uint8_t *vfs_rom_data(struct file *f, size_t *size);   /* zero-copy data of a /sys file, or NULL */
+
+/* sockets as files (netsrv.c) */
+ssize_t netfile_read(struct file *f, void *buf, size_t n, int user);
+ssize_t netfile_write(struct file *f, const void *buf, size_t n, int user);
+void netfile_close(int sock);
+struct proc;
+int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
+void net_start(void);
 
 /* device backends (console.c / syscall.c) */
 ssize_t tty_read(void *buf, size_t n, int user);

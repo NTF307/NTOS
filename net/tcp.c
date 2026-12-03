@@ -448,7 +448,7 @@ static void tcp_segment(struct net_stack *n, struct net_sock *s, uint32_t src, u
     if (fl & TH_RST) {
         if (!ok) return;
         if (seq == s->rcv_nxt) {
-            s->err = (s->state == TCPS_CLOSE_WAIT) ? NET_EPIPE : NET_ECONNRESET;
+            s->err = (s->state == TCPS_CLOSE_WAIT) ? NTOS_EPIPE : NTOS_ECONNRESET;
             if (s->state == TCPS_LAST_ACK || s->state == TCPS_CLOSING) s->err = 0;
             tcp_abort(n, s, false);
         } else send_ack(n, s);                  /* challenge ACK */
@@ -558,10 +558,10 @@ ssize_t tcp_send(struct net_stack *n, struct net_sock *s, const uint8_t *buf, si
     switch (s->state) {
     case TCPS_ESTABLISHED: case TCPS_CLOSE_WAIT: break;
     case TCPS_SYN_SENT: case TCPS_SYN_RCVD: return -NTOS_EAGAIN;
-    case TCPS_CLOSED: return s->err ? -(ssize_t)s->err : -NET_ENOTCONN;
-    default: return -NET_EPIPE;
+    case TCPS_CLOSED: return s->err ? -(ssize_t)s->err : -NTOS_ENOTCONN;
+    default: return -NTOS_EPIPE;
     }
-    if (s->flags & SF_FIN_QUEUED) return -NET_EPIPE;
+    if (s->flags & SF_FIN_QUEUED) return -NTOS_EPIPE;
     if (len == 0) return 0;
     uint32_t space = s->tx_size - s->tx_len;
     if (space == 0) return -NTOS_EAGAIN;
@@ -594,7 +594,7 @@ ssize_t tcp_recv(struct net_stack *n, struct net_sock *s, uint8_t *buf, size_t l
     if (len == 0) return 0;
     if (s->err) { int e = s->err; s->err = 0; return -(ssize_t)e; }
     if ((s->flags & (SF_RCVD_FIN | SF_RD_SHUT)) || s->state == TCPS_TIME_WAIT) return 0;
-    if (s->state == TCPS_CLOSED) return s->connecting ? 0 : -NET_ENOTCONN;
+    if (s->state == TCPS_CLOSED) return s->connecting ? 0 : -NTOS_ENOTCONN;
     return -NTOS_EAGAIN;
 }
 

@@ -290,7 +290,30 @@ static void test_misc(void)
     struct ntos_sysinfo si;
     CHECK(sys_sysinfo(&si) == 0 && si.cpu_count >= 1 && si.total_ram > si.free_ram && si.free_ram > (1 << 20));
     { long r = sys_call6(SYS_WIN_CREATE, 0, 0, 0, 0, 0, 0); CHECK(r == -NTOS_ENOSYS || r == -NTOS_EFAULT); }
-    CHECK(sys_call6(SYS_SOCKET, 1, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
+    { long fd = sys_call6(SYS_SOCKET, 1, 0, 0, 0, 0, 0); CHECK(fd != -NTOS_ENOSYS); if (fd >= 0) sys_close((int)fd); }
+    {   /* SYS_MAP_FILE: read-only zero-copy /sys files */
+        size_t n = 0;
+        const char *v = ntos_map_file("/sys/etc/version", &n);
+        CHECK(v && n >= 4 && !memcmp(v, "ntos", 4));
+        if (v) CHECK(sys_munmap((void *)((uintptr_t)v & ~0xFFFull), n + 0x1000) == 0);
+        int fd = sys_open("/tmp/mapme", NTOS_O_READ | NTOS_O_WRITE | NTOS_O_CREATE);
+        uint64_t len = 0;
+        CHECK(fd >= 0 && sys_map_file(fd, &len) == 0);        /* RAM-fs files are not mappable */
+        if (fd >= 0) sys_close(fd);
+        CHECK(sys_map_file(99, &len) == 0 && sys_map_file(-1, &len) == 0);
+    }
+    {   /* sockets are fds: UDP loopback-free checks that do not need a network */
+        int s = sys_socket(2);
+        CHECK(s >= 0 || s == -NTOS_ENOENT);
+        if (s >= 0) {
+            CHECK(sys_seek(s, 0, 0) < 0);
+            struct ntos_stat st;
+            CHECK(sys_readdir(s, (struct ntos_dirent *)&st, 1) < 0);
+            CHECK(sys_close(s) == 0 && sys_close(s) < 0);
+        }
+        CHECK(sys_socket(9) == -NTOS_EINVAL);
+        CHECK(sys_send(1, "x", 1, 0) < 0);                    /* not a socket */
+    }
     CHECK(sys_call6(0x7777, 0, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
 }
 

@@ -23,12 +23,23 @@ static int run(const char *path)
     return status;
 }
 
+/* nettest=<url> on the kernel command line: fetch it once (qemutest's network test) */
+static void nettest(const char *url)
+{
+    const char *argv[5] = { "/sys/bin/fetch", "-o", "/tmp/nettest.out", url, 0 };
+    int pid = sys_spawn(argv[0], argv), status = 0;
+    if (pid < 0) { printf("init: cannot start fetch (%d)\n", pid); return; }
+    sys_wait(pid, &status);
+}
+
 int main(int argc, char **argv)
 {
     int gui = 0, dark = 0;
+    const char *nt = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gui")) gui = 1;
         if (!strcmp(argv[i], "--dark")) dark = 1;
+        if (!strncmp(argv[i], "--nettest=", 10)) nt = argv[i] + 10;
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
     struct ntos_stat st;
@@ -36,6 +47,7 @@ int main(int argc, char **argv)
     if (gui) {
         int dpid = start("/sys/bin/desktop", dark ? "--dark" : 0);
         if (have_test) run("/sys/bin/test");           /* runs while the desktop is already on screen */
+        if (nt) nettest(nt);
         for (;;) {
             int status = 0;
             int pid = sys_wait(-1, &status);
@@ -47,6 +59,7 @@ int main(int argc, char **argv)
         }
     }
     if (have_test) run("/sys/bin/test");
+    if (nt) nettest(nt);
     for (;;) {
         int status = run("/sys/bin/sh");
         printf("init: shell exited with status %d, restarting\n", status);

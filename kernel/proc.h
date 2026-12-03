@@ -30,6 +30,7 @@ struct proc {
     int shell;                         /* owns the desktop window: may use the privileged window calls */
     struct waitq win_wq;               /* window events for any window of this process */
     uint32_t win_seq;
+    struct { uint64_t va; uint32_t pages; } fmap[4];   /* SYS_MAP_FILE mappings (frames belong to the ramdisk) */
     ntos_spinlock lock;                /* fd table, cwd, mmap_next */
     struct proc *next;
 };
@@ -54,7 +55,11 @@ int  proc_thread_create(uint64_t fn, uint64_t arg, uint64_t stack_top);
 NTOS_NORETURN void proc_user_fault(struct regs *r, const char *what);   /* trap.c: ring-3 exception */
 uint64_t proc_va_alloc(struct proc *p, size_t pages);  /* reserves user VA (0 on failure) */
 int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot);
+int64_t proc_map_file(struct proc *p, int fd, uint64_t ulen);       /* SYS_MAP_FILE */
+void proc_fmap_release(struct proc *p);                              /* process teardown: unmap without freeing */
 int  proc_munmap(struct proc *p, uint64_t addr, size_t len);
+int64_t proc_map_file(struct proc *p, int fd, uint64_t ulen);       /* SYS_MAP_FILE */
+void proc_fmap_release(struct proc *p);                              /* process teardown: unmap, never free the frames */
 int  proc_wait_on(struct waitq *wq, uint64_t ms);  /* wq->lock held; interruptible, <= 200 ms per call; 1 = timed out */
 int  futex_wait(uint64_t uaddr, uint32_t expected, uint64_t timeout_ms);
 int  futex_wake(uint64_t uaddr, int count);

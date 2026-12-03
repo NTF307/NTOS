@@ -65,12 +65,12 @@ int net_bind(net_t *n, int fd, uint32_t ip_be, uint16_t port)
     if (s->flags & SF_BOUND) return -NTOS_EINVAL;
     uint32_t ip = ip_from_be(ip_be);
     if (ip && !net_is_local(n, ip)) return -NTOS_EINVAL;
-    if (port == 0) { port = sock_ephemeral(n, s->type); if (!port) return -NET_EADDRINUSE; }
+    if (port == 0) { port = sock_ephemeral(n, s->type); if (!port) return -NTOS_EADDRINUSE; }
     for (int i = 0; i < NET_MAX_SOCKETS; i++) {
         struct net_sock *o = &n->socks[i];
         if (o == s || !o->used || o->type != s->type || o->lport != port) continue;
         if (o->lip && ip && o->lip != ip) continue;
-        if (s->type == NET_SOCK_UDP || o->state == TCPS_LISTEN) return -NET_EADDRINUSE;
+        if (s->type == NET_SOCK_UDP || o->state == TCPS_LISTEN) return -NTOS_EADDRINUSE;
     }
     s->lip = ip; s->lport = port; s->flags |= SF_BOUND;
     return 0;
@@ -98,7 +98,7 @@ int net_connect(net_t *n, int fd, uint32_t ip_be, uint16_t port)
         if (s->state >= TCPS_ESTABLISHED) return 0;
         return s->state == TCPS_CLOSED ? -NTOS_ECONNREFUSED : -NTOS_EAGAIN;
     }
-    if (s->state != TCPS_CLOSED) return -NET_EISCONN;
+    if (s->state != TCPS_CLOSED) return -NTOS_EISCONN;
     if (!n->configured) return -NTOS_EHOSTUNREACH;
     if (ip_from_be(ip_be) == 0 || port == 0) return -NTOS_EINVAL;
     int r = autobind(n, fd, s);
@@ -155,7 +155,7 @@ ssize_t net_sendto(net_t *n, int fd, const void *buf, size_t len, int flags, uin
     }
     uint32_t dip = ip_from_be(ip_be); uint16_t dp = port;
     if (!dip && !port) { dip = s->rip; dp = s->rport; }
-    if (!dip || !dp) return -NET_ENOTCONN;
+    if (!dip || !dp) return -NTOS_ENOTCONN;
     if (!n->configured) return -NTOS_EHOSTUNREACH;
     if (s->err) return take_err(s);
     int r = autobind(n, fd, s);
@@ -198,9 +198,9 @@ int net_shutdown(net_t *n, int fd, int how)
     struct net_sock *s = get(n, fd);
     if (!s) return -NTOS_EBADF;
     if (s->type != NET_SOCK_TCP) return -NTOS_EINVAL;
-    if (s->state < TCPS_ESTABLISHED && s->state != TCPS_CLOSE_WAIT) return -NET_ENOTCONN;
-    if (how == NET_SHUT_RD || how == NET_SHUT_RDWR) s->flags |= SF_RD_SHUT;
-    if (how == NET_SHUT_WR || how == NET_SHUT_RDWR) tcp_shutdown_wr(n, s);
+    if (s->state < TCPS_ESTABLISHED && s->state != TCPS_CLOSE_WAIT) return -NTOS_ENOTCONN;
+    if (how == NTOS_SHUT_RD || how == NTOS_SHUT_RDWR) s->flags |= SF_RD_SHUT;
+    if (how == NTOS_SHUT_WR || how == NTOS_SHUT_RDWR) tcp_shutdown_wr(n, s);
     return 0;
 }
 
@@ -213,30 +213,30 @@ int net_close(net_t *n, int fd)
     return 0;
 }
 
-int net_poll_fds(net_t *n, struct net_pollfd *fds, int nfds)
+int net_poll_fds(net_t *n, struct ntos_pollfd *fds, int nfds)
 {
     int ready = 0;
     for (int i = 0; i < nfds; i++) {
         struct net_sock *s = get(n, fds[i].fd);
         int16_t ev = fds[i].events, r = 0;
-        if (!s) { fds[i].revents = NET_POLLERR; ready++; continue; }
-        if (s->err) r |= NET_POLLERR;
+        if (!s) { fds[i].revents = NTOS_POLLERR; ready++; continue; }
+        if (s->err) r |= NTOS_POLLERR;
         if (s->type == NET_SOCK_UDP) {
-            if (s->uq_cnt) r |= NET_POLLIN;
-            r |= NET_POLLOUT;
+            if (s->uq_cnt) r |= NTOS_POLLIN;
+            r |= NTOS_POLLOUT;
         } else if (s->state == TCPS_LISTEN) {
             for (int k = 0; k < NET_MAX_SOCKETS; k++) {
                 struct net_sock *c = &n->socks[k];
-                if (c->used && c->parent == fds[i].fd && (c->flags & SF_ACCEPTQ) && c->state != TCPS_SYN_RCVD) { r |= NET_POLLIN; break; }
+                if (c->used && c->parent == fds[i].fd && (c->flags & SF_ACCEPTQ) && c->state != TCPS_SYN_RCVD) { r |= NTOS_POLLIN; break; }
             }
         } else {
-            if (s->rx_len || (s->flags & SF_RCVD_FIN)) r |= NET_POLLIN;
+            if (s->rx_len || (s->flags & SF_RCVD_FIN)) r |= NTOS_POLLIN;
             if ((s->state == TCPS_ESTABLISHED || s->state == TCPS_CLOSE_WAIT) &&
-                !(s->flags & SF_FIN_QUEUED) && s->tx_len < s->tx_size) r |= NET_POLLOUT;
-            if (s->state == TCPS_CLOSED && s->connecting) r |= NET_POLLHUP | NET_POLLIN | NET_POLLOUT;
-            if ((s->flags & SF_RCVD_FIN) && (s->flags & SF_FIN_QUEUED)) r |= NET_POLLHUP;
+                !(s->flags & SF_FIN_QUEUED) && s->tx_len < s->tx_size) r |= NTOS_POLLOUT;
+            if (s->state == TCPS_CLOSED && s->connecting) r |= NTOS_POLLHUP | NTOS_POLLIN | NTOS_POLLOUT;
+            if ((s->flags & SF_RCVD_FIN) && (s->flags & SF_FIN_QUEUED)) r |= NTOS_POLLHUP;
         }
-        r &= (int16_t)(ev | NET_POLLERR | NET_POLLHUP);
+        r &= (int16_t)(ev | NTOS_POLLERR | NTOS_POLLHUP);
         fds[i].revents = r;
         if (r) ready++;
     }

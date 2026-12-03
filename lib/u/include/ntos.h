@@ -23,6 +23,15 @@ int  sys_kill(int pid);
 
 void *sys_mmap(void *hint, size_t len, int prot);       /* NULL on failure */
 int  sys_munmap(void *addr, size_t len);
+/* Zero-copy read-only view of a whole /sys file (SYS_MAP_FILE): NULL on failure, *len gets the size.
+ * ntos_map_file() opens, maps and closes in one go; unmap with sys_munmap(page-aligned base, len). */
+const void *sys_map_file(int fd, uint64_t *len);
+const void *ntos_map_file(const char *path, size_t *len);
+
+/* Shared UI font atlas (/sys/fonts/ui.fnt, generated at build time). ntos_font_load_shared() maps it and
+ * hands it to gui/font.c through ntos_font_init(atlas, len) (0 or -NTOS_EINVAL). If the program does not
+ * link gui/font.c with that entry point, the call is a no-op returning -NTOS_ENOSYS. */
+int  ntos_font_load_shared(void);
 
 int  sys_open(const char *path, int flags);
 int  sys_close(int fd);
@@ -42,6 +51,22 @@ uint64_t sys_rtc_time(void);
 void sys_debug_log(const char *s);
 int  sys_sysinfo(struct ntos_sysinfo *si);
 int  sys_random(void *buf, size_t n);
+
+/* network (IPv4; ip_be = address bytes in network order as one uint32, ports in host order) */
+int  sys_socket(int type);                                           /* 1 = TCP, 2 = UDP -> fd (also usable with sys_read/sys_write/sys_close) */
+int  sys_connect(int fd, uint32_t ip_be, uint16_t port);
+int  sys_bind(int fd, uint32_t ip_be, uint16_t port);
+int  sys_listen(int fd, int backlog);
+int  sys_accept(int fd, uint32_t *ip_be, uint16_t *port);            /* -> new fd */
+long sys_send(int fd, const void *buf, size_t n, int flags);
+long sys_recv(int fd, void *buf, size_t n, int flags);               /* 0 = EOF */
+long sys_sendto(int fd, const void *buf, size_t n, int flags, uint32_t ip_be, uint16_t port);
+long sys_recvfrom(int fd, void *buf, size_t n, int flags, uint32_t *ip_be, uint16_t *port);
+int  sys_dns_resolve(const char *host, uint32_t *ip_be);
+int  sys_net_info(struct ntos_net_info *ni);
+int  sys_poll(struct ntos_pollfd *fds, int n, int64_t timeout_ms);   /* -> ready count; timeout < 0 = forever */
+int  sys_shutdown(int fd, int how);
+int  sys_ping(uint32_t ip_be, uint16_t seq, uint16_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms);
 
 /* threads: start fn(arg) on a new stack (mmap'd, never freed); returns tid or -errno */
 int  thread_start(void (*fn)(void *), void *arg, size_t stack_size);

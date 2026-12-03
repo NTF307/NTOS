@@ -187,6 +187,7 @@ void file_ref(struct file *f) { __atomic_add_fetch(&f->refs, 1, __ATOMIC_SEQ_CST
 void file_unref(struct file *f)
 {
     if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_SEQ_CST)) return;
+    if (f->sock) { int s = f->sock - 1; kfree(f); netfile_close(s); return; }
     struct vnode *v = f->vn;
     kfree(f);
     mutex_lock(&vfs_mx);
@@ -236,6 +237,7 @@ int vfs_open(const char *cwd, const char *path, int flags, struct file **out)
 /* ---- read / write / seek ------------------------------------------------------------------ */
 ssize_t file_read(struct file *f, void *buf, size_t n, int user)
 {
+    if (f->sock) return netfile_read(f, buf, n, user);
     struct vnode *v = f->vn;
     if (!(f->flags & NTOS_O_READ)) return -NTOS_EBADF;
     if (v->type == VN_DIR) return -NTOS_EISDIR;
@@ -272,6 +274,7 @@ ssize_t file_read(struct file *f, void *buf, size_t n, int user)
 
 ssize_t file_write(struct file *f, const void *buf, size_t n, int user)
 {
+    if (f->sock) return netfile_write(f, buf, n, user);
     struct vnode *v = f->vn;
     if (!(f->flags & NTOS_O_WRITE)) return -NTOS_EBADF;
     if (v->type == VN_DEV) {
@@ -302,6 +305,7 @@ ssize_t file_write(struct file *f, const void *buf, size_t n, int user)
 
 int64_t file_seek(struct file *f, int64_t off, int whence)
 {
+    if (f->sock) return -NTOS_EINVAL;
     struct vnode *v = f->vn;
     if (v->type == VN_DEV) return 0;
     int64_t base;
@@ -327,6 +331,7 @@ static void fill_stat(const struct vnode *v, struct ntos_stat *st)
 
 int file_stat(struct file *f, struct ntos_stat *st)
 {
+    if (f->sock) return -NTOS_EINVAL;
     mutex_lock(&vfs_mx);
     fill_stat(f->vn, st);
     mutex_unlock(&vfs_mx);
@@ -349,6 +354,7 @@ int vfs_stat(const char *cwd, const char *path, struct ntos_stat *st)
 /* fills up to `max` entries starting at f->pos; returns the count (0 = end) */
 int file_readdir(struct file *f, struct ntos_dirent *ents, size_t max)
 {
+    if (f->sock) return -NTOS_ENOTDIR;
     if (f->vn->type != VN_DIR) return -NTOS_ENOTDIR;
     mutex_lock(&vfs_mx);
     struct vnode *c = f->vn->child;
@@ -464,7 +470,7 @@ void *vfs_read_all(const char *cwd, const char *path, size_t *size)
 
 const uint8_t *vfs_rom_data(struct file *f, size_t *size)
 {
-    if (f->vn->type != VN_FILE || !f->vn->rom) return 0;
+    if (f->sock || f->vn->type != VN_FILE || !f->vn->rom) return 0;
     *size = f->vn->size;
     return f->vn->rom;
 }

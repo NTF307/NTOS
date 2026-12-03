@@ -75,6 +75,7 @@ static void kmain(void)
     smp_init();
     STAGE("pci", 750);
     pci_init();
+    net_start();
     STAGE("sched", 900);
     sched_selftest();
     irq_selftest();

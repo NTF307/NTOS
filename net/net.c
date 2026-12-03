@@ -356,7 +356,7 @@ uint32_t net_next_timer(net_t *n)
 uint32_t net_generation(const net_t *n) { return n->gen; }
 const struct net_stats *net_get_stats(const net_t *n) { return &n->st; }
 
-int net_info_get(net_t *n, struct net_info *o)
+int net_info_get(net_t *n, struct ntos_net_info *o)
 {
     memset(o, 0, sizeof *o);
     o->ip_be = ip_to_be(n->ip); o->mask_be = ip_to_be(n->mask); o->gateway_be = ip_to_be(n->gw);
