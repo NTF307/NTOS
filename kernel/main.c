@@ -57,13 +57,15 @@ static void kmain(void)
             (unsigned long long)(pmm_free_pages() * PAGE_SIZE / MIB));
     STAGE("mem", 150);
     fb_init(&g_bi.fb);
-    fb_splash("NTOS");
+    gfx_early_init();
+    if (!gfx_available()) fb_splash("NTOS");
 
     STAGE("acpi", 250);
     acpi_init();
     apic_init_bsp();
     ioapic_init();
     apic_calibrate();
+    kprintf("NTOS: hardening: SMEP=%d SMAP=%d UMIP=%d\n", !!(g_cr4_hard & CR4_SMEP), !!(g_cr4_hard & CR4_SMAP), !!(g_cr4_hard & CR4_UMIP));
     STAGE("time", 400);
     sched_init_bsp();
     apic_timer_start();
@@ -84,11 +86,12 @@ static void kmain(void)
     /* userspace: file system, console, input, then PID 1 */
     vfs_init();
     kprintf(vfs_sys_files() > 0 ? "NTOS: vfs ok files=%d\n" : "NTOS: vfs FAIL files=%d\n", vfs_sys_files());
-    console_init();
+    int gui = gfx_available() && !cmdline_has("console");
+    if (!gui) console_init();                                  /* console=1 (or no framebuffer): text console + shell */
     if (input_init() == 0) kprintf("NTOS: input ok\n");
     else kprintf("NTOS: input FAIL\n");
-    tty_start();
-    proc_start_init();
+    if (!gui) tty_start();
+    proc_start_init(gui);
     for (;;) sleep_ms(1000);
 }
 

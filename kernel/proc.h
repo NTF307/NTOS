@@ -26,6 +26,10 @@ struct proc {
     char name[16];
     volatile int state, exit_code, killed, nthreads;
     uint64_t mmap_next;
+    struct thread *threads;            /* all live threads (under lock) */
+    int shell;                         /* owns the desktop window: may use the privileged window calls */
+    struct waitq win_wq;               /* window events for any window of this process */
+    uint32_t win_seq;
     ntos_spinlock lock;                /* fd table, cwd, mmap_next */
     struct proc *next;
 };
@@ -48,14 +52,24 @@ NTOS_NORETURN void proc_thread_exit(void);
 void proc_check_killed(void);                        /* exits the calling thread if its process is dying */
 int  proc_thread_create(uint64_t fn, uint64_t arg, uint64_t stack_top);
 NTOS_NORETURN void proc_user_fault(struct regs *r, const char *what);   /* trap.c: ring-3 exception */
+uint64_t proc_va_alloc(struct proc *p, size_t pages);  /* reserves user VA (0 on failure) */
 int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot);
 int  proc_munmap(struct proc *p, uint64_t addr, size_t len);
+int  proc_wait_on(struct waitq *wq, uint64_t ms);  /* wq->lock held; interruptible, <= 200 ms per call; 1 = timed out */
 int  futex_wait(uint64_t uaddr, uint32_t expected, uint64_t timeout_ms);
 int  futex_wake(uint64_t uaddr, int count);
-void proc_start_init(void);                          /* spawns /sys/bin/init as PID 1 */
+void proc_start_init(int gui);                          /* spawns /sys/bin/init as PID 1 */
 int  fd_alloc(struct proc *p, struct file *f);       /* -EMFILE if full; takes the caller's reference */
 struct file *fd_get(struct proc *p, int fd);         /* new reference or NULL */
 int  fd_close(struct proc *p, int fd);
+
+/* gfxsrv.c */
+int  gfx_available(void);
+void gfx_early_init(void);                               /* back buffer + first splash frame (after fb_init) */
+void gfx_stage(const char *stage, unsigned permille);    /* splash progress */
+int64_t gfx_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
+void gfx_proc_exit(struct proc *p);                      /* destroy the process's windows, release surface mappings */
+int  gfx_range_shared(struct proc *p, uint64_t addr, size_t len);   /* overlaps a window surface mapping */
 
 /* syscall.c */
 void syscall_dispatch(struct regs *r);

@@ -1,30 +1,54 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* PID 1: runs the userspace self-test, then keeps a shell alive on the console. */
+/* PID 1. argv[1] is "--gui" (a framebuffer is present: run the desktop) or "--text" (console=1 on the
+ * kernel command line, or no framebuffer: keep a shell on the console); "--dark" selects the dark theme.
+ * Always runs the userspace self-test once. */
 #include <ntos.h>
 #include <stdio.h>
 #include <string.h>
 
-static int run(const char *path, const char *arg)
+static int start(const char *path, const char *a1)
 {
-    const char *argv[3] = { path, arg, 0 };
+    const char *argv[3] = { path, a1, 0 };
     int pid = sys_spawn(path, argv);
-    if (pid < 0) {
-        printf("init: cannot start %s (%d)\n", path, pid);
-        return pid;
-    }
-    int status = 0;
+    if (pid < 0) printf("init: cannot start %s (%d)\n", path, pid);
+    return pid;
+}
+
+static int run(const char *path)
+{
+    int pid = start(path, 0), status = 0;
+    if (pid < 0) return pid;
     sys_wait(pid, &status);
     return status;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    printf("NTOS init: pid %d\n", sys_getpid());
+    int gui = 0, dark = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--gui")) gui = 1;
+        if (!strcmp(argv[i], "--dark")) dark = 1;
+    }
+    printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
     struct ntos_stat st;
-    if (sys_stat("/sys/bin/test", &st) == 0) run("/sys/bin/test", 0);
+    int have_test = sys_stat("/sys/bin/test", &st) == 0;
+    if (gui) {
+        int dpid = start("/sys/bin/desktop", dark ? "--dark" : 0);
+        if (have_test) run("/sys/bin/test");           /* runs while the desktop is already on screen */
+        for (;;) {
+            int status = 0;
+            int pid = sys_wait(-1, &status);
+            if (pid == dpid || pid < 0) {
+                printf("init: desktop exited with status %d, restarting\n", status);
+                sys_sleep_ms(500);
+                dpid = start("/sys/bin/desktop", dark ? "--dark" : 0);
+            }
+        }
+    }
+    if (have_test) run("/sys/bin/test");
     for (;;) {
-        int status = run("/sys/bin/sh", 0);
+        int status = run("/sys/bin/sh");
         printf("init: shell exited with status %d, restarting\n", status);
         sys_sleep_ms(200);
     }

@@ -144,12 +144,15 @@ static int64_t sys_rename(struct proc *p, uint64_t ufrom, uint64_t uto)
 
 static void sleep_killable(struct proc *p, uint64_t ms)
 {
+    struct waitq wq = WAITQ_INIT;
     uint64_t end = time_ms() + ms;
+    spin_lock(&wq.lock);
     while (!p->killed) {
         uint64_t now = time_ms();
         if (now >= end) break;
-        sleep_ms(end - now > 20 ? 20 : end - now);
+        proc_wait_on(&wq, end - now);
     }
+    spin_unlock(&wq.lock);
 }
 
 static int64_t sys_sysinfo(uint64_t uout)
@@ -192,7 +195,6 @@ static int64_t sys_debug_log(uint64_t ubuf, size_t n)
 
 static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
 {
-    (void)a3;
     switch (nr) {
     case SYS_EXIT:
         proc_mark_dead(p, (int)a0);
@@ -250,7 +252,9 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_DEBUG_LOG: return sys_debug_log(a0, a1);
     case SYS_SYSINFO: return sys_sysinfo(a0);
     case SYS_RANDOM: return sys_random(a0, a1);
-    default: return -NTOS_ENOSYS;
+    default:
+        if ((nr >= SYS_WIN_CREATE && nr <= SYS_WIN_WORK_AREA)) return gfx_syscall(p, nr, a0, a1, a2, a3);
+        return -NTOS_ENOSYS;
     }
 }
 

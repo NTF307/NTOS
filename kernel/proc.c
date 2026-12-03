@@ -18,6 +18,7 @@ volatile int g_user_ok;
 static ntos_spinlock proc_lock = SPINLOCK_INIT;
 static struct proc *procs;
 static int next_pid = 1;
+static struct waitq child_wq = WAITQ_INIT;
 
 uint64_t proc_cr3(struct proc *p) { return p->as->cr3; }
 
@@ -207,6 +208,9 @@ int proc_spawn(struct proc *parent, const char *path, const struct kargs *args)
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     for (int i = 0; i < 15 && base[i]; i++) p->name[i] = base[i];
+    {   char canon[PATH_LEN];                                    /* only the read-only /sys/bin/desktop is the shell */
+        if (vfs_canon(cwd, path, canon, sizeof canon) == 0 && !strcmp(canon, "/sys/bin/desktop")) p->shell = 1;
+    }
     p->state = PS_ALIVE;
     p->ppid = parent ? parent->pid : 0;
     p->nthreads = 1;
@@ -233,9 +237,37 @@ fail:
 }
 
 /* ---- death -------------------------------------------------------------------------------------------- */
+void proc_thread_link(struct proc *p, struct thread *t)
+{
+    spin_lock(&p->lock);
+    t->pnext = p->threads;
+    p->threads = t;
+    spin_unlock(&p->lock);
+}
+
+void proc_thread_unlink(struct thread *t)
+{
+    struct proc *p = t->proc;
+    spin_lock(&p->lock);
+    for (struct thread **pp = &p->threads; *pp; pp = &(*pp)->pnext)
+        if (*pp == t) { *pp = t->pnext; break; }
+    spin_unlock(&p->lock);
+}
+
 void proc_mark_dead(struct proc *p, int code)
 {
     if (!__atomic_exchange_n(&p->killed, 1, __ATOMIC_SEQ_CST)) p->exit_code = code;
+    spin_lock(&p->lock);                            /* kick every thread out of an interruptible wait */
+    for (struct thread *t = p->threads; t; t = t->pnext) thread_interrupt(t);
+    spin_unlock(&p->lock);
+}
+
+/* Blocks on wq (lock held) until woken, interrupted (kill) or the timeout. The slice is capped so that a
+ * kill that races with going to sleep is noticed within 200 ms. */
+int proc_wait_on(struct waitq *wq, uint64_t ms)
+{
+    if (!ms || ms > 200) ms = 200;
+    return waitq_wait_timeout(wq, ms);
 }
 
 NTOS_NORETURN void proc_thread_exit(void) { thread_exit(); }
@@ -249,6 +281,7 @@ void proc_check_killed(void)
 static void proc_teardown(void *arg)
 {
     struct proc *p = arg;
+    gfx_proc_exit(p);                                            /* before the address space goes: surfaces are not ours to free */
     proc_free_resources(p);
     spin_lock(&proc_lock);
     for (struct proc *q = procs, *n; q; q = n) {                 /* children: reap zombies, orphan the rest */
@@ -257,9 +290,13 @@ static void proc_teardown(void *arg)
         if (q->state == PS_ZOMBIE) { list_remove_locked(q); kfree(q); }
         else q->ppid = 0;
     }
-    if (p->ppid == 0) { list_remove_locked(p); kfree(p); }
+    int orphan = p->ppid == 0;
+    if (orphan) { list_remove_locked(p); kfree(p); }
     else p->state = PS_ZOMBIE;
     spin_unlock(&proc_lock);
+    spin_lock(&child_wq.lock);                                   /* wake a parent blocked in proc_wait */
+    waitq_wake_all(&child_wq);
+    spin_unlock(&child_wq.lock);
 }
 
 /* scheduler, after a user thread's stack was freed (IRQs off, no scheduler lock held) */
@@ -273,6 +310,7 @@ void proc_thread_reaped(struct proc *p)
 
 int proc_wait(struct proc *me, int pid, int *status)
 {
+    spin_lock(&child_wq.lock);
     for (;;) {
         int have_child = 0;
         spin_lock(&proc_lock);
@@ -284,14 +322,15 @@ int proc_wait(struct proc *me, int pid, int *status)
                 *status = q->exit_code;
                 list_remove_locked(q);
                 spin_unlock(&proc_lock);
+                spin_unlock(&child_wq.lock);
                 kfree(q);
                 return id;
             }
         }
         spin_unlock(&proc_lock);
-        if (!have_child) return -NTOS_ENOENT;
-        if (me->killed) return -NTOS_EAGAIN;
-        sleep_ms(1);
+        if (!have_child) { spin_unlock(&child_wq.lock); return -NTOS_ENOENT; }
+        if (me->killed) { spin_unlock(&child_wq.lock); return -NTOS_EAGAIN; }
+        proc_wait_on(&child_wq, 0);
     }
 }
 
@@ -341,6 +380,18 @@ int proc_thread_create(uint64_t fn, uint64_t arg, uint64_t stack_top)
 }
 
 /* ---- mmap -------------------------------------------------------------------------------------------------- */
+uint64_t proc_va_alloc(struct proc *p, size_t pages)
+{
+    uint64_t va = 0;
+    spin_lock(&p->lock);
+    if (p->mmap_next + pages * PAGE_SIZE <= USER_MMAP_LIMIT) {
+        va = p->mmap_next;
+        p->mmap_next = va + pages * PAGE_SIZE + PAGE_SIZE;           /* guard gap */
+    }
+    spin_unlock(&p->lock);
+    return va;
+}
+
 int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot)
 {
     if (!len || len > (1ull << 32)) return -NTOS_EINVAL;
@@ -368,12 +419,13 @@ int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot)
 int proc_munmap(struct proc *p, uint64_t addr, size_t len)
 {
     if ((addr & (PAGE_SIZE - 1)) || !len || addr < USER_MMAP_BASE || !USER_OK(addr, len)) return -NTOS_EINVAL;
+    if (gfx_range_shared(p, addr, len)) return -NTOS_EINVAL;         /* window surfaces belong to the compositor */
     as_unmap_free(p->as, addr, (len + PAGE_SIZE - 1) / PAGE_SIZE);
     return 0;
 }
 
-/* ---- futex: waiters are matched on (process, address); waiting polls at 1 ms granularity ------------------------ */
-struct fwait { struct fwait *next; struct proc *p; uint64_t addr; volatile int woken; };
+/* ---- futex: waiters are matched on (process, address); each waiter sleeps on its own wait queue ---------------------- */
+struct fwait { struct fwait *next; struct proc *p; uint64_t addr; volatile int woken; struct waitq wq; };
 static struct fwait *fwaiters;
 static ntos_spinlock futex_lock = SPINLOCK_INIT;
 
@@ -381,7 +433,7 @@ int futex_wait(uint64_t uaddr, uint32_t expected, uint64_t timeout_ms)
 {
     struct proc *p = current()->proc;
     uint32_t cur;
-    struct fwait w = { 0, p, uaddr, 0 };
+    struct fwait w = { 0, p, uaddr, 0, WAITQ_INIT };
     if ((uaddr & 3) || !USER_OK(uaddr, 4)) return -NTOS_EFAULT;
     spin_lock(&futex_lock);
     if (copy_from_user(&cur, (const void *)uaddr, 4)) { spin_unlock(&futex_lock); return -NTOS_EFAULT; }
@@ -392,19 +444,25 @@ int futex_wait(uint64_t uaddr, uint32_t expected, uint64_t timeout_ms)
     spin_unlock(&futex_lock);
     uint64_t end = timeout_ms ? time_ms() + timeout_ms : 0;
     int r = 0;
-    while (!__atomic_load_n(&w.woken, __ATOMIC_ACQUIRE)) {
+    spin_lock(&w.wq.lock);
+    while (!w.woken) {
         if (p->killed) { r = -NTOS_EAGAIN; break; }
-        if (end && time_ms() >= end) { r = -NTOS_ETIMEDOUT; break; }
-        sleep_ms(1);
+        uint64_t left = 0;
+        if (end) {
+            uint64_t now = time_ms();
+            if (now >= end) { r = -NTOS_ETIMEDOUT; break; }
+            left = end - now;
+        }
+        proc_wait_on(&w.wq, left);
     }
-    if (!w.woken) {
-        spin_lock(&futex_lock);
+    spin_unlock(&w.wq.lock);
+    if (!w.woken) {                                   /* leaving without a wake-up: drop out of the list */
+        spin_lock(&futex_lock);                       /* (a waker holds futex_lock for its whole wake, so w is safe) */
         if (!w.woken) {
             for (pp = &fwaiters; *pp; pp = &(*pp)->next)
                 if (*pp == &w) { *pp = w.next; break; }
         }
         spin_unlock(&futex_lock);
-        while (!__atomic_load_n(&w.woken, __ATOMIC_ACQUIRE) && r == 0) sleep_ms(1);      /* woken concurrently: already unlinked */
     }
     return w.woken ? 0 : r;
 }
@@ -418,7 +476,10 @@ int futex_wake(uint64_t uaddr, int count)
         struct fwait *w = *pp;
         if (w->p == p && w->addr == uaddr) {
             *pp = w->next;
-            __atomic_store_n(&w->woken, 1, __ATOMIC_RELEASE);
+            spin_lock(&w->wq.lock);
+            w->woken = 1;
+            waitq_wake_all(&w->wq);
+            spin_unlock(&w->wq.lock);
             n++;
         } else {
             pp = &w->next;
@@ -461,11 +522,15 @@ int fd_close(struct proc *p, int fd)
 }
 
 /* ---- init ---------------------------------------------------------------------------------------------------------- */
-void proc_start_init(void)
+void proc_start_init(int gui)
 {
     struct kargs a;
     kargs_init(&a);
     kargs_add(&a, "/sys/bin/init");
+    kargs_add(&a, gui ? "--gui" : "--text");
+    {   const char *t = cmdline_get("theme");
+        if (t && !strncmp(t, "dark", 4)) kargs_add(&a, "--dark");
+    }
     int r = proc_spawn(0, "/sys/bin/init", &a);
     if (r < 0) kprintf("NTOS: cannot start /sys/bin/init (error %d)\n", r);
 }

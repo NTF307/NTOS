@@ -147,14 +147,27 @@ syscall_entry:
 global uaccess_copy
 global uaccess_copy_insn
 global uaccess_fixup
+extern g_smap
 uaccess_copy:
         mov rcx, rdx
         cld
+        cmp byte [rel g_smap], 0
+        je .go
+        stac                           ; SMAP: allow supervisor access to user pages for this one instruction
+.go:
 uaccess_copy_insn:
         rep movsb
+        cmp byte [rel g_smap], 0
+        je .done
+        clac
+.done:
         xor eax, eax
         ret
 uaccess_fixup:
+        cmp byte [rel g_smap], 0
+        je .bad
+        clac
+.bad:
         mov eax, -1
         ret
 

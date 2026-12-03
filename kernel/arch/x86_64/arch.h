@@ -25,6 +25,9 @@
 #define CR0_EM  (1ull << 2)
 #define CR0_TS  (1ull << 3)
 #define CR4_PGE (1ull << 7)
+#define CR4_UMIP (1ull << 11)
+#define CR4_SMEP (1ull << 20)
+#define CR4_SMAP (1ull << 21)
 #define CR4_OSFXSR (1ull << 9)
 #define CR4_OSXMMEXCPT (1ull << 10)
 

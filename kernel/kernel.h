@@ -118,6 +118,7 @@ int  fb_ready(void);
 int  fb_size(uint32_t *w, uint32_t *h);                 /* 0 if there is no framebuffer */
 void fb_fill_rgb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb);
 void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov, uint32_t fg, uint32_t bg);
+void fb_blit(const uint32_t *src, uint32_t stride_px, int32_t x, int32_t y, int32_t w, int32_t h);
 void serial_write(const char *s, size_t n);             /* locked, for console mirroring */
 
 /* ---- gdt/idt/trap -------------------------------------------------------------- */
@@ -198,6 +199,9 @@ struct thread {
     void *arg;
     char name[16];
     struct proc *proc;             /* owning process (user threads), else NULL */
+    struct thread *pnext;          /* process thread list */
+    int tw, timed_out;             /* in an interruptible (timed) wait / the wait timed out */
+    struct cpu *sleep_cpu;         /* whose sleepers list holds a timed waiter */
     uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, user threads only */
 };
 struct cpu {
@@ -239,7 +243,9 @@ void sched_start_cpu_idle(struct cpu *c);     /* AP: become idle thread, never r
 struct thread *thread_create(const char *name, void (*fn)(void *), void *arg);
 struct thread *thread_create_proc(const char *name, void (*fn)(void *), void *arg, struct proc *p);
 uint64_t proc_cr3(struct proc *p);
-void proc_thread_reaped(struct proc *p);       /* proc.c, from the scheduler when a user thread is freed */
+void proc_thread_reaped(struct proc *p);
+void proc_thread_link(struct proc *p, struct thread *t);
+void proc_thread_unlink(struct thread *t);       /* proc.c, from the scheduler when a user thread is freed */
 NTOS_NORETURN void thread_exit(void);
 void schedule(void);
 void yield(void);
@@ -247,6 +253,10 @@ void sched_tick(void);                        /* timer interrupt on every CPU */
 void waitq_wait(struct waitq *wq);            /* hold wq->lock; blocks, returns with lock held */
 void waitq_wake_one(struct waitq *wq);        /* hold wq->lock */
 void waitq_wake_all(struct waitq *wq);
+/* Interruptible wait: hold wq->lock; ms == 0 waits forever. Returns with the lock held: 1 = timed out, 0 = woken
+ * by waitq_wake_* or by thread_interrupt() (callers re-check their condition and whether the process died). */
+int  waitq_wait_timeout(struct waitq *wq, uint64_t ms);
+void thread_interrupt(struct thread *t);      /* wakes a thread blocked in waitq_wait_timeout */
 void mutex_lock(struct mutex *m);
 void mutex_unlock(struct mutex *m);
 void thread_wake(struct thread *t);
@@ -268,6 +278,8 @@ void pci_init(void);
 extern uint32_t g_pci_count;
 
 /* ---- user mode: see proc.h / vfs.h / input.h / console.h ---------------------------------- */
+extern uint8_t g_smap;
+extern uint64_t g_cr4_hard;
 void arch_user_init_cpu(void);                /* EFER.SCE, STAR/LSTAR/FMASK, SSE enable */
 
 /* ---- self tests / misc ---------------------------------------------------------------------------- */
