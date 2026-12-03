@@ -70,7 +70,10 @@ kernel/      kernel core; kernel/arch/x86_64 for CPU-specific code
 include/ntos frozen shared interfaces (coordinator-owned)
 lib/         freestanding mini libc (string, printf, malloc, ...)
 drivers/     display, input, storage, net, audio drivers
-net/         TCP/IP stack
+net/         TCP/IP stack (in-kernel)
+tls/         TLS client wrapper over BearSSL + trust store (userspace lib)
+http/        HTTP/1.1 client with SSE streaming (userspace lib)
+assets/      brand assets (see docs/BRAND.md)
 gui/         toolkit, fonts, theme (gui/theme.h = only place for colors)
 apps/        user programs (shell, editor, image viewer, claude, ...)
 host/        Windows hosted builds + tests of portable code
