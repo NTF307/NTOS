@@ -4,6 +4,7 @@
  * include/ntos/bootinfo.h. No gnu-efi/EDK2: headers are in efi.h. */
 #include "efi.h"
 #include "../common/boot.h"
+#include "../../lib/lzma.h"
 #include <string.h>
 
 static const EFI_GUID GOP_GUID   = { 0x9042a9de, 0x23dc, 0x4a38, { 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a } };
@@ -52,6 +53,24 @@ static EFI_STATUS read_file(EFI_FILE *root, const CHAR16 *name, void **buf, uint
     if (st || n != fsz) return st ? st : EFI_LOAD_ERROR;
     *buf = mem; *size = fsz;
     return EFI_SUCCESS;
+}
+
+/* NTLZ-compressed file (lib/lzma.h) -> freshly allocated pages below 4 GiB; plain files are left as they are.
+ * The packed buffer stays EfiLoaderData, i.e. reclaimable loader memory. */
+static int unpack(void **buf, uint64_t *size, const CHAR16 *name)
+{
+    uint64_t un;
+    if (!*buf || !ntlz_probe(*buf, *size, &un)) return 0;
+    void *work = alloc_pages((NTLZ_WORK_SIZE + 4095) / 4096, EfiLoaderData, 0xFFFFFFFFull, 0);
+    void *out = alloc_pages((un + 4095) / 4096 + 1, EfiLoaderData, 0xFFFFFFFFull, 0);
+    if (!work || !out || ntlz_decode(*buf, *size, out, un, work)) {
+        say(u"NTOS: cannot unpack "); say(name); say(u"\r\n");
+        return -1;
+    }
+    BS->FreePages((EFI_PHYSICAL_ADDRESS)(uintptr_t)work, (NTLZ_WORK_SIZE + 4095) / 4096);
+    *buf = out;
+    *size = un;
+    return 1;
 }
 
 static uint32_t ntos_type(uint32_t t)
@@ -129,6 +148,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     void *kfile = 0, *rd = 0; uint64_t ksize = 0, rdsize = 0;
     if (read_file(root, u"NTOS.SYS", &kfile, &ksize)) { say(u"NTOS: cannot read NTOS.SYS\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR; }
     if (read_file(root, u"RAMDISK.IMG", &rd, &rdsize)) { rd = 0; rdsize = 0; }
+    if (unpack(&kfile, &ksize, u"NTOS.SYS") < 0 || unpack(&rd, &rdsize, u"RAMDISK.IMG") < 0) {
+        BS->Stall(3000000); return EFI_LOAD_ERROR;
+    }
 
     void *cmd = 0; uint64_t cmdsize = 0;
     if (read_file(root, u"CMDLINE.TXT", &cmd, &cmdsize) == EFI_SUCCESS && cmdsize < 1024) {
