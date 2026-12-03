@@ -39,43 +39,21 @@
 #define NTOS_NET_H
 
 #include <ntos/types.h>
+#if defined(_WIN32) && defined(SYS_OPEN)   /* hosted Windows: <stdio.h> defines SYS_OPEN */
+#pragma push_macro("SYS_OPEN")
+#undef SYS_OPEN
+#include <ntos/syscall.h>
+#pragma pop_macro("SYS_OPEN")
+#else
+#include <ntos/syscall.h>
+#endif
 #include <ntos/netdev.h>
 
 #define NET_SOCK_TCP 1
 #define NET_SOCK_UDP 2
 
-/* Extra error codes (Linux values); NOT in the frozen types.h. See report. */
-#define NET_ECONNRESET  104
-#define NET_EPIPE       32
-#define NET_ENOTCONN    107
-#define NET_EISCONN     106
-#define NET_EADDRINUSE  98
-#define NET_EINPROGRESS NTOS_EAGAIN
-
-/* poll events */
-#define NET_POLLIN   0x01
-#define NET_POLLOUT  0x04
-#define NET_POLLERR  0x08
-#define NET_POLLHUP  0x10
-
-/* shutdown(how) */
-#define NET_SHUT_RD   0
-#define NET_SHUT_WR   1
-#define NET_SHUT_RDWR 2
-
-struct net_pollfd {
-    int32_t fd;
-    int16_t events;
-    int16_t revents;
-};
-
-struct net_info {
-    uint32_t ip_be, mask_be, gateway_be, dns_be[2];
-    uint8_t  mac[6];
-    uint8_t  configured;      /* has an IPv4 address */
-    uint8_t  dhcp;            /* address came from DHCP */
-    uint32_t lease_left_s;
-};
+/* Errors, poll events, shutdown modes, struct ntos_pollfd and struct ntos_net_info come from the
+ * frozen ABI (ntos/types.h, ntos/syscall.h). */
 
 struct net_stats {
     uint64_t rx_frames, tx_frames, rx_bad, rx_frag_dropped;
@@ -133,9 +111,9 @@ int net_close(net_t *n, int fd);
 /* Non-blocking: 0 + *ip_be on success, -EAGAIN while a query is in flight, -ENOENT
  * (NXDOMAIN / no A record), -ETIMEDOUT (no answer), -EHOSTUNREACH (no DNS server). */
 int net_dns_resolve(net_t *n, const char *host, uint32_t *ip_be);
-int net_info_get(net_t *n, struct net_info *out);
+int net_info_get(net_t *n, struct ntos_net_info *out);
 /* Non-blocking poll: fills revents, returns number of ready fds. */
-int net_poll_fds(net_t *n, struct net_pollfd *fds, int nfds);
+int net_poll_fds(net_t *n, struct ntos_pollfd *fds, int nfds);
 
 /* ---- ping client (single outstanding request) ---- */
 int net_ping_send(net_t *n, uint32_t ip_be, uint16_t seq, uint16_t payload_len);
