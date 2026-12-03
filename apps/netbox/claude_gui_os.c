@@ -100,14 +100,33 @@ static size_t run_command_live(const char *cmd, long long timeout_ms, int *err, 
     if (pid < 0) { sys_close(pf[0]); *err = 1; return (size_t)snprintf(out, CL_TOOL_OUT_MAX, "cannot start the shell (error %d)", pid); }
     uint64_t t0 = sys_time_ms();
     size_t n = 0;
-    int timed_out = 0, stopped = 0;
+    int timed_out = 0, stopped = 0, reaped = 0, st = 0;
     for (;;) {
         long long left = timeout_ms - (long long)(sys_time_ms() - t0);
         if (left <= 0) { timed_out = 1; break; }
         if (pump && pump(pu)) { stopped = 1; break; }
         struct ntos_pollfd pl = { pf[0], NTOS_POLLIN, 0 };
         int r = sys_poll(&pl, 1, left < 50 ? left : 50);
-        if (r <= 0) continue;
+        if (r <= 0) {
+            if (sys_wait_ex(pid, &st, 0) > 0) {                      /* sh has exited; a grandchild may still hold the pipe open */
+                reaped = 1;
+                for (;;) {                                           /* take what is already in the pipe, then stop */
+                    struct ntos_pollfd p2 = { pf[0], NTOS_POLLIN, 0 };
+                    if (sys_poll(&p2, 1, 0) <= 0) break;
+                    char tmp[512];
+                    long k = sys_read(pf[0], tmp, sizeof tmp);
+                    if (k <= 0) break;
+                    if (n < CL_TOOL_OUT_MAX + 1) {
+                        size_t take = (size_t)k;
+                        if (take > CL_TOOL_OUT_MAX + 1 - n) take = CL_TOOL_OUT_MAX + 1 - n;
+                        memcpy(out + n, tmp, take);
+                        n += take;
+                    }
+                }
+                break;
+            }
+            continue;
+        }
         char tmp[512];
         long k = sys_read(pf[0], tmp, sizeof tmp);
         if (k <= 0) break;                                          /* EOF: every writer closed */
@@ -119,7 +138,6 @@ static size_t run_command_live(const char *cmd, long long timeout_ms, int *err, 
         }
     }
     sys_close(pf[0]);
-    int st = 0;
     if (timed_out || stopped) {
         sys_kill(pid);
         sys_wait_ex(pid, &st, NTOS_TIMEOUT_INFINITE);
@@ -129,7 +147,7 @@ static size_t run_command_live(const char *cmd, long long timeout_ms, int *err, 
         else n += (size_t)snprintf(out + n, 128, "\n[command timed out after %lld ms and was killed]", timeout_ms);
         return n;
     }
-    sys_wait_ex(pid, &st, NTOS_TIMEOUT_INFINITE);
+    if (!reaped) sys_wait_ex(pid, &st, NTOS_TIMEOUT_INFINITE);
     if (st != 0) {
         *err = 1;
         if (n > CL_TOOL_OUT_MAX) n = CL_TOOL_OUT_MAX;

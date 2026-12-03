@@ -27,8 +27,8 @@ static uint64_t e_now(void *ctx) { (void)ctx; return sys_time_ms(); }
 
 static void e_sleep(void *ctx, int ms)
 {
-    (void)ctx; (void)ms;
-    ntos_wm_wait(60);                                      /* wakes at once on input; 60 ms keeps the caret blinking */
+    (void)ctx;
+    ntos_wm_wait(ms);                                      /* wakes at once on input; 60 ms keeps the caret blinking */
 }
 
 static void e_launch(void *ctx, const char *id, const char *arg)
@@ -94,6 +94,22 @@ static size_t c_get(void *ctx, char *buf, size_t cap)
     return r < 0 ? 0 : (size_t)r;
 }
 
+static int au_open(void *ctx, uint32_t rate, int ch) { (void)ctx; return sys_audio_open(rate, ch); }
+static int au_status(void *ctx, int h, struct app_audio_status *st)
+{
+    (void)ctx;
+    struct ntos_audio_status s;
+    int r = sys_audio_status(h, &s);
+    if (r < 0) return r;
+    st->played = s.played; st->written = s.written; st->queued = s.queued; st->room = s.room; st->capacity = s.capacity; st->rate = s.rate;
+    return 0;
+}
+static long au_write(void *ctx, int h, const void *pcm, size_t n) { (void)ctx; return sys_audio_write(h, pcm, n); }
+static void au_close(void *ctx, int h) { (void)ctx; sys_close(h); }
+static void au_volume(void *ctx, int h, int pct) { (void)ctx; sys_audio_volume(h, pct); }
+static void e_log(void *ctx, const char *line) { (void)ctx; sys_debug_log(line); }
+static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
+
 int ntos_app_main(const struct app_def *def, int argc, char **argv)
 {
     struct app_env env;
@@ -107,6 +123,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.wm.set_dark = e_set_dark;
     env.fs = &fs; env.clip = &clip; env.settings = &settings;
     env.realloc = e_realloc; env.now_ms = e_now; env.sleep_ms = e_sleep;
+    env.audio = &audio; env.log = e_log;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;

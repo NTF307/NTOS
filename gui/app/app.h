@@ -18,6 +18,7 @@
 #include "../widgets.h"
 #include "fs.h"
 #include "clip.h"
+#include "audio.h"
 #include "textedit.h"
 
 #define APP_MENUBAR_H 30
@@ -64,6 +65,8 @@ struct app_env {
     void (*sleep_ms)(void *ctx, int ms);                      /* optional, used by app_run */
     void (*launch)(void *ctx, const char *app_id, const char *arg);   /* start another app (arg: file path or NULL) */
     void (*settings_changed)(void *ctx);                      /* e.g. clock format: shell must redraw */
+    const struct app_audio *audio;                            /* optional: NULL = no sound support */
+    void (*log)(void *ctx, const char *line);                 /* optional: serial/debug log line (test markers) */
 };
 
 /* menu bar / popup menu items */
@@ -118,6 +121,7 @@ struct app {
     void *state;
     int win;                        /* window id */
     int quit, dirty, focused;
+    int wants_fast;                 /* set by an app that animates: app_run wakes every ~8 ms instead of ~60 ms */
     int mx, my, mdown;              /* last pointer position (client coords) and left button state */
     struct ntos_rect content;       /* client area below the menu bar */
     int bar_hover;                  /* hovered menu bar title, -1 none */
