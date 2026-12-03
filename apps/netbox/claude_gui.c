@@ -1137,3 +1137,13 @@ size_t cg_transcript(struct app *a, char *out, size_t cap)
     out[n] = 0;
     return n;
 }
+
+int cg_item_pos(struct app *a, int i, int *kind, int *y, int *h)
+{
+    struct cg *g = G(a);
+    if (i < 0 || i >= g->n) return 0;
+    *kind = g->items[i].kind;
+    *y = tr_rect(a).y + g->items[i].y - g->scroll;
+    *h = g->items[i].h;
+    return 1;
+}

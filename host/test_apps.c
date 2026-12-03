@@ -1576,6 +1576,71 @@ static void test_claude_gui(void)
     claude_end();
 }
 
+static void on_chunk_close(struct app *a, int idx) { if (idx == 3) wm_request_close(H.wm, a->win); }
+
+static void test_claude_gui_more(void)
+{
+    struct cg_info in;
+    int kind, y, h;
+    /* ---- the transcript scrolls: it follows new text, the wheel lets go of the bottom */
+    struct app *a = claude_start(&ntos_theme_light, KEY);
+    for (int i = 0; i < 6; i++) { fk_push("plain_text.sse", NULL, 200, NULL); say("another question please"); }
+    cg_info(a, &in);
+    CHECK(in.content_h > in.view_h && in.scroll == in.content_h - in.view_h);
+    hostwm_app_move(&H, a, 200, 200);
+    hostwm_wheel(&H, 1); hostwm_settle(&H);
+    int up = 0; cg_info(a, &in); up = in.scroll;
+    CHECK(up < in.content_h - in.view_h);
+    hostwm_wheel(&H, 1); hostwm_settle(&H);
+    cg_info(a, &in);
+    CHECK(in.scroll < up);
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    say("and one more");
+    cg_info(a, &in);
+    CHECK(in.scroll == in.content_h - in.view_h);                                       /* sending jumps back to the bottom */
+    CHECK(hostwm_verify_full(&H) == 0);
+    claude_end();
+
+    /* ---- thinking rows and tool cards expand on click */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push("tool_use.sse", NULL, 200, NULL);
+    say("show the version");
+    cg_info(a, &in);
+    int think = -1, tool = -1;
+    for (int i = 0; cg_item_pos(a, i, &kind, &y, &h); i++) { if (kind == 3 && think < 0) think = i; if (kind == 4 && tool < 0) tool = i; }
+    CHECK(think >= 0 && tool >= 0);
+    int before = in.content_h;
+    cg_item_pos(a, think, &kind, &y, &h);
+    hostwm_app_click(&H, a, 100, y + 8, NTOS_BTN_LEFT); hostwm_settle(&H);
+    cg_info(a, &in);
+    CHECK(in.content_h > before);                                                       /* the thinking text is shown */
+    before = in.content_h;
+    cg_item_pos(a, tool, &kind, &y, &h);
+    hostwm_app_click(&H, a, 100, y + 8, NTOS_BTN_LEFT); hostwm_settle(&H);
+    cg_info(a, &in);
+    CHECK(in.content_h > before);                                                       /* arguments and the whole result */
+    CHECK(hostwm_verify_full(&H) == 0);
+    claude_end();
+
+    /* ---- closing the window in the middle of a reply */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    FK.chunk = 9;
+    FK.on_chunk = on_chunk_close;
+    say("hello");
+    CHECK(FK.aborted && hostwm_find_app(&H, "claude-gui") == NULL);
+    claude_end();
+
+    /* ---- a very long word and a long line wrap instead of running off */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    say("supercalifragilisticexpialidocious_supercalifragilisticexpialidocious_supercalifragilisticexpialidocious_supercalifragilisticexpialidocious");
+    CHECK(hostwm_verify_full(&H) == 0);
+    cg_info(a, &in);
+    CHECK(in.nitems == 2);
+    claude_end();
+}
+
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
@@ -1709,6 +1774,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_settings();
     test_storage();
     test_claude_gui();
+    test_claude_gui_more();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
     printf("apps: %d passed, %d failed\n", g_pass, g_fail);

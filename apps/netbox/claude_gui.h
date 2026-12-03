@@ -50,6 +50,8 @@ struct cg_info {
 };
 void cg_info(struct app *a, struct cg_info *out);
 /* Plain text of everything in the transcript (user text, assistant text, notes, tool names and results) */
+/* Position of item i in window-client coordinates (valid after a paint); returns 0 if i is out of range */
+int cg_item_pos(struct app *a, int i, int *kind, int *y, int *h);
 size_t cg_transcript(struct app *a, char *out, size_t cap);
 
 #endif
