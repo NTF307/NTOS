@@ -4,6 +4,8 @@
  * Inter (OFL 1.1, rsms) and JetBrains Mono (OFL 1.1); see third_party/fonts/. */
 #include "font.h"
 
+#ifndef NTOS_FONT_NO_BUILTIN
+
 static const unsigned char __attribute__((aligned(2))) ui_12_tab[1792] = {
     0,0,0,0,0,0,24,0,0,0,3,9,0,9,24,0,18,0,5,9,0,9,40,0,
     45,0,8,9,0,9,64,0,81,0,8,13,0,11,64,0,133,0,11,9,0,9,88,0,
@@ -3086,3 +3088,4 @@ static const unsigned char mono_13_bm[8512] = {
 };
 const struct ntos_font ntos_font_mono_13 = { 14, 4, 1, mono_13_tab, mono_13_bm };
 
+#endif /* NTOS_FONT_NO_BUILTIN */

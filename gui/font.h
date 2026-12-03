@@ -27,6 +27,22 @@ struct ntos_font {
     const uint8_t           *bitmaps;
 };
 
+/* Font atlas blob (".fnt", written by `tools/mkfont.py --blob out.fnt`), all little-endian, 4-byte aligned:
+ *   header (32 B): "NTFN", u16 version=1, u16 header_size=32, u32 total_len, u32 crc32 (zlib) of bytes
+ *     [32,total_len), u16 nfonts=5, u16 first_cp=0x20, u16 last_cp=0xFF, u16 flags=0, u32 dir_off=32, u32 0
+ *   directory (nfonts x 24 B): u8 id (0 ui_12, 1 ui_14, 2 ui_20, 3 ui_b14, 4 mono_13), u8 ascent, u8 descent,
+ *     u8 mono, u32 glyph_table_off, u32 glyph_table_len, u32 bitmap_off, u32 bitmap_len, u32 0
+ *   glyph table: (last-first+1) x 8 B = struct ntos_glyph; bitmaps: 4 bpp coverage, high nibble first,
+ *     each row ceil(w/2) bytes; glyph.off is relative to the font's bitmap_off.
+ * Call ntos_font_init() once at startup (blob must stay mapped and 4-byte aligned). Returns 0 or -NTOS_EINVAL
+ * (magic, version, length, CRC or bounds check failed; the previous fonts stay in use).
+ * Without NTOS_FONT_NO_BUILTIN the linked-in gui/fontdata.c is the fallback; with it, fontdata.c is not
+ * needed and ntos_font_get() returns NULL until ntos_font_init() succeeded. */
+#define NTOS_FNT_VERSION 1
+#define NTOS_FNT_HDR     32
+#define NTOS_FNT_DIRENT  24
+int ntos_font_init(const void *atlas, size_t len);
+
 extern const struct ntos_font ntos_font_ui_12, ntos_font_ui_14, ntos_font_ui_20,
                               ntos_font_ui_b14, ntos_font_mono_13;
 

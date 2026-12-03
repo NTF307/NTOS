@@ -311,13 +311,13 @@ static int cmd_unit(void)
 }
 
 int test_wm_run(void);
-int test_apps_run(const char *testdata, const char *extra);
+int test_apps_run(const char *testdata, const char *extra, const char *fnt);
 int test_wm_bench(void);
 
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "wm")) return test_wm_run();
-    if (argc >= 3 && !strcmp(argv[1], "apps")) return test_apps_run(argv[2], argc >= 4 ? argv[3] : NULL);
+    if (argc >= 3 && !strcmp(argv[1], "apps")) return test_apps_run(argv[2], argc >= 4 ? argv[3] : NULL, argc >= 5 ? argv[4] : NULL);
     if (argc >= 2 && !strcmp(argv[1], "wmbench")) return test_wm_bench();
     if (argc >= 2 && !strcmp(argv[1], "unit")) return cmd_unit();
     if (argc >= 4 && !strcmp(argv[1], "decode")) return cmd_decode(argv[2], argv[3]);

@@ -1161,10 +1161,52 @@ static void app_fuzz(uint32_t seed, int steps)
     finish();
 }
 
-int test_apps_run(const char *testdata, const char *extra)
+/* runtime font atlas: same rendering as the linked-in data, strict validation, state kept on failure */
+static void test_font_blob(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    fseek(f, 0, SEEK_END); size_t n = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+    uint32_t *blob = malloc(n + 8), *bad = malloc(n + 8);          /* malloc is 8/16-aligned */
+    CHECK(fread(blob, 1, n, f) == n);
+    fclose(f);
+    unsigned char *b = (unsigned char *)blob;
+    const struct ntos_font *before[5];
+    for (int i = 0; i < 5; i++) before[i] = ntos_font_get((enum ntos_font_id)i);
+    /* damaged copies must be rejected and leave the builtin fonts in place */
+    memcpy(bad, blob, n);
+    unsigned char *c = (unsigned char *)bad;
+    CHECK(ntos_font_init(c + 1, n - 1) != 0 && ntos_font_init(c, 20) != 0 && ntos_font_init(c, n - 1) != 0 && ntos_font_init(NULL, n) != 0);
+    c[0] = 'X'; CHECK(ntos_font_init(c, n) != 0); c[0] = 'N';
+    c[4] = 2; CHECK(ntos_font_init(c, n) != 0); c[4] = 1;
+    c[n / 2] ^= 0x40; CHECK(ntos_font_init(c, n) != 0); c[n / 2] ^= 0x40;       /* CRC */
+    c[40] = 99; CHECK(ntos_font_init(c, n) != 0);                                  /* bad directory (CRC fails first) */
+    CHECK(ntos_font_get(NTOS_FONT_UI) == before[1] && ntos_font_get(NTOS_FONT_MONO) == before[4]);
+    /* render a string with every font before and after switching to the blob */
+    static const char *const text = "Hamburgefonstiv 0123456789 ,.;:!? XX W";
+    static uint32_t ref[5][400 * 40], now[5][400 * 40];
+    struct ntos_surface s;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) CHECK(ntos_font_init(blob, n) == 0);
+        for (int i = 0; i < 5; i++) {
+            uint32_t *px = pass ? now[i] : ref[i];
+            memset(px, 0, sizeof ref[0]);
+            s.pixels = px; s.width = 400; s.height = 40; s.stride = 400;
+            struct ntos_gc gc; ntos_gc_init(&gc, &s);
+            ntos_font_draw(&gc, ntos_font_get((enum ntos_font_id)i), 2, 4, text, -1, 0xFFFFFFFFu);
+        }
+    }
+    for (int i = 0; i < 5; i++) CHECK(!memcmp(ref[i], now[i], sizeof ref[0]));
+    CHECK(ntos_font_get(NTOS_FONT_UI) != before[1] && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs >= b && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs < b + n);
+    free(bad);                                  /* the good blob stays: the fonts point into it for the rest of the run */
+}
+
+int test_apps_run(const char *testdata, const char *extra, const char *fnt)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     g_testdata = testdata; g_extra = extra;
+    if (fnt) test_font_blob(fnt);
     test_fs();
     te_unit();
     te_mouse_wrap();
