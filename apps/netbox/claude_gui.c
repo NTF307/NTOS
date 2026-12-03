@@ -21,7 +21,7 @@ const struct cg_backend *cg_backend;
 #define SSE_BUF 65536
 
 enum { IT_USER = 1, IT_ASSIST, IT_THINK, IT_TOOL, IT_APPROVE, IT_NOTE };
-enum { TS_RUN = 0, TS_DONE, TS_ERR, TS_DENIED };
+enum { TS_RUN = 0, TS_DONE, TS_ERR, TS_DENIED, TS_WAIT };
 enum { S_IDLE = 0, S_REQ, S_TOOLS };
 enum { DEC_NONE = 0, DEC_ALLOW, DEC_DENY, DEC_ALWAYS };
 
@@ -29,7 +29,7 @@ struct cg_item {
     int kind;
     struct cj_buf text;                 /* user/assistant/thinking text; tool: arguments; approval: detail; note text */
     struct cj_buf res;                  /* tool result */
-    char name[32], sum[96];
+    char name[48], sum[96];
     int status, expanded, err, decision, ref;
     int y, h, h_w;                      /* layout cache: position, height, width it was measured at */
     size_t h_len, h_rlen; int h_exp, h_dec, h_st;
@@ -208,6 +208,7 @@ static const char *status_text(const struct cg_item *it)
     case TS_RUN: return "running";
     case TS_ERR: return "error";
     case TS_DENIED: return "denied";
+    case TS_WAIT: return "waiting for approval";
     default: return "done";
     }
 }
@@ -664,6 +665,7 @@ static void tools_step(struct app *a)
             app_copy(ap->name, sizeof ap->name, c.tool == CL_T_WRITE_FILE ? "Allow Claude to write this file?" : "Allow Claude to run this command?");
             cj_puts(&ap->text, c.tool == CL_T_WRITE_FILE ? c.path : c.command);
             ap->ref = ord;
+            if (it) it->status = TS_WAIT;
             g->awaiting = g->n - 1;
             g->follow = 1;
             a->dirty = 1;
@@ -790,6 +792,7 @@ static void decide(struct app *a, int d)
     if (ap->decision != DEC_NONE) return;
     ap->decision = d;
     if (d == DEC_ALWAYS) g->auto_all = 1;
+    if (ap->ref >= 0 && ap->ref < g->ntool) g->items[g->tool_item[ap->ref]].status = TS_RUN;
     a->dirty = 1;
 }
 
