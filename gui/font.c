@@ -137,3 +137,27 @@ int ntos_font_draw_ellipsis(struct ntos_gc *gc, const struct ntos_font *f, int x
     int w = ntos_font_draw(gc, f, x, y, s, n, color);
     return w + ntos_font_draw(gc, f, x + w, y, "...", 3, color);
 }
+
+int ntos_font_width_spaced(const struct ntos_font *f, const char *s, int len, int track8)
+{
+    const char *end = str_end(s, len);
+    int w8 = 0, n = 0;
+    uint32_t cp;
+    while ((cp = ntos_utf8_next(&s, end)) != 0) { w8 += glyph(f, cp)->adv; n++; }
+    if (n > 1) w8 += (n - 1) * track8;
+    return (w8 + 4) >> 3;
+}
+
+int ntos_font_draw_spaced(struct ntos_gc *gc, const struct ntos_font *f, int x, int y,
+                          const char *s, int len, int track8, ntos_color color)
+{
+    const char *end = str_end(s, len);
+    int pen8 = x * 8;
+    uint32_t cp;
+    while ((cp = ntos_utf8_next(&s, end)) != 0) {
+        const struct ntos_glyph *g = glyph(f, cp);
+        if (g->w) draw_glyph(gc, f, g, (pen8 + 4) >> 3, y, color);
+        pen8 += g->adv + track8;
+    }
+    return ((pen8 + 4) >> 3) - x;
+}

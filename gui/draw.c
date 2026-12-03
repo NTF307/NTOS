@@ -403,6 +403,88 @@ void ntos_shadow(struct ntos_gc *gc, const struct ntos_rect *r, int blur, int dx
     }
 }
 
+/* ------------------------------------------------------------------ polygons */
+
+#define POLY_SUB   16                 /* sub-scanlines per pixel row */
+#define POLY_CHUNK 1024               /* pixels per accumulation pass */
+#define POLY_XINGS 64
+
+void ntos_fill_polygon(struct ntos_gc *gc, const struct ntos_poly *poly, int32_t tx, int32_t ty,
+                       int32_t scale16, ntos_color c)
+{
+    int32_t px[NTOS_POLY_MAX_PTS], py[NTOS_POLY_MAX_PTS];     /* transformed, 24.8 */
+    uint16_t cnt[64];
+    int n = 0, total = 0;
+    uint32_t ca = c >> 24;
+    if (!ca || poly->ncontours > 64) return;
+    for (int i = 0; i < poly->ncontours; i++) {
+        cnt[i] = poly->counts[i];
+        total += cnt[i];
+    }
+    if (total > NTOS_POLY_MAX_PTS) return;
+    int32_t minx = 0x7FFFFFFF, miny = 0x7FFFFFFF, maxx = -0x7FFFFFFF, maxy = -0x7FFFFFFF;
+    for (; n < total; n++) {
+        px[n] = tx + (int32_t)(((int64_t)poly->pts[2 * n] * scale16) >> 8);
+        py[n] = ty + (int32_t)(((int64_t)poly->pts[2 * n + 1] * scale16) >> 8);
+        if (px[n] < minx) minx = px[n];
+        if (px[n] > maxx) maxx = px[n];
+        if (py[n] < miny) miny = py[n];
+        if (py[n] > maxy) maxy = py[n];
+    }
+    if (!total) return;
+    struct ntos_rect bb = ntos_rect_make(minx >> 8, miny >> 8, (maxx >> 8) - (minx >> 8) + 1, (maxy >> 8) - (miny >> 8) + 1), t;
+    if (!ntos_rect_intersect(&bb, &gc->clip, &t)) return;
+
+    for (int cx0 = t.x; cx0 < t.x + t.w; cx0 += POLY_CHUNK) {
+        int cw = t.x + t.w - cx0 < POLY_CHUNK ? t.x + t.w - cx0 : POLY_CHUNK;
+        int32_t lo = cx0 * 256, hi = (cx0 + cw) * 256;
+        uint16_t acc[POLY_CHUNK];
+        for (int y = t.y; y < t.y + t.h; y++) {
+            memset(acc, 0, (size_t)cw * sizeof acc[0]);
+            int any = 0;
+            for (int k = 0; k < POLY_SUB; k++) {
+                int32_t ys = y * 256 + k * (256 / POLY_SUB) + (256 / POLY_SUB) / 2;
+                int32_t xs[POLY_XINGS];
+                int nx = 0, base = 0;
+                for (int ci = 0; ci < poly->ncontours; ci++) {
+                    for (int i = 0; i < cnt[ci]; i++) {
+                        int a = base + i, b = base + (i + 1 == cnt[ci] ? 0 : i + 1);
+                        int32_t y0 = py[a], y1 = py[b];
+                        if (y0 == y1 || (ys < (y0 < y1 ? y0 : y1)) || ys >= (y0 < y1 ? y1 : y0)) continue;
+                        if (nx < POLY_XINGS)
+                            xs[nx++] = px[a] + (int32_t)(((int64_t)(ys - y0) * (px[b] - px[a])) / (y1 - y0));
+                    }
+                    base += cnt[ci];
+                }
+                for (int i = 1; i < nx; i++) {                       /* insertion sort */
+                    int32_t v = xs[i]; int j = i - 1;
+                    while (j >= 0 && xs[j] > v) { xs[j + 1] = xs[j]; j--; }
+                    xs[j + 1] = v;
+                }
+                for (int i = 0; i + 1 < nx; i += 2) {                /* even-odd spans */
+                    int32_t xa = xs[i] < lo ? lo : xs[i], xb = xs[i + 1] > hi ? hi : xs[i + 1];
+                    if (xb <= xa) continue;
+                    any = 1;
+                    xa -= lo; xb -= lo;
+                    int ia = xa >> 8, ib = xb >> 8;
+                    if (ia == ib) { acc[ia] = (uint16_t)(acc[ia] + (xb - xa)); continue; }
+                    acc[ia] = (uint16_t)(acc[ia] + 256 - (xa & 255));
+                    for (int p = ia + 1; p < ib; p++) acc[p] = (uint16_t)(acc[p] + 256);
+                    if (ib < cw) acc[ib] = (uint16_t)(acc[ib] + (xb & 255));
+                }
+            }
+            if (!any) continue;
+            uint32_t *row = px_at(gc, cx0, y);
+            for (int x = 0; x < cw; x++) {
+                if (!acc[x]) continue;
+                uint32_t a = acc[x] >= 256 * POLY_SUB ? 255 : (uint32_t)acc[x] * 255 / (256 * POLY_SUB);
+                a = a * ca / 255;
+                if (a) row[x] = ntos_blend(row[x], c, a);
+            }
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ blits */
 
 static bool blit_clip(struct ntos_gc *gc, int *x, int *y, const struct ntos_surface *src,

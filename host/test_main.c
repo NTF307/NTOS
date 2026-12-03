@@ -310,8 +310,13 @@ static int cmd_unit(void)
     return g_fail ? 1 : 0;
 }
 
+int test_wm_run(void);
+int test_wm_bench(void);
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "wm")) return test_wm_run();
+    if (argc >= 2 && !strcmp(argv[1], "wmbench")) return test_wm_bench();
     if (argc >= 2 && !strcmp(argv[1], "unit")) return cmd_unit();
     if (argc >= 4 && !strcmp(argv[1], "decode")) return cmd_decode(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "fuzz")) return cmd_fuzz(argv[2]);

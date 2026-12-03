@@ -42,7 +42,6 @@ static int check_guard(const struct ntos_surface *s)
     return bad;
 }
 
-static struct hostwm *g_cur;           /* for violation accounting in free */
 static void be_free_surface(void *ctx, struct ntos_surface *s)
 {
     struct hostwm *h = ctx;
@@ -85,7 +84,6 @@ static void env_time(void *ctx, struct shell_time *t)
 int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, int with_shell)
 {
     memset(h, 0, sizeof *h);
-    g_cur = h;
     int stride = w + 5;
     size_t rows = (size_t)hh + 2 * HOSTWM_GUARD, n = (size_t)stride * rows;
     h->screen_mem = malloc(n * 4);
@@ -129,7 +127,7 @@ int hostwm_guards_ok(struct hostwm *h)
 /* ------------------------------------------------------------------ fake clients */
 static void fa_panel(struct fakeapp *a, struct ntos_gc *gc, const struct ntos_theme *th, int w, int ch)
 {
-    const struct ntos_font *h1 = ntos_font_get(NTOS_FONT_HEADING), *b = ntos_font_get(NTOS_FONT_BODY),
+    const struct ntos_font *h1 = ntos_font_get(NTOS_FONT_HEADING),
                            *cap = ntos_font_get(NTOS_FONT_CAPTION);
     static const char *items[] = { "Documents", "Pictures", "Music", "Downloads", "Projects" };
     struct ntos_rect all = ntos_rect_make(0, 0, w, ch);
@@ -223,6 +221,8 @@ static void fakeapp_poll(struct fakeapp *a)
             if (e.codepoint && a->len < (int)sizeof a->text - 1) { a->text[a->len++] = (char)e.codepoint; redraw = 1; }
             else if (e.key == 0x2A && a->len) { a->len--; redraw = 1; }
             break;
+        case NTOS_EV_MOUSE_DOWN: a->ndown++; break;
+        case NTOS_EV_MOUSE_MOVE: if (e.x < 0) a->nleave++; else a->nmove++; break;
         default: break;
         }
     }
@@ -310,13 +310,10 @@ void hostwm_set_theme(struct hostwm *h, const struct ntos_theme *th)
 long long hostwm_verify_full(struct hostwm *h)
 {
     int w = h->screen.width, hh = h->screen.height;
+    while (wm_needs_tick(h->wm)) hostwm_step(h);          /* flush anything pending first */
     uint32_t *snap = malloc((size_t)w * hh * 4);
     for (int y = 0; y < hh; y++) memcpy(snap + (size_t)y * w, h->screen.pixels + (size_t)y * h->screen.stride, (size_t)w * 4);
-    while (wm_needs_tick(h->wm)) wm_tick(h->wm);          /* flush anything pending first */
     long long diff = 0;
-    for (int y = 0; y < hh; y++)
-        for (int x = 0; x < w; x++)
-            if (snap[(size_t)y * w + x] != h->screen.pixels[(size_t)y * h->screen.stride + x]) diff++;
     /* full recomposite (cursor is restored, windows redrawn, cursor redrawn) */
     wm_damage_all(h->wm);
     wm_tick(h->wm);

@@ -20,7 +20,7 @@ struct fakeapp {
     int id, kind, focused, closed, ticks, w, ch;      /* ch = client height */
     int bx, by, vx, vy;                               /* animation state */
     char text[96]; int len;
-    int ncloses, nkeys, nresizes, nfocus_ev;          /* for tests */
+    int ncloses, nkeys, nresizes, nfocus_ev, ndown, nmove, nleave;          /* for tests */
     uint32_t last_resize_w, last_resize_h;
     uint64_t draws;
 };

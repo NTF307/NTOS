@@ -112,6 +112,16 @@ void ntos_round_rect_top(struct ntos_gc *gc, const struct ntos_rect *r, int radi
 void ntos_shadow(struct ntos_gc *gc, const struct ntos_rect *r, int blur, int dx, int dy,
                  ntos_color color, const struct ntos_rect *exclude);
 
+/* ---- polygons ---- */
+/* Several closed contours, points as int16 x,y pairs; filled with the even-odd rule. */
+struct ntos_poly { const int16_t *pts; const uint16_t *counts; int ncontours; };
+/* Anti-aliased fill. Design units map to the screen as  x_px = (tx + px * scale16 / 256) / 256,
+ * i.e. tx is the screen offset in 1/256 px and scale16 is 16.16 fixed pixels per design unit.
+ * 16 sub-scanlines with exact horizontal coverage; at most NTOS_POLY_MAX_PTS points in total. */
+#define NTOS_POLY_MAX_PTS 320
+void ntos_fill_polygon(struct ntos_gc *gc, const struct ntos_poly *poly, int32_t tx, int32_t ty,
+                       int32_t scale16, ntos_color c);
+
 /* ---- surfaces ---- */
 /* Copy src (or sub-rect sr, NULL = all) to (x,y), ignoring alpha. */
 void ntos_blit(struct ntos_gc *gc, int x, int y, const struct ntos_surface *src, const struct ntos_rect *sr);

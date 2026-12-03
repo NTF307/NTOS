@@ -3,6 +3,7 @@
 #include <string.h>
 #include "shell.h"
 #include "../widgets.h"
+#include "../logo.h"
 
 const struct shell_app shell_apps[] = {
     { "Files", "files" }, { "Notes", "notes" }, { "Terminal", "terminal" },
@@ -13,7 +14,7 @@ const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 #define MENU_W      260
 #define MENU_MARGIN 18                     /* transparent margin that holds the shadow */
 #define ABOUT_W     460
-#define ABOUT_H     470
+#define ABOUT_H     480
 
 /* ------------------------------------------------------------------ helpers */
 static bool get_gc(struct shell *s, int id, struct ntos_surface *surf, struct ntos_gc *gc)
@@ -49,17 +50,6 @@ static int draw_wrapped(struct ntos_gc *gc, const struct ntos_font *f, int x, in
         while (len > 0 && *text == ' ') { text++; len--; }
     }
     return y;
-}
-
-static void draw_logo(struct ntos_gc *gc, const struct ntos_theme *th, int x, int y, int size)
-{
-    struct ntos_rect r = ntos_rect_make(x, y, size, size);
-    ntos_round_rect(gc, &r, size / 4, th->accent, 0);
-    int cell = size * 3 / 10, gap = size / 10, off = (size - 2 * cell - gap) / 2;
-    for (int i = 0; i < 4; i++) {
-        struct ntos_rect q = ntos_rect_make(x + off + (i & 1) * (cell + gap), y + off + (i >> 1) * (cell + gap), cell, cell);
-        ntos_round_rect(gc, &q, cell / 4 + 1, th->accent_text, 0);
-    }
 }
 
 /* ------------------------------------------------------------------ wallpaper */
@@ -98,15 +88,11 @@ static void draw_taskbar(struct shell *s)
     ntos_fill_rect(&gc, &bar, th->taskbar);
     ntos_hline(&gc, 0, 0, surf.width, th->taskbar_border);
 
-    /* start button */
+    /* start button: the brand tile */
     struct ntos_rect sb = ntos_rect_make(NTOS_SPACE_M, 8, NTOS_START_BTN_W, surf.height - 16);
-    ntos_color sc = s->menu ? th->accent_press : s->hover == -1 ? th->accent_hover : th->accent;
-    ntos_round_rect(&gc, &sb, NTOS_CTRL_RADIUS + 2, sc, 0);
-    int cx = sb.x + sb.w / 2, cy = sb.y + sb.h / 2;
-    for (int i = 0; i < 4; i++) {
-        struct ntos_rect q = ntos_rect_make(cx - 8 + (i & 1) * 9, cy - 8 + (i >> 1) * 9, 7, 7);
-        ntos_round_rect(&gc, &q, 2, th->accent_text, 0);
-    }
+    ntos_color sc = s->menu ? th->accent_press : s->hover == -1 ? th->accent_hover : 0;
+    int ts = sb.h;
+    ntos_logo_tile(&gc, th, sb.x + (sb.w - ts) / 2, sb.y, ts, sc);
 
     /* clock + tray */
     char t[8], d[16];
@@ -139,9 +125,14 @@ static void draw_taskbar(struct shell *s)
     if (bw > 160) bw = 160;
     if (bw < 48) bw = 48;
     int x = x0;
-    for (int i = 0; i < s->nsnap && s->ntask < SHELL_MAX_TASKS; i++) {
-        const struct wm_win_info *wi = &s->snap[i];
-        if (!(wi->state & WM_WIN_TASKBAR)) continue;
+    int prev_id = 0;
+    for (;;) {
+        /* stable order: ascending window id (= creation order), not z-order */
+        const struct wm_win_info *wi = 0;
+        for (int i = 0; i < s->nsnap; i++)
+            if ((s->snap[i].state & WM_WIN_TASKBAR) && s->snap[i].id > prev_id && (!wi || s->snap[i].id < wi->id)) wi = &s->snap[i];
+        if (!wi || s->ntask >= SHELL_MAX_TASKS) break;
+        prev_id = wi->id;
         struct ntos_rect it = ntos_rect_make(x, 8, bw, surf.height - 16);
         if (it.x + it.w > rx - 28 - 3 * 22) break;
         bool focused = (wi->state & WM_WIN_FOCUSED) != 0, mini = (wi->state & WM_WIN_MINIMIZED) != 0;
@@ -272,27 +263,28 @@ static void draw_about(struct shell *s)
     struct ntos_surface surf; struct ntos_gc gc;
     if (!get_gc(s, s->about, &surf, &gc)) return;
     const struct ntos_theme *th = s->th;
-    const struct ntos_font *h1 = ntos_font_get(NTOS_FONT_HEADING), *b = ntos_font_get(NTOS_FONT_BODY),
-                           *cap = ntos_font_get(NTOS_FONT_CAPTION), *bold = ntos_font_get(NTOS_FONT_TITLE);
+    const struct ntos_font *b = ntos_font_get(NTOS_FONT_BODY),
+                           *cap_f = ntos_font_get(NTOS_FONT_CAPTION), *bold = ntos_font_get(NTOS_FONT_TITLE);
     struct ntos_rect all = ntos_rect_make(0, 0, surf.width, surf.height);
     ntos_fill_rect(&gc, &all, th->bg);
     int x = NTOS_SPACE_L, w = surf.width - 2 * NTOS_SPACE_L, y = NTOS_SPACE_L;
 
-    draw_logo(&gc, th, x, y, 64);
-    int tx = x + 64 + NTOS_SPACE_M;
-    ntos_font_draw(&gc, h1, tx, y + 4, "NTOS", -1, th->text);
-    ntos_font_draw(&gc, b, tx, y + 4 + ntos_font_line(h1), "NTF Operating System", -1, th->text_dim);
-    ntos_font_draw(&gc, cap, tx, y + 4 + ntos_font_line(h1) + ntos_font_line(b), "Version " NTOS_VERSION, -1, th->text_dim);
-    y += 64 + NTOS_SPACE_L;
+    int lh = 76, lw = ntos_logo_width(lh);
+    ntos_logo_draw(&gc, th, s->th == &ntos_theme_dark ? NTOS_LOGO_DARK : NTOS_LOGO_LIGHT, x, y, lh);
+    int tx = x + lw + NTOS_SPACE_L, cap = 30;
+    ntos_wordmark_draw(&gc, th, tx, y + 8, cap);
+    ntos_font_draw(&gc, b, tx, y + 8 + cap + 14, "NTF Operating System", -1, th->text_dim);
+    ntos_font_draw(&gc, cap_f, tx, y + 8 + cap + 14 + ntos_font_line(b), "Version " NTOS_VERSION, -1, th->text_dim);
+    y += lh + NTOS_SPACE_L;
     ntos_hline(&gc, x, y, w, th->border);
     y += NTOS_SPACE_M;
 
     ntos_font_draw(&gc, b, x, y, NTOS_COPYRIGHT, -1, th->text);
     y += ntos_font_line(b);
-    ntos_font_draw(&gc, b, x, y, NTOS_URL, -1, th->accent);
+    ntos_font_draw(&gc, b, x, y, NTOS_URL, -1, th->link);
     y += ntos_font_line(b) + NTOS_SPACE_M;
 
-    y = draw_wrapped(&gc, cap, x, y, w,
+    y = draw_wrapped(&gc, cap_f, x, y, w,
                      "NTOS is free software, licensed under the GNU General Public License, version 3 or "
                      "(at your option) any later version (GPL-3.0-or-later). This program comes with "
                      "ABSOLUTELY NO WARRANTY; without even the implied warranty of MERCHANTABILITY or "
@@ -302,8 +294,8 @@ static void draw_about(struct shell *s)
 
     ntos_font_draw(&gc, bold, x, y, "Credits", -1, th->text);
     y += ntos_font_line(bold);
-    y = draw_wrapped(&gc, cap, x, y, w, "Inter - Copyright 2020 The Inter Project Authors. SIL Open Font License 1.1.", th->text_dim);
-    y = draw_wrapped(&gc, cap, x, y, w, "JetBrains Mono - Copyright 2020 The JetBrains Mono Project Authors. SIL Open Font License 1.1.", th->text_dim);
+    y = draw_wrapped(&gc, cap_f, x, y, w, "Inter - Copyright 2020 The Inter Project Authors. SIL Open Font License 1.1.", th->text_dim);
+    y = draw_wrapped(&gc, cap_f, x, y, w, "JetBrains Mono - Copyright 2020 The JetBrains Mono Project Authors. SIL Open Font License 1.1.", th->text_dim);
 
     struct ntos_rect ok = ntos_rect_make(surf.width - NTOS_SPACE_L - 96, surf.height - NTOS_SPACE_L - NTOS_CTRL_H, 96, NTOS_CTRL_H);
     ntos_ui_button(&gc, th, &ok, "Close", NTOS_UI_DEFAULT | (s->about_hover_close ? NTOS_UI_HOVER : 0));
