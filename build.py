@@ -60,6 +60,8 @@ def build_kernel():
     objs = []
     for s in sorted(kdir.rglob("*.c")):
         objs.append(cc(s, OBJ / "kernel" / (s.relative_to(kdir).as_posix().replace("/", "_") + ".o"), ELF_TARGET, kflags))
+    for s in sorted((ROOT / "net").glob("*.c")) + sorted((ROOT / "drivers" / "net").glob("*.c")):          # TCP/IP stack + NIC drivers
+        objs.append(cc(s, OBJ / "kernel" / (s.parent.name + "_" + s.stem + ".o"), ELF_TARGET, kflags + ["-I", str(ROOT / "net")]))
     for g in ("draw", "font", "fontdata", "theme", "logo", "wordmark_data", "splash", "widgets", "wm/wm"):   # compositor + splash
         objs.append(cc(ROOT / "gui" / (g + ".c"), OBJ / "kernel" / ("gui_" + g.replace("/", "_") + ".o"), ELF_TARGET, kflags + ["-fno-builtin"]))
     objs.append(cc(ROOT / "lib" / "string.c", OBJ / "kernel" / "lib_string.o", ELF_TARGET, kflags + ["-fno-builtin"]))

@@ -290,7 +290,7 @@ static void test_misc(void)
     struct ntos_sysinfo si;
     CHECK(sys_sysinfo(&si) == 0 && si.cpu_count >= 1 && si.total_ram > si.free_ram && si.free_ram > (1 << 20));
     { long r = sys_call6(SYS_WIN_CREATE, 0, 0, 0, 0, 0, 0); CHECK(r == -NTOS_ENOSYS || r == -NTOS_EFAULT); }
-    CHECK(sys_call6(SYS_SOCKET, 1, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
+    { long fd = sys_call6(SYS_SOCKET, 1, 0, 0, 0, 0, 0); CHECK(fd != -NTOS_ENOSYS); if (fd >= 0) sys_close((int)fd); }
     CHECK(sys_call6(0x7777, 0, 0, 0, 0, 0, 0) == -NTOS_ENOSYS);
 }
 

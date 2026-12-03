@@ -1,0 +1,441 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Kernel side of networking: the netdev registry (drivers -> stack), the network thread, one mutex around
+ * the TCP/IP stack, and SYS_SOCKET..SYS_SHUTDOWN. Socket fds live in the process fd table as struct file
+ * with `sock` set, so read/write/close work on them too. Blocking follows net.h: sleep until
+ * net_generation() changes, then retry the non-blocking call. */
+#include "proc.h"
+#include "vfs.h"
+#include "../net/net.h"
+
+#define MAXDEV   4
+#define RXSLOTS  128
+#define MAXPOLL  64
+
+struct rxslot { uint16_t len; uint8_t d[NTOS_ETH_FRAME_MAX + 8]; };
+
+static struct ntos_netdev *devs[MAXDEV];
+static int ndevs;
+static struct ntos_netdev *active;               /* the NIC the stack runs on */
+static net_t *stack;
+static struct mutex net_mx = MUTEX_INIT;         /* guards the stack: rx, timers, socket API */
+static struct waitq netq = WAITQ_INIT;           /* wakes the network thread (frames, link, kick); also guards the ring */
+static struct waitq gen_wq = WAITQ_INIT;         /* socket callers sleeping on net_generation */
+static struct rxslot ring[RXSLOTS];
+static uint32_t rx_head, rx_tail;
+static volatile int kick;
+static volatile uint32_t rx_overflow;
+static int announced;
+static int net_started;
+
+/* ---- driver side ---------------------------------------------------------------------------------------- */
+int netdev_register(struct ntos_netdev *dev)
+{
+    spin_lock(&netq.lock);
+    if (ndevs >= MAXDEV) { spin_unlock(&netq.lock); return -NTOS_ENOSPC; }
+    int idx = ndevs;
+    devs[ndevs++] = dev;
+    spin_unlock(&netq.lock);
+    dev->name[0] = 'e'; dev->name[1] = 't'; dev->name[2] = 'h'; dev->name[3] = (char)('0' + idx); dev->name[4] = 0;
+    kprintf("NTOS: net: %s mac=%02x:%02x:%02x:%02x:%02x:%02x link=%s\n", dev->name, dev->mac[0], dev->mac[1], dev->mac[2],
+            dev->mac[3], dev->mac[4], dev->mac[5], dev->link_up ? "up" : "down");
+    spin_lock(&netq.lock);
+    kick = 1;
+    waitq_wake_one(&netq);
+    spin_unlock(&netq.lock);
+    return 0;
+}
+
+void netdev_rx(struct ntos_netdev *dev, const void *frame, size_t len)
+{
+    if (len == 0 || len > NTOS_ETH_FRAME_MAX + 4) { dev->rx_dropped++; return; }
+    spin_lock(&netq.lock);
+    if (dev != active || rx_head - rx_tail >= RXSLOTS) {
+        if (dev == active) rx_overflow++;
+        dev->rx_dropped++;
+        spin_unlock(&netq.lock);
+        return;
+    }
+    struct rxslot *s = &ring[rx_head % RXSLOTS];
+    s->len = (uint16_t)len;
+    memcpy(s->d, frame, len);
+    rx_head++;
+    dev->rx_packets++;
+    waitq_wake_one(&netq);
+    spin_unlock(&netq.lock);
+}
+
+void netdev_link_changed(struct ntos_netdev *dev, bool up, uint32_t speed_mbps)
+{
+    dev->link_up = up;
+    dev->speed_mbps = speed_mbps;
+    spin_lock(&netq.lock);
+    kick = 1;
+    waitq_wake_one(&netq);
+    spin_unlock(&netq.lock);
+}
+
+/* ---- backend for the stack -------------------------------------------------------------------------------- */
+static void *be_alloc(void *c, size_t n) { (void)c; return kmalloc(n); }
+static void be_free(void *c, void *p) { (void)c; kfree(p); }
+static uint64_t be_now(void *c) { (void)c; return time_ms(); }
+static uint32_t be_random(void *c) { (void)c; uint32_t v; random_bytes(&v, sizeof v); return v; }
+static void be_wake(void *c)
+{
+    (void)c;
+    spin_lock(&gen_wq.lock);
+    waitq_wake_all(&gen_wq);
+    spin_unlock(&gen_wq.lock);
+}
+static const struct net_backend backend = { 0, be_alloc, be_free, be_now, be_random, be_wake };
+
+static void ip_str(char *o, uint32_t ip_be)
+{
+    const uint8_t *b = (const uint8_t *)&ip_be;
+    for (int i = 0; i < 4; i++) {
+        if (b[i] >= 100) *o++ = (char)('0' + b[i] / 100);
+        if (b[i] >= 10) *o++ = (char)('0' + b[i] / 10 % 10);
+        *o++ = (char)('0' + b[i] % 10);
+        if (i < 3) *o++ = '.';
+    }
+    *o = 0;
+}
+
+/* ---- the network thread ------------------------------------------------------------------------------------ */
+static uint8_t tmpframe[NTOS_ETH_FRAME_MAX + 8];
+
+static void pick_device(void)
+{
+    if (stack) return;
+    struct ntos_netdev *d = 0;
+    spin_lock(&netq.lock);
+    for (int i = 0; i < ndevs && !d; i++) if (devs[i]->link_up) d = devs[i];
+    spin_unlock(&netq.lock);
+    if (!d) return;
+    struct net_config cfg = { 0 };
+    net_t *n = net_create(&backend, d, &cfg);
+    if (!n) { kprintf("NTOS: net: out of memory creating the stack\n"); return; }
+    spin_lock(&netq.lock);
+    active = d;
+    spin_unlock(&netq.lock);
+    stack = n;
+    kprintf("NTOS: net: using %s, starting DHCP\n", d->name);
+    net_up(n);
+}
+
+static void net_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        mutex_lock(&net_mx);
+        pick_device();
+        for (;;) {
+            spin_lock(&netq.lock);
+            if (rx_tail == rx_head) { spin_unlock(&netq.lock); break; }
+            struct rxslot *s = &ring[rx_tail % RXSLOTS];
+            size_t len = s->len;
+            memcpy(tmpframe, s->d, len);
+            rx_tail++;
+            spin_unlock(&netq.lock);
+            if (stack) net_rx(stack, tmpframe, len);
+        }
+        uint32_t t = 0xFFFFFFFFu;
+        if (stack) {
+            if (net_next_timer(stack) == 0) net_poll(stack);
+            t = net_next_timer(stack);
+            struct ntos_net_info ni;
+            if (!announced && net_info_get(stack, &ni) == 0 && ni.configured) {
+                char a[16], g[16], d[16];
+                ip_str(a, ni.ip_be); ip_str(g, ni.gateway_be); ip_str(d, ni.dns_be[0]);
+                kprintf("NTOS: net ok ip=%s gw=%s dns=%s\n", a, g, d);
+                announced = 1;
+            }
+        }
+        mutex_unlock(&net_mx);
+        spin_lock(&netq.lock);
+        if (rx_tail == rx_head && !kick) {
+            uint64_t ms = (t == 0xFFFFFFFFu || t > 500) ? 500 : (t ? t : 1);
+            waitq_wait_timeout(&netq, ms);
+        }
+        kick = 0;
+        spin_unlock(&netq.lock);
+    }
+}
+
+void net_start(void)
+{
+    if (net_started) return;
+    net_started = 1;
+    thread_create("net", net_thread, 0);
+}
+
+/* ---- blocking helpers -------------------------------------------------------------------------------------- */
+static inline uint32_t gen_now(void) { return net_generation(stack); }
+
+/* Sleeps until the generation moves off `gen`, the timeout (ms, 0 = none) or a kill. Returns 1 on timeout. */
+static int wait_gen(struct proc *p, uint32_t gen, uint64_t ms)
+{
+    int to = 0;
+    spin_lock(&gen_wq.lock);
+    if (gen_now() == gen && !p->killed) to = proc_wait_on(&gen_wq, ms);
+    spin_unlock(&gen_wq.lock);
+    return to;
+}
+
+/* run `expr` (a call into the stack) under the mutex until it stops returning -EAGAIN */
+#define NET_BLOCK(p, r, expr)                                                       \
+    do {                                                                            \
+        for (;;) {                                                                  \
+            mutex_lock(&net_mx);                                                    \
+            (r) = (expr);                                                           \
+            uint32_t gen_ = gen_now();                                              \
+            mutex_unlock(&net_mx);                                                  \
+            if ((r) != -NTOS_EAGAIN) break;                                         \
+            if ((p)->killed) break;                                                 \
+            wait_gen((p), gen_, 0);                                                 \
+        }                                                                           \
+    } while (0)
+
+/* ---- socket files ------------------------------------------------------------------------------------------ */
+static int sock_file_new(struct proc *p, int sock)
+{
+    struct file *f = kzalloc(sizeof *f);
+    if (!f) return -NTOS_ENOMEM;
+    f->refs = 1;
+    f->flags = NTOS_O_READ | NTOS_O_WRITE;
+    f->sock = sock + 1;
+    int fd = fd_alloc(p, f);
+    if (fd < 0) { mutex_lock(&net_mx); net_close(stack, sock); mutex_unlock(&net_mx); kfree(f); }
+    return fd;
+}
+
+static int sock_of(struct proc *p, int fd, struct file **fp)
+{
+    struct file *f = fd_get(p, fd);
+    if (!f) return -NTOS_EBADF;
+    if (!f->sock) { file_unref(f); return -NTOS_EBADF; }
+    *fp = f;
+    return f->sock - 1;
+}
+
+void netfile_close(int sock)
+{
+    if (!stack) return;
+    mutex_lock(&net_mx);
+    net_close(stack, sock);
+    mutex_unlock(&net_mx);
+}
+
+static ssize_t sock_send(struct proc *p, int sock, const void *ubuf, size_t n, int user)
+{
+    uint8_t tmp[1460];
+    size_t done = 0;
+    while (done < n || n == 0) {
+        size_t c = n - done < sizeof tmp ? n - done : sizeof tmp;
+        if (user ? copy_from_user(tmp, (const uint8_t *)ubuf + done, c) : (memcpy(tmp, (const uint8_t *)ubuf + done, c), 0))
+            return done ? (ssize_t)done : -NTOS_EFAULT;
+        ssize_t r;
+        NET_BLOCK(p, r, net_send(stack, sock, tmp, c, 0));
+        if (r < 0) return done ? (ssize_t)done : r;
+        done += (size_t)r;
+        if (n == 0 || (size_t)r < c) break;
+    }
+    return (ssize_t)done;
+}
+
+static ssize_t sock_recv(struct proc *p, int sock, void *ubuf, size_t n, int user)
+{
+    uint8_t tmp[1460];
+    if (n > sizeof tmp) n = sizeof tmp;
+    ssize_t r;
+    NET_BLOCK(p, r, net_recv(stack, sock, tmp, n, 0));
+    if (r > 0 && (user ? copy_to_user(ubuf, tmp, (size_t)r) : (memcpy(ubuf, tmp, (size_t)r), 0))) return -NTOS_EFAULT;
+    return r;
+}
+
+ssize_t netfile_read(struct file *f, void *buf, size_t n, int user)
+{
+    if (!stack) return -NTOS_EBADF;
+    return sock_recv(current()->proc, f->sock - 1, buf, n, user);
+}
+
+ssize_t netfile_write(struct file *f, const void *buf, size_t n, int user)
+{
+    if (!stack) return -NTOS_EBADF;
+    return sock_send(current()->proc, f->sock - 1, buf, n, user);
+}
+
+/* ---- system calls ------------------------------------------------------------------------------------------ */
+static int64_t sys_poll(struct proc *p, uint64_t upfds, int nfds, int64_t timeout_ms)
+{
+    struct ntos_pollfd pf[MAXPOLL];
+    struct file *files[MAXPOLL];
+    if (nfds < 0 || nfds > MAXPOLL) return -NTOS_EINVAL;
+    if (nfds && copy_from_user(pf, (const void *)upfds, (size_t)nfds * sizeof pf[0])) return -NTOS_EFAULT;
+    int sockfd[MAXPOLL], nsock = 0, ready = 0;
+    struct ntos_pollfd sp[MAXPOLL];
+    int map[MAXPOLL];
+    for (int i = 0; i < nfds; i++) {
+        files[i] = fd_get(p, pf[i].fd);
+        pf[i].revents = 0;
+        if (!files[i]) { pf[i].revents = NTOS_POLLERR; ready++; continue; }
+        if (files[i]->sock) {
+            sp[nsock] = pf[i]; sp[nsock].fd = files[i]->sock - 1;
+            sockfd[nsock] = i; map[nsock] = i; nsock++;
+        } else {                                          /* plain files are always ready */
+            pf[i].revents = (int16_t)(pf[i].events & (NTOS_POLLIN | NTOS_POLLOUT));
+            if (pf[i].revents) ready++;
+        }
+    }
+    (void)sockfd;
+    uint64_t t0 = time_ms();
+    int64_t r = 0;
+    for (;;) {
+        uint32_t gen = 0;
+        int n = 0;
+        if (nsock && stack) {
+            mutex_lock(&net_mx);
+            n = net_poll_fds(stack, sp, nsock);
+            gen = gen_now();
+            mutex_unlock(&net_mx);
+        }
+        if (ready + n > 0) { r = ready + n; break; }
+        if (timeout_ms == 0 || p->killed) { r = 0; break; }
+        uint64_t left = 0;
+        if (timeout_ms > 0) {
+            uint64_t el = time_ms() - t0;
+            if (el >= (uint64_t)timeout_ms) { r = 0; break; }
+            left = (uint64_t)timeout_ms - el;
+        }
+        if (nsock && stack) wait_gen(p, gen, left);
+        else {                                            /* nothing network to wait for: just sleep */
+            struct waitq wq = WAITQ_INIT;
+            spin_lock(&wq.lock);
+            proc_wait_on(&wq, left);
+            spin_unlock(&wq.lock);
+        }
+    }
+    for (int k = 0; k < nsock; k++) pf[map[k]].revents = sp[k].revents;
+    for (int i = 0; i < nfds; i++) if (files[i]) file_unref(files[i]);
+    if (nfds && copy_to_user((void *)upfds, pf, (size_t)nfds * sizeof pf[0])) return -NTOS_EFAULT;
+    return r;
+}
+
+int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    if (!stack) {
+        if (nr == SYS_NET_INFO) {
+            struct ntos_net_info z;
+            memset(&z, 0, sizeof z);
+            if (active) memcpy(z.mac, active->mac, 6);
+            return copy_to_user((void *)a0, &z, sizeof z) ? -NTOS_EFAULT : 0;
+        }
+        if (nr == SYS_POLL) return sys_poll(p, a0, (int)a1, (int64_t)a2);
+        return -NTOS_ENOENT;                                           /* no network device */
+    }
+    struct file *f = 0;
+    int s, r;
+    switch (nr) {
+    case SYS_SOCKET:
+        if (a0 != NET_SOCK_TCP && a0 != NET_SOCK_UDP) return -NTOS_EINVAL;
+        mutex_lock(&net_mx);
+        r = net_socket(stack, (int)a0);
+        mutex_unlock(&net_mx);
+        return r < 0 ? r : sock_file_new(p, r);
+    case SYS_CONNECT:
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        NET_BLOCK(p, r, net_connect(stack, s, (uint32_t)a1, (uint16_t)a2));
+        file_unref(f);
+        return r;
+    case SYS_BIND:
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        mutex_lock(&net_mx);
+        r = net_bind(stack, s, (uint32_t)a1, (uint16_t)a2);
+        mutex_unlock(&net_mx);
+        file_unref(f);
+        return r;
+    case SYS_LISTEN:
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        mutex_lock(&net_mx);
+        r = net_listen(stack, s, (int)a1);
+        mutex_unlock(&net_mx);
+        file_unref(f);
+        return r;
+    case SYS_ACCEPT: {                                       /* (fd, uint32 *ip_be, uint16 *port) -> new fd */
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        uint32_t ip = 0;
+        uint16_t port = 0;
+        NET_BLOCK(p, r, net_accept(stack, s, &ip, &port));
+        file_unref(f);
+        if (r < 0) return r;
+        if ((a1 && copy_to_user((void *)a1, &ip, 4)) || (a2 && copy_to_user((void *)a2, &port, 2))) {
+            netfile_close(r);
+            return -NTOS_EFAULT;
+        }
+        return sock_file_new(p, r);
+    }
+    case SYS_SEND: {
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        ssize_t n = sock_send(p, s, (const void *)a1, a2, 1);
+        file_unref(f);
+        return n;
+    }
+    case SYS_RECV: {
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        ssize_t n = sock_recv(p, s, (void *)a1, a2, 1);
+        file_unref(f);
+        return n;
+    }
+    case SYS_SENDTO: {                                       /* (fd, buf, len, flags, ip_be, port) */
+        uint8_t tmp[1472];
+        if (a2 > sizeof tmp) return -NTOS_EINVAL;
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        ssize_t n;
+        if (copy_from_user(tmp, (const void *)a1, a2)) n = -NTOS_EFAULT;
+        else NET_BLOCK(p, n, net_sendto(stack, s, tmp, a2, (int)a3, (uint32_t)a4, (uint16_t)a5));
+        file_unref(f);
+        return n;
+    }
+    case SYS_RECVFROM: {                                     /* (fd, buf, len, flags, uint32 *ip_be, uint16 *port) */
+        uint8_t tmp[1472];
+        uint32_t ip = 0;
+        uint16_t port = 0;
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        size_t cap = a2 < sizeof tmp ? a2 : sizeof tmp;
+        ssize_t n;
+        NET_BLOCK(p, n, net_recvfrom(stack, s, tmp, cap, (int)a3, &ip, &port));
+        file_unref(f);
+        if (n < 0) return n;
+        if (copy_to_user((void *)a1, tmp, (size_t)n) || (a4 && copy_to_user((void *)a4, &ip, 4)) ||
+            (a5 && copy_to_user((void *)a5, &port, 2)))
+            return -NTOS_EFAULT;
+        return n;
+    }
+    case SYS_SHUTDOWN:
+        if ((s = sock_of(p, (int)a0, &f)) < 0) return s;
+        mutex_lock(&net_mx);
+        r = net_shutdown(stack, s, (int)a1);
+        mutex_unlock(&net_mx);
+        file_unref(f);
+        return r;
+    case SYS_DNS_RESOLVE: {                                  /* (const char *host, uint32 *ip_be) */
+        char host[256];
+        int len = strncpy_from_user(host, (const char *)a0, sizeof host);
+        if (len < 0) return len;
+        uint32_t ip = 0;
+        NET_BLOCK(p, r, net_dns_resolve(stack, host, &ip));
+        if (r) return r;
+        return copy_to_user((void *)a1, &ip, 4) ? -NTOS_EFAULT : 0;
+    }
+    case SYS_NET_INFO: {
+        struct ntos_net_info ni;
+        mutex_lock(&net_mx);
+        r = net_info_get(stack, &ni);
+        mutex_unlock(&net_mx);
+        if (r) return r;
+        return copy_to_user((void *)a0, &ni, sizeof ni) ? -NTOS_EFAULT : 0;
+    }
+    case SYS_POLL: return sys_poll(p, a0, (int)a1, (int64_t)a2);
+    }
+    return -NTOS_ENOSYS;
+}

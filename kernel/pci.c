@@ -186,6 +186,15 @@ void pci_init(void)
 /* ---- interrupts ------------------------------------------------------------------------------ */
 static struct pci_node *node_of(struct ntos_pci_dev *d) { return (struct pci_node *)d; }   /* dev is the first member */
 
+/* PCI INTx -> GSI without an AML _PRT. Firmware programs the PIRQ routing and leaves the resulting ISA IRQ
+ * in the device's Interrupt Line; QEMU (i440FX and Q35) delivers INTx on that IRQ's IOAPIC pin too, so use it.
+ * Fallback: ICH9-style swizzle onto GSI 16..19. Real machines should come up through MSI/MSI-X. */
+static uint32_t intx_gsi(const struct ntos_pci_dev *d, uint8_t pin)
+{
+    if (d->irq_line && d->irq_line < 16) return d->irq_line;
+    return 16 + (((uint32_t)d->slot + pin - 1) & 3);
+}
+
 int irq_register(struct ntos_pci_dev *d, ntos_irq_handler h, void *ctx)
 {
     struct pci_node *n = node_of(d);
@@ -229,7 +238,7 @@ try_msi:
      * PIIX/Q35 swizzle for the 4 PCI interrupt GSIs (16..19) on bus 0. */
     uint8_t pin = (uint8_t)(pci_read32(d, 0x3C) >> 8);
     if (!pin || pin > 4 || !g_acpi.nioapics) return -NTOS_ENOSYS;
-    uint32_t gsi = 16 + ((d->slot + pin - 1) & 3);
+    uint32_t gsi = intx_gsi(d, pin);
     int r = irq_register_gsi(gsi, 1, 1, h, ctx);
     if (r) return r;
     n->gsi = gsi; n->irq_mode = 3;

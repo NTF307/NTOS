@@ -71,11 +71,13 @@ def with_cmdline(img_path, text, out_path):
     Path(out_path).write_bytes(b.build(raw[:512], raw[512:64 * 512]))
 
 
-def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None):
+def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", hostfwd=None):
     mon = f"tcp:127.0.0.1:{monitor_port},server,nowait" if monitor_port else "none"
     base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon]
     if cpu:
         base += ["-cpu", cpu]
+    if nic:                                                      # user-mode networking: gateway 10.0.2.2, DNS 10.0.2.3
+        base += ["-netdev", "user,id=n0", "-device", f"{nic},netdev=n0"]
     if kind == "bios-floppy":
         return base + ["-drive", f"if=floppy,format=raw,file={img},snapshot=on", "-boot", "a"]
     if kind == "bios-hdd":
@@ -146,13 +148,13 @@ class Monitor:
         self.c.close()
 
 
-def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None):
+def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000"):
     """script = (ready_regex, fn(Monitor)): once ready_regex shows up on serial, fn drives the guest through the
     monitor (keys, mouse, screendump); boot() keeps waiting for done_pred."""
     log = Path(tmp) / f"{label}.log"
     log.write_text("")
     port = free_port() if script else None
-    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port, cpu), "-serial", f"file:{log}"]
+    cmd = [toolchain.tool("qemu-system-x86_64"), *machine_args(kind, img, smp, tmp, port, cpu, nic), "-serial", f"file:{log}"]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     deadline = time.time() + timeout
     text = ""

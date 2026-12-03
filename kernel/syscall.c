@@ -193,7 +193,7 @@ static int64_t sys_debug_log(uint64_t ubuf, size_t n)
     return (int64_t)n;
 }
 
-static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
+static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
 {
     switch (nr) {
     case SYS_EXIT:
@@ -254,6 +254,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_RANDOM: return sys_random(a0, a1);
     default:
         if ((nr >= SYS_WIN_CREATE && nr <= SYS_WIN_WORK_AREA)) return gfx_syscall(p, nr, a0, a1, a2, a3);
+        if (nr >= SYS_SOCKET && nr <= SYS_SHUTDOWN) return net_syscall(p, nr, a0, a1, a2, a3, a4, a5);
         return -NTOS_ENOSYS;
     }
 }
@@ -267,7 +268,7 @@ void syscall_dispatch(struct regs *r)
         g_user_ok = 1;
         kprintf("NTOS: user ok\n");
     }
-    int64_t ret = do_syscall(p, r->rax, r->rdi, r->rsi, r->rdx, r->r10);
+    int64_t ret = do_syscall(p, r->rax, r->rdi, r->rsi, r->rdx, r->r10, r->r8, r->r9);
     r->rax = (uint64_t)ret;
     proc_check_killed();
 }
