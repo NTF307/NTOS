@@ -66,10 +66,39 @@ static int f_mkdir(void *c, const char *p) { (void)c; return sys_mkdir(p); }
 static int f_unlink(void *c, const char *p) { (void)c; return sys_unlink(p); }
 static int f_rename(void *c, const char *a, const char *b) { (void)c; return sys_rename(a, b); }
 
+static int f_drives(void *c, struct fs_drive *o, int max)
+{
+    (void)c;
+    struct ntos_statfs sf[FS_DRIVES_MAX];
+    int n = sys_ramdrive_list(sf, max < FS_DRIVES_MAX ? max : FS_DRIVES_MAX);
+    for (int i = 0; i < n; i++) {
+        memset(&o[i], 0, sizeof o[i]);
+        memcpy(o[i].name, sf[i].name, sizeof o[i].name - 1);
+        memcpy(o[i].path, sf[i].path, sizeof o[i].path - 1);
+        o[i].total = sf[i].total; o[i].used = sf[i].used; o[i].free = sf[i].free;
+        o[i].flags = sf[i].flags & (FS_DRV_RO | FS_DRV_RESERVED | FS_DRV_USER);
+    }
+    return n;
+}
+static int f_dcreate(void *c, const char *n, uint64_t sz, int rsv) { (void)c; return sys_ramdrive_create(n, sz, rsv ? NTOS_RD_RESERVE : 0); }
+static int f_dresize(void *c, const char *n, uint64_t sz, int rsv) { (void)c; return sys_ramdrive_create(n, sz, NTOS_RD_RESIZE | (rsv ? NTOS_RD_RESERVE : 0)); }
+static int f_ddestroy(void *c, const char *n) { (void)c; return sys_ramdrive_destroy(n); }
+static int f_raminfo(void *c, uint64_t *t, uint64_t *f)
+{
+    (void)c;
+    struct ntos_sysinfo si;
+    int r = sys_sysinfo(&si);
+    if (r < 0) return r;
+    *t = si.total_ram; *f = si.free_ram;
+    return 0;
+}
+
 int ntos_fs_backend_init(struct app_fs *fs)
 {
     fs->ctx = 0;
     fs->open = f_open; fs->read = f_read; fs->write = f_write; fs->close = f_close; fs->stat = f_stat;
     fs->readdir = f_readdir; fs->mkdir = f_mkdir; fs->unlink = f_unlink; fs->rename = f_rename;
+    fs->drives = f_drives; fs->drive_create = f_dcreate; fs->drive_resize = f_dresize;
+    fs->drive_destroy = f_ddestroy; fs->ram_info = f_raminfo;
     return 0;
 }

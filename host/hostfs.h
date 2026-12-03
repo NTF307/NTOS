@@ -14,4 +14,7 @@ int  hostfs_import(struct app_fs *fs, const char *host_dir, const char *dest);
 /* Absolute host path for a sandbox path (for debugging / tests). */
 int  hostfs_hostpath(const struct app_fs *fs, const char *path, char *out, size_t cap);
 
+/* Fake RAM size for the drive budget (default 256 MB total, 200 MB free). Call before hostfs_reset(). */
+void hostfs_set_ram(uint64_t total, uint64_t free_ram);
+
 #endif

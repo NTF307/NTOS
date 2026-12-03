@@ -26,6 +26,26 @@ static void launch(void *ctx, const char *id)
     sys_spawn(path, argv);
 }
 
+static int wm_get_dark(void *ctx)
+{
+    (void)ctx;
+    struct ntos_screen_info si;
+    memset(&si, 0, sizeof si);
+    sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
+    return (int)si.dark;
+}
+
+/* /etc/clock24 ("12" or "24") is written by Settings; the shell shows the clock accordingly */
+static int read_clock24(void)
+{
+    char b[8] = "";
+    int fd = sys_open("/etc/clock24", NTOS_O_READ);
+    if (fd < 0) return 1;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    return !(n >= 2 && b[0] == '1' && b[1] == '2');
+}
+
 static void get_time(void *ctx, struct shell_time *t)
 {
     (void)ctx;
@@ -46,6 +66,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dark")) dark = 1;
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
+    wm.get_dark = wm_get_dark;                      /* the shell follows the system theme (NTOS_WINP_THEME) */
     struct shell_env env = { 0, launch, get_time };
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
@@ -57,6 +78,7 @@ int main(int argc, char **argv)
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
     for (;;) {
+        shell_set_clock24(&shell, read_clock24());
         shell_poll(&shell);
         ntos_wm_wait(1000);                    /* blocks in the kernel until an event arrives (or the clock needs a look) */
     }

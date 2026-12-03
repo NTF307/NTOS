@@ -6,7 +6,7 @@
 #include "../../gui/app/apps.h"
 #include "../../gui/icons.h"
 
-enum { C_OPEN = 1, C_UP, C_NEWDIR, C_RENAME, C_DELETE, C_COPY, C_PASTE, C_REFRESH, C_CLOSE };
+enum { C_OPEN = 1, C_UP, C_NEWDIR, C_RENAME, C_DELETE, C_COPY, C_PASTE, C_REFRESH, C_CLOSE, C_PC, C_CUT };
 enum { D_NEWDIR = 1, D_RENAME, D_DELETE, D_ERROR };
 
 #define TOOL_H 44
@@ -15,10 +15,13 @@ enum { D_NEWDIR = 1, D_RENAME, D_DELETE, D_ERROR };
 #define STATUS_H 26
 #define ROW 32
 #define CLIP_PREFIX "ntos-file:"
+#define CUT_PREFIX  "ntos-move:"
+#define PC_ROW 52
 
 struct fl {
     char dir[FS_PATH_MAX], status[96], target[FS_NAME_MAX];
     struct fs_dirent *ents; int n, sel, scroll;
+    int pc, ndrv; struct fs_drive drv[FS_DRIVES_MAX]; char dinfo[96];
     uint64_t last_click_ms; int last_click_row;
 };
 
@@ -33,14 +36,14 @@ static const struct app_menu_item FILE_ITEMS[] = {
     { "Close", "Ctrl+W", C_CLOSE, 0x1A, NTOS_MOD_CTRL },
 };
 static const struct app_menu_item EDIT_ITEMS[] = {
-    { "Copy", "Ctrl+C", C_COPY, 0x06, NTOS_MOD_CTRL }, { "Paste", "Ctrl+V", C_PASTE, 0x19, NTOS_MOD_CTRL },
+    { "Cut", "Ctrl+X", C_CUT, 0x1B, NTOS_MOD_CTRL }, { "Copy", "Ctrl+C", C_COPY, 0x06, NTOS_MOD_CTRL }, { "Paste", "Ctrl+V", C_PASTE, 0x19, NTOS_MOD_CTRL },
 };
 static const struct app_menu_item VIEW_ITEMS[] = {
-    { "Up one folder", "Backspace", C_UP, KEY_BACKSPACE, 0 }, { "Refresh", "F5", C_REFRESH, KEY_F5, 0 },
+    { "This PC", 0, C_PC, 0, 0 }, { "Up one folder", "Backspace", C_UP, KEY_BACKSPACE, 0 }, { "Refresh", "F5", C_REFRESH, KEY_F5, 0 },
 };
-static const struct app_menu MENUS[] = { { "File", FILE_ITEMS, 6 }, { "Edit", EDIT_ITEMS, 2 }, { "View", VIEW_ITEMS, 2 } };
+static const struct app_menu MENUS[] = { { "File", FILE_ITEMS, 6 }, { "Edit", EDIT_ITEMS, 3 }, { "View", VIEW_ITEMS, 3 } };
 static const struct app_menu_item CTX_ITEM[] = {
-    { "Open", 0, C_OPEN, 0, 0 }, { "Rename", "F2", C_RENAME, 0, 0 }, { "Copy", "Ctrl+C", C_COPY, 0, 0 },
+    { "Open", 0, C_OPEN, 0, 0 }, { "Rename", "F2", C_RENAME, 0, 0 }, { "Cut", "Ctrl+X", C_CUT, 0, 0 }, { "Copy", "Ctrl+C", C_COPY, 0, 0 },
     { "Delete", "Delete", C_DELETE, 0, 0 },
 };
 static const struct app_menu_item CTX_BG[] = {
@@ -58,7 +61,37 @@ static void error_box(struct app *a, const char *what, int err)
     app_msgbox(a, D_ERROR, "Files", msg, "OK", 0, 0);
 }
 
-static int ro(const struct fl *f) { return fs_path_readonly(f->dir); }
+static int ro(const struct fl *f) { return f->pc || fs_path_readonly(f->dir); }
+static int rowh(const struct fl *f) { return f->pc ? PC_ROW : ROW; }
+
+static void free_ents(struct app *a) { struct fl *f = FL(a); if (f->ents) app_free(a, f->ents); f->ents = NULL; }
+
+static void load_pc(struct app *a)
+{
+    struct fl *f = FL(a);
+    free_ents(a);
+    f->pc = 1;
+    f->ndrv = fs_drive_list(a->env->fs, f->drv, FS_DRIVES_MAX);
+    f->n = f->ndrv; f->sel = -1; f->scroll = 0; f->dinfo[0] = 0;
+    app_set_title(a, "This PC", 0);
+}
+
+static void drive_info(struct app *a)
+{
+    struct fl *f = FL(a);
+    struct fs_drive d[FS_DRIVES_MAX];
+    int n = fs_drive_list(a->env->fs, d, FS_DRIVES_MAX), i = fs_drive_of(d, n, f->dir);
+    f->dinfo[0] = 0;
+    if (i < 0) return;
+    char b[24];
+    app_copy(f->dinfo, sizeof f->dinfo, d[i].name);
+    app_cat(f->dinfo, sizeof f->dinfo, ": ");
+    fs_format_size(d[i].free, b, sizeof b);
+    app_cat(f->dinfo, sizeof f->dinfo, b);
+    app_cat(f->dinfo, sizeof f->dinfo, " free of ");
+    fs_format_size(d[i].total, b, sizeof b);
+    app_cat(f->dinfo, sizeof f->dinfo, b);
+}
 
 static int load_dir(struct app *a, const char *path, const char *select)
 {
@@ -66,23 +99,25 @@ static int load_dir(struct app *a, const char *path, const char *select)
     struct fs_dirent *v; int n;
     int r = fs_list_dir(a->env->fs, a->env->realloc, a->env->ctx, path, &v, &n);
     if (r < 0) { error_box(a, "Cannot open that folder.", r); return r; }
-    if (f->ents) app_free(a, f->ents);
+    free_ents(a);
+    f->pc = 0;
     f->ents = v; f->n = n; f->sel = -1; f->scroll = 0;
     app_copy(f->dir, sizeof f->dir, path);
     if (select)
         for (int i = 0; i < n; i++) if (!strcmp(v[i].name, select)) f->sel = i;
     app_set_title(a, f->dir, 0);
+    drive_info(a);
     return 0;
 }
 
 static struct ntos_rect list_rect(struct app *a)
 {
     struct ntos_rect c = a->content;
-    int top = c.y + TOOL_H + PATH_H + HEAD_H;
+    int top = c.y + TOOL_H + PATH_H + (FL(a)->pc ? 0 : HEAD_H);
     return ntos_rect_make(c.x, top, c.w, c.y + c.h - STATUS_H - top);
 }
 
-static int rows_visible(struct app *a) { int r = list_rect(a).h / ROW; return r < 1 ? 1 : r; }
+static int rows_visible(struct app *a) { int r = list_rect(a).h / rowh(FL(a)); return r < 1 ? 1 : r; }
 
 static void clamp_scroll(struct app *a)
 {
@@ -112,6 +147,7 @@ static void open_entry(struct app *a, int i)
     struct fl *f = FL(a);
     if (i < 0 || i >= f->n) return;
     char path[FS_PATH_MAX];
+    if (f->pc) { app_copy(path, sizeof path, f->drv[i].path); load_dir(a, path, NULL); return; }
     if (full_path(f, f->ents[i].name, path, sizeof path)) return;
     if (f->ents[i].st.is_dir) { load_dir(a, path, NULL); return; }
     const char *app = app_for_file(f->ents[i].name);
@@ -128,35 +164,48 @@ static void do_paste(struct app *a)
     if (n == 0 || n >= sizeof src) return;
     a->env->clip->get(a->env->clip->ctx, src, n);
     src[n] = 0;
-    if (strncmp(src, CLIP_PREFIX, sizeof CLIP_PREFIX - 1)) { say(f, "Nothing to paste"); return; }
-    const char *from = src + sizeof CLIP_PREFIX - 1;
+    int move = !strncmp(src, CUT_PREFIX, sizeof CUT_PREFIX - 1);
+    if (!move && strncmp(src, CLIP_PREFIX, sizeof CLIP_PREFIX - 1)) { say(f, "Nothing to paste"); return; }
+    const char *from = src + (move ? sizeof CUT_PREFIX : sizeof CLIP_PREFIX) - 1;
     struct fs_stat st;
     if (a->env->fs->stat(a->env->fs->ctx, from, &st) < 0) { error_box(a, "The copied item no longer exists.", -NTOS_ENOENT); return; }
     char name[FS_NAME_MAX], to[FS_PATH_MAX];
     app_copy(name, sizeof name, fs_base(from)); name[sizeof name - 1] = 0;
     if (fs_join(to, sizeof to, f->dir, name)) return;
+    if (!strcmp(from, to) && move) return;
     if (a->env->fs->stat(a->env->fs->ctx, to, &st) == 0) {
         int r = fs_unique_name(a->env->fs, f->dir, name, " (copy)", name, sizeof name);
         if (r < 0 || fs_join(to, sizeof to, f->dir, name)) { error_box(a, "Could not paste.", r < 0 ? r : -NTOS_EINVAL); return; }
     }
-    int r = fs_copy_tree(a->env->fs, a->env->realloc, a->env->ctx, from, to);
-    if (r < 0) { error_box(a, "Could not paste.", r); return; }
+    int r;
+    if (move) {
+        r = a->env->fs->rename(a->env->fs->ctx, from, to);
+        if (r == -NTOS_EXDEV) {                         /* another drive: copy, then delete the original */
+            r = fs_copy_tree(a->env->fs, a->env->realloc, a->env->ctx, from, to);
+            if (r < 0) fs_remove_tree(a->env->fs, a->env->realloc, a->env->ctx, to);   /* no half copies */
+            else r = fs_remove_tree(a->env->fs, a->env->realloc, a->env->ctx, from);
+        }
+        if (r >= 0 && a->env->clip) a->env->clip->set(a->env->clip->ctx, "", 0);
+    } else r = fs_copy_tree(a->env->fs, a->env->realloc, a->env->ctx, from, to);
+    if (r < 0) { error_box(a, move ? "Could not move." : "Could not paste.", r); load_dir(a, f->dir, NULL); return; }
     char keep[FS_NAME_MAX];
     app_copy(keep, sizeof keep, name);
     load_dir(a, f->dir, keep);
     select_row(a, f->sel);
-    say(f, "Pasted");
+    say(f, move ? "Moved" : "Pasted");
 }
 
 static void command(struct app *a, int cmd)
 {
     struct fl *f = FL(a);
-    const struct fs_dirent *e = f->sel >= 0 && f->sel < f->n ? &f->ents[f->sel] : NULL;
+    const struct fs_dirent *e = !f->pc && f->sel >= 0 && f->sel < f->n ? &f->ents[f->sel] : NULL;
     switch (cmd) {
-    case C_OPEN: if (e) open_entry(a, f->sel); break;
+    case C_OPEN: if (f->pc ? f->sel >= 0 : e != NULL) open_entry(a, f->sel); break;
+    case C_PC: load_pc(a); break;
     case C_UP: {
         char up[FS_PATH_MAX];
-        if (!strcmp(f->dir, "/")) break;
+        if (f->pc) break;
+        if (!strcmp(f->dir, "/")) { load_pc(a); break; }
         char old[FS_NAME_MAX];
         app_copy(old, sizeof old, fs_base(f->dir)); old[sizeof old - 1] = 0;
         if (!fs_dirname(f->dir, up, sizeof up)) { load_dir(a, up, old); select_row(a, f->sel); }
@@ -179,18 +228,19 @@ static void command(struct app *a, int cmd)
             app_msgbox(a, D_DELETE, "Delete", msg, "Delete", "Cancel", 0);
         }
         break;
-    case C_COPY:
+    case C_CUT: case C_COPY:
         if (e && a->env->clip) {
             char tmp[FS_PATH_MAX + 16], path[FS_PATH_MAX];
             if (full_path(f, e->name, path, sizeof path)) break;
-            app_copy(tmp, sizeof tmp, CLIP_PREFIX);
+            app_copy(tmp, sizeof tmp, cmd == C_CUT ? CUT_PREFIX : CLIP_PREFIX);
             app_cat(tmp, sizeof tmp, path);
             a->env->clip->set(a->env->clip->ctx, tmp, strlen(tmp));
-            say(f, "Copied");
+            say(f, cmd == C_CUT ? "Cut" : "Copied");
         }
         break;
     case C_PASTE: do_paste(a); break;
-    case C_REFRESH: { char keep[FS_NAME_MAX]; keep[0] = 0; if (e) app_copy(keep, sizeof keep, e->name); load_dir(a, f->dir, keep[0] ? keep : NULL); break; }
+    case C_REFRESH: if (f->pc) { load_pc(a); break; }
+        { char keep[FS_NAME_MAX]; keep[0] = 0; if (e) app_copy(keep, sizeof keep, e->name); load_dir(a, f->dir, keep[0] ? keep : NULL); break; }
     case C_CLOSE: app_quit(a); break;
     default: break;
     }
@@ -201,16 +251,17 @@ static unsigned cmd_state(struct app *a, int cmd)
     struct fl *f = FL(a);
     int has = f->sel >= 0 && f->sel < f->n;
     switch (cmd) {
-    case C_OPEN: case C_COPY: return has ? 0 : APP_CMD_DISABLED;
-    case C_RENAME: case C_DELETE: return has && !ro(f) ? 0 : APP_CMD_DISABLED;
+    case C_OPEN: return has ? 0 : APP_CMD_DISABLED;
+    case C_COPY: return has && !f->pc ? 0 : APP_CMD_DISABLED;
+    case C_CUT: case C_RENAME: case C_DELETE: return has && !ro(f) ? 0 : APP_CMD_DISABLED;
     case C_NEWDIR: return ro(f) ? APP_CMD_DISABLED : 0;
     case C_PASTE: {
         if (ro(f) || !a->env->clip) return APP_CMD_DISABLED;
         char t[16];
         size_t n = a->env->clip->get(a->env->clip->ctx, t, sizeof t);
-        return n > sizeof CLIP_PREFIX - 1 && !strncmp(t, CLIP_PREFIX, sizeof CLIP_PREFIX - 1) ? 0 : APP_CMD_DISABLED;
+        return n > sizeof CLIP_PREFIX - 1 && (!strncmp(t, CLIP_PREFIX, sizeof CLIP_PREFIX - 1) || !strncmp(t, CUT_PREFIX, sizeof CUT_PREFIX - 1)) ? 0 : APP_CMD_DISABLED;
     }
-    case C_UP: return strcmp(f->dir, "/") ? 0 : APP_CMD_DISABLED;
+    case C_UP: return f->pc ? APP_CMD_DISABLED : 0;
     default: return 0;
     }
 }
@@ -248,6 +299,51 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
 }
 
 /* ---- drawing ---- */
+static void paint_pc(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
+{
+    struct fl *f = FL(a);
+    const struct ntos_font *fn = ntos_font_get(NTOS_FONT_BODY), *cap = ntos_font_get(NTOS_FONT_CAPTION);
+    struct ntos_rect c = a->content, lr = list_rect(a);
+    struct ntos_rect old = ntos_gc_push_clip(gc, &lr);
+    int rows = rows_visible(a);
+    for (int r = 0; r <= rows && f->scroll + r < f->n; r++) {
+        int i = f->scroll + r, y = lr.y + r * PC_ROW;
+        const struct fs_drive *d = &f->drv[i];
+        struct ntos_rect row = ntos_rect_make(lr.x + 6, y + 2, lr.w - 12 - NTOS_SCROLL_W, PC_ROW - 4);
+        if (i == f->sel) ntos_round_rect(gc, &row, 6, th->accent_soft, 0);
+        else if (app_hot(a, &row)) ntos_round_rect(gc, &row, 6, th->surface_alt, 0);
+        ntos_icon_draw(gc, th, (d->flags & FS_DRV_RO) ? NTOS_ICON_LOCK : NTOS_ICON_FOLDER, c.x + 16, y + (PC_ROW - 24) / 2, 24);
+        int tx = c.x + 56, bw = c.w >= 560 ? 200 : 120, bx = c.x + c.w - NTOS_SCROLL_W - 24 - bw;
+        char t[96];
+        app_copy(t, sizeof t, d->name);
+        ntos_font_draw_ellipsis(gc, fn, tx, y + 6, t, -1, bx - tx - 12, th->text);
+        app_copy(t, sizeof t, d->path);
+        if (d->flags & FS_DRV_RO) app_cat(t, sizeof t, "  (read-only)");
+        if (d->flags & FS_DRV_RESERVED) app_cat(t, sizeof t, "  (reserved)");
+        ntos_font_draw_ellipsis(gc, cap, tx, y + 8 + ntos_font_height(fn), t, -1, bx - tx - 12, th->text_dim);
+        struct ntos_rect br = ntos_rect_make(bx, y + 10, bw, 10);
+        int pct = d->total ? (int)(d->used * 100 / d->total) : 0;
+        ntos_ui_progress(gc, th, &br, pct, 100);
+        char b1[24], b2[24];
+        fs_format_size(d->free, b1, sizeof b1);
+        fs_format_size(d->total, b2, sizeof b2);
+        app_copy(t, sizeof t, b1);
+        app_cat(t, sizeof t, " free of ");
+        app_cat(t, sizeof t, b2);
+        ntos_font_draw(gc, cap, bx, y + 10 + 10 + 6, t, -1, th->text_dim);
+    }
+    if (f->n == 0) ntos_font_draw(gc, fn, lr.x + 20, lr.y + 40, "No drives", -1, th->text_dim);
+    ntos_gc_restore_clip(gc, old);
+    struct ntos_rect st = ntos_rect_make(c.x, c.y + c.h - STATUS_H, c.w, STATUS_H);
+    ntos_fill_rect(gc, &st, th->surface);
+    ntos_hline(gc, st.x, st.y, st.w, th->border);
+    char s[64];
+    s[0] = 0;
+    app_cat_u(s, sizeof s, (uint64_t)f->n);
+    app_cat(s, sizeof s, f->n == 1 ? " drive" : " drives");
+    ntos_font_draw(gc, cap, st.x + NTOS_SPACE_M, st.y + (st.h - ntos_font_height(cap)) / 2, s, -1, th->text_dim);
+}
+
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
 {
     struct fl *f = FL(a);
@@ -257,13 +353,13 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     struct ntos_rect tb = ntos_rect_make(c.x, c.y, c.w, TOOL_H);
     ntos_fill_rect(gc, &tb, th->surface);
     static const struct { const char *label; int w, cmd; } B[] = {
-        { "Up", 48, C_UP }, { "New folder", 96, C_NEWDIR }, { "Rename", 76, C_RENAME }, { "Delete", 68, C_DELETE },
-        { "Copy", 60, C_COPY }, { "Paste", 64, C_PASTE } };
+        { "Up", 48, C_UP }, { "This PC", 80, C_PC }, { "New folder", 96, C_NEWDIR }, { "Rename", 76, C_RENAME },
+        { "Delete", 68, C_DELETE }, { "Cut", 52, C_CUT }, { "Copy", 60, C_COPY }, { "Paste", 64, C_PASTE } };
     int x = c.x + NTOS_SPACE_M;
     for (unsigned i = 0; i < sizeof B / sizeof B[0]; i++) {
         struct ntos_rect r = ntos_rect_make(x, c.y + 6, B[i].w, 32);
         app_button(a, gc, th, &r, B[i].label, (cmd_state(a, B[i].cmd) & APP_CMD_DISABLED) ? NTOS_UI_DISABLED : 0);
-        x += B[i].w + (i == 0 || i == 3 ? NTOS_SPACE_L : NTOS_SPACE_S);
+        x += B[i].w + (i == 1 || i == 4 ? NTOS_SPACE_L : NTOS_SPACE_S);
     }
     /* path bar */
     struct ntos_rect pb = ntos_rect_make(c.x, c.y + TOOL_H, c.w, PATH_H);
@@ -272,14 +368,15 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     struct ntos_rect pr = ntos_rect_make(pb.x + NTOS_SPACE_M, pb.y + 5, pb.w - 2 * NTOS_SPACE_M, PATH_H - 10);
     ntos_round_rect(gc, &pr, NTOS_CTRL_RADIUS, th->bg, th->border);
     int tx = pr.x + 10, tw = pr.w - 20;
-    if (ro(f)) {
+    if (!f->pc && ro(f)) {
         ntos_icon_draw(gc, th, NTOS_ICON_LOCK, pr.x + 8, pr.y + (pr.h - 16) / 2, 16);
         const char *t = "Read-only";
         int w = ntos_font_width(cap, t, -1);
         ntos_font_draw(gc, cap, pr.x + pr.w - 10 - w, pr.y + (pr.h - ntos_font_height(cap)) / 2, t, -1, th->link);
         tx = pr.x + 30; tw = pr.w - 30 - w - 24;
     }
-    ntos_font_draw_ellipsis(gc, fn, tx, pr.y + (pr.h - ntos_font_height(fn)) / 2, f->dir, -1, tw, th->text);
+    ntos_font_draw_ellipsis(gc, fn, tx, pr.y + (pr.h - ntos_font_height(fn)) / 2, f->pc ? "This PC" : f->dir, -1, tw, th->text);
+    if (f->pc) { paint_pc(a, gc, th); return; }
     /* column header */
     int head_y = c.y + TOOL_H + PATH_H;
     struct ntos_rect hd = ntos_rect_make(c.x, head_y, c.w, HEAD_H);
@@ -330,6 +427,10 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     app_cat(s, sizeof s, f->n == 1 ? " item" : " items");
     if (f->sel >= 0 && f->sel < f->n) { app_cat(s, sizeof s, "     "); app_cat(s, sizeof s, f->ents[f->sel].name); }
     ntos_font_draw(gc, cap, st.x + NTOS_SPACE_M, st.y + (st.h - ntos_font_height(cap)) / 2, s, -1, th->text_dim);
+    if (!f->status[0] && f->dinfo[0]) {
+        int w = ntos_font_width(cap, f->dinfo, -1);
+        ntos_font_draw(gc, cap, st.x + st.w - NTOS_SPACE_M - w, st.y + (st.h - ntos_font_height(cap)) / 2, f->dinfo, -1, th->text_dim);
+    }
     if (f->status[0]) {
         int w = ntos_font_width(cap, f->status, -1);
         ntos_font_draw(gc, cap, st.x + st.w - NTOS_SPACE_M - w, st.y + (st.h - ntos_font_height(cap)) / 2, f->status, -1, th->link);
@@ -344,17 +445,17 @@ static int event(struct app *a, const struct ntos_event *e)
     if (e->type == NTOS_EV_MOUSE_DOWN) {
         f->status[0] = 0;
         if (e->y >= c.y && e->y < c.y + TOOL_H && e->button == NTOS_BTN_LEFT) {
-            static const struct { int w, cmd; } B[] = { { 48, C_UP }, { 96, C_NEWDIR }, { 76, C_RENAME }, { 68, C_DELETE }, { 60, C_COPY }, { 64, C_PASTE } };
+            static const struct { int w, cmd; } B[] = { { 48, C_UP }, { 80, C_PC }, { 96, C_NEWDIR }, { 76, C_RENAME }, { 68, C_DELETE }, { 52, C_CUT }, { 60, C_COPY }, { 64, C_PASTE } };
             int x = c.x + NTOS_SPACE_M;
             for (unsigned i = 0; i < sizeof B / sizeof B[0]; i++) {
                 struct ntos_rect r = ntos_rect_make(x, c.y + 6, B[i].w, 32);
                 if (ntos_rect_contains(&r, e->x, e->y)) { if (!(cmd_state(a, B[i].cmd) & APP_CMD_DISABLED)) command(a, B[i].cmd); return 1; }
-                x += B[i].w + (i == 0 || i == 3 ? NTOS_SPACE_L : NTOS_SPACE_S);
+                x += B[i].w + (i == 1 || i == 4 ? NTOS_SPACE_L : NTOS_SPACE_S);
             }
             return 1;
         }
         if (ntos_rect_contains(&lr, e->x, e->y)) {
-            int i = f->scroll + (e->y - lr.y) / ROW;
+            int i = f->scroll + (e->y - lr.y) / rowh(f);
             if (i >= f->n) i = -1;
             if (e->button == NTOS_BTN_LEFT) {
                 f->sel = i;
@@ -365,7 +466,7 @@ static int event(struct app *a, const struct ntos_event *e)
                 }
             } else if (e->button == NTOS_BTN_RIGHT) {
                 f->sel = i;
-                if (i >= 0) app_popup_menu(a, e->x, e->y, CTX_ITEM, 4); else app_popup_menu(a, e->x, e->y, CTX_BG, 3);
+                if (f->pc) { /* no menu on drives */ } else if (i >= 0) app_popup_menu(a, e->x, e->y, CTX_ITEM, 5); else app_popup_menu(a, e->x, e->y, CTX_BG, 3);
             }
             return 1;
         }

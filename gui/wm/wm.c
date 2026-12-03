@@ -27,7 +27,7 @@ struct wm_win {
     struct ntos_rect r;                 /* outer */
     struct ntos_surface surf;           /* client pixels */
     char title[64];
-    uint8_t cursor, layer, minimized, maximized, hidden, focused, hover_btn, has_pend, hover_client;
+    uint8_t cursor, layer, minimized, maximized, hidden, focused, hover_btn, has_pend, hover_client, icon;
     struct ntos_rect restore, pend;
     uint16_t qh, qt;
     struct ntos_event q[WM_EVENT_QUEUE];
@@ -719,7 +719,7 @@ void wm_set_work_area(struct wm *wm, const struct ntos_rect *r)
 void wm_screen_info(const struct wm *wm, struct ntos_screen_info *o)
 {
     memset(o, 0, sizeof *o);
-    o->width = wm->screen->width; o->height = wm->screen->height;
+    o->width = wm->screen->width; o->height = wm->screen->height; o->dark = wm_is_dark(wm);
     o->work_x = wm->work.x; o->work_y = wm->work.y; o->work_w = wm->work.w; o->work_h = wm->work.h;
 }
 
@@ -870,6 +870,10 @@ int wm_set(struct wm *wm, int id, int prop, uint64_t v)
             if (wm->focus == w) { wm->focus = NULL; w->focused = 0; struct wm_win *n = pick_focus(wm, w); if (n) focus_set(wm, n); }
         }
         return 0;
+    case NTOS_WINP_ICON:
+        if (v > 255) return -NTOS_EINVAL;
+        w->icon = (uint8_t)v;
+        return 0;
     case NTOS_WINP_CURSOR:
         if (v > NTOS_CURSOR_RESIZE_V) return -NTOS_EINVAL;
         w->cursor = (uint8_t)v;
@@ -887,6 +891,7 @@ static void fill_info(const struct wm_win *w, struct wm_win_info *o)
     o->state = (w->minimized ? WM_WIN_MINIMIZED : 0) | (w->maximized ? WM_WIN_MAXIMIZED : 0) |
                (w->focused ? WM_WIN_FOCUSED : 0) |
                ((decorated(w) && w->layer == LAYER_NORMAL && !(w->flags & NTOS_WIN_NOFOCUS) && !w->hidden) ? WM_WIN_TASKBAR : 0);
+    o->state |= (uint32_t)w->icon << 16;                  /* NTOS_WINS_ICON(state) */
     memcpy(o->title, w->title, sizeof o->title - 1);
 }
 

@@ -50,8 +50,8 @@ static void test_fs(void)
     CHECK(fs.mkdir(fs.ctx, "/Zdir") == 0 && fs_write_file(&fs, "/apple.txt", "x", 1) == 0 && fs_write_file(&fs, "/Banana.txt", "yy", 2) == 0);
     CHECK(fs_list_dir(&fs, ra, NULL, "/", &v, &cnt) == 0);
     /* folders first, then case-insensitive names */
-    CHECK(cnt == 5 && v[0].st.is_dir && !strcmp(v[0].name, "d") && !strcmp(v[1].name, "sys") && !strcmp(v[2].name, "Zdir"));
-    CHECK(!strcmp(v[3].name, "apple.txt") && !strcmp(v[4].name, "Banana.txt"));
+    CHECK(cnt == 6 && v[0].st.is_dir && !strcmp(v[0].name, "d") && !strcmp(v[1].name, "home") && !strcmp(v[2].name, "sys") && !strcmp(v[3].name, "Zdir"));
+    CHECK(!strcmp(v[4].name, "apple.txt") && !strcmp(v[5].name, "Banana.txt"));
     free(v);
     CHECK(fs.unlink(fs.ctx, "/d") == -NTOS_ENOTEMPTY);
     CHECK(fs_remove_tree(&fs, ra, NULL, "/d") == 0 && fs.stat(fs.ctx, "/d", &st) < 0);
@@ -1039,6 +1039,112 @@ static void test_files(void)
     finish();
 }
 
+#define MB1 (1024ull * 1024)
+static void test_storage(void)
+{
+    fresh(&ntos_theme_light);
+    const struct app_fs *fs = &H.fs;
+    struct fs_drive d[FS_DRIVES_MAX];
+    int n = fs_drive_list(fs, d, FS_DRIVES_MAX);
+    CHECK(n == 3 && !strcmp(d[0].name, "root") && !strcmp(d[1].name, "sys") && (d[1].flags & FS_DRV_RO) && !strcmp(d[2].name, "home"));
+    uint64_t budget, left = fs_ram_budget_left(fs, &budget);
+    CHECK(budget == 192 * MB1 && left == 96 * MB1);
+    /* backend semantics */
+    CHECK(fs->drive_create(fs->ctx, "data", 16 * MB1, 0) == 0);
+    CHECK(fs->drive_create(fs->ctx, "data", 1 * MB1, 0) == -NTOS_EEXIST);
+    CHECK(fs->drive_create(fs->ctx, "Bad Name", 1 * MB1, 0) == -NTOS_EINVAL);
+    CHECK(fs->drive_create(fs->ctx, "big", 200 * MB1, 0) == -NTOS_ENOSPC);
+    hostfs_set_ram(256 * MB1, 20 * MB1);
+    CHECK(fs->drive_create(fs->ctx, "rsv", 16 * MB1, 1) == -NTOS_ENOMEM);
+    hostfs_set_ram(256 * MB1, 200 * MB1);
+    CHECK(fs->drive_create(fs->ctx, "rsv", 16 * MB1, 1) == 0);
+    n = fs_drive_list(fs, d, FS_DRIVES_MAX);
+    CHECK(n == 5 && (d[4].flags & FS_DRV_RESERVED) && (d[3].flags & FS_DRV_USER) && !strcmp(d[3].path, "/ram/data"));
+    CHECK(fs_drive_of(d, n, "/ram/data/x/y") == 3 && fs_drive_of(d, n, "/ram/datax") == 0 && fs_drive_of(d, n, "/sys/a") == 1 && fs_drive_of(d, n, "/") == 0);
+    CHECK(fs_ram_budget_left(fs, NULL) == 64 * MB1);
+    char *big = calloc(1, (size_t)(2 * MB1));
+    CHECK(fs_write_file(fs, "/ram/data/big.bin", big, (size_t)(2 * MB1)) == 0);
+    free(big);
+    n = fs_drive_list(fs, d, FS_DRIVES_MAX);
+    CHECK(d[3].used >= 2 * MB1 && d[3].free <= 14 * MB1);
+    CHECK(fs->drive_resize(fs->ctx, "data", 1 * MB1, 0) == -NTOS_EBUSY);          /* below what is used */
+    CHECK(fs->drive_resize(fs->ctx, "data", 8 * MB1, 0) == 0);
+    CHECK(fs->drive_resize(fs->ctx, "sys", 8 * MB1, 0) == -NTOS_EPERM);
+    CHECK(fs->drive_resize(fs->ctx, "home", 200 * MB1, 0) == -NTOS_ENOSPC);
+    CHECK(fs->drive_destroy(fs->ctx, "root") == -NTOS_EPERM && fs->drive_destroy(fs->ctx, "home") == -NTOS_EPERM);
+    CHECK(fs->drive_destroy(fs->ctx, "nope") == -NTOS_ENOENT);
+    CHECK(fs->drive_destroy(fs->ctx, "rsv") == 0);
+    struct fs_stat st;
+    CHECK(fs->rename(fs->ctx, "/documents/notes.txt", "/ram/data/n.txt") == -NTOS_EXDEV);
+    CHECK(fs->rename(fs->ctx, "/documents/notes.txt", "/documents/n2.txt") == 0);
+    CHECK(fs->rename(fs->ctx, "/documents/n2.txt", "/documents/notes.txt") == 0);
+    CHECK(fs_error_text(-NTOS_ENOSPC)[0] && strcmp(fs_error_text(-NTOS_ENOSPC), fs_error_text(-NTOS_EBUSY)));
+
+    /* Files: This PC view (Backspace at the top level), open a drive, move across drives */
+    struct app *a = hostwm_launch_app(&H, "files", "/");
+    hostwm_settle(&H);
+    hostwm_press(&H, 0x2A, 0); hostwm_settle(&H);
+    CHECK(title_is(a, "This PC - Files"));
+    CHECK(hostwm_verify_full(&H) == 0);
+    int y0 = APP_MENUBAR_H + 44 + 38;
+    hostwm_app_click(&H, a, 200, y0 + 3 * 52 + 26, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 200, y0 + 3 * 52 + 26, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    char dir[FS_PATH_MAX]; int cnt, sel, ro;
+    files_info(a, dir, sizeof dir, &cnt, &sel, &ro);
+    CHECK(!strcmp(dir, "/ram/data") && cnt == 1 && !ro);                                 /* the second row after root, sys, home */
+    CHECK(hostwm_verify_full(&H) == 0);
+    struct app *src = hostwm_launch_app(&H, "files", "/documents");
+    hostwm_settle(&H);
+    click_row(src, 3, 0);                                                                 /* notes.txt */
+    hostwm_press(&H, 0x1B, NTOS_MOD_CTRL); hostwm_settle(&H);
+    a = hostwm_launch_app(&H, "files", "/ram/data");
+    hostwm_settle(&H);
+    hostwm_press(&H, 0x19, NTOS_MOD_CTRL); hostwm_settle(&H);
+    CHECK(fs->stat(fs->ctx, "/ram/data/notes.txt", &st) == 0 && fs->stat(fs->ctx, "/documents/notes.txt", &st) < 0);
+    CHECK(a->nov == 0);
+    hostwm_shutdown(&H);
+
+    /* Settings > Storage */
+    fresh(&ntos_theme_light);
+    struct app *se = hostwm_launch_app(&H, "settings", "Storage");
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    int by = 20 + (se->content.h - 40) - 84 + 16, bx = 204 + 10;
+    hostwm_app_click(&H, se, bx, by, NTOS_BTN_LEFT);                                      /* New drive */
+    CHECK(se->nov == 1 && se->ov[0].kind == OV_PROMPT);
+    hostwm_type(&H, "mydrive\n"); hostwm_settle(&H);
+    CHECK(se->nov == 1 && se->ov[0].kind == OV_PROMPT);                                   /* now the size */
+    hostwm_type(&H, "8\n"); hostwm_settle(&H);
+    n = fs_drive_list(fs, d, FS_DRIVES_MAX);
+    CHECK(se->nov == 0 && n == 4 && !strcmp(d[3].name, "mydrive") && d[3].total == 8 * MB1);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_app_click(&H, se, bx, by, NTOS_BTN_LEFT);                                      /* same name again: error text */
+    hostwm_type(&H, "mydrive\n"); hostwm_settle(&H); hostwm_type(&H, "8\n"); hostwm_settle(&H);
+    CHECK(se->nov == 1 && se->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    hostwm_app_click(&H, se, bx, by, NTOS_BTN_LEFT);                                      /* over budget */
+    hostwm_type(&H, "huge\n"); hostwm_settle(&H); hostwm_type(&H, "500\n"); hostwm_settle(&H);
+    CHECK(se->nov == 1 && se->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(fs_drive_list(fs, d, FS_DRIVES_MAX) == 4);
+    hostwm_app_click(&H, se, 300, 20 + 66 + 3 * 46 + 20, NTOS_BTN_LEFT);                  /* select mydrive */
+    int rx = 204 + 112 + NTOS_SPACE_S + 10;
+    hostwm_app_click(&H, se, rx, by, NTOS_BTN_LEFT);                                      /* Resize */
+    CHECK(se->nov == 1 && se->ov[0].kind == OV_PROMPT);
+    hostwm_type(&H, "12\n"); hostwm_settle(&H);
+    n = fs_drive_list(fs, d, FS_DRIVES_MAX);
+    CHECK(d[3].total == 12 * MB1);
+    CHECK(hostwm_verify_full(&H) == 0);
+    int dx = rx + 92 + NTOS_SPACE_S;
+    hostwm_app_click(&H, se, dx, by, NTOS_BTN_LEFT);                                      /* Delete */
+    CHECK(se->nov == 1 && se->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(fs_drive_list(fs, d, FS_DRIVES_MAX) == 3);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
 static void test_settings(void)
 {
     fresh(&ntos_theme_light);
@@ -1079,14 +1185,14 @@ static void test_settings(void)
     hostwm_settle(&H);
     CHECK(H.sh.clock24 == 1);
     /* every page paints without trouble */
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         hostwm_app_click(&H, a, 60, 12 + i * 38 + 19, NTOS_BTN_LEFT);
         hostwm_settle(&H);
         CHECK(hostwm_verify_full(&H) == 0);
     }
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
-    for (int i = 0; i < 6; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
+    for (int i = 0; i < 7; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
     CHECK(hostwm_verify_full(&H) == 0);
     finish();
 }
@@ -1215,6 +1321,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_imgview();
     test_files();
     test_settings();
+    test_storage();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
     printf("apps: %d passed, %d failed\n", g_pass, g_fail);

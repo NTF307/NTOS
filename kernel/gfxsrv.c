@@ -417,6 +417,13 @@ static int64_t win_set(struct proc *p, int id, int prop, uint64_t value)
         value = (uint64_t)title;
     }
     if (prop == NTOS_WINP_FLAGS && (value & NTOS_WIN_DESKTOP) && !p->shell) return -NTOS_EPERM;
+    if (prop == NTOS_WINP_THEME) {                        /* global: any process may switch light/dark */
+        mutex_lock(&wm_mx);
+        if (wm) wm_set_dark(wm, value != 0);
+        mutex_unlock(&wm_mx);
+        comp_kick();
+        return wm ? 0 : -NTOS_ENOENT;
+    }
     mutex_lock(&wm_mx);
     int r = wm ? owns(p, id, 0) : -NTOS_ENOENT;
     if (r == 0) r = wm_set(wm, id, prop, value);
