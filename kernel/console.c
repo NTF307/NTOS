@@ -111,6 +111,7 @@ static struct waitq tty_wq = WAITQ_INIT;
 static char line[LINE_MAX], ring[RING];
 static uint32_t line_len, rhead, rtail;
 static int eof_pending;
+static volatile int tty_mask;           /* "\x1b[?8h" written to the tty: typed characters echo as * until the next Enter ("\x1b[?8l" ends it) */
 
 static void tty_out(const char *s, size_t n)
 {
@@ -126,6 +127,11 @@ ssize_t tty_write(const void *buf, size_t n, int user)
         size_t c = n - done < sizeof tmp ? n - done : sizeof tmp;
         if (user) { if (copy_from_user(tmp, (const char *)buf + done, c)) return done ? (ssize_t)done : -NTOS_EFAULT; }
         else memcpy(tmp, (const char *)buf + done, c);
+        if (c >= 5 && !memcmp(tmp, "\x1b[?8", 4) && (tmp[4] == 'h' || tmp[4] == 'l')) {      /* password mode switch: never echoed */
+            tty_mask = tmp[4] == 'h';
+            done += 5;
+            continue;
+        }
         tty_out(tmp, c);
         done += c;
     }
@@ -173,6 +179,7 @@ static void tty_char(uint32_t cp)
         for (uint32_t i = 0; i < line_len; i++) { ring[rhead] = line[i]; rhead = (rhead + 1) % RING; }
         line_len = 0;
         echo[0] = '\n'; en = 1;
+        tty_mask = 0;
     } else if (cp == 4) {                                   /* ^D: end of input */
         if (line_len) {
             for (uint32_t i = 0; i < line_len; i++) { ring[rhead] = line[i]; rhead = (rhead + 1) % RING; }
@@ -182,7 +189,7 @@ static void tty_char(uint32_t cp)
         }
     } else if (cp >= 32 && cp < 127 && line_len < LINE_MAX - 2) {
         line[line_len++] = (char)cp;
-        echo[0] = (char)cp; en = 1;
+        echo[0] = tty_mask ? '*' : (char)cp; en = 1;
     }
     waitq_wake_all(&tty_wq);
     spin_unlock(&tty_lock);

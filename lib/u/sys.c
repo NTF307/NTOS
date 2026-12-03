@@ -108,6 +108,11 @@ int  sys_shutdown(int fd, int how) { return (int)S2(SYS_SHUTDOWN, fd, how); }
 int  sys_ping(uint32_t ip, uint16_t seq, uint16_t len, uint32_t timeout_ms, uint32_t *rtt)
 { return (int)sys_call6(SYS_PING, ip, ((long)seq << 16) | len, timeout_ms, (long)rtt, 0, 0); }
 
+/* audio: the mixer takes s16le PCM at 8000..48000 Hz, 1 or 2 channels; writes block (about 100 ms of buffering) */
+int  sys_audio_open(uint32_t rate, int channels) { return (int)S2(SYS_AUDIO_OPEN, rate, channels); }
+long sys_audio_write(int fd, const void *buf, size_t n) { return (long)S3(SYS_AUDIO_WRITE, fd, buf, n); }
+int  sys_audio_volume(int fd, int percent) { return (int)S2(SYS_AUDIO_VOLUME, fd, percent); }   /* fd -1 = master */
+
 /* ---- threads and locks -------------------------------------------------------------------------------- */
 struct tstart { void (*fn)(void *); void *arg; };
 
