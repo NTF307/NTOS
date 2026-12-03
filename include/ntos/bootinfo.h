@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /*
  * NTOS boot protocol: the contract between BOTH loaders (BIOS stage2, UEFI
  * BOOTX64.EFI) and the kernel. FROZEN interface: changes go through the

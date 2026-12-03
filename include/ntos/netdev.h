@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /*
  * NTOS network device interface: between NIC drivers and the TCP/IP stack.
  * FROZEN interface.

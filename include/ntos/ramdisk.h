@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
 /*
  * NTRD: the read-only archive format of RAMDISK.IMG (apps, fonts, icons,
  * certificates). The loader copies it into RAM untouched; the kernel mounts it

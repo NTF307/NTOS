@@ -22,3 +22,9 @@ Status: **milestone 1 in progress** (boot to a framebuffer in QEMU).
 Build and run commands arrive with milestone 1.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+
+## License
+GNU GPL v3 or later, with attribution terms. See [LICENSE](LICENSE) and
+[NOTICE](NOTICE). You may use, change and share NTOS, including for money,
+but you must keep the source open, keep the credit to NTF307, and not present
+it as your own work.
