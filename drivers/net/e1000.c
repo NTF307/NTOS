@@ -32,7 +32,9 @@
 #define R_MTA    0x5200
 #define R_RAL0   0x5400
 #define R_RAH0   0x5404
+#define R_MDIC   0x0020
 
+#define CTRL_ASDE (1u << 5)
 #define CTRL_SLU  (1u << 6)
 #define CTRL_RST  (1u << 26)
 #define ST_LU     (1u << 1)
@@ -125,6 +127,19 @@ static uint16_t eeprom_read(struct e1k *e, int word)
     return 0;
 }
 
+/* PHY register access through MDIC (PHY address 1). Returns -1 on error/timeout. */
+static int phy_rw(struct e1k *e, int reg, int write, uint16_t val)
+{
+    wr(e, R_MDIC, (write ? (1u << 26) : (2u << 26)) | (1u << 21) | ((uint32_t)reg << 16) | val);
+    for (int i = 0; i < 1000; i++) {
+        uint32_t v = rd(e, R_MDIC);
+        if (v & (1u << 30)) return -1;
+        if (v & (1u << 28)) return (int)(v & 0xFFFF);
+        udelay(10);
+    }
+    return -1;
+}
+
 static const struct ntos_netdev_ops ops = { e1k_xmit, 0 };
 
 static int e1k_probe(struct ntos_pci_dev *pd)
@@ -143,7 +158,11 @@ static int e1k_probe(struct ntos_pci_dev *pd)
     sleep_ms(10);
     wr(e, R_IMC, 0xFFFFFFFFu);
     (void)rd(e, R_ICR);
-    wr(e, R_CTRL, (rd(e, R_CTRL) | CTRL_SLU) & ~(1u << 31) & ~(1u << 3));
+    wr(e, R_CTRL, (rd(e, R_CTRL) | CTRL_SLU | CTRL_ASDE) & ~(1u << 31) & ~(1u << 3));
+    /* Emulated copper PHYs (VMware's 82545EM) come out of reset with autonegotiation idle: link stays down until
+     * BMCR is powered up and autoneg restarted. QEMU reports link up regardless. The LSC interrupt reports the result. */
+    int bmcr = phy_rw(e, 0, 0, 0);
+    if (bmcr >= 0) phy_rw(e, 0, 1, (uint16_t)((bmcr & ~(1 << 11)) | (1 << 12) | (1 << 9)));   /* ~PDOWN | ANENABLE | ANRESTART */
 
     uint32_t ral = rd(e, R_RAL0), rah = rd(e, R_RAH0);
     if (!ral && !(rah & 0xFFFF)) {                      /* not preloaded: read the EEPROM */
