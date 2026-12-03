@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* NTOS kernel entry and boot sequence. */
-#include "kernel.h"
+#include "proc.h"
+#include "input.h"
 
 struct ntos_bootinfo g_bi;
 struct ntos_mem_region g_mmap[1024];
@@ -56,12 +57,15 @@ static void kmain(void)
             (unsigned long long)(pmm_free_pages() * PAGE_SIZE / MIB));
     STAGE("mem", 150);
     fb_init(&g_bi.fb);
+    gfx_early_init();
+    if (!gfx_available()) fb_splash("NTOS");
 
     STAGE("acpi", 250);
     acpi_init();
     apic_init_bsp();
     ioapic_init();
     apic_calibrate();
+    kprintf("NTOS: hardening: SMEP=%d SMAP=%d UMIP=%d\n", !!(g_cr4_hard & CR4_SMEP), !!(g_cr4_hard & CR4_SMAP), !!(g_cr4_hard & CR4_UMIP));
     STAGE("time", 400);
     sched_init_bsp();
     apic_timer_start();
@@ -71,6 +75,7 @@ static void kmain(void)
     smp_init();
     STAGE("pci", 750);
     pci_init();
+    net_start();
     STAGE("sched", 900);
     sched_selftest();
     irq_selftest();
@@ -79,7 +84,15 @@ static void kmain(void)
     const char *pt = cmdline_get("panictest");
     if (pt) panic_test(pt);
 
-    fb_splash("NTOS");
+    /* userspace: file system, console, input, then PID 1 */
+    vfs_init();
+    kprintf(vfs_sys_files() > 0 ? "NTOS: vfs ok files=%d\n" : "NTOS: vfs FAIL files=%d\n", vfs_sys_files());
+    int gui = gfx_available() && !cmdline_has("console");
+    if (!gui) console_init();                                  /* console=1 (or no framebuffer): text console + shell */
+    if (input_init() == 0) kprintf("NTOS: input ok\n");
+    else kprintf("NTOS: input FAIL\n");
+    if (!gui) tty_start();
+    proc_start_init(gui);
     for (;;) sleep_ms(1000);
 }
 

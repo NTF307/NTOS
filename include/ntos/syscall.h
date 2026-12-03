@@ -11,7 +11,10 @@
  *   clobbered: rcx, r11 (by the instruction itself); all others preserved
  *
  * User programs: static ELF64, linked at NTOS_USER_BASE, entry
- *   void _start(int argc, char **argv)   (System V ABI, rsp 16-byte aligned)
+ *   void _start(int argc, char **argv)
+ *   entered exactly as if called (System V ABI): rdi = argc, rsi = argv,
+ *   a zero return address on top of the stack, so rsp % 16 == 8 at entry.
+ *   _start must never return; it calls SYS_EXIT.
  */
 #ifndef NTOS_SYSCALL_H
 #define NTOS_SYSCALL_H
@@ -34,10 +37,18 @@ enum ntos_syscall {
     SYS_FUTEX_WAIT    = 0x08,  /* (uint32 *addr, uint32 expected, uint64 timeout_ms) */
     SYS_FUTEX_WAKE    = 0x09,  /* (uint32 *addr, int count) */
     SYS_KILL          = 0x0A,  /* (int pid) */
+    SYS_SPAWN_EX      = 0x0B,  /* (const char *path, const char *const *argv, const int32 fds[3]) -> pid:
+                                  child fd i (0=stdin 1=stdout 2=stderr) is a dup of fds[i]; -1 = inherit */
+    SYS_WAIT_EX       = 0x0C,  /* (int pid, int *status, uint64 timeout_ms) -> pid, or 0 if the child is
+                                  still running at timeout; NTOS_TIMEOUT_INFINITE blocks (= SYS_WAIT) */
 
     /* memory: 0x10 */
     SYS_MMAP          = 0x10,  /* (void *hint, size_t len, int prot) -> addr */
     SYS_MUNMAP        = 0x11,  /* (void *addr, size_t len) */
+    SYS_MAP_FILE      = 0x12,  /* (int fd, uint64 *len_out) -> const void *: whole file, read-only,
+                                  zero-copy; only files under /sys (else -EINVAL, bad fd -EBADF).
+                                  Returns the file's first byte (covering pages are mapped);
+                                  release with SYS_MUNMAP of that page range or on exit. */
 
     /* files: 0x20 (paths are absolute or relative to cwd; / is RAM fs, /sys is ramdisk) */
     SYS_OPEN          = 0x20,  /* (const char *path, int flags) -> fd */
@@ -52,6 +63,9 @@ enum ntos_syscall {
     SYS_RENAME        = 0x29,
     SYS_CHDIR         = 0x2A,
     SYS_GETCWD        = 0x2B,  /* (char *buf, size_t n) */
+    SYS_PIPE          = 0x2C,  /* (int32 fds[2]) -> 0: fds[0] read end, fds[1] write end. 4 KiB ring;
+                                  read returns 0 (EOF) once all writers closed; write with no readers
+                                  -> -EPIPE; both ends work with SYS_POLL */
 
     /* time / misc: 0x40 */
     SYS_TIME_MS       = 0x40,  /* monotonic ms since boot */
@@ -65,25 +79,37 @@ enum ntos_syscall {
     SYS_WIN_DESTROY   = 0x61,
     SYS_WIN_SURFACE   = 0x62,  /* (int win, struct ntos_surface *out): maps pixel buffer */
     SYS_WIN_PRESENT   = 0x63,  /* (int win, const struct ntos_rect *dirty, int n) */
-    SYS_WIN_EVENT     = 0x64,  /* (struct ntos_event *ev, uint64 timeout_ms) -> 1/0 */
+    SYS_WIN_EVENT     = 0x64,  /* (struct ntos_event *ev, uint64 timeout_ms) -> 1/0: next event
+                                  for any window of the caller; 0 = poll, NTOS_TIMEOUT_INFINITE = block */
     SYS_WIN_SET       = 0x65,  /* (int win, int prop, uint64 value) title/size/pos/flags */
     SYS_SCREEN_INFO   = 0x66,  /* (struct ntos_screen_info *) */
-    SYS_CLIPBOARD_SET = 0x67,
-    SYS_CLIPBOARD_GET = 0x68,
+    SYS_CLIPBOARD_SET = 0x67,  /* (const char *utf8, size_t n): max 64 KiB */
+    SYS_CLIPBOARD_GET = 0x68,  /* (char *buf, size_t n) -> full length; copies min(n, len) */
+    /* privileged: only the desktop shell (the process running /sys/bin/desktop) */
+    SYS_WIN_LIST      = 0x69,  /* (struct ntos_win_info *out, int max) -> count, bottom..top */
+    SYS_WIN_ACTIVATE  = 0x6A,  /* (int win): restore if minimised, raise, focus */
+    SYS_WIN_MINIMIZE  = 0x6B,  /* (int win) */
+    SYS_WIN_CLOSE_REQ = 0x6C,  /* (int win): sends NTOS_EV_CLOSE to its owner */
+    SYS_WIN_WORK_AREA = 0x6D,  /* (const struct ntos_rect *r): maximise target */
 
     /* network: 0x80 (BSD-like, IPv4 first) */
     SYS_SOCKET        = 0x80,  /* (int type: 1=TCP 2=UDP) -> fd */
     SYS_CONNECT       = 0x81,  /* (int fd, uint32 ip_be, uint16 port) */
     SYS_BIND          = 0x82,
     SYS_LISTEN        = 0x83,
-    SYS_ACCEPT        = 0x84,
+    SYS_ACCEPT        = 0x84,  /* (int fd, uint32 *ip_be, uint16 *port) -> new fd; pointers may be NULL */
     SYS_SEND          = 0x85,  /* (int fd, const void *, size_t, int flags) */
     SYS_RECV          = 0x86,
-    SYS_SENDTO        = 0x87,
-    SYS_RECVFROM      = 0x88,
+    SYS_SENDTO        = 0x87,  /* (int fd, const void *, size_t, int flags, uint32 ip_be, uint16 port) */
+    SYS_RECVFROM      = 0x88,  /* (int fd, void *, size_t, int flags, uint32 *ip_be, uint16 *port) */
     SYS_DNS_RESOLVE   = 0x89,  /* (const char *host, uint32 *ip_be) */
     SYS_NET_INFO      = 0x8A,  /* (struct ntos_net_info *) */
-    SYS_POLL          = 0x8B,  /* (struct ntos_pollfd *, int n, int64 timeout_ms) */
+    SYS_POLL          = 0x8B,  /* (struct ntos_pollfd *, int n, int64 timeout_ms) -> ready count */
+    SYS_SHUTDOWN      = 0x8C,  /* (int fd, int how: NTOS_SHUT_*) */
+    SYS_PING          = 0x8D,  /* (uint32 ip_be, uint32 seq_and_len, uint32 timeout_ms, uint32 *rtt_ms_out)
+                                  -> 0 on reply, -ETIMEDOUT, -EHOSTUNREACH (no address/route).
+                                  Blocking, one ICMP echo per call; callers are serialised.
+                                  seq_and_len = seq << 16 | payload_len (0..1400, 0 = 32 bytes) */
 
     /* audio: 0xA0 */
     SYS_AUDIO_OPEN    = 0xA0,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM */
@@ -119,6 +145,30 @@ struct ntos_dirent {
     uint32_t mode;
     uint32_t reserved;
     uint64_t size;
+};
+
+/* network (layouts identical to net/net.h's net_pollfd / net_info) */
+#define NTOS_POLLIN   0x01
+#define NTOS_POLLOUT  0x04
+#define NTOS_POLLERR  0x08
+#define NTOS_POLLHUP  0x10
+
+#define NTOS_SHUT_RD   0
+#define NTOS_SHUT_WR   1
+#define NTOS_SHUT_RDWR 2
+
+struct ntos_pollfd {
+    int32_t fd;
+    int16_t events;     /* NTOS_POLL* */
+    int16_t revents;
+};
+
+struct ntos_net_info {
+    uint32_t ip_be, mask_be, gateway_be, dns_be[2];
+    uint8_t  mac[6];
+    uint8_t  configured;      /* has an IPv4 address */
+    uint8_t  dhcp;            /* address came from DHCP */
+    uint32_t lease_left_s;
 };
 
 struct ntos_sysinfo {

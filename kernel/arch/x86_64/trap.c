@@ -2,7 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Exception dispatch, panic path (serial + framebuffer): register dump and
  * stack trace. The panic path takes no locks and allocates nothing. */
-#include "../../kernel.h"
+#include "../../proc.h"
 
 volatile int g_panicking;
 
@@ -105,11 +105,23 @@ void trap_dispatch(struct regs *r)
 {
     if (r->vector >= 32) {
         irq_dispatch(r);
+        if (r->cs & 3) proc_check_killed();           /* returning to a process that was killed */
         return;
     }
     if (r->vector == 2) {                       /* NMI: log, keep running */
         if (!g_panicking) kprintf("NTOS: NMI on cpu %u\n", cpu_self()->id);
         return;
+    }
+    if (r->vector == 14 && !(r->cs & 3) && r->rip == (uint64_t)uaccess_copy_insn) {
+        r->rip = (uint64_t)uaccess_fixup;             /* kernel touched a bad user pointer: copy returns an error */
+        return;
+    }
+    if (r->cs & 3) {                                  /* ring 3 misbehaved: kill the process, not the kernel */
+        char w[48];
+        if (r->vector == 14) ksnprintf(w, sizeof w, "page fault (%s%s)", (r->error & 2) ? "write" : "read",
+                                       (r->error & 16) ? ", fetch" : "");
+        else ksnprintf(w, sizeof w, "%s", exc_name[r->vector]);
+        proc_user_fault(r, w);
     }
     char msg[120];
     if (r->vector == 14) {

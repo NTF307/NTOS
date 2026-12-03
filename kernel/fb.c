@@ -123,3 +123,57 @@ void fb_panic_line(const char *s)
     draw_text(pan_x, pan_y, s, pan_scale, pack(BRAND_CREAM_R, BRAND_CREAM_G, BRAND_CREAM_B));
     pan_y += lh + 2;
 }
+
+/* ---- text console support ------------------------------------------------------------------ */
+int fb_size(uint32_t *w, uint32_t *h)
+{
+    if (!fbv) return 0;
+    *w = fb.width; *h = fb.height;
+    return 1;
+}
+
+void fb_fill_rgb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb)
+{
+    if (!fbv) return;
+    fill_rect(x, y, w, h, pack((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb));
+}
+
+/* One character cell: cov[w*h] is 0..255 foreground coverage; fg/bg are 0xRRGGBB. */
+void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov, uint32_t fg, uint32_t bg)
+{
+    if (!fbv) return;
+    uint32_t bytes = fb.bpp / 8;
+    for (uint32_t j = 0; j < h && y + j < fb.height; j++) {
+        uint8_t *row = fbv + (uint64_t)(y + j) * fb.pitch + (uint64_t)x * bytes;
+        for (uint32_t i = 0; i < w && x + i < fb.width; i++) {
+            uint32_t a = cov[j * w + i], na = 255 - a;
+            uint8_t r = (uint8_t)((((fg >> 16) & 255) * a + ((bg >> 16) & 255) * na) / 255);
+            uint8_t g = (uint8_t)((((fg >> 8) & 255) * a + ((bg >> 8) & 255) * na) / 255);
+            uint8_t b = (uint8_t)(((fg & 255) * a + (bg & 255) * na) / 255);
+            put_px(row + i * bytes, pack(r, g, b));
+        }
+    }
+}
+
+/* Copies a rectangle of an ARGB8888 back buffer to the display (any 32/24/16 bpp layout). */
+void fb_blit(const uint32_t *src, uint32_t stride_px, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (!fbv) return;
+    if (x < 0) { w += x; src -= x; x = 0; }
+    if (y < 0) { h += y; src -= (int64_t)y * stride_px; y = 0; }
+    if (x + w > (int32_t)fb.width) w = (int32_t)fb.width - x;
+    if (y + h > (int32_t)fb.height) h = (int32_t)fb.height - y;
+    if (w <= 0 || h <= 0) return;
+    uint32_t bytes = fb.bpp / 8;
+    int fast = fb.bpp == 32 && fb.red_pos == 16 && fb.green_pos == 8 && fb.blue_pos == 0 && fb.red_size == 8 &&
+               fb.green_size == 8 && fb.blue_size == 8;
+    for (int32_t j = 0; j < h; j++) {
+        const uint32_t *sp = src + (size_t)j * stride_px;
+        uint8_t *dp = fbv + (uint64_t)(y + j) * fb.pitch + (uint64_t)x * bytes;
+        if (fast) { memcpy(dp, sp, (size_t)w * 4); continue; }
+        for (int32_t i = 0; i < w; i++) {
+            uint32_t c = sp[i];
+            put_px(dp + (size_t)i * bytes, pack((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c));
+        }
+    }
+}

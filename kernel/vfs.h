@@ -1,0 +1,74 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Virtual file system: "/" is a writable RAM filesystem, "/sys" a read-only,
+ * zero-copy view of the NTRD ramdisk, "/dev" holds a few device nodes. */
+#ifndef NTOS_KERNEL_VFS_H
+#define NTOS_KERNEL_VFS_H
+
+#include "kernel.h"
+#include <ntos/syscall.h>
+
+enum { VN_FILE = 1, VN_DIR, VN_DEV };
+enum { DEV_CONSOLE = 1, DEV_NULL, DEV_ZERO, DEV_RANDOM };
+
+struct vnode {
+    uint8_t  type, ro, dev, unlinked;
+    uint32_t refs;                     /* open files + cwd users: keeps unlinked nodes alive */
+    char    *name;
+    struct vnode *parent, *child, *sibling;
+    uint64_t mtime;
+    /* regular files: data is owned (kmalloc) unless `rom` (points into the ramdisk) */
+    uint8_t *data;
+    const uint8_t *rom;
+    size_t   size, cap;
+};
+
+struct file {
+    volatile int refs;
+    int flags;
+    struct vnode *vn;                  /* NULL for sockets */
+    int sock;                          /* socket index + 1 (netsrv.c), 0 = not a socket */
+    uint64_t pos;                      /* byte offset; directory index for directories */
+};
+
+void vfs_init(void);                   /* builds /, /dev, mounts the ramdisk at /sys */
+int  vfs_sys_files(void);              /* number of regular files in /sys */
+
+/* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */
+int  vfs_open(const char *cwd, const char *path, int flags, struct file **out);
+void file_ref(struct file *f);
+void file_unref(struct file *f);
+/* `user` != 0: buf is a user pointer (copied with fault recovery), else a kernel pointer */
+ssize_t file_read(struct file *f, void *buf, size_t n, int user);
+ssize_t file_write(struct file *f, const void *buf, size_t n, int user);
+int64_t file_seek(struct file *f, int64_t off, int whence);
+int  file_stat(struct file *f, struct ntos_stat *st);
+int  vfs_stat(const char *cwd, const char *path, struct ntos_stat *st);
+int  file_readdir(struct file *f, struct ntos_dirent *ents, size_t max);
+int  vfs_mkdir(const char *cwd, const char *path);
+int  vfs_unlink(const char *cwd, const char *path);
+int  vfs_rename(const char *cwd, const char *from, const char *to);
+/* canonical absolute form of cwd+path into out (no symlinks to resolve); 0 or -errno; need not exist */
+int  vfs_canon(const char *cwd, const char *path, char *out, size_t outsz);
+int  vfs_is_dir(const char *abs);
+/* whole-file helpers for the kernel (ELF loading): returns kmalloc'd buffer, caller kfree()s */
+void *vfs_read_all(const char *cwd, const char *path, size_t *size);
+const uint8_t *vfs_rom_data(struct file *f, size_t *size);   /* zero-copy data of a /sys file, or NULL */
+
+/* sockets as files (netsrv.c) */
+ssize_t netfile_read(struct file *f, void *buf, size_t n, int user);
+ssize_t netfile_write(struct file *f, const void *buf, size_t n, int user);
+void netfile_close(int sock);
+struct proc;
+int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
+void net_start(void);
+
+/* device backends (console.c / syscall.c) */
+ssize_t tty_read(void *buf, size_t n, int user);
+ssize_t tty_write(const void *buf, size_t n, int user);
+int  copy_from_user(void *dst, const void *usrc, size_t n);      /* 0 or -NTOS_EFAULT */
+int  copy_to_user(void *udst, const void *src, size_t n);
+int  strncpy_from_user(char *dst, const char *usrc, size_t max); /* length, or -EFAULT / -EINVAL (too long) */
+void random_bytes(void *buf, size_t n);
+
+#endif

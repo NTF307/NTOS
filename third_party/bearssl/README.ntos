@@ -1,0 +1,11 @@
+BearSSL, vendored unmodified.
+
+  Upstream : https://bearssl.org/  (git://bearssl.org/BearSSL)
+  Commit   : 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
+  License  : MIT (see LICENSE.txt)
+
+Only the source files that a TLS 1.2 client with ECDHE (ECDSA/RSA), AES-GCM,
+ChaCha20-Poly1305, SHA-256/384/512 and X.509 chain validation actually links are
+kept under src/ (the list comes from the linker map of tls/tls.c, see
+host/build_net.py --tls-size). All headers (inc/, src/inner.h, src/config.h) are
+unmodified. To add a feature, copy more .c files from upstream.

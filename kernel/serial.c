@@ -48,3 +48,10 @@ void kprintf(const char *fmt, ...)
     }
     va_end(ap);
 }
+
+void serial_write(const char *s, size_t n)
+{
+    spin_lock(&serial_lock);
+    for (size_t i = 0; i < n; i++) serial_putc(s[i]);
+    spin_unlock(&serial_lock);
+}

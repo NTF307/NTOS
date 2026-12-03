@@ -260,11 +260,13 @@ static void free_tables(uint64_t tabp, int level)
     for (unsigned i = 0; i < 512; i++) {
         if (!(t[i] & PTE_P)) continue;
         if (level > 1 && !(t[i] & PTE_PS)) free_tables(t[i] & PTE_ADDR, level - 1);
+        else if (level == 1) pmm_free(t[i] & PTE_ADDR, 1);       /* user pages are owned by their address space */
     }
     pmm_free(tabp, 1);
 }
 
-/* frees the user-half page-table pages only; leaf frames belong to their owners */
+/* frees the user half of a dead address space: every mapped user frame and all its page tables.
+ * No CPU may have it loaded (the scheduler never leaves a stale user CR3 behind). */
 void vmm_destroy_user_as(struct aspace *as)
 {
     uint64_t *u = P2V(as->cr3);
@@ -272,6 +274,56 @@ void vmm_destroy_user_as(struct aspace *as)
         if (u[i] & PTE_P) free_tables(u[i] & PTE_ADDR, 3);
     pmm_free(as->cr3, 1);
     kfree(as);
+}
+
+/* ---- TLB shootdown for user address spaces (kernel mappings use the lazy epoch scheme above) ---- */
+static struct mutex sd_mx = MUTEX_INIT;
+static volatile uint64_t sd_cr3, sd_va;
+static volatile size_t sd_pages;
+
+static void sd_flush(uint64_t cr3, uint64_t va, size_t pages)
+{
+    if (read_cr3() != cr3) return;                 /* not loaded here: its entries die at the next CR3 load */
+    if (pages > 32) flush_tlb_local();
+    else for (size_t i = 0; i < pages; i++) invlpg(va + i * PAGE_SIZE);
+}
+
+void vmm_shootdown_ipi(void)
+{
+    struct cpu *c = cpu_self();
+    if (c->sd_pending) {
+        sd_flush(sd_cr3, sd_va, sd_pages);
+        __atomic_store_n(&c->sd_pending, 0, __ATOMIC_RELEASE);
+    }
+}
+
+/* Call after clearing PTEs of `as` and before freeing the frames: every CPU that is running `as`
+ * flushes the range. One initiator at a time (sleeping mutex); targets answer from IRQ context. */
+void vmm_shootdown(struct aspace *as, uint64_t va, size_t pages)
+{
+    mutex_lock(&sd_mx);
+    uint64_t fl = irq_save();
+    struct cpu *me = cpu_self();
+    sd_cr3 = as->cr3; sd_va = va; sd_pages = pages;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    uint32_t targets[MAX_CPUS], n = 0;
+    for (uint32_t i = 0; i < g_ncpus; i++) {
+        struct cpu *c = g_cpus[i];
+        if (!c || c == me || !c->online) continue;
+        if (__atomic_load_n(&c->cur_cr3, __ATOMIC_SEQ_CST) != as->cr3) continue;
+        __atomic_store_n(&c->sd_pending, 1, __ATOMIC_SEQ_CST);
+        apic_send_ipi(c->apic_id, VEC_IPI_TLB);
+        targets[n++] = i;
+    }
+    sd_flush(as->cr3, va, pages);
+    uint64_t deadline = time_ms() + 1000;
+    for (uint32_t i = 0; i < n; i++)
+        while (__atomic_load_n(&g_cpus[targets[i]]->sd_pending, __ATOMIC_ACQUIRE)) {
+            if (time_ms() > deadline) panic("TLB shootdown timed out (cpu %u)", targets[i]);
+            cpu_relax();
+        }
+    irq_restore(fl);
+    mutex_unlock(&sd_mx);
 }
 
 void vmm_switch(struct aspace *as) { write_cr3(as ? as->cr3 : kernel_as.cr3); }

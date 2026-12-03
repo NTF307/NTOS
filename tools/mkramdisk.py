@@ -6,7 +6,7 @@
     python tools/mkramdisk.py -o build/RAMDISK.IMG --root DIR [--add arc/path=host/file ...]
     python tools/mkramdisk.py --list build/RAMDISK.IMG
 
-Layout: header(24) | entries(24 each) | string table | file data (16-byte aligned).
+Layout: header(24) | entries(24 each) | string table | file data (16-byte aligned; files under fonts/ page aligned).
 Directories get an entry with NTRD_FLAG_DIR and data_offset 0. Entries are sorted by path.
 """
 import argparse
@@ -63,7 +63,9 @@ def build(items):
             entries.append(ENT.pack(name_off[n], FLAG_DIR, 0, 0, 0, 0))
             continue
         data = Path(host).read_bytes()
-        flags = FLAG_EXEC if Path(n).suffix.lower() in EXEC_EXT else 0
+        if n.startswith("fonts/"):                       # mapped zero-copy by SYS_MAP_FILE: keep page aligned
+            pos = (pos + 4095) & ~4095
+        flags = FLAG_EXEC if (Path(n).suffix.lower() in EXEC_EXT or n.startswith("bin/")) else 0
         entries.append(ENT.pack(name_off[n], flags, pos, len(data), len(data), zlib.crc32(data)))
         blobs.append((pos, data))
         pos = (pos + len(data) + 15) & ~15
