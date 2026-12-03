@@ -5,6 +5,7 @@
  * (A20, E820, VBE, FAT12 + INT 13h) has already happened; the kernel ELF and
  * RAMDISK.IMG sit in high memory. */
 #include "../common/boot.h"
+#include "../../lib/lzma.h"
 #include <string.h>
 
 struct bios_params {            /* layout shared with stage2.asm (PARAMS) */
@@ -36,6 +37,9 @@ struct __attribute__((packed)) vbe_mode {
 #define STACK_TOP     0x80000
 #define CMDLINE_ADDR  0x30800
 #define KERNEL_PHYS   0x100000ull
+#define UNPACK_BASE   0x1600000ull     /* 22 MiB: above the staged files (16/18 MiB) and CMDLINE (20 MiB) */
+
+static uint16_t lz_work[NTLZ_WORK_SIZE / 2];
 
 static NTOS_NORETURN void die(const char *msg)
 {
@@ -81,8 +85,6 @@ void bios_boot_main(struct bios_params *p)
 
     struct kimg k;
     if (!p->kernel_size) die("NTOS.SYS missing");
-    if (elf_probe((void *)(uintptr_t)p->kernel_addr, p->kernel_size, &k) < 0) die("bad kernel ELF");
-    if (k.span > 0xE00000) die("kernel too large");
 
     /* raw memory map */
     bm_reset();
@@ -95,11 +97,30 @@ void bios_boot_main(struct bios_params *p)
     struct ntos_mem_region *mm = (struct ntos_mem_region *)MMAP_ADDR;
     uint32_t n = bm_normalize(mm, MMAP_MAX);
     if (!n) die("no memory map");
-    if (!bm_range_usable(mm, n, KERNEL_PHYS, k.span)) die("1 MiB kernel area not usable RAM");
     if (!bm_range_usable(mm, n, 0x1000000, 0x400000)) die("less than 20 MiB of RAM");
 
-    /* load kernel (staged at 16 MiB) to 1 MiB */
-    elf_load((void *)(uintptr_t)p->kernel_addr, p->kernel_size, &k, KERNEL_PHYS);
+    /* NTLZ-compressed files (lib/lzma.h) are unpacked above 22 MiB; plain files are used in place */
+    uint64_t kaddr = p->kernel_addr, ksize = p->kernel_size, raddr = p->ramdisk_addr, rsize = p->ramdisk_size;
+    uint64_t next = UNPACK_BASE, un, kun = 0, run = 0;
+    if (ntlz_probe((void *)(uintptr_t)kaddr, ksize, &un)) {
+        if (un > 0x2000000 || !bm_range_usable(mm, n, next, NTOS_ALIGN_UP(un, 4096))) die("no RAM to unpack NTOS.SYS");
+        if (ntlz_decode((void *)(uintptr_t)kaddr, ksize, (void *)(uintptr_t)next, un, lz_work)) die("NTOS.SYS is corrupt");
+        kaddr = next; ksize = kun = un;
+        next = NTOS_ALIGN_UP(next + un, 0x100000);
+    }
+    if (rsize && ntlz_probe((void *)(uintptr_t)raddr, rsize, &un)) {
+        if (un > 0x10000000 || !bm_range_usable(mm, n, next, NTOS_ALIGN_UP(un, 4096))) die("no RAM to unpack RAMDISK.IMG");
+        if (ntlz_decode((void *)(uintptr_t)raddr, rsize, (void *)(uintptr_t)next, un, lz_work)) die("RAMDISK.IMG is corrupt");
+        raddr = next; rsize = run = un;
+    }
+    if (kun || run) { dbg_puts("stage2: unpacked kernel "); dbg_hex(kun); dbg_puts(" ramdisk "); dbg_hex(run); dbg_puts("\n"); }
+
+    if (elf_probe((void *)(uintptr_t)kaddr, ksize, &k) < 0) die("bad kernel ELF");
+    if (k.span > 0xE00000) die("kernel too large");
+    if (!bm_range_usable(mm, n, KERNEL_PHYS, k.span)) die("1 MiB kernel area not usable RAM");
+
+    /* load kernel ELF (staged at 16 MiB, or unpacked) to 1 MiB */
+    elf_load((void *)(uintptr_t)kaddr, ksize, &k, KERNEL_PHYS);
 
     /* framebuffer */
     struct ntos_bootinfo *bi = (struct ntos_bootinfo *)BOOTINFO_ADDR;
@@ -124,7 +145,9 @@ void bios_boot_main(struct bios_params *p)
     bm_add(0x34000, 0x80000 - 0x34000, NTOS_MEM_LOADER);       /* page tables, bss, stack */
     bm_add(KERNEL_PHYS, k.span, NTOS_MEM_KERNEL);
     bm_add(p->kernel_addr, NTOS_ALIGN_UP(p->kernel_size, 4096), NTOS_MEM_LOADER);   /* ELF staging */
-    if (p->ramdisk_size) bm_add(p->ramdisk_addr, NTOS_ALIGN_UP(p->ramdisk_size, 4096), NTOS_MEM_BOOTDATA);
+    if (kun) bm_add(kaddr, NTOS_ALIGN_UP(kun, 4096), NTOS_MEM_LOADER);               /* unpacked ELF */
+    if (run) bm_add(p->ramdisk_addr, NTOS_ALIGN_UP(p->ramdisk_size, 4096), NTOS_MEM_LOADER);   /* packed ramdisk */
+    if (rsize) bm_add(raddr, NTOS_ALIGN_UP(rsize, 4096), NTOS_MEM_BOOTDATA);
     if (fb_hi) bm_add(fb_lo, fb_hi - fb_lo, NTOS_MEM_FRAMEBUFFER);
     n = bm_normalize(mm, MMAP_MAX);
     if (!n) die("memory map overflow");
@@ -137,8 +160,8 @@ void bios_boot_main(struct bios_params *p)
     bi->mmap_addr = MMAP_ADDR;
     bi->mmap_count = n;
     bi->rsdp_addr = find_rsdp();
-    bi->ramdisk_addr = p->ramdisk_size ? p->ramdisk_addr : 0;
-    bi->ramdisk_size = p->ramdisk_size;
+    bi->ramdisk_addr = rsize ? raddr : 0;
+    bi->ramdisk_size = rsize;
     bi->boot_drive = (uint8_t)p->drive;
     if (p->cmdline_size) {                         /* CMDLINE.TXT -> NUL-terminated ASCII in BOOTDATA */
         char *dst = (char *)CMDLINE_ADDR;

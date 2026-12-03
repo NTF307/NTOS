@@ -28,7 +28,8 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
 ## Code rules
 - C11 + NASM (Intel syntax). Assembly only where C cannot do it.
 - Size matters: the whole floppy image must stay <= 1,474,560 bytes. Every
-  milestone report includes the size of each produced binary.
+  milestone report includes the size of each produced binary and the floppy free space
+  (NTOS.SYS and RAMDISK.IMG go on the floppy LZMA-compressed; `build.py image` prints both sizes).
 - Portable code (GUI toolkit, decoders, net stack, TLS, apps logic) must not
   include kernel internals: only `include/ntos/*.h` and `lib/`. That's what
   lets it be built and tested on Windows under `host/`.
@@ -53,5 +54,7 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
 - `python tools/usbtest.py` boots with qemu-xhci + USB keyboard/mouse (BIOS/UEFI) and
   checks enumeration, typed input, mouse input and hot-unplug. Run it after any
   change to kernel/usb/, kernel/input.c or the PCI/scheduler code.
+- `python tools/test_ntlz.py` round-trips the boot-file LZMA decoder (`lib/lzma.c`) against Python's encoder,
+  under ASan/UBSan, including corrupt and truncated input. Run it after any change to `lib/lzma.c` or `tools/ntlz.py`.
 - Hosted unit tests live next to the code they test and run via the host build.
 - Report real pass/fail counts; never claim something works without running it.

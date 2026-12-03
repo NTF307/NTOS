@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import toolchain                      # noqa: E402
 import mkfloppy                       # noqa: E402
 import mkramdisk                      # noqa: E402
+import ntlz                           # noqa: E402
 
 BUILD = ROOT / "build"
 OBJ = BUILD / "obj"
@@ -87,7 +88,8 @@ def build_bios():
         raise SystemExit("build: stage1 is not 512 bytes")
     objs = [cc(ROOT / "boot/bios/main.c", OBJ / "bios" / "main.o", ELF_TARGET, ["-mcmodel=small"]),
             cc(ROOT / "boot/common/boot.c", OBJ / "bios" / "boot.o", ELF_TARGET, ["-mcmodel=small"]),
-            cc(ROOT / "lib/string.c", OBJ / "bios" / "string.o", ELF_TARGET, ["-mcmodel=small", "-fno-builtin"])]
+            cc(ROOT / "lib/string.c", OBJ / "bios" / "string.o", ELF_TARGET, ["-mcmodel=small", "-fno-builtin"]),
+            cc(ROOT / "lib/lzma.c", OBJ / "bios" / "lzma.o", ELF_TARGET, ["-mcmodel=small"])]
     elf = BUILD / "stage2c.elf"
     run([toolchain.tool("ld.lld"), "-T", ROOT / "boot/bios/stage2c.ld", "--gc-sections", "-static", "-o", elf, *objs])
     cbin = BUILD / "stage2c.bin"
@@ -100,7 +102,8 @@ def build_bios():
 def build_uefi():
     objs = [cc(ROOT / "boot/uefi/main.c", OBJ / "uefi" / "main.o", EFI_TARGET),
             cc(ROOT / "boot/common/boot.c", OBJ / "uefi" / "boot.o", EFI_TARGET),
-            cc(ROOT / "lib/string.c", OBJ / "uefi" / "string.o", EFI_TARGET, ["-fno-builtin"])]
+            cc(ROOT / "lib/string.c", OBJ / "uefi" / "string.o", EFI_TARGET, ["-fno-builtin"]),
+            cc(ROOT / "lib/lzma.c", OBJ / "uefi" / "lzma.o", EFI_TARGET)]
     out = BUILD / "BOOTX64.EFI"
     run([toolchain.tool("lld-link"), "/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
          "/opt:ref", "/opt:icf", "/base:0x100000", "/dynamicbase",
@@ -181,21 +184,27 @@ def cmd_image(_a=None):
     efi = build_uefi()
     apps = build_apps()
     rd = build_ramdisk(apps)
+    # Boot files go on the floppy LZMA-compressed (NTLZ, lib/lzma.h); both loaders unpack them, so the
+    # kernel sees exactly the files it always did. The uncompressed copies stay in build/ for tools.
+    kpk, rpk = BUILD / "NTOS.SYS.ntlz", BUILD / "RAMDISK.IMG.ntlz"
+    kpk.write_bytes(ntlz.pack(kernel.read_bytes()))
+    rpk.write_bytes(ntlz.pack(rd.read_bytes()))
     b = mkfloppy.Builder()
-    b.add_file("NTOS.SYS", kernel.read_bytes())
-    b.add_file("RAMDISK.IMG", rd.read_bytes())
+    b.add_file("NTOS.SYS", kpk.read_bytes())
+    b.add_file("RAMDISK.IMG", rpk.read_bytes())
     b.add_file("EFI/BOOT/BOOTX64.EFI", efi.read_bytes())
     img = b.build(s1.read_bytes(), s2.read_bytes())
     files = mkfloppy.read_fat12(img)
     free = files.pop("\0free_bytes")
-    for name, src in (("NTOS.SYS", kernel), ("RAMDISK.IMG", rd), ("EFI/BOOT/BOOTX64.EFI", efi)):
+    for name, src in (("NTOS.SYS", kpk), ("RAMDISK.IMG", rpk), ("EFI/BOOT/BOOTX64.EFI", efi)):
         assert files[name] == src.read_bytes(), f"read-back mismatch {name}"
     assert len(img) == 1474560
     IMG.write_bytes(img)
     print("\nbinary sizes (bytes):")
     for label, n in [(f"app bin/{k}", v.stat().st_size) for k, v in apps.items()] + [("stage1 (boot sector)", s1.stat().st_size), ("stage2 (asm + C blob)", s2.stat().st_size),
                      ("  of which C blob", cbin.stat().st_size), ("NTOS.SYS", kernel.stat().st_size),
-                     ("BOOTX64.EFI", efi.stat().st_size), ("RAMDISK.IMG", rd.stat().st_size)]:
+                     ("  on floppy (NTLZ)", kpk.stat().st_size), ("BOOTX64.EFI", efi.stat().st_size),
+                     ("RAMDISK.IMG", rd.stat().st_size), ("  on floppy (NTLZ)", rpk.stat().st_size)]:
         print(f"  {label:24}{n:>9}")
     print(f"image: {IMG} {len(img)} bytes, free space on image: {free} bytes")
     return 0

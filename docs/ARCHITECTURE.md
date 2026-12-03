@@ -22,8 +22,8 @@ Files in the filesystem:
 
 | Path | Purpose |
 |---|---|
-| `/NTOS.SYS` | Kernel, ELF64 (later: compressed ELF, see below) |
-| `/RAMDISK.IMG` | NTRD archive of apps, fonts, icons, certs (`include/ntos/ramdisk.h`) |
+| `/NTOS.SYS` | Kernel, ELF64, stored NTLZ-compressed (see below) |
+| `/RAMDISK.IMG` | NTRD archive of apps, fonts, icons, certs (`include/ntos/ramdisk.h`), stored NTLZ-compressed |
 | `/EFI/BOOT/BOOTX64.EFI` | UEFI loader |
 
 Built by `tools/mkfloppy.py` (pure Python, no mtools).
@@ -91,6 +91,12 @@ third_party/ vendored permissive-license code
 | Fonts, icons, wallpaper, certs | 250 KB |
 | Headroom | ~400 KB |
 
-Kernel compression (planned, milestone 3+): NTOS.SYS becomes a small stub +
-LZMA/LZ4 payload; the loaders stay unchanged because the stub is itself an ELF
-that decompresses the real kernel.
+Compression: NTOS.SYS and RAMDISK.IMG are stored on the floppy as NTLZ files, a
+24-byte header plus a raw LZMA1 stream (format in `lib/lzma.h`, packer
+`tools/ntlz.py`). Both loaders unpack them with `lib/lzma.c` (our own small
+decoder) before anything else happens, so the kernel and the boot protocol
+see exactly the uncompressed files; a file without the NTLZ magic is used
+as it is. The ramdisk is compressed as one solid stream with an 8 MiB
+dictionary, which makes the code every statically linked app repeats
+(widgets, fonts, TLS) nearly free on the floppy: 601 KB -> 166 KB at the
+time this was added, kernel 263 KB -> 111 KB.
