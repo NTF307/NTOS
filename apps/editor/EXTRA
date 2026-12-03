@@ -1,0 +1,14 @@
+gui/draw.c
+gui/font.c
+gui/theme.c
+gui/widgets.c
+gui/icons.c
+gui/logo.c
+gui/wordmark_data.c
+gui/about.c
+gui/app/app.c
+gui/app/textedit.c
+gui/app/fs.c
+gui/app/fs_ntos.c
+gui/app/ntos_app.c
+lib/u/wmclient.c

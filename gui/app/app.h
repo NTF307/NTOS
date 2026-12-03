@@ -136,6 +136,8 @@ int  app_run(const struct app_env *env, const struct app_def *def, const char *a
 
 /* ---- for apps ---- */
 const struct ntos_theme *app_theme(const struct app *a);
+int app_is_dark(const struct app *a);                 /* system theme (0 if the window client has no theme support) */
+void app_set_dark(struct app *a, int dark);
 void app_invalidate(struct app *a);
 void app_quit(struct app *a);
 void app_set_title(struct app *a, const char *doc, int dirty);       /* "*doc - Name" or just "Name" */

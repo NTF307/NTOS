@@ -49,6 +49,11 @@ int ntos_font_init(const void *atlas, size_t len)
     return 0;
 }
 
+#ifdef NTOS_FONT_NO_BUILTIN
+/* provided by lib/u: maps /sys/fonts/ui.fnt and calls ntos_font_init() */
+extern int ntos_font_load_shared(void) __attribute__((weak));
+#endif
+
 const struct ntos_font *ntos_font_get(enum ntos_font_id id)
 {
     int i = id == NTOS_FONT_UI_SMALL ? 0 : id == NTOS_FONT_UI_LARGE ? 2 : id == NTOS_FONT_UI_BOLD ? 3 : id == NTOS_FONT_MONO ? 4 : 1;
@@ -58,7 +63,8 @@ const struct ntos_font *ntos_font_get(enum ntos_font_id id)
         &ntos_font_ui_12, &ntos_font_ui_14, &ntos_font_ui_20, &ntos_font_ui_b14, &ntos_font_mono_13 };
     return b[i];
 #else
-    return 0;           /* call ntos_font_init() first */
+    if (!ntos_font_load_shared || ntos_font_load_shared() != 0) return 0;      /* first use: map the shared atlas */
+    return &g_rt[i];
 #endif
 }
 

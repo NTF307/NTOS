@@ -16,11 +16,11 @@ static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Networ
 struct st { int page; };
 #define ST(a) ((struct st *)(a)->state)
 
-static int is_dark(struct app *a) { return a->env->wm.get_dark(a->env->wm.ctx); }
+static int is_dark(struct app *a) { return app_is_dark(a); }
 
 static void set_dark(struct app *a, int dark)
 {
-    if (is_dark(a) != dark) a->env->wm.set_dark(a->env->wm.ctx, dark);
+    if (is_dark(a) != dark) app_set_dark(a, dark);
     app_invalidate(a);
 }
 

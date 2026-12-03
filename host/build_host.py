@@ -18,9 +18,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 from toolchain import tool  # noqa: E402
 
 OUT = ROOT / "build" / "host"
+OS_ONLY = ("fs_ntos.c", "ntos_app.c")                 # need the NTOS user runtime
+HOST_APPS = ("editor", "imgview", "files", "settings")   # apps/<name>/<name>.c; main.c is the OS entry point
 GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) +
        sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
-       sorted((ROOT / "gui" / "app").glob("*.c")) + sorted((ROOT / "apps").glob("*/*.c")))
+       [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +
+       [ROOT / "apps" / d / (d + ".c") for d in HOST_APPS])
 WARN = ["-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Wno-unused-parameter"]
 
 

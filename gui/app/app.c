@@ -17,9 +17,19 @@ void app_invalidate(struct app *a) { a->dirty = 1; }
 void app_quit(struct app *a) { a->quit = 1; }
 int  app_modal(const struct app *a) { return a->nov > 0; }
 
+void app_set_dark(struct app *a, int dark)
+{
+    if (a->env->wm.set_dark) a->env->wm.set_dark(a->env->wm.ctx, dark);
+}
+
+int app_is_dark(const struct app *a)
+{
+    return a->env->wm.get_dark ? a->env->wm.get_dark(a->env->wm.ctx) : 0;
+}
+
 const struct ntos_theme *app_theme(const struct app *a)
 {
-    return a->env->wm.get_dark(a->env->wm.ctx) ? &ntos_theme_dark : &ntos_theme_light;
+    return app_is_dark(a) ? &ntos_theme_dark : &ntos_theme_light;
 }
 
 int app_hot(const struct app *a, const struct ntos_rect *r)
@@ -865,7 +875,7 @@ struct app *app_create(const struct app_env *env, const struct app_def *def, con
     d.flags = NTOS_WIN_DECORATED | NTOS_WIN_RESIZABLE | def->win_flags;
     a->win = env->wm.create(env->wm.ctx, &d);
     if (a->win <= 0) { env->realloc(env->ctx, a, 0); return NULL; }
-    a->dark_seen = env->wm.get_dark(env->wm.ctx);
+    a->dark_seen = app_is_dark(a);
     if (def->init && def->init(a, arg) < 0) {
         env->wm.destroy(env->wm.ctx, a->win);
         env->realloc(env->ctx, a, 0);
@@ -883,7 +893,7 @@ int app_pump(struct app *a)
     struct ntos_event e;
     while (!a->quit && env->wm.next_event(env->wm.ctx, a->win, &e)) dispatch(a, &e);
     if (a->quit) return 0;
-    int dark = env->wm.get_dark(env->wm.ctx);
+    int dark = app_is_dark(a);
     if (dark != a->dark_seen) { a->dark_seen = dark; a->dirty = 1; }
     if (a->wants_blink || a->nov) {
         uint64_t ph = a->now / 530;

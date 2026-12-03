@@ -101,8 +101,6 @@ static void test_fs(void)
     fs_format_time(0, b, sizeof b); CHECK(!strcmp(b, "1970-01-01 00:00"));
     fs_format_time(1700000000u, b, sizeof b); CHECK(!strcmp(b, "2023-11-14 22:13"));
     fs_format_time(951782400u, b, sizeof b); CHECK(!strcmp(b, "2000-02-29 00:00"));       /* leap day */
-    struct app_fs ntos;
-    CHECK(ntos_fs_backend_init(&ntos) == -NTOS_ENOSYS);
 }
 
 /* ------------------------------------------------------------------ text edit widget */
@@ -641,7 +639,7 @@ static void test_editor(void)
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
     hostwm_press(&H, 0x51, 0); hostwm_press(&H, 0x28, 0);                             /* Down, Enter = "Word wrap" */
-    CHECK(a->nov == 0 && (((struct textedit *)a->state)->flags & TE_WRAP));
+    CHECK(a->nov == 0 && !(((struct textedit *)a->state)->flags & TE_WRAP))        /* default is wrap on; the menu item turns it off */;
 
     /* close with unsaved changes: Cancel keeps the window, Don't save closes */
     hostwm_type(&H, "zzz");

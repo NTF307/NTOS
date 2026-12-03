@@ -471,7 +471,7 @@ static void tick(struct app *a, uint64_t now)
 static int init(struct app *a, const char *arg)
 {
     struct ed *e = ED(a);
-    te_init(&e->te, (te_realloc_fn)a->env->realloc, a->env->ctx, a->env->clip, TE_MONO | TE_LINENUM);
+    te_init(&e->te, (te_realloc_fn)a->env->realloc, a->env->ctx, a->env->clip, TE_MONO | TE_LINENUM | TE_WRAP);
     te_init(&e->find, (te_realloc_fn)a->env->realloc, a->env->ctx, a->env->clip, TE_SINGLE);
     te_init(&e->repl, (te_realloc_fn)a->env->realloc, a->env->ctx, a->env->clip, TE_SINGLE);
     a->wants_blink = 1;
