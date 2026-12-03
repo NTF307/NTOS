@@ -72,8 +72,12 @@ static int power(void *ctx, int action)
 
 int main(int argc, char **argv)
 {
-    int dark = 0;
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dark")) dark = 1;
+    int dark = 0, powertest = -1;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--dark")) dark = 1;
+        if (!strcmp(argv[i], "--powertest=off")) powertest = NTOS_POWER_OFF;           /* qemutest / vmwaretest: shut down by the normal path */
+        if (!strcmp(argv[i], "--powertest=restart")) powertest = NTOS_POWER_RESTART;
+    }
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_dark = wm_get_dark;                      /* the shell follows the system theme (NTOS_WINP_THEME) */
@@ -87,9 +91,14 @@ int main(int argc, char **argv)
     char msg[64];
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
+    uint64_t t0 = sys_time_ms();
     for (;;) {
+        if (powertest >= 0 && sys_time_ms() - t0 > 2500) {               /* a moment after the desktop is up */
+            shell_power(&shell, powertest);
+            powertest = -1;
+        }
         shell_set_clock24(&shell, read_clock24());
         shell_poll(&shell);
-        ntos_wm_wait(shell.power_action ? 50 : 1000);                    /* blocks in the kernel until an event arrives (or the clock needs a look) */
+        ntos_wm_wait(shell.power_action || powertest >= 0 ? 50 : 1000);                    /* blocks in the kernel until an event arrives (or the clock needs a look) */
     }
 }
