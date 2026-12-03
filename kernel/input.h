@@ -21,6 +21,7 @@ void input_set_layout(const struct kbd_layout *l);     /* layout hook: default i
 
 int  input_init(void);                                 /* PS/2 controller, keyboard, mouse; 0 if a keyboard was found */
 void input_post(const struct ntos_event *ev);          /* any context */
+void input_set_notify(void (*fn)(void));               /* called after every posted event (compositor wake-up) */
 int  input_get(struct ntos_event *ev, int wait);       /* 1 = got one; wait != 0 blocks (thread context) */
 void input_set_screen(int w, int h);
 

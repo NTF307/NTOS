@@ -16,6 +16,9 @@ static struct ntos_event queue[QLEN];
 static uint32_t qhead, qtail;
 static struct waitq qwait = WAITQ_INIT;
 
+static void (*notify)(void);
+void input_set_notify(void (*fn)(void)) { notify = fn; }
+
 void input_post(const struct ntos_event *ev)
 {
     spin_lock(&qwait.lock);
@@ -25,6 +28,7 @@ void input_post(const struct ntos_event *ev)
     }
     waitq_wake_one(&qwait);
     spin_unlock(&qwait.lock);
+    if (notify) notify();
 }
 
 int input_get(struct ntos_event *ev, int wait)
@@ -148,7 +152,15 @@ static void kbd_byte(uint8_t b)
 }
 
 /* ---- mouse ------------------------------------------------------------------------------------------------ */
-static int mouse_id, mouse_n, mx, my;
+static int mouse_id, mouse_n, mx, my, mouse_accel = 1;
+
+/* Pointer acceleration: slow moves stay 1:1 (precision), fast flicks cover distance: d + d*d/16. */
+static int accel(int d)
+{
+    int m = d < 0 ? -d : d;
+    m += m * m / 16;
+    return d < 0 ? -m : m;
+}
 static uint8_t mpkt[4], mbtn;
 
 static void mouse_byte(uint8_t b)
@@ -161,6 +173,7 @@ static void mouse_byte(uint8_t b)
     if (mpkt[0] & 0x10) dx -= 256;
     if (mpkt[0] & 0x20) dy -= 256;
     if (mouse_id == 3) { wheel = mpkt[3] & 15; if (wheel & 8) wheel -= 16; }
+    if (mouse_accel) { dx = accel(dx); dy = accel(dy); }
     mx += dx; my -= dy;
     if (mx < 0) mx = 0;
     if (my < 0) my = 0;
@@ -226,6 +239,9 @@ int input_init(void)
     us_init();
     layout = &us_layout;
     mx = scr_w / 2; my = scr_h / 2;
+    {   const char *ma = cmdline_get("mouseaccel");
+        if (ma && ma[0] == '0') mouse_accel = 0;
+    }
     uint32_t w, h;
     if (fb_size(&w, &h)) { scr_w = (int)w; scr_h = (int)h; mx = scr_w / 2; my = scr_h / 2; }
 

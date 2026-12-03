@@ -1,0 +1,9 @@
+gui/draw.c
+gui/font.c
+gui/fontdata.c
+gui/theme.c
+gui/logo.c
+gui/wordmark_data.c
+gui/widgets.c
+gui/shell/shell.c
+lib/u/wmclient.c

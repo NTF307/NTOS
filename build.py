@@ -60,7 +60,8 @@ def build_kernel():
     objs = []
     for s in sorted(kdir.rglob("*.c")):
         objs.append(cc(s, OBJ / "kernel" / (s.relative_to(kdir).as_posix().replace("/", "_") + ".o"), ELF_TARGET, kflags))
-    objs.append(cc(ROOT / "gui" / "fontdata.c", OBJ / "kernel" / "gui_fontdata.o", ELF_TARGET, kflags))
+    for g in ("draw", "font", "fontdata", "theme", "logo", "wordmark_data", "splash", "widgets", "wm/wm"):   # compositor + splash
+        objs.append(cc(ROOT / "gui" / (g + ".c"), OBJ / "kernel" / ("gui_" + g.replace("/", "_") + ".o"), ELF_TARGET, kflags + ["-fno-builtin"]))
     objs.append(cc(ROOT / "lib" / "string.c", OBJ / "kernel" / "lib_string.o", ELF_TARGET, kflags + ["-fno-builtin"]))
     objs.append(cc(ROOT / "lib" / "kprintf.c", OBJ / "kernel" / "lib_kprintf.o", ELF_TARGET, kflags))
     arch = kdir / "arch" / "x86_64"
@@ -126,9 +127,12 @@ def build_apps():
         srcs = sorted(d.glob("*.c"))
         if not d.is_dir() or not srcs:
             continue
+        extra = d / "EXTRA"                      # more sources from elsewhere in the repo (repo-relative, one per line)
+        if extra.exists():
+            srcs += [ROOT / l.strip() for l in extra.read_text().splitlines() if l.strip()]
         objs = []
         for s in srcs:
-            o = OBJ / "apps" / d.name / (s.name + ".o")
+            o = OBJ / "apps" / d.name / (s.parent.name + "_" + s.name + ".o")
             o.parent.mkdir(parents=True, exist_ok=True)
             run([clang, *ELF_TARGET, *USER_CFLAGS, "-c", s, "-o", o])
             objs.append(o)

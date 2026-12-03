@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* The desktop session: gui/shell (wallpaper, taskbar, start menu, About window) running as an ordinary
+ * client of the kernel compositor through SYS_WIN_*. Started by init when there is a framebuffer. */
+#include <ntos.h>
+#include <ntos_wm.h>
+#include <stdio.h>
+#include <string.h>
+#include "../../gui/shell/shell.h"
+
+static struct shell shell;
+
+static void launch(void *ctx, const char *id)
+{
+    (void)ctx;
+    char path[64];
+    struct ntos_stat st;
+    snprintf(path, sizeof path, "/sys/bin/%s", id);
+    if (sys_stat(path, &st) != 0) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "desktop: %s is not installed", id);
+        sys_debug_log(msg);
+        return;
+    }
+    const char *argv[2] = { path, 0 };
+    sys_spawn(path, argv);
+}
+
+static void get_time(void *ctx, struct shell_time *t)
+{
+    (void)ctx;
+    uint64_t s = sys_rtc_time(), d = s / 86400, sod = s % 86400;
+    int64_t z = (int64_t)d + 719468, era = z / 146097, doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    t->mday = (int)(doy - (153 * mp + 2) / 5 + 1);
+    t->mon = (int)(mp < 10 ? mp + 2 : mp - 10);                       /* 0 = January */
+    t->wday = (int)((d + 4) % 7);                                     /* 1970-01-01 was a Thursday */
+    t->hour = (int)(sod / 3600);
+    t->min = (int)(sod / 60 % 60);
+}
+
+int main(int argc, char **argv)
+{
+    int dark = 0;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dark")) dark = 1;
+    struct ntos_wm_client wm;
+    ntos_wm_client_sys(&wm);
+    struct shell_env env = { 0, launch, get_time };
+    if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
+        sys_debug_log("NTOS: desktop FAIL (shell_init)");
+        return 1;
+    }
+    struct wm_win_info list[16];
+    int n = wm.list(0, list, 16);
+    char msg[64];
+    snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
+    sys_debug_log(msg);
+    for (;;) {
+        shell_poll(&shell);
+        ntos_wm_wait(1000);                    /* blocks in the kernel until an event arrives (or the clock needs a look) */
+    }
+}

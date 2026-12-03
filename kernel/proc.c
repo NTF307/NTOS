@@ -208,6 +208,9 @@ int proc_spawn(struct proc *parent, const char *path, const struct kargs *args)
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     for (int i = 0; i < 15 && base[i]; i++) p->name[i] = base[i];
+    {   char canon[PATH_LEN];                                    /* only the read-only /sys/bin/desktop is the shell */
+        if (vfs_canon(cwd, path, canon, sizeof canon) == 0 && !strcmp(canon, "/sys/bin/desktop")) p->shell = 1;
+    }
     p->state = PS_ALIVE;
     p->ppid = parent ? parent->pid : 0;
     p->nthreads = 1;
@@ -278,6 +281,7 @@ void proc_check_killed(void)
 static void proc_teardown(void *arg)
 {
     struct proc *p = arg;
+    gfx_proc_exit(p);                                            /* before the address space goes: surfaces are not ours to free */
     proc_free_resources(p);
     spin_lock(&proc_lock);
     for (struct proc *q = procs, *n; q; q = n) {                 /* children: reap zombies, orphan the rest */
@@ -376,6 +380,18 @@ int proc_thread_create(uint64_t fn, uint64_t arg, uint64_t stack_top)
 }
 
 /* ---- mmap -------------------------------------------------------------------------------------------------- */
+uint64_t proc_va_alloc(struct proc *p, size_t pages)
+{
+    uint64_t va = 0;
+    spin_lock(&p->lock);
+    if (p->mmap_next + pages * PAGE_SIZE <= USER_MMAP_LIMIT) {
+        va = p->mmap_next;
+        p->mmap_next = va + pages * PAGE_SIZE + PAGE_SIZE;           /* guard gap */
+    }
+    spin_unlock(&p->lock);
+    return va;
+}
+
 int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot)
 {
     if (!len || len > (1ull << 32)) return -NTOS_EINVAL;
@@ -403,6 +419,7 @@ int64_t proc_mmap(struct proc *p, uint64_t hint, size_t len, int prot)
 int proc_munmap(struct proc *p, uint64_t addr, size_t len)
 {
     if ((addr & (PAGE_SIZE - 1)) || !len || addr < USER_MMAP_BASE || !USER_OK(addr, len)) return -NTOS_EINVAL;
+    if (gfx_range_shared(p, addr, len)) return -NTOS_EINVAL;         /* window surfaces belong to the compositor */
     as_unmap_free(p->as, addr, (len + PAGE_SIZE - 1) / PAGE_SIZE);
     return 0;
 }
@@ -505,11 +522,15 @@ int fd_close(struct proc *p, int fd)
 }
 
 /* ---- init ---------------------------------------------------------------------------------------------------------- */
-void proc_start_init(void)
+void proc_start_init(int gui)
 {
     struct kargs a;
     kargs_init(&a);
     kargs_add(&a, "/sys/bin/init");
+    kargs_add(&a, gui ? "--gui" : "--text");
+    {   const char *t = cmdline_get("theme");
+        if (t && !strncmp(t, "dark", 4)) kargs_add(&a, "--dark");
+    }
     int r = proc_spawn(0, "/sys/bin/init", &a);
     if (r < 0) kprintf("NTOS: cannot start /sys/bin/init (error %d)\n", r);
 }

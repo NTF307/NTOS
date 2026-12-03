@@ -154,3 +154,26 @@ void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov,
         }
     }
 }
+
+/* Copies a rectangle of an ARGB8888 back buffer to the display (any 32/24/16 bpp layout). */
+void fb_blit(const uint32_t *src, uint32_t stride_px, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (!fbv) return;
+    if (x < 0) { w += x; src -= x; x = 0; }
+    if (y < 0) { h += y; src -= (int64_t)y * stride_px; y = 0; }
+    if (x + w > (int32_t)fb.width) w = (int32_t)fb.width - x;
+    if (y + h > (int32_t)fb.height) h = (int32_t)fb.height - y;
+    if (w <= 0 || h <= 0) return;
+    uint32_t bytes = fb.bpp / 8;
+    int fast = fb.bpp == 32 && fb.red_pos == 16 && fb.green_pos == 8 && fb.blue_pos == 0 && fb.red_size == 8 &&
+               fb.green_size == 8 && fb.blue_size == 8;
+    for (int32_t j = 0; j < h; j++) {
+        const uint32_t *sp = src + (size_t)j * stride_px;
+        uint8_t *dp = fbv + (uint64_t)(y + j) * fb.pitch + (uint64_t)x * bytes;
+        if (fast) { memcpy(dp, sp, (size_t)w * 4); continue; }
+        for (int32_t i = 0; i < w; i++) {
+            uint32_t c = sp[i];
+            put_px(dp + (size_t)i * bytes, pack((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c));
+        }
+    }
+}

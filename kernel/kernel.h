@@ -118,6 +118,7 @@ int  fb_ready(void);
 int  fb_size(uint32_t *w, uint32_t *h);                 /* 0 if there is no framebuffer */
 void fb_fill_rgb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb);
 void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov, uint32_t fg, uint32_t bg);
+void fb_blit(const uint32_t *src, uint32_t stride_px, int32_t x, int32_t y, int32_t w, int32_t h);
 void serial_write(const char *s, size_t n);             /* locked, for console mirroring */
 
 /* ---- gdt/idt/trap -------------------------------------------------------------- */
@@ -277,6 +278,8 @@ void pci_init(void);
 extern uint32_t g_pci_count;
 
 /* ---- user mode: see proc.h / vfs.h / input.h / console.h ---------------------------------- */
+extern uint8_t g_smap;
+extern uint64_t g_cr4_hard;
 void arch_user_init_cpu(void);                /* EFER.SCE, STAR/LSTAR/FMASK, SSE enable */
 
 /* ---- self tests / misc ---------------------------------------------------------------------------- */
