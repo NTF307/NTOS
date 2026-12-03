@@ -128,7 +128,8 @@ static void draw_taskbar(struct shell *s)
         s->task[k].id = wi->id; s->task[k].r = it;
         ntos_color bg = focused ? th->taskbar_active : (s->hover == k + 1) ? th->taskbar_active : th->taskbar_hover;
         ntos_round_rect(&gc, &it, NTOS_CTRL_RADIUS, bg, 0);
-        ntos_icon_draw(&gc, th, ntos_icon_for_title(wi->title), it.x + 8, it.y + (it.h - 20) / 2, 20);
+        int wire = (int)((wi->state >> 16) & 0xFF);                       /* NTOS_WINP_ICON set by the app: enum + 1 */
+        ntos_icon_draw(&gc, th, wire ? wire - 1 : ntos_icon_for_title(wi->title), it.x + 8, it.y + (it.h - 20) / 2, 20);
         ntos_font_draw_ellipsis(&gc, f, it.x + 36, it.y + (it.h - ntos_font_height(f)) / 2, wi->title, -1,
                                 it.w - 36 - 8, mini ? th->text_dim : th->text);
         struct ntos_rect u = focused ? ntos_rect_make(it.x + it.w / 2 - 10, it.y + it.h - 3, 20, 3)

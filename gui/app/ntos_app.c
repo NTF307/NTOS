@@ -3,9 +3,8 @@
 /* Runs a gui/app app as an NTOS process: window client over SYS_WIN_*, files over the VFS calls,
  * clipboard over SYS_CLIPBOARD_*, other apps started with SYS_SPAWN (/sys/bin/<id>).
  *
- * System-wide preferences (theme, clock format) are tiny files in /etc that every app and the
- * desktop can read: /etc/theme ("dark" or "light") and /etc/clock24 ("12" or "24").
- * TODO(kernel): a window property to switch the kernel compositor's theme live (title bars). */
+ * Theme: NTOS_WINP_THEME / screen_info.dark (compositor-wide). Clock format: /etc/clock24 ("12" or "24"),
+ * read by the desktop. */
 #include <ntos.h>
 #include <ntos_wm.h>
 #include <stdio.h>
@@ -16,8 +15,6 @@
 static struct app_fs fs;
 static struct app_clip clip;
 static struct app_settings settings;
-static int g_dark;
-static uint64_t g_dark_checked;
 
 static void *e_realloc(void *ctx, void *p, size_t n)
 {
@@ -66,21 +63,16 @@ static void write_pref(const char *path, const char *text)
 static int e_get_dark(void *ctx)
 {
     (void)ctx;
-    uint64_t now = sys_time_ms();
-    if (now - g_dark_checked >= 300) {                    /* other processes may have changed it */
-        char b[16];
-        g_dark_checked = now;
-        if (read_pref("/etc/theme", b, sizeof b) > 0) g_dark = b[0] == 'd';
-    }
-    return g_dark;
+    struct ntos_screen_info si;
+    memset(&si, 0, sizeof si);
+    sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
+    return (int)si.dark;
 }
 
-static void e_set_dark(void *ctx, int dark)
+static void e_set_dark(void *ctx, int dark)             /* global: the compositor redraws every window */
 {
     (void)ctx;
-    g_dark = dark;
-    g_dark_checked = sys_time_ms();
-    write_pref("/etc/theme", dark ? "dark" : "light");
+    sys_call6(SYS_WIN_SET, 0, NTOS_WINP_THEME, dark ? 1 : 0, 0, 0, 0);
 }
 
 static void e_settings_changed(void *ctx)
@@ -110,8 +102,6 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     clip.set = c_set; clip.get = c_get;
     char b[16];
     settings.clock24 = !(read_pref("/etc/clock24", b, sizeof b) > 0 && b[0] == '1' && b[1] == '2');
-    if (read_pref("/etc/theme", b, sizeof b) > 0) g_dark = b[0] == 'd';
-    g_dark_checked = sys_time_ms();
     ntos_wm_client_sys(&env.wm);
     env.wm.get_dark = e_get_dark;
     env.wm.set_dark = e_set_dark;

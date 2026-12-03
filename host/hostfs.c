@@ -165,6 +165,152 @@ static int h_unlink(void *c, const char *path)
     return ok ? 0 : werr();
 }
 
+static void wipe(const char *dir);
+
+/* ---- fake RAM drives: sizes are bookkeeping only, usage is measured from the sandbox tree ---- */
+#define MB (1024ull * 1024)
+struct hdrv { char name[16], path[48]; uint64_t total; uint32_t flags; int used_slot; };
+static struct hdrv g_drv[FS_DRIVES_MAX];
+static uint64_t g_ram_total = 256 * MB, g_ram_free = 200 * MB;
+
+void hostfs_set_ram(uint64_t total, uint64_t free_ram) { g_ram_total = total; g_ram_free = free_ram; }
+
+static uint64_t tree_bytes(const char *dir, int top)
+{
+    char pat[MAX_PATH];
+    snprintf(pat, sizeof pat, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    uint64_t sum = 0;
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        if (top && (!strcmp(fd.cFileName, "sys") || !strcmp(fd.cFileName, "home") || !strcmp(fd.cFileName, "ram"))) continue;
+        char p[MAX_PATH];
+        snprintf(p, sizeof p, "%s\\%s", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) sum += 4096 + tree_bytes(p, 0);
+        else sum += (((((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow) + 4095) & ~4095ull) + 0;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    return sum;
+}
+
+static void drv_init(void)
+{
+    memset(g_drv, 0, sizeof g_drv);
+    struct hdrv *d = g_drv;
+    strcpy(d->name, "root"); strcpy(d->path, "/"); d->total = 32 * MB; d->used_slot = 1; d++;
+    strcpy(d->name, "sys"); strcpy(d->path, "/sys"); d->total = 1 * MB; d->flags = FS_DRV_RO; d->used_slot = 1; d++;
+    strcpy(d->name, "home"); strcpy(d->path, "/home"); d->total = g_ram_total / 4; d->used_slot = 1;
+}
+
+static int drv_find(const char *name)
+{
+    for (int i = 0; i < FS_DRIVES_MAX; i++) if (g_drv[i].used_slot && !strcmp(g_drv[i].name, name)) return i;
+    return -1;
+}
+
+static uint64_t drv_used(struct hfs *h, const struct hdrv *d)
+{
+    char hp[MAX_PATH];
+    if (map(h, d->path, hp, sizeof hp)) return 0;
+    return tree_bytes(hp, !strcmp(d->path, "/"));
+}
+
+static int h_drives(void *c, struct fs_drive *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < FS_DRIVES_MAX && n < max; i++) {
+        if (!g_drv[i].used_slot) continue;
+        struct fs_drive *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        strcpy(o->name, g_drv[i].name); strcpy(o->path, g_drv[i].path);
+        o->total = g_drv[i].total; o->flags = g_drv[i].flags;
+        o->used = drv_used(c, &g_drv[i]);
+        if (o->used > o->total) o->used = o->total;
+        o->free = o->total - o->used;
+        if (!(o->flags & FS_DRV_RESERVED) && !(o->flags & FS_DRV_RO) && o->free > g_ram_free) o->free = g_ram_free;
+    }
+    return n;
+}
+
+static uint64_t drv_limits(int skip)
+{
+    uint64_t t = 0;
+    for (int i = 0; i < FS_DRIVES_MAX; i++) if (i != skip && g_drv[i].used_slot && !(g_drv[i].flags & FS_DRV_RO)) t += g_drv[i].total;
+    return t;
+}
+
+static int drv_name_ok(const char *n)
+{
+    size_t l = strlen(n);
+    if (l < 1 || l > 15) return 0;
+    for (; *n; n++) if (!((*n >= 'a' && *n <= 'z') || (*n >= '0' && *n <= '9') || *n == '_' || *n == '-')) return 0;
+    return 1;
+}
+
+#define KEEP_FREE (8 * MB)
+static int h_dcreate(void *c, const char *name, uint64_t size, int rsv)
+{
+    if (!drv_name_ok(name) || size < FS_DRIVE_MIN) return -NTOS_EINVAL;
+    if (drv_find(name) >= 0 || !strcmp(name, "root") || !strcmp(name, "sys") || !strcmp(name, "home")) return -NTOS_EEXIST;
+    if (drv_limits(-1) + size > g_ram_total / 4 * 3) return -NTOS_ENOSPC;
+    if (rsv && size + KEEP_FREE > g_ram_free) return -NTOS_ENOMEM;
+    int slot = -1;
+    for (int i = 0; i < FS_DRIVES_MAX; i++) if (!g_drv[i].used_slot) { slot = i; break; }
+    if (slot < 0) return -NTOS_ENOSPC;
+    struct hdrv *d = &g_drv[slot];
+    memset(d, 0, sizeof *d);
+    snprintf(d->name, sizeof d->name, "%s", name);
+    snprintf(d->path, sizeof d->path, "/ram/%s", name);
+    d->total = size; d->used_slot = 1; d->flags = FS_DRV_USER | (rsv ? FS_DRV_RESERVED : 0);
+    char hp[MAX_PATH];
+    if (!map(c, "/ram", hp, sizeof hp)) CreateDirectoryA(hp, NULL);
+    if (!map(c, d->path, hp, sizeof hp)) CreateDirectoryA(hp, NULL);
+    return 0;
+}
+
+static int h_dresize(void *c, const char *name, uint64_t size, int rsv)
+{
+    int i = drv_find(name);
+    if (i < 0) return -NTOS_ENOENT;
+    struct hdrv *d = &g_drv[i];
+    if (d->flags & FS_DRV_RO) return -NTOS_EPERM;
+    if (size < FS_DRIVE_MIN) return -NTOS_EINVAL;
+    if (drv_limits(i) + size > g_ram_total / 4 * 3) return -NTOS_ENOSPC;
+    if (rsv && size > d->total && size - d->total + KEEP_FREE > g_ram_free) return -NTOS_ENOMEM;
+    if (size < drv_used(c, d)) return -NTOS_EBUSY;
+    d->total = size;
+    if (rsv) d->flags |= FS_DRV_RESERVED;
+    return 0;
+}
+
+static int h_ddestroy(void *c, const char *name)
+{
+    int i = drv_find(name);
+    if (i < 0) return -NTOS_ENOENT;
+    if (!(g_drv[i].flags & FS_DRV_USER)) return -NTOS_EPERM;
+    char hp[MAX_PATH];
+    if (!map(c, g_drv[i].path, hp, sizeof hp)) { wipe(hp); RemoveDirectoryA(hp); }
+    g_drv[i].used_slot = 0;
+    return 0;
+}
+
+static int h_raminfo(void *c, uint64_t *t, uint64_t *f) { (void)c; *t = g_ram_total; *f = g_ram_free; return 0; }
+
+static int drive_idx_of(const char *path)
+{
+    int best = -1;
+    size_t bl = 0;
+    for (int i = 0; i < FS_DRIVES_MAX; i++) {
+        if (!g_drv[i].used_slot) continue;
+        size_t l = strlen(g_drv[i].path);
+        if (strncmp(path, g_drv[i].path, l) || (l > 1 && path[l] && path[l] != '/')) continue;
+        if (best < 0 || l > bl) { best = i; bl = l; }
+    }
+    return best;
+}
+
 static int h_rename(void *c, const char *from, const char *to)
 {
     char a[MAX_PATH], b[MAX_PATH];
@@ -173,6 +319,7 @@ static int h_rename(void *c, const char *from, const char *to)
     r = map(c, to, b, sizeof b);
     if (r) return r;
     if (fs_path_readonly(from) || fs_path_readonly(to)) return -NTOS_EPERM;
+    if (drive_idx_of(from) != drive_idx_of(to)) return -NTOS_EXDEV;
     return MoveFileExA(a, b, 0) ? 0 : werr();
 }
 
@@ -216,10 +363,16 @@ int hostfs_reset(struct app_fs *fs, const char *root)
     fs->ctx = h;
     fs->open = h_open; fs->read = h_read; fs->write = h_write; fs->close = h_close; fs->stat = h_stat;
     fs->readdir = h_readdir; fs->mkdir = h_mkdir; fs->unlink = h_unlink; fs->rename = h_rename;
+    fs->drives = h_drives; fs->drive_create = h_dcreate; fs->drive_resize = h_dresize;
+    fs->drive_destroy = h_ddestroy; fs->ram_info = h_raminfo;
+    drv_init();
     /* /sys is created behind the backend's back (it is read-only to the apps) */
     char sys[MAX_PATH];
     snprintf(sys, sizeof sys, "%s\\sys", h->root);
     CreateDirectoryA(sys, NULL);
+    snprintf(sys, sizeof sys, "%s\\home", h->root);
+    CreateDirectoryA(sys, NULL);
+    snprintf(sys, sizeof sys, "%s\\sys", h->root);
     static const char *const files[][2] = { { "README.txt", "NTOS system files.\nThis folder is read-only.\n" }, { "version.txt", "NTOS 0.0.1\n" } };
     for (int i = 0; i < 2; i++) {
         char p[MAX_PATH];

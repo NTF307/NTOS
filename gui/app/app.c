@@ -876,6 +876,7 @@ struct app *app_create(const struct app_env *env, const struct app_def *def, con
     a->win = env->wm.create(env->wm.ctx, &d);
     if (a->win <= 0) { env->realloc(env->ctx, a, 0); return NULL; }
     a->dark_seen = app_is_dark(a);
+    env->wm.set(env->wm.ctx, a->win, NTOS_WINP_ICON, (uint64_t)ntos_icon_for_app_id(def->id) + 1);   /* taskbar icon */
     if (def->init && def->init(a, arg) < 0) {
         env->wm.destroy(env->wm.ctx, a->win);
         env->realloc(env->ctx, a, 0);

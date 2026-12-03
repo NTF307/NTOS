@@ -20,6 +20,13 @@
 struct fs_stat { uint64_t size; uint32_t mtime; uint8_t is_dir, read_only, pad[2]; };   /* mtime: Unix seconds, UTC */
 struct fs_dirent { char name[FS_NAME_MAX]; struct fs_stat st; };
 
+#define FS_DRV_RO       0x2
+#define FS_DRV_RESERVED 0x4
+#define FS_DRV_USER     0x8
+#define FS_DRIVES_MAX   16
+#define FS_DRIVE_MIN    (64 * 1024ull)
+struct fs_drive { char name[16], path[48]; uint64_t total, used, free; uint32_t flags; };
+
 struct app_fs {
     void *ctx;
     int  (*open)(void *ctx, const char *path, int flags);                 /* fd >= 0 */
@@ -30,7 +37,13 @@ struct app_fs {
     int  (*readdir)(void *ctx, const char *path, int (*cb)(void *user, const struct fs_dirent *e), void *user);
     int  (*mkdir)(void *ctx, const char *path);
     int  (*unlink)(void *ctx, const char *path);                          /* file or empty directory */
-    int  (*rename)(void *ctx, const char *from, const char *to);
+    int  (*rename)(void *ctx, const char *from, const char *to);          /* -NTOS_EXDEV across drives */
+    /* RAM drives (optional: NULL when the backend has none) */
+    int  (*drives)(void *ctx, struct fs_drive *out, int max);             /* count, mount order */
+    int  (*drive_create)(void *ctx, const char *name, uint64_t size, int reserve);
+    int  (*drive_resize)(void *ctx, const char *name, uint64_t size, int reserve);
+    int  (*drive_destroy)(void *ctx, const char *name);
+    int  (*ram_info)(void *ctx, uint64_t *total, uint64_t *free_ram);
 };
 
 typedef void *(*fs_realloc_fn)(void *ctx, void *p, size_t n);            /* n == 0 frees */
@@ -53,6 +66,13 @@ int  fs_copy_tree(const struct app_fs *fs, fs_realloc_fn ra, void *rctx, const c
 int  fs_remove_tree(const struct app_fs *fs, fs_realloc_fn ra, void *rctx, const char *path);
 /* "name (copy).ext" style name that does not exist in dir yet. */
 int  fs_unique_name(const struct app_fs *fs, const char *dir, const char *base, const char *suffix, char *out, size_t cap);
+
+/* ---- drives ---- */
+int  fs_drive_list(const struct app_fs *fs, struct fs_drive *out, int max);        /* 0 if unsupported */
+int  fs_drive_of(const struct fs_drive *d, int n, const char *path);              /* index of the drive holding path, or -1 */
+/* Bytes still available to hand out: 3/4 of RAM minus every writable drive's size (0 if unknown). */
+uint64_t fs_ram_budget_left(const struct app_fs *fs, uint64_t *budget);
+const char *fs_error_text(int err);                                               /* human text for -NTOS_E* */
 
 /* ---- formatting ---- */
 void fs_format_size(uint64_t n, char *out, size_t cap);                   /* "12 B", "3.4 KB" */

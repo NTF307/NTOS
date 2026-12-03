@@ -7,13 +7,19 @@
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
 
-enum { P_APPEARANCE, P_TIME, P_NETWORK, P_SOUND, P_DISPLAY, P_ABOUT, P_COUNT };
-static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Network", "Sound", "Display", "About" };
+enum { P_APPEARANCE, P_TIME, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_ABOUT, P_COUNT };
+static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Network", "Sound", "Display", "Storage", "About" };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR };
 
 #define SIDE_W 184
 #define SIDE_ROW 38
 
-struct st { int page; };
+struct st {
+    int page;
+    struct fs_drive drv[FS_DRIVES_MAX]; int ndrv, sel, scroll, reserve, resizing;
+    char pname[FS_NAME_MAX];
+    uint64_t ram_total, ram_free;
+};
 #define ST(a) ((struct st *)(a)->state)
 
 static int is_dark(struct app *a) { return app_is_dark(a); }
@@ -100,6 +106,150 @@ static void note(struct ntos_gc *gc, const struct ntos_theme *th, int x, int y, 
     }
 }
 
+
+/* ---- Storage ---- */
+#define SROW 46
+static void refresh_drives(struct app *a)
+{
+    struct st *s = ST(a);
+    s->ndrv = fs_drive_list(a->env->fs, s->drv, FS_DRIVES_MAX);
+    if (!a->env->fs->ram_info || a->env->fs->ram_info(a->env->fs->ctx, &s->ram_total, &s->ram_free) < 0) s->ram_total = s->ram_free = 0;
+    if (s->sel >= s->ndrv) s->sel = s->ndrv - 1;
+}
+
+static int srows(struct app *a) { struct ntos_rect m = main_rect(a); int r = (m.h - 66 - 96) / SROW; return r < 1 ? 1 : r; }
+static struct ntos_rect srow_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x, m.y + 66 + (i - ST(a)->scroll) * SROW, m.w > 560 ? 560 : m.w, SROW - 4);
+}
+static const int SBW[3] = { 112, 92, 92 };
+static struct ntos_rect sbtn_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    int x = m.x;
+    for (int k = 0; k < i; k++) x += SBW[k] + NTOS_SPACE_S;
+    return ntos_rect_make(x, m.y + m.h - 84, SBW[i], 32);
+}
+static struct ntos_rect sreserve_rect(struct app *a)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x, m.y + m.h - 40, 220, 28);
+}
+static unsigned sbtn_state(struct app *a, int i)
+{
+    struct st *s = ST(a);
+    if (i == 0) return 0;
+    if (s->sel < 0 || s->sel >= s->ndrv) return NTOS_UI_DISABLED;
+    unsigned fl = s->drv[s->sel].flags;
+    if (i == 1) return (fl & FS_DRV_RO) ? NTOS_UI_DISABLED : 0;
+    return (fl & FS_DRV_USER) ? 0 : NTOS_UI_DISABLED;
+}
+
+static void paint_storage(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cap = ntos_font_get(NTOS_FONT_CAPTION);
+    heading(gc, th, m, "Storage", NULL);
+    if (!a->env->fs->drives) { note(gc, th, m->x, m->y + 40, m->w > 460 ? 460 : m->w, "RAM drives are not available."); return; }
+    char line[128], b[24];
+    uint64_t budget, left = fs_ram_budget_left(a->env->fs, &budget);
+    line[0] = 0;
+    fs_format_size(left, b, sizeof b); app_cat(line, sizeof line, b);
+    app_cat(line, sizeof line, " left of the ");
+    fs_format_size(budget, b, sizeof b); app_cat(line, sizeof line, b);
+    app_cat(line, sizeof line, " drive budget  \xC2\xB7  ");
+    fs_format_size(s->ram_free, b, sizeof b); app_cat(line, sizeof line, b);
+    app_cat(line, sizeof line, " RAM free");
+    ntos_font_draw(gc, f, m->x, m->y + 34, line, -1, th->text_dim);
+    int rows = srows(a);
+    for (int i = s->scroll; i < s->ndrv && i < s->scroll + rows; i++) {
+        const struct fs_drive *d = &s->drv[i];
+        struct ntos_rect r = srow_rect(a, i);
+        ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, i == s->sel ? th->accent_soft : app_hot(a, &r) ? th->surface_alt : th->surface, th->border);
+        ntos_font_draw(gc, f, r.x + 12, r.y + 4, d->name, -1, th->text);
+        ntos_font_draw(gc, cap, r.x + 12, r.y + 6 + ntos_font_height(f), d->path, -1, th->text_dim);
+        int bx = r.x + 150, bw = r.w - 150 - 150;
+        if (bw < 40) bw = 40;
+        struct ntos_rect br = ntos_rect_make(bx, r.y + 8, bw, 10);
+        ntos_ui_progress(gc, th, &br, d->total ? (int)(d->used * 100 / d->total) : 0, 100);
+        line[0] = 0;
+        fs_format_size(d->used, b, sizeof b); app_cat(line, sizeof line, b);
+        app_cat(line, sizeof line, " of ");
+        fs_format_size(d->total, b, sizeof b); app_cat(line, sizeof line, b);
+        ntos_font_draw(gc, cap, bx, r.y + 22, line, -1, th->text_dim);
+        const char *badge = (d->flags & FS_DRV_RO) ? "Read-only" : (d->flags & FS_DRV_RESERVED) ? "Reserved" : NULL;
+        if (badge) {
+            int w = ntos_font_width(cap, badge, -1) + 14;
+            struct ntos_rect bg = ntos_rect_make(r.x + r.w - w - 10, r.y + (r.h - 20) / 2, w, 20);
+            ntos_round_rect(gc, &bg, 10, th->surface_alt, th->border);
+            ntos_font_draw(gc, cap, bg.x + 7, bg.y + (bg.h - ntos_font_height(cap)) / 2, badge, -1, th->text);
+        }
+    }
+    static const char *const L[3] = { "New drive...", "Resize...", "Delete" };
+    for (int i = 0; i < 3; i++) {
+        struct ntos_rect r = sbtn_rect(a, i);
+        app_button(a, gc, th, &r, L[i], sbtn_state(a, i));
+    }
+    struct ntos_rect rr = sreserve_rect(a);
+    ntos_ui_checkbox(gc, th, rr.x, rr.y, "Reserve RAM now", s->reserve ? NTOS_UI_CHECKED : 0);
+}
+
+static void storage_error(struct app *a, const char *what, int err)
+{
+    char msg[APP_RESULT_TEXT];
+    app_copy(msg, sizeof msg, what);
+    app_cat(msg, sizeof msg, "\n");
+    app_cat(msg, sizeof msg, fs_error_text(err));
+    app_msgbox(a, D_ERR, "Storage", msg, "OK", 0, 0);
+}
+
+static void storage_action(struct app *a, int i)
+{
+    struct st *s = ST(a);
+    if (sbtn_state(a, i) & NTOS_UI_DISABLED) return;
+    char t[24];
+    if (i == 0) { s->resizing = 0; app_prompt(a, D_NAME, "New drive", "Name (a-z, 0-9, - and _)", "data"); }
+    else if (i == 1) {
+        s->resizing = 1;
+        app_copy(s->pname, sizeof s->pname, s->drv[s->sel].name);
+        t[0] = 0; app_cat_u(t, sizeof t, s->drv[s->sel].total >> 20);
+        app_prompt(a, D_SIZE, "Resize drive", "Size in MB", t);
+    } else {
+        char msg[APP_RESULT_TEXT];
+        app_copy(s->pname, sizeof s->pname, s->drv[s->sel].name);
+        app_copy(msg, sizeof msg, "Delete drive \"");
+        app_cat(msg, sizeof msg, s->pname);
+        app_cat(msg, sizeof msg, "\" and every file on it?\nThis cannot be undone.");
+        app_msgbox(a, D_DEL, "Delete drive", msg, "Delete", "Cancel", 0);
+    }
+}
+
+static void dialog_done(struct app *a, int id, int result, const char *text)
+{
+    struct st *s = ST(a);
+    const struct app_fs *fs = a->env->fs;
+    if (id == D_NAME && result == 1) {
+        if (!text[0]) { storage_error(a, "Could not create the drive.", -NTOS_EINVAL); return; }
+        app_copy(s->pname, sizeof s->pname, text);
+        app_prompt(a, D_SIZE, "New drive", "Size in MB", "16");
+    } else if (id == D_SIZE && result == 1) {
+        uint64_t mb = 0;
+        int ok = text[0] != 0;
+        for (const char *p = text; *p; p++) { if (*p < '0' || *p > '9' || mb > 1000000) { ok = 0; break; } mb = mb * 10 + (uint64_t)(*p - '0'); }
+        int r = !ok || mb == 0 ? -NTOS_EINVAL
+              : s->resizing ? fs->drive_resize(fs->ctx, s->pname, mb << 20, s->reserve)
+                            : fs->drive_create(fs->ctx, s->pname, mb << 20, s->reserve);
+        refresh_drives(a);
+        if (r < 0) storage_error(a, s->resizing ? "Could not resize the drive." : "Could not create the drive.", r);
+    } else if (id == D_DEL && result == 0) {
+        int r = fs->drive_destroy(fs->ctx, s->pname);
+        refresh_drives(a);
+        if (r < 0) storage_error(a, "Could not delete the drive.", r);
+    }
+    app_invalidate(a);
+}
+
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
 {
     struct st *s = ST(a);
@@ -169,6 +319,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         note(gc, th, m.x, m.y + 84, m.w > 460 ? 460 : m.w, "Changing the resolution and scaling is not supported yet.");
         break;
     }
+    case P_STORAGE:
+        paint_storage(a, gc, th, &m);
+        break;
     default:
         ntos_about_paint(gc, th, is_dark(a), m.x, m.y, m.w > 480 ? 480 : m.w);
         break;
@@ -180,14 +333,26 @@ static int event(struct app *a, const struct ntos_event *e)
 {
     struct st *s = ST(a);
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
-        for (int i = 0; i < P_COUNT; i++) { struct ntos_rect r = side_row(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { s->page = i; return 1; } }
+        for (int i = 0; i < P_COUNT; i++) { struct ntos_rect r = side_row(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { s->page = i; if (i == P_STORAGE) refresh_drives(a); return 1; } }
+        if (s->page == P_STORAGE) {
+            refresh_drives(a);
+            for (int i = s->scroll; i < s->ndrv && i < s->scroll + srows(a); i++) { struct ntos_rect r = srow_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { s->sel = i; return 1; } }
+            for (int i = 0; i < 3; i++) { struct ntos_rect r = sbtn_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { storage_action(a, i); return 1; } }
+            struct ntos_rect rr = sreserve_rect(a);
+            if (ntos_rect_contains(&rr, e->x, e->y)) { s->reserve = !s->reserve; return 1; }
+        }
         if (s->page == P_APPEARANCE)
             for (int i = 0; i < 2; i++) { struct ntos_rect c = card_rect(a, i); if (ntos_rect_contains(&c, e->x, e->y)) { set_dark(a, i); return 1; } }
         if (s->page == P_TIME)
             for (int i = 0; i < 2; i++) { struct ntos_rect r = radio_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { set_clock24(a, i); return 1; } }
+    } else if (e->type == NTOS_EV_MOUSE_WHEEL && s->page == P_STORAGE) {
+        s->scroll -= e->wheel;
+        if (s->scroll > s->ndrv - srows(a)) s->scroll = s->ndrv - srows(a);
+        if (s->scroll < 0) s->scroll = 0;
+        return 1;
     } else if (e->type == NTOS_EV_KEY_DOWN && e->key) {
-        if (e->key == KEY_DOWN) { s->page = (s->page + 1) % P_COUNT; return 1; }
-        if (e->key == KEY_UP) { s->page = (s->page + P_COUNT - 1) % P_COUNT; return 1; }
+        if (e->key == KEY_DOWN) { s->page = (s->page + 1) % P_COUNT; if (s->page == P_STORAGE) refresh_drives(a); return 1; }
+        if (e->key == KEY_UP) { s->page = (s->page + P_COUNT - 1) % P_COUNT; if (s->page == P_STORAGE) refresh_drives(a); return 1; }
         if (s->page == P_APPEARANCE && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_dark(a, e->key == KEY_RIGHT); return 1; }
         if (s->page == P_TIME && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_clock24(a, e->key == KEY_RIGHT); return 1; }
     }
@@ -199,11 +364,13 @@ static int init(struct app *a, const char *arg)
     struct st *s = ST(a);
     if (arg) for (int i = 0; i < P_COUNT; i++) if (!strcmp(arg, PAGES[i])) s->page = i;
     if (arg && !strcmp(arg, "about")) s->page = P_ABOUT;
+    s->sel = -1;
+    if (s->page == P_STORAGE) refresh_drives(a);
     return 0;
 }
 
 const struct app_def app_settings = {
     .id = "settings", .name = "Settings", .width = 760, .height = 520,
     .state_size = sizeof(struct st), .nmenus = 0,
-    .init = init, .paint = paint, .event = event,
+    .init = init, .paint = paint, .event = event, .dialog_done = dialog_done,
 };
