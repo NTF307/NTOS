@@ -263,7 +263,7 @@ static int load(struct app *a, const char *path)
 }
 
 /* ---- layout ---- */
-struct lay { struct ntos_rect video, bar, play, time, seek, vol; };
+struct lay { struct ntos_rect video, bar, play, time, seek, vol, vicon, vslider; };
 
 static void layout(struct app *a, struct lay *l)
 {
@@ -276,20 +276,48 @@ static void layout(struct app *a, struct lay *l)
     l->bar = ntos_rect_make(c.x, c.y + c.h - bh, c.w, bh);
     l->play = ntos_rect_make(l->bar.x + NTOS_SPACE_M, l->bar.y + 12, 72, 32);
     l->time = ntos_rect_make(l->play.x + l->play.w + NTOS_SPACE_M, l->bar.y, 118, bh);
-    l->vol = ntos_rect_make(l->bar.x + l->bar.w - NTOS_SPACE_M - 90, l->bar.y + 12, 90, 32);
+    l->vol = ntos_rect_make(l->bar.x + l->bar.w - NTOS_SPACE_M - 98, l->bar.y + 12, 98, 32);
+    l->vicon = ntos_rect_make(l->vol.x, l->vol.y + 4, 24, 24);                         /* speaker: click = mute */
+    l->vslider = ntos_rect_make(l->vol.x + 32, l->vol.y, 66, 32);
     int sx = l->time.x + l->time.w + NTOS_SPACE_S, ex = l->vol.x - NTOS_SPACE_M;
     l->seek = ntos_rect_make(sx, l->bar.y + 12, ex > sx ? ex - sx : 0, 32);
 }
 
-static void fmt_time(char *s, size_t cap, uint64_t ms)
+/* m:ss, or m:ss.t for clips under 10 s (a 4.5 s clip must not read 0:04); the total of longer clips rounds up */
+static void fmt_time(char *s, size_t cap, uint64_t ms, int tenths, int round_up)
 {
     uint64_t t = ms / 1000;
+    if (round_up && !tenths && ms % 1000) t++;
     s[0] = 0;
     if (t >= 3600) { app_cat_u(s, cap, t / 3600); app_cat(s, cap, ":"); t %= 3600; if (t / 60 < 10) app_cat(s, cap, "0"); }
     app_cat_u(s, cap, t / 60);
     app_cat(s, cap, ":");
     if (t % 60 < 10) app_cat(s, cap, "0");
     app_cat_u(s, cap, t % 60);
+    if (tenths) { app_cat(s, cap, "."); app_cat_u(s, cap, ms % 1000 / 100); }
+}
+
+/* a small speaker; waves when the sound is on, a cross when muted */
+static void draw_speaker(struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r, int muted, int level)
+{
+    int x = r->x, y = r->y + r->h / 2;
+    struct ntos_rect body = ntos_rect_make(x + 1, y - 4, 5, 8);
+    ntos_fill_rect(gc, &body, th->text);
+    for (int i = 0; i < 7; i++) {
+        struct ntos_rect c = ntos_rect_make(x + 6 + i, y - 4 - i, 1, 8 + 2 * i);
+        ntos_fill_rect(gc, &c, th->text);
+    }
+    if (muted || level <= 0) {
+        for (int i = 0; i < 9; i++) {
+            struct ntos_rect d1 = ntos_rect_make(x + 15 + i, y - 4 + i, 2, 2), d2 = ntos_rect_make(x + 15 + i, y + 4 - i, 2, 2);
+            ntos_fill_rect(gc, &d1, th->danger);
+            ntos_fill_rect(gc, &d2, th->danger);
+        }
+        return;
+    }
+    struct ntos_rect w1 = ntos_rect_make(x + 16, y - 4, 2, 8), w2 = ntos_rect_make(x + 20, y - 7, 2, 14);
+    ntos_fill_rect(gc, &w1, th->text_dim);
+    if (level > 40) ntos_fill_rect(gc, &w2, th->text_dim);
 }
 
 static int slider_value(const struct ntos_rect *r, int x, int max)
@@ -441,17 +469,19 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     app_button(a, gc, th, &l.play, v->playing ? "Pause" : (v->ended ? "Replay" : "Play"), v->loaded ? NTOS_UI_DEFAULT : NTOS_UI_DISABLED);
     char s[48], t1[24], t2[24];
     uint64_t cur = v->loaded ? (v->playing ? v->pos_ms : v->pos_ms) : 0;
-    fmt_time(t1, sizeof t1, cur); fmt_time(t2, sizeof t2, v->loaded ? v->av.duration_ms : 0);
+    int tenths = v->loaded && v->av.duration_ms < 10000;
+    fmt_time(t1, sizeof t1, cur, tenths, 0); fmt_time(t2, sizeof t2, v->loaded ? v->av.duration_ms : 0, tenths, 1);
     s[0] = 0; app_cat(s, sizeof s, t1); app_cat(s, sizeof s, " / "); app_cat(s, sizeof s, t2);
     ntos_font_draw(gc, c, l.time.x, l.time.y + (l.time.h - ntos_font_height(c)) / 2, s, -1, th->text_dim);
     if (l.seek.w > 8) {
         struct ntos_rect tr = ntos_rect_make(l.seek.x, l.seek.y + l.seek.h / 2 - 3, l.seek.w, 6);
         ntos_ui_progress(gc, th, &tr, v->loaded ? (int)(cur > v->av.duration_ms ? v->av.duration_ms : cur) : 0, v->loaded ? (int)v->av.duration_ms : 1);
     }
-    struct ntos_rect vr = ntos_rect_make(l.vol.x, l.vol.y + l.vol.h / 2 - 3, l.vol.w, 6);
+    draw_speaker(gc, th, &l.vicon, v->muted, v->vol);
+    struct ntos_rect vr = ntos_rect_make(l.vslider.x, l.vslider.y + l.vslider.h / 2 - 3, l.vslider.w, 6);
     ntos_ui_progress(gc, th, &vr, v->muted ? 0 : v->vol, 100);
     const char *vl = v->no_device ? "no sound device" : (v->muted ? "muted" : 0);
-    if (vl) ntos_font_draw(gc, c, l.vol.x + l.vol.w - ntos_font_width(c, vl, -1), l.bar.y + 2, vl, -1, th->text_dim);
+    if (vl) ntos_font_draw(gc, c, l.vol.x + l.vol.w - ntos_font_width(c, vl, -1), l.bar.y + 1, vl, -1, th->text_dim);
 }
 
 /* ---- input ---- */
@@ -467,14 +497,15 @@ static int event(struct app *a, const struct ntos_event *e)
             seek(a, (uint64_t)slider_value(&l.seek, e->x, (int)v->av.duration_ms));
             return 1;
         }
-        if (!v->hide_ui && ntos_rect_contains(&l.vol, e->x, e->y)) {
-            v->drag = 2; v->muted = 0; v->vol = slider_value(&l.vol, e->x, 100); apply_volume(a); a->dirty = 1;
+        if (!v->hide_ui && ntos_rect_contains(&l.vicon, e->x, e->y)) { command(a, C_MUTE); return 1; }
+        if (!v->hide_ui && ntos_rect_contains(&l.vslider, e->x, e->y)) {
+            v->drag = 2; v->muted = 0; v->vol = slider_value(&l.vslider, e->x, 100); apply_volume(a); a->dirty = 1;
             return 1;
         }
         if (ntos_rect_contains(&l.video, e->x, e->y) && v->loaded) { command(a, C_PLAY); return 1; }
     } else if (e->type == NTOS_EV_MOUSE_MOVE && v->drag) {
         if (v->drag == 1) seek(a, (uint64_t)slider_value(&l.seek, e->x, (int)v->av.duration_ms));
-        else { v->vol = slider_value(&l.vol, e->x, 100); apply_volume(a); a->dirty = 1; }
+        else { v->vol = slider_value(&l.vslider, e->x, 100); apply_volume(a); a->dirty = 1; }
         return 1;
     } else if (e->type == NTOS_EV_MOUSE_UP) {
         v->drag = 0;

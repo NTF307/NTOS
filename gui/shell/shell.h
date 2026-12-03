@@ -23,6 +23,9 @@ struct shell_env {
     void *ctx;
     void (*launch)(void *ctx, const char *app_id);          /* start-menu entry chosen */
     void (*get_time)(void *ctx, struct shell_time *t);       /* wall clock */
+    uint64_t (*now_ms)(void *ctx);                           /* optional: monotonic clock for the shutdown timeout */
+    int  (*power)(void *ctx, int action);                    /* NTOS_POWER_OFF / _RESTART after the apps were asked to close;
+                                                                returns only if the machine did not go down (-errno) */
 };
 
 struct shell_app { const char *name; const char *id; };
@@ -36,6 +39,11 @@ struct shell {
     int hover;                             /* taskbar: 0 none, -1 start, k+1 task k */
     int menu_hover, menu_sel;
     int about_hover_close;
+    int power_win, power_hover, power_sel;     /* "Shut down" sheet: window id, hovered / keyboard-selected button */
+    int power_action;                          /* 0 none, 1 + NTOS_POWER_*: apps are being closed */
+    int power_sent;                            /* env.power was called */
+    int power_error;                           /* the power call came back with an error */
+    uint64_t power_deadline; int power_polls;
     struct shell_time time, drawn_time;
     int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
     struct { int id; struct ntos_rect r; } task[SHELL_MAX_TASKS];
@@ -51,6 +59,8 @@ int  shell_init(struct shell *s, const struct ntos_wm_client *wm, const struct s
 void shell_poll(struct shell *s);
 void shell_set_theme(struct shell *s, const struct ntos_theme *th);   /* repaint everything */
 void shell_show_about(struct shell *s);
+void shell_show_power(struct shell *s);                       /* the Shut down / Restart / Cancel sheet */
+void shell_power(struct shell *s, int action);                /* ask every app to close, then env.power (3 s at most) */
 void shell_set_clock24(struct shell *s, int clock24);
 void shell_toggle_menu(struct shell *s);
 void shell_shutdown(struct shell *s);

@@ -125,6 +125,13 @@ static void env_time(void *ctx, struct shell_time *t)
     *t = h->clock;
 }
 
+static int env_power(void *ctx, int action)
+{
+    struct hostwm *h = ctx;
+    h->power_calls++; h->last_power = action;
+    return h->power_result;
+}
+
 /* ------------------------------------------------------------------ lifecycle */
 int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, int with_shell)
 {
@@ -152,7 +159,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.audio = &h->audio; h->env.log = env_log;
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

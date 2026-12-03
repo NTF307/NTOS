@@ -11,6 +11,7 @@
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
+#include "../kernel/power.h"
 #include "../apps/netbox/claude_gui.h"
 
 static int g_pass, g_fail;
@@ -1695,8 +1696,8 @@ static void test_claude_gui_more(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 7 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
-          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "video") && !strcmp(shell_apps[6].id, "about"));
+    CHECK(shell_app_count == 8 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
+          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "video") && !strcmp(shell_apps[6].id, "about") && !strcmp(shell_apps[7].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -2001,11 +2002,17 @@ static void video_play(void)
     video_info(a, &vi);
     CHECK(!vi.playing);
     int bar_y = c.y + c.h - 56, play_x = c.x + NTOS_SPACE_M, time_x = play_x + 72 + NTOS_SPACE_M, seek_x = time_x + 118 + NTOS_SPACE_S;
-    int vol_x = c.x + c.w - NTOS_SPACE_M - 90, seek_w = vol_x - NTOS_SPACE_M - seek_x;
+    int vol_x = c.x + c.w - NTOS_SPACE_M - 98, seek_w = vol_x - NTOS_SPACE_M - seek_x;
     hostwm_app_click(&H, a, seek_x + seek_w * 3 / 4, bar_y + 28, NTOS_BTN_LEFT);
     video_info(a, &vi);
     CHECK(vi.pos_ms >= 1400 && vi.pos_ms <= 1600 && vi.shown >= 14 && vi.shown <= 16 && !vi.playing);
-    hostwm_app_click(&H, a, vol_x + 45, bar_y + 28, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, vol_x + 32 + 33, bar_y + 28, NTOS_BTN_LEFT);
+    video_info(a, &vi);
+    CHECK(vi.vol >= 48 && vi.vol <= 52);
+    hostwm_app_click(&H, a, vol_x + 12, bar_y + 28, NTOS_BTN_LEFT);                    /* the speaker mutes */
+    video_info(a, &vi);
+    CHECK(vi.vol == 0);
+    hostwm_app_click(&H, a, vol_x + 12, bar_y + 28, NTOS_BTN_LEFT);
     video_info(a, &vi);
     CHECK(vi.vol >= 48 && vi.vol <= 52);
     hostwm_app_click(&H, a, play_x + 30, bar_y + 28, NTOS_BTN_LEFT);                    /* the Play button */
@@ -2169,6 +2176,58 @@ static void video_fuzz(void)
     }
 }
 
+/* ------------------------------------------------------------------ ACPI \_S5 scan (kernel/power.c) */
+static void test_power_aml(void)
+{
+    uint8_t a = 99, b = 99;
+    static const uint8_t qemu[] = { 0x10, 0x20, 0x08, '_', 'S', '5', '_', 0x12, 0x06, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14, 0x0B };
+    CHECK(acpi_find_s5(qemu, sizeof qemu, &a, &b) == 0 && a == 0 && b == 0);
+    static const uint8_t hw[] = { 0xA0, 0x08, 0x5C, '_', 'S', '5', '_', 0x12, 0x08, 0x04, 0x0A, 0x05, 0x0A, 0x05, 0x00, 0x00, 0x86 };
+    CHECK(acpi_find_s5(hw, sizeof hw, &a, &b) == 0 && a == 5 && b == 5);
+    static const uint8_t split[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x0B, 0x04, 0x0A, 0x07, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(acpi_find_s5(split, sizeof split, &a, &b) == 0 && a == 7 && b == 3);
+    static const uint8_t word[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x09, 0x02, 0x0B, 0x06, 0x00, 0x01, 0x00, 0x00 };
+    CHECK(acpi_find_s5(word, sizeof word, &a, &b) == 0 && a == 6 && b == 1);
+    static const uint8_t two[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x41, 0x0A, 0x04, 0x0A, 0x02, 0x0A, 0x04, 0, 0, 0, 0 };    /* two-byte PkgLength */
+    CHECK(acpi_find_s5(two, sizeof two, &a, &b) == 0 && a == 2 && b == 4);
+    /* not a Name object / not constants / out of range values are refused */
+    static const uint8_t str[] = { 'x', '_', 'S', '5', '_', 0x12, 0x06, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(acpi_find_s5(str, sizeof str, &a, &b) < 0);
+    static const uint8_t ref[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x06, 0x04, 'S', 'L', 'P', 'A', 0x00, 0x00 };
+    CHECK(acpi_find_s5(ref, sizeof ref, &a, &b) < 0);
+    static const uint8_t big[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x06, 0x04, 0x0A, 0x09, 0x0A, 0x02, 0x00, 0x00 };
+    CHECK(acpi_find_s5(big, sizeof big, &a, &b) < 0);
+    static const uint8_t wordbig[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x09, 0x04, 0x0B, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(acpi_find_s5(wordbig, sizeof wordbig, &a, &b) < 0);
+    static const uint8_t one[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00 };         /* one element only */
+    CHECK(acpi_find_s5(one, sizeof one, &a, &b) < 0);
+    /* a bogus first match does not hide a real one */
+    uint8_t mix[64];
+    memset(mix, 0xAA, sizeof mix);
+    memcpy(mix + 3, str, sizeof str);
+    memcpy(mix + 30, hw, sizeof hw);
+    CHECK(acpi_find_s5(mix, sizeof mix, &a, &b) == 0 && a == 5 && b == 5);
+    CHECK(acpi_find_s5(NULL, 0, &a, &b) < 0 && acpi_find_s5(hw, 3, &a, &b) < 0);
+    /* every prefix of a valid object: no read past the end, and no result until both values are there */
+    int early = 0;
+    for (size_t n = 0; n < sizeof split; n++) if (acpi_find_s5(split, n, &a, &b) == 0 && n < 12) early++;
+    CHECK(early == 0);
+    /* random tables with planted names must never crash */
+    uint32_t seed = 12345;
+    int found = 0;
+    for (int it = 0; it < 20000; it++) {
+        uint8_t buf[96];
+        for (unsigned i = 0; i < sizeof buf; i++) { seed = seed * 1664525u + 1013904223u; buf[i] = (uint8_t)(seed >> 24); }
+        size_t at = (seed >> 8) % (sizeof buf - 4);
+        memcpy(buf + at, "_S5_", 4);
+        if (at) buf[at - 1] = 0x08;
+        if (at + 4 < sizeof buf && (seed & 1)) buf[at + 4] = 0x12;
+        size_t len = (seed >> 16) % (sizeof buf + 1);
+        if (acpi_find_s5(buf, len, &a, &b) == 0) { found++; CHECK(a <= 7 && b <= 7); }
+    }
+    CHECK(found >= 0);
+}
+
 int test_apps_run(const char *testdata, const char *extra, const char *fnt)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2191,6 +2250,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     video_play();
     video_errors();
     video_fuzz();
+    test_power_aml();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
     printf("apps: %d passed, %d failed\n", g_pass, g_fail);

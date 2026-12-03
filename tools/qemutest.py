@@ -179,6 +179,9 @@ class Monitor:
             self.q.close()
 
 
+LAST_EXIT = None
+
+
 def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000", extra=None):
     """script = (ready_regex, fn(Monitor)): once ready_regex shows up on serial, fn drives the guest through the
     monitor (keys, mouse, screendump); boot() keeps waiting for done_pred."""
@@ -210,6 +213,8 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
                 break
             time.sleep(0.25)
     finally:
+        global LAST_EXIT
+        LAST_EXIT = p.poll()                          # None: QEMU was still running (we kill it); 0: it exited by itself
         if p.poll() is None:
             p.kill()
         p.wait()
@@ -348,7 +353,7 @@ def gui_script(outdir, absolute=False):
         m.click()
         time.sleep(1.0)
         m.screendump(Path(outdir) / "gui-menu.ppm")
-        goto(m, 94, 684, (60, -58))                              # "About NTOS" is the last start-menu item
+        goto(m, 94, 640, (60, -102))                             # "About NTOS": second to last (Shut Down... is last)
         m.click()
         time.sleep(2.0)
         m.screendump(Path(outdir) / "gui-about.ppm")
@@ -591,6 +596,48 @@ def check_video(text, wav):
     if dur < 3.0:
         return False, "sound lasted %.2f s, expected about 4.5 s" % dur
     return True, "45 frames, %d dropped, %.1f s of sound captured from the mixer" % (dropped, dur)
+
+
+def power_script(restart):
+    """Start button -> Shut Down... -> the sheet: Enter = Shut down, Tab then Enter = Restart (vmmouse absolute pointer)."""
+    def run(m):
+        time.sleep(1.5)
+        m.move_abs(34, 742)                                      # start button
+        time.sleep(0.3)
+        m.click()
+        time.sleep(1.0)
+        m.move_abs(94, 684)                                      # "Shut Down...": the last start-menu item
+        m.click()
+        time.sleep(1.5)
+        if restart:
+            m.cmd("sendkey tab", 0.3)
+        m.cmd("sendkey ret", 0.3)
+    return run
+
+
+def check_power_off(text, exited):
+    if exited != 0:
+        return False, "QEMU did not exit by itself (exit status %r): the machine was not powered off" % (exited,)
+    for want in ("NTOS: power: off requested", "NTOS: desktop: powering off", "NTOS: power: S5 SLP_TYP"):
+        if want not in text:
+            return False, "serial log has no '%s'" % want
+    if "did not power" in text or "FAIL" in text or "PANIC" in text:
+        return False, "error line in serial output"
+    return True, "QEMU exited by itself after the ACPI S5 write"
+
+
+def check_restart(text):
+    if len(re.findall(r"NTOS: kernel ok ", text)) < 2:
+        return False, "no second 'NTOS: kernel ok': the machine did not restart"
+    for want in ("NTOS: power: restart requested", "NTOS: desktop: restarting"):
+        if want not in text:
+            return False, "serial log has no '%s'" % want
+    if len(re.findall(r"NTOS: desktop ok", text)) < 2:
+        return False, "the desktop did not come up after the restart"
+    if "FAIL" in text or "PANIC" in text:
+        return False, "error line in serial output"
+    how = re.search(r"NTOS: power: reset via ([^\r\n]+)", text)
+    return True, "booted twice (reset via %s)" % (how.group(1) if how else "the FADT/hardware reset")
 
 
 AUDIO_CARDS = {
@@ -987,7 +1034,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                m.move_abs(94, 650)                                      # "Video Player": the item above About
+                m.move_abs(94, 606)                                      # "Video Player": the item above About
                 m.click()
                 time.sleep(2.0)
                 m.cmd("sendkey ctrl-o", 0.5)
@@ -1003,6 +1050,22 @@ def main():
             if ok and ("FAIL" in text or "PANIC" in text):
                 ok, info = False, "error line in serial output"
             report(f"video {kind} smp=2", ok, info, text, err)
+        for kind in ("bios-floppy", "uefi"):
+            if not want(f"power off {kind}") and not want("power off") and not want("power"):
+                continue
+            text, err = boot(kind, IMG, 2, a.timeout or 150, tmp, lambda t: "FAIL" in t or "PANIC" in t,
+                             a.verbose, f"poweroff-{kind}", script=("NTOS: desktop ok", power_script(False)), cpu="max")
+            ok, info = check_power_off(text, LAST_EXIT)
+            report(f"power off {kind} smp=2", ok, info, text, err)
+        for kind in ("bios-floppy", "uefi"):
+            if not want(f"restart {kind}") and not want("restart") and not want("power"):
+                continue
+            text, err = boot(kind, IMG, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or len(re.findall(r"NTOS: desktop ok", t)) >= 2,
+                             a.verbose, f"restart-{kind}", script=("NTOS: desktop ok", power_script(True)), cpu="max",
+                             extra=["-action", "reboot=reset"])
+            ok, info = check_restart(text)
+            report(f"restart {kind} smp=2", ok, info, text, err)
         if want("shots"):
             for theme in ("light", "dark"):
                 img = IMG
