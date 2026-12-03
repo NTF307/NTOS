@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 NTF307 and NTOS contributors
+"""NTOS build driver (run from the repo root, native Windows, no make).
+
+    python build.py image          build everything -> build/ntos.img (1,474,560 bytes)
+    python build.py run            boot build/ntos.img in QEMU (legacy BIOS, floppy)
+    python build.py run --uefi     same, UEFI via OVMF
+    python build.py clean
+"""
+import argparse
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "tools"))
+import toolchain                      # noqa: E402
+import mkfloppy                       # noqa: E402
+import mkramdisk                      # noqa: E402
+
+BUILD = ROOT / "build"
+OBJ = BUILD / "obj"
+IMG = BUILD / "ntos.img"
+
+COMMON_C = ["-std=c11", "-Wall", "-Wextra", "-Os", "-ffreestanding", "-fno-stack-protector",
+            "-fno-pic", "-fno-pie", "-mno-red-zone", "-mgeneral-regs-only",
+            "-ffunction-sections", "-fdata-sections", "-I", str(ROOT / "include"), "-I", str(ROOT / "lib" / "include")]
+ELF_TARGET = ["--target=x86_64-unknown-elf"]
+EFI_TARGET = ["--target=x86_64-unknown-windows", "-fshort-wchar", "-mno-stack-arg-probe"]
+
+
+def run(cmd):
+    cmd = [str(c) for c in cmd]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.stdout.strip():
+        print(r.stdout.strip())
+    if r.stderr.strip():
+        print(r.stderr.strip(), file=sys.stderr)
+    if r.returncode:
+        raise SystemExit(f"build: command failed ({r.returncode}): {' '.join(cmd[:3])} ...")
+
+
+def cc(src, out, target, extra=()):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    run([toolchain.tool("clang"), *target, *COMMON_C, *extra, "-c", src, "-o", out])
+    return out
+
+
+def build_kernel():
+    objs = [cc(s, OBJ / "kernel" / (s.stem + ".o"), ELF_TARGET, ["-mcmodel=kernel"])
+            for s in sorted((ROOT / "kernel").glob("*.c"))]
+    objs.append(cc(ROOT / "lib" / "string.c", OBJ / "kernel" / "string.o", ELF_TARGET, ["-mcmodel=kernel", "-fno-builtin"]))
+    objs.append(cc(ROOT / "lib" / "kprintf.c", OBJ / "kernel" / "kprintf.o", ELF_TARGET, ["-mcmodel=kernel"]))
+    out = BUILD / "NTOS.SYS"
+    run([toolchain.tool("ld.lld"), "-T", ROOT / "kernel" / "kernel.ld", "-z", "max-page-size=4096",
+         "--gc-sections", "-static", "-o", out, *objs])
+    return out
+
+
+def build_bios():
+    nasm = toolchain.tool("nasm")
+    s1 = BUILD / "stage1.bin"
+    run([nasm, "-f", "bin", ROOT / "boot/bios/stage1.asm", "-o", s1])
+    if s1.stat().st_size != 512:
+        raise SystemExit("build: stage1 is not 512 bytes")
+    objs = [cc(ROOT / "boot/bios/main.c", OBJ / "bios" / "main.o", ELF_TARGET, ["-mcmodel=small"]),
+            cc(ROOT / "boot/common/boot.c", OBJ / "bios" / "boot.o", ELF_TARGET, ["-mcmodel=small"]),
+            cc(ROOT / "lib/string.c", OBJ / "bios" / "string.o", ELF_TARGET, ["-mcmodel=small", "-fno-builtin"])]
+    elf = BUILD / "stage2c.elf"
+    run([toolchain.tool("ld.lld"), "-T", ROOT / "boot/bios/stage2c.ld", "--gc-sections", "-static", "-o", elf, *objs])
+    cbin = BUILD / "stage2c.bin"
+    run([toolchain.tool("llvm-objcopy"), "-O", "binary", elf, cbin])
+    s2 = BUILD / "stage2.bin"
+    run([nasm, "-f", "bin", "-I", str(BUILD) + "/", ROOT / "boot/bios/stage2.asm", "-o", s2])
+    return s1, s2, cbin
+
+
+def build_uefi():
+    objs = [cc(ROOT / "boot/uefi/main.c", OBJ / "uefi" / "main.o", EFI_TARGET),
+            cc(ROOT / "boot/common/boot.c", OBJ / "uefi" / "boot.o", EFI_TARGET),
+            cc(ROOT / "lib/string.c", OBJ / "uefi" / "string.o", EFI_TARGET, ["-fno-builtin"])]
+    out = BUILD / "BOOTX64.EFI"
+    run([toolchain.tool("lld-link"), "/subsystem:efi_application", "/entry:efi_main", "/nodefaultlib",
+         "/opt:ref", "/opt:icf", "/base:0x100000", "/dynamicbase",
+         "/nologo", f"/out:{out}", *objs])
+    return out
+
+
+def build_ramdisk():
+    root = BUILD / "ramdisk_root"
+    (root / "etc").mkdir(parents=True, exist_ok=True)
+    (root / "etc" / "motd.txt").write_text("Welcome to NTOS.\n")
+    (root / "etc" / "version").write_text("ntos 0.0.1-boot\n")
+    out = BUILD / "RAMDISK.IMG"
+    mkramdisk.main(["-o", str(out), "--root", str(root)])
+    return out
+
+
+def cmd_image(_a=None):
+    BUILD.mkdir(exist_ok=True)
+    kernel = build_kernel()
+    s1, s2, cbin = build_bios()
+    efi = build_uefi()
+    rd = build_ramdisk()
+    b = mkfloppy.Builder()
+    b.add_file("NTOS.SYS", kernel.read_bytes())
+    b.add_file("RAMDISK.IMG", rd.read_bytes())
+    b.add_file("EFI/BOOT/BOOTX64.EFI", efi.read_bytes())
+    img = b.build(s1.read_bytes(), s2.read_bytes())
+    files = mkfloppy.read_fat12(img)
+    free = files.pop("\0free_bytes")
+    for name, src in (("NTOS.SYS", kernel), ("RAMDISK.IMG", rd), ("EFI/BOOT/BOOTX64.EFI", efi)):
+        assert files[name] == src.read_bytes(), f"read-back mismatch {name}"
+    assert len(img) == 1474560
+    IMG.write_bytes(img)
+    print("\nbinary sizes (bytes):")
+    for label, n in (("stage1 (boot sector)", s1.stat().st_size), ("stage2 (asm + C blob)", s2.stat().st_size),
+                     ("  of which C blob", cbin.stat().st_size), ("NTOS.SYS", kernel.stat().st_size),
+                     ("BOOTX64.EFI", efi.stat().st_size), ("RAMDISK.IMG", rd.stat().st_size)):
+        print(f"  {label:24}{n:>9}")
+    print(f"image: {IMG} {len(img)} bytes, free space on image: {free} bytes")
+    return 0
+
+
+def qemu_args(uefi, display=("-display", "gtk")):
+    q = [toolchain.tool("qemu-system-x86_64"), "-m", "256", *display, "-serial", "stdio"]
+    if uefi:
+        vars_copy = BUILD / "ovmf_vars.fd"
+        shutil.copyfile(Path(toolchain.firmware("ovmf-code")).with_name("edk2-i386-vars.fd"), vars_copy)
+        q += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={toolchain.firmware('ovmf-code')}",
+              "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+              "-drive", f"file={IMG},if=none,id=ntos,format=raw", "-device", "usb-ehci", "-device", "usb-storage,drive=ntos"]
+    else:
+        q += ["-drive", f"if=floppy,format=raw,file={IMG}", "-boot", "a"]
+    return q
+
+
+def cmd_run(a):
+    if not IMG.exists():
+        cmd_image()
+    return subprocess.call([str(x) for x in qemu_args(a.uefi)])
+
+
+def cmd_clean(_a=None):
+    shutil.rmtree(BUILD, ignore_errors=True)
+    print("build: cleaned")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("image").set_defaults(fn=cmd_image)
+    r = sub.add_parser("run")
+    r.add_argument("--uefi", action="store_true")
+    r.set_defaults(fn=cmd_run)
+    sub.add_parser("clean").set_defaults(fn=cmd_clean)
+    a = ap.parse_args()
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
