@@ -23,7 +23,10 @@ HOST_APPS = ("editor", "imgview", "files", "settings")   # apps/guibox/<name>.c;
 GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) +
        sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
        [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +
-       [ROOT / "apps" / "guibox" / (d + ".c") for d in HOST_APPS])
+       [ROOT / "apps" / "guibox" / (d + ".c") for d in HOST_APPS] +
+       [ROOT / "apps" / "netbox" / "claude_gui.c", ROOT / "http" / "http.c", ROOT / "host" / "tls_stub.c"] +
+       sorted((ROOT / "apps" / "claude" / "src").glob("*.c")))
+INC = [f"-I{ROOT / 'http'}", f"-I{ROOT / 'tls'}", f"-I{ROOT / 'third_party' / 'bearssl' / 'inc'}"]
 WARN = ["-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Wno-unused-parameter"]
 
 
@@ -37,7 +40,7 @@ def run(cmd, **kw):
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
     clang = tool("clang")
-    common = ["-O2", "-std=c11", "-g", f"-I{ROOT / 'include'}", *WARN]
+    common = ["-O2", "-std=c11", "-g", f"-I{ROOT / 'include'}", *INC, *WARN]
     run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "demo_desktop.c",
          "-o", OUT / "demo_desktop.exe", "-luser32", "-lgdi32"])
     run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "demo_splash.c",

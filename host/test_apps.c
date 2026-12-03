@@ -10,6 +10,7 @@
 #include "wm_host.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
+#include "../apps/netbox/claude_gui.h"
 
 static int g_pass, g_fail;
 #define CHECK(c) do { if (c) g_pass++; else { g_fail++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -1197,11 +1198,389 @@ static void test_settings(void)
     finish();
 }
 
+/* ------------------------------------------------------------------ Claude chat window */
+#define FK_MAXQ 8
+struct fk_resp { const char *file; const char *inl; int status; const char *body; };
+static struct {
+    struct fk_resp q[FK_MAXQ]; int nq, qi;
+    int chunk;
+    char logs[8192];
+    char *bodies[FK_MAXQ]; int nreq;
+    int tool_calls; char tools[8][32];
+    int aborted, key_in_body;
+    void (*on_chunk)(struct app *a, int idx);
+    struct app *app;
+    struct cg_conf conf, saved; int saves, net_ok;
+} FK;
+
+static const char *KEY = "sk-test-SECRET-KEY-123456";
+
+static char *fk_dup(const char *s) { size_t n = strlen(s); char *d = malloc(n + 1); memcpy(d, s, n + 1); return d; }
+
+static char *fk_slurp(const char *name, size_t *n)
+{
+    char path[600];
+    snprintf(path, sizeof path, "%s/../../apps/claude/test/fixtures/%s", g_testdata, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("  cannot open %s\n", path); *n = 0; return calloc(1, 1); }
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    char *b = malloc((size_t)sz + 1);
+    if (fread(b, 1, (size_t)sz, f) != (size_t)sz) sz = 0;
+    b[sz] = 0; *n = (size_t)sz;
+    fclose(f);
+    return b;
+}
+
+static void fk_conf_load(void *c, struct cg_conf *o) { (void)c; if (FK.conf.model[0]) *o = FK.conf; }
+static int fk_conf_save(void *c, const struct cg_conf *n) { (void)c; FK.saved = *n; FK.saves++; return 0; }
+static int fk_net_ready(void *c) { (void)c; return FK.net_ok ? 0 : -1; }
+static void fk_log(void *c, const char *m) { (void)c; strncat(FK.logs, m, sizeof FK.logs - strlen(FK.logs) - 2); strcat(FK.logs, "\n"); }
+
+static int fk_request(void *c, const struct cg_conf *cf, const char *body, size_t len, struct cg_stream *st, char *err, size_t errcap)
+{
+    (void)c; (void)err; (void)errcap;
+    if (FK.nreq < FK_MAXQ) { FK.bodies[FK.nreq] = malloc(len + 1); memcpy(FK.bodies[FK.nreq], body, len); FK.bodies[FK.nreq][len] = 0; }
+    FK.nreq++;
+    if (cf->key[0] && len >= strlen(cf->key)) for (size_t i = 0; i + strlen(cf->key) <= len; i++) if (!memcmp(body + i, cf->key, strlen(cf->key))) FK.key_in_body++;
+    struct fk_resp r = FK.qi < FK.nq ? FK.q[FK.qi] : (struct fk_resp){ 0, 0, 500, "{}" };
+    FK.qi++;
+    st->on_status(st->user, r.status);
+    char *data; size_t n;
+    if (r.status != 200) { data = fk_dup(r.body ? r.body : ""); n = strlen(data); }
+    else if (r.file) data = fk_slurp(r.file, &n);
+    else { data = fk_dup(r.inl); n = strlen(data); }
+    int chunk = FK.chunk ? FK.chunk : 13, i = 0, rc = 0;
+    for (size_t off = 0; off < n; off += (size_t)chunk, i++) {
+        if (FK.on_chunk) FK.on_chunk(FK.app, i);
+        if (st->pump && st->pump(st->user)) { FK.aborted = 1; rc = -2; break; }
+        size_t k = n - off < (size_t)chunk ? n - off : (size_t)chunk;
+        if (st->on_data(st->user, data + off, k)) { rc = -2; break; }
+    }
+    free(data);
+    return rc;
+}
+
+static size_t fk_run_tool(void *c, const struct cl_call *call, char *out, size_t cap, int *is_err)
+{
+    (void)c; (void)cap;
+    if (FK.tool_calls < 8) snprintf(FK.tools[FK.tool_calls], 32, "%s", cl_tool_name(call->tool));
+    FK.tool_calls++;
+    *is_err = 0;
+    const char *t = call->tool == CL_T_READ_FILE ? "NTOS 0.0.1\nbuild 42\n" : call->tool == CL_T_RUN_COMMAND ? "hi there\n" : "wrote 5 bytes";
+    strcpy(out, t);
+    return strlen(t);
+}
+
+static const struct cg_backend FK_BE = { 0, fk_conf_load, fk_conf_save, fk_net_ready, fk_request, fk_run_tool, fk_log };
+
+static void fk_reset(const char *key)
+{
+    for (int i = 0; i < FK_MAXQ; i++) free(FK.bodies[i]);
+    memset(&FK, 0, sizeof FK);
+    FK.net_ok = 1;
+    if (key) {
+        strcpy(FK.conf.model, "claude-opus-5-5"); strcpy(FK.conf.effort, "medium"); strcpy(FK.conf.base, "https://api.anthropic.com");
+        snprintf(FK.conf.key, sizeof FK.conf.key, "%s", key);
+    }
+}
+static void fk_push(const char *file, const char *inl, int status, const char *body)
+{
+    FK.q[FK.nq++] = (struct fk_resp){ file, inl, status, body };
+}
+
+static struct app *claude_start(const struct ntos_theme *th, const char *key)
+{
+    fresh(th);
+    fk_reset(key);
+    cg_backend = &FK_BE;
+    struct app *a = hostwm_launch_app(&H, "claude-gui", NULL);
+    FK.app = a;
+    hostwm_settle(&H);
+    return a;
+}
+
+static void claude_end(void)
+{
+    cg_backend = NULL;
+    for (int i = 0; i < FK_MAXQ; i++) { free(FK.bodies[i]); FK.bodies[i] = NULL; }
+    finish();
+}
+
+static char g_tx[16384];
+static int tx_has(struct app *a, const char *s) { cg_transcript(a, g_tx, sizeof g_tx); return strstr(g_tx, s) != NULL; }
+static int body_has(int i, const char *s) { return i < FK_MAXQ && FK.bodies[i] && strstr(FK.bodies[i], s) != NULL; }
+
+static void say(const char *text) { hostwm_type(&H, text); hostwm_type(&H, "\n"); hostwm_settle(&H); }
+
+static unsigned surf_hash(struct app *a, int x0, int y0, int w, int h)
+{
+    struct ntos_surface s;
+    wm_surface(H.wm, a->win, &s);
+    unsigned hv = 2166136261u;
+    for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) hv = (hv ^ s.pixels[y * s.stride + x]) * 16777619u;
+    return hv;
+}
+static int surf_count(struct app *a, ntos_color col)
+{
+    struct ntos_surface s;
+    wm_surface(H.wm, a->win, &s);
+    int n = 0;
+    for (int y = 0; y < s.height; y++) for (int x = 0; x < s.width; x++) n += s.pixels[y * s.stride + x] == col;
+    return n;
+}
+static void click_rect(struct app *a, struct ntos_rect r) { hostwm_app_click(&H, a, r.x + r.w / 2, r.y + r.h / 2, NTOS_BTN_LEFT); hostwm_settle(&H); }
+
+static const char *WRITE_SSE =
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-opus-5-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}}\n\n"
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Writing it now:\\n```c\\nint main(void) { return 0; }\\n```\\ndone.\"}}\n\n"
+    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_W1\",\"name\":\"write_file\",\"input\":{}}}\n\n"
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\": \\\"/tmp/hello.c\\\", \\\"con\"}}\n\n"
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"tent\\\": \\\"int x;\\\"}\"}}\n\n"
+    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n"
+    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":30}}\n\n"
+    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+static const char *DONE_SSE =
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m2\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-opus-5-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}}\n\n"
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"All set.\"}}\n\n"
+    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n"
+    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+static void on_chunk_esc(struct app *a, int idx) { (void)a; if (idx == 5) hostwm_press(&H, 0x29, 0); }
+static void on_chunk_btn(struct app *a, int idx)
+{
+    if (idx != 4) return;
+    struct cg_info i;
+    cg_info(a, &i);
+    hostwm_app_click(&H, a, i.send.x + i.send.w / 2, i.send.y + i.send.h / 2, NTOS_BTN_LEFT);
+}
+static int g_chunks_seen;
+static void on_chunk_count(struct app *a, int idx) { (void)a; g_chunks_seen = idx; }
+
+int host_save_image(const struct ntos_surface *s, const char *path);
+static void claude_shot(const char *name)
+{
+    const char *dir = getenv("NTOS_CLAUDE_SHOTS");
+    if (!dir) return;
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s.png", dir, name);
+    host_save_image(&H.screen, path);
+}
+
+static void test_claude_gui(void)
+{
+    struct cg_info in;
+    /* ---- plain text, streamed in 13-byte pieces, with unicode and a window title/icon */
+    struct app *a = claude_start(&ntos_theme_light, KEY);
+    CHECK(a && title_is(a, "Claude"));
+    cg_info(a, &in);
+    CHECK(!in.busy && !in.sheet_open && in.nitems == 0);
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    FK.on_chunk = on_chunk_count;
+    say("hello claude");
+    cg_info(a, &in);
+    CHECK(!in.busy && in.nitems == 2 && !strcmp(in.last_stop, "end_turn") && in.last_status == 200 && g_chunks_seen > 10);
+    CHECK(tx_has(a, "hello claude") && tx_has(a, "Hello, NTOS"));
+    CHECK(body_has(0, "\"stream\":true") && body_has(0, "hello claude") && FK.key_in_body == 0);
+    CHECK(strstr(FK.logs, "NTOS: claude-gui turn stop=end_turn") && strstr(FK.logs, "NTOS: claude-gui ok") && !strstr(FK.logs, KEY));
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* a second turn carries the first one in the history; Shift+Enter adds a line instead of sending */
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    hostwm_type(&H, "line one");
+    hostwm_press(&H, 0x28, NTOS_MOD_SHIFT);
+    hostwm_type(&H, "line two");
+    hostwm_settle(&H);
+    cg_info(a, &in);
+    CHECK(FK.nreq == 1 && !in.busy);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(FK.nreq == 2 && body_has(1, "hello claude") && body_has(1, "line one\\nline two") && body_has(1, "Hello, NTOS"));
+    /* New chat clears the transcript and the history */
+    cg_info(a, &in);
+    click_rect(a, in.newchat);
+    cg_info(a, &in);
+    CHECK(in.nitems == 0);
+    claude_end();
+
+    /* ---- code blocks use the monospace panel; wrapping of a long paragraph */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push(NULL, WRITE_SSE, 200, NULL);
+    fk_push(NULL, DONE_SSE, 200, NULL);
+    FK.chunk = 41;
+    say("write hello.c please");
+    cg_info(a, &in);
+    CHECK(in.awaiting && in.tool_cards == 1 && in.busy);
+    CHECK(surf_count(a, ntos_theme_light.surface_alt) > 300);                          /* the code block */
+    claude_shot("claude_approval_light");
+    CHECK(hostwm_verify_full(&H) == 0);
+    CHECK(tx_has(a, "write_file") && tx_has(a, "/tmp/hello.c") && tx_has(a, "int main(void)"));
+    CHECK(FK.tool_calls == 0 && FK.nreq == 1);                                         /* nothing ran: waiting for an answer */
+    /* Allow with the mouse */
+    click_rect(a, in.approve[0]);
+    cg_info(a, &in);
+    CHECK(FK.tool_calls == 1 && !strcmp(FK.tools[0], "write_file") && !in.busy && !in.awaiting && FK.nreq == 2);
+    CHECK(body_has(1, "toolu_W1") && body_has(1, "wrote 5 bytes") && !body_has(1, "\"is_error\":true"));
+    CHECK(tx_has(a, "All set."));
+    CHECK(hostwm_verify_full(&H) == 0);
+    claude_end();
+
+    /* ---- Deny, then the model sees an error result */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push(NULL, WRITE_SSE, 200, NULL);
+    fk_push(NULL, DONE_SSE, 200, NULL);
+    say("write it");
+    cg_info(a, &in);
+    CHECK(in.awaiting);
+    click_rect(a, in.approve[1]);
+    cg_info(a, &in);
+    CHECK(FK.tool_calls == 0 && FK.nreq == 2 && body_has(1, "the user denied this action") && body_has(1, "\"is_error\":true"));
+    CHECK(tx_has(a, "the user denied") && !in.awaiting);
+    claude_end();
+
+    /* ---- Always allow this session: the next call is not asked about; default is ask */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push(NULL, WRITE_SSE, 200, NULL);
+    fk_push(NULL, WRITE_SSE, 200, NULL);
+    fk_push(NULL, DONE_SSE, 200, NULL);
+    say("write it");
+    cg_info(a, &in);
+    CHECK(in.awaiting && !in.auto_all);
+    click_rect(a, in.approve[2]);
+    cg_info(a, &in);
+    CHECK(in.auto_all && FK.tool_calls == 2 && FK.nreq == 3 && !in.awaiting && !in.busy);
+    claude_end();
+
+    /* ---- keyboard approval (y / n) */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push(NULL, WRITE_SSE, 200, NULL);
+    fk_push(NULL, DONE_SSE, 200, NULL);
+    say("write it");
+    hostwm_type(&H, "y"); hostwm_settle(&H);
+    cg_info(a, &in);
+    CHECK(FK.tool_calls == 1 && FK.nreq == 2);
+    claude_end();
+
+    /* ---- thinking row, read_file (no approval) and run_command (approval), split tool_use stream */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push("tool_use.sse", NULL, 200, NULL);
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    FK.chunk = 7;
+    say("show the version");
+    cg_info(a, &in);
+    CHECK(in.thinking_rows == 1 && in.tool_cards == 2 && in.awaiting && FK.tool_calls == 1 && !strcmp(FK.tools[0], "read_file"));
+    CHECK(tx_has(a, "echo"));
+    CHECK(tx_has(a, "The user wants the version"));
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_type(&H, "n"); hostwm_settle(&H);
+    CHECK(FK.tool_calls == 1 && FK.nreq == 2 && body_has(1, "NTOS 0.0.1") && body_has(1, "toolu_02DEF"));
+    claude_end();
+
+    /* ---- stop reasons and errors */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push("max_tokens.sse", NULL, 200, NULL);
+    say("write a novel");
+    CHECK(tx_has(a, "cut off") && tx_has(a, "max_tokens"));
+    fk_push("refusal.sse", NULL, 200, NULL);
+    say("something bad");
+    CHECK(tx_has(a, "declined") && tx_has(a, "refusal"));
+    fk_push("error.sse", NULL, 200, NULL);
+    say("hello again");
+    CHECK(tx_has(a, "API error (overloaded_error): Overloaded"));
+    {   /* a failed turn leaves no half message in the history: the next request has no "hello again" twice */
+        fk_push("plain_text.sse", NULL, 200, NULL);
+        say("fine now");
+        CHECK(body_has(3, "fine now") && !body_has(3, "hello again"));
+    }
+    fk_push(NULL, NULL, 401, "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key sk-test-SECRET-KEY-123456\"}}");
+    say("anyone there");
+    CHECK(tx_has(a, "HTTP 401") && tx_has(a, "invalid x-api-key") && tx_has(a, "API key") && !tx_has(a, KEY));
+    CHECK(hostwm_verify_full(&H) == 0);
+    claude_end();
+
+    /* ---- Stop: Esc while the reply streams cancels it, with the partial text kept as a note-free message */
+    a = claude_start(&ntos_theme_light, KEY);
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    FK.chunk = 9;
+    FK.on_chunk = on_chunk_esc;
+    say("tell me a lot");
+    cg_info(a, &in);
+    CHECK(FK.aborted && !in.busy && tx_has(a, "Stopped."));
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* and the Stop button does the same */
+    FK.aborted = 0;
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    FK.chunk = 9;
+    FK.on_chunk = on_chunk_btn;
+    say("again");
+    cg_info(a, &in);
+    CHECK(FK.aborted && !in.busy);
+    claude_end();
+
+    /* ---- the API key never reaches the screen or a log */
+    a = claude_start(&ntos_theme_light, NULL);                                         /* no key: the settings sheet opens */
+    cg_info(a, &in);
+    CHECK(in.sheet_open);
+    hostwm_type(&H, "abcdefghij");
+    hostwm_settle(&H);
+    unsigned h1 = surf_hash(a, 0, 0, a->content.w, a->content.h);
+    claude_end();
+    a = claude_start(&ntos_theme_light, NULL);
+    hostwm_type(&H, "zyxwvutsrq");
+    hostwm_settle(&H);
+    unsigned h2 = surf_hash(a, 0, 0, a->content.w, a->content.h);
+    CHECK(h1 == h2);                                                                    /* same dots for any ten characters */
+    hostwm_type(&H, "\n");                                                              /* Enter saves */
+    hostwm_settle(&H);
+    cg_info(a, &in);
+    CHECK(!in.sheet_open && FK.saves == 1 && !strcmp(FK.saved.key, "zyxwvutsrq"));
+    CHECK(!strstr(FK.logs, "zyxwvutsrq"));
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    say("hi");
+    CHECK(!tx_has(a, "zyxwvutsrq") && FK.key_in_body == 0);
+    claude_end();
+
+    /* ---- settings: model and effort apply to the next request; the key is not needed to change them */
+    a = claude_start(&ntos_theme_dark, KEY);
+    cg_info(a, &in);
+    click_rect(a, in.settings);
+    cg_info(a, &in);
+    CHECK(in.sheet_open);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_type(&H, "claude-sonnet-5-5");                                               /* the model field has focus and its text selected */
+    hostwm_type(&H, "\t");
+    hostwm_press(&H, 0x4F, 0);                                                           /* effort: medium -> high */
+    hostwm_settle(&H);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(FK.saves == 1 && !strcmp(FK.saved.model, "claude-sonnet-5-5") && !strcmp(FK.saved.effort, "high") && !strcmp(FK.saved.key, KEY));
+    fk_push("plain_text.sse", NULL, 200, NULL);
+    say("hi");
+    CHECK(body_has(0, "\"model\":\"claude-sonnet-5-5\"") && body_has(0, "\"effort\":\"high\""));
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* dark theme: an approval card paints in theme colours */
+    fk_push(NULL, WRITE_SSE, 200, NULL);
+    say("write it");
+    cg_info(a, &in);
+    CHECK(in.awaiting && surf_count(a, ntos_theme_dark.accent_soft) > 500);
+    claude_shot("claude_approval_dark");
+    CHECK(hostwm_verify_full(&H) == 0);
+    claude_end();
+
+    /* ---- no network: a note, nothing sent */
+    a = claude_start(&ntos_theme_light, KEY);
+    FK.net_ok = 0;
+    say("hello");
+    CHECK(FK.nreq == 0 && tx_has(a, "network"));
+    claude_end();
+}
+
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 5 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
-          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "about"));
+    CHECK(shell_app_count == 6 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
+          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "about"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -1232,16 +1611,21 @@ static void app_fuzz(uint32_t seed, int steps)
 {
     rng = seed;
     fresh((seed & 1) ? &ntos_theme_dark : &ntos_theme_light);
-    static const char *const ids[] = { "files", "editor", "imgview", "settings" };
+    static const char *const ids[] = { "files", "editor", "imgview", "settings", "claude-gui" };
+    fk_reset(KEY);
+    fk_push(NULL, WRITE_SSE, 200, NULL); fk_push("plain_text.sse", NULL, 200, NULL); fk_push("tool_use.sse", NULL, 200, NULL);
+    fk_push("max_tokens.sse", NULL, 200, NULL); fk_push("error.sse", NULL, 200, NULL); fk_push(NULL, DONE_SSE, 200, NULL);
+    cg_backend = &FK_BE;
     static const uint32_t keys[] = { 0x28, 0x29, 0x2A, 0x2B, 0x4C, 0x50, 0x4F, 0x51, 0x52, 0x4A, 0x4D, 0x4B, 0x4E, 0x3B, 0x3C, 0x3E, 0x2C };
     static const uint32_t letters[] = { 0x04, 0x06, 0x09, 0x0A, 0x0B, 0x11, 0x12, 0x16, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x27, 0x1E, 0x2D, 0x2E };
     static const char *const files[] = { "/documents/notes.txt", "/pictures/photo.jpg", "/documents", "/pictures/progressive.jpg", "/sys/README.txt", "/pictures" };
     for (int i = 0; i < 3; i++) hostwm_launch_app(&H, ids[i], i == 0 ? "/documents" : NULL);
+    hostwm_launch_app(&H, "claude-gui", NULL);
     hostwm_settle(&H);
     int bad = 0;
     for (int i = 0; i < steps; i++) {
         switch (rnd() % 20) {
-        case 0: if (H.nreal < 6) hostwm_launch_app(&H, ids[rnd() % 4], (rnd() & 1) ? files[rnd() % 6] : NULL); break;
+        case 0: if (H.nreal < 6) hostwm_launch_app(&H, ids[rnd() % 5], (rnd() & 1) ? files[rnd() % 6] : NULL); break;
         case 1: case 2: case 3: hostwm_mouse(&H, (int)(rnd() % 1024), (int)(rnd() % 768)); break;
         case 4: case 5: hostwm_click(&H, (int)(rnd() % 1024), (int)(rnd() % 768)); break;
         case 6: hostwm_button(&H, 1 + (int)(rnd() % 3), (int)(rnd() & 1)); break;
@@ -1262,6 +1646,8 @@ static void app_fuzz(uint32_t seed, int steps)
         }
     }
     CHECK(bad == 0);
+    cg_backend = NULL;
+    for (int i = 0; i < FK_MAXQ; i++) { free(FK.bodies[i]); FK.bodies[i] = NULL; }
     finish();
 }
 
@@ -1322,6 +1708,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_files();
     test_settings();
     test_storage();
+    test_claude_gui();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
     printf("apps: %d passed, %d failed\n", g_pass, g_fail);
