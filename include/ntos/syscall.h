@@ -68,11 +68,18 @@ enum ntos_syscall {
     SYS_WIN_DESTROY   = 0x61,
     SYS_WIN_SURFACE   = 0x62,  /* (int win, struct ntos_surface *out): maps pixel buffer */
     SYS_WIN_PRESENT   = 0x63,  /* (int win, const struct ntos_rect *dirty, int n) */
-    SYS_WIN_EVENT     = 0x64,  /* (struct ntos_event *ev, uint64 timeout_ms) -> 1/0 */
+    SYS_WIN_EVENT     = 0x64,  /* (struct ntos_event *ev, uint64 timeout_ms) -> 1/0: next event
+                                  for any window of the caller; 0 = poll, NTOS_TIMEOUT_INFINITE = block */
     SYS_WIN_SET       = 0x65,  /* (int win, int prop, uint64 value) title/size/pos/flags */
     SYS_SCREEN_INFO   = 0x66,  /* (struct ntos_screen_info *) */
-    SYS_CLIPBOARD_SET = 0x67,
-    SYS_CLIPBOARD_GET = 0x68,
+    SYS_CLIPBOARD_SET = 0x67,  /* (const char *utf8, size_t n): max 64 KiB */
+    SYS_CLIPBOARD_GET = 0x68,  /* (char *buf, size_t n) -> full length; copies min(n, len) */
+    /* privileged: only the desktop shell (the process running /sys/bin/desktop) */
+    SYS_WIN_LIST      = 0x69,  /* (struct ntos_win_info *out, int max) -> count, bottom..top */
+    SYS_WIN_ACTIVATE  = 0x6A,  /* (int win): restore if minimised, raise, focus */
+    SYS_WIN_MINIMIZE  = 0x6B,  /* (int win) */
+    SYS_WIN_CLOSE_REQ = 0x6C,  /* (int win): sends NTOS_EV_CLOSE to its owner */
+    SYS_WIN_WORK_AREA = 0x6D,  /* (const struct ntos_rect *r): maximise target */
 
     /* network: 0x80 (BSD-like, IPv4 first) */
     SYS_SOCKET        = 0x80,  /* (int type: 1=TCP 2=UDP) -> fd */

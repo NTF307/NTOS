@@ -101,6 +101,23 @@ struct ntos_event {
     uint32_t reserved;
 };
 
+/* SYS_WIN_LIST entry (privileged, shell only). Layout matches gui/wm's
+ * struct wm_win_info so the kernel can copy it straight through. */
+#define NTOS_WINS_MINIMIZED 0x1
+#define NTOS_WINS_MAXIMIZED 0x2
+#define NTOS_WINS_FOCUSED   0x4
+#define NTOS_WINS_TASKBAR   0x8   /* normal decorated window that belongs on a taskbar */
+
+struct ntos_win_info {
+    int32_t  id;
+    uint32_t flags;               /* NTOS_WIN_* */
+    uint32_t state;               /* NTOS_WINS_* */
+    struct ntos_rect rect;        /* outer rect incl. decorations */
+    char     title[48];
+};
+
+#define NTOS_TIMEOUT_INFINITE 0xFFFFFFFFFFFFFFFFull   /* for SYS_WIN_EVENT etc. */
+
 struct ntos_screen_info {
     int32_t width, height;
     int32_t work_x, work_y, work_w, work_h;   /* minus taskbar */
