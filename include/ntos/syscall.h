@@ -93,7 +93,8 @@ enum ntos_syscall {
     SYS_RECVFROM      = 0x88,
     SYS_DNS_RESOLVE   = 0x89,  /* (const char *host, uint32 *ip_be) */
     SYS_NET_INFO      = 0x8A,  /* (struct ntos_net_info *) */
-    SYS_POLL          = 0x8B,  /* (struct ntos_pollfd *, int n, int64 timeout_ms) */
+    SYS_POLL          = 0x8B,  /* (struct ntos_pollfd *, int n, int64 timeout_ms) -> ready count */
+    SYS_SHUTDOWN      = 0x8C,  /* (int fd, int how: NTOS_SHUT_*) */
 
     /* audio: 0xA0 */
     SYS_AUDIO_OPEN    = 0xA0,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM */
@@ -129,6 +130,30 @@ struct ntos_dirent {
     uint32_t mode;
     uint32_t reserved;
     uint64_t size;
+};
+
+/* network (layouts identical to net/net.h's net_pollfd / net_info) */
+#define NTOS_POLLIN   0x01
+#define NTOS_POLLOUT  0x04
+#define NTOS_POLLERR  0x08
+#define NTOS_POLLHUP  0x10
+
+#define NTOS_SHUT_RD   0
+#define NTOS_SHUT_WR   1
+#define NTOS_SHUT_RDWR 2
+
+struct ntos_pollfd {
+    int32_t fd;
+    int16_t events;     /* NTOS_POLL* */
+    int16_t revents;
+};
+
+struct ntos_net_info {
+    uint32_t ip_be, mask_be, gateway_be, dns_be[2];
+    uint8_t  mac[6];
+    uint8_t  configured;      /* has an IPv4 address */
+    uint8_t  dhcp;            /* address came from DHCP */
+    uint32_t lease_left_s;
 };
 
 struct ntos_sysinfo {
