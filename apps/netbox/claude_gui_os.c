@@ -86,7 +86,59 @@ static int be_request(void *ctx, const struct cg_conf *c, const char *body, size
     return 0;
 }
 
-static size_t be_run_tool(void *ctx, const struct cl_call *c, char *out, size_t cap, int *is_err)
+/* run_command for the window: the same shell invocation as the console client, but the wait is polled in 50 ms slices
+ * and the window is pumped between them, so the UI stays live; Stop (pump returns nonzero) kills the child. */
+static size_t run_command_live(const char *cmd, long long timeout_ms, int *err, int (*pump)(void *), void *pu)
+{
+    char *out = claude_out_buf;
+    int pf[2];
+    if (sys_pipe(pf) < 0) { *err = 1; return (size_t)snprintf(out, CL_TOOL_OUT_MAX, "cannot create a pipe"); }
+    const char *argv[4] = { "/sys/bin/sh", "-c", cmd, 0 };
+    int cfds[3] = { -1, pf[1], pf[1] };
+    int pid = sys_spawn_ex("/sys/bin/sh", argv, cfds);
+    sys_close(pf[1]);
+    if (pid < 0) { sys_close(pf[0]); *err = 1; return (size_t)snprintf(out, CL_TOOL_OUT_MAX, "cannot start the shell (error %d)", pid); }
+    uint64_t t0 = sys_time_ms();
+    size_t n = 0;
+    int timed_out = 0, stopped = 0;
+    for (;;) {
+        long long left = timeout_ms - (long long)(sys_time_ms() - t0);
+        if (left <= 0) { timed_out = 1; break; }
+        if (pump && pump(pu)) { stopped = 1; break; }
+        struct ntos_pollfd pl = { pf[0], NTOS_POLLIN, 0 };
+        int r = sys_poll(&pl, 1, left < 50 ? left : 50);
+        if (r <= 0) continue;
+        char tmp[512];
+        long k = sys_read(pf[0], tmp, sizeof tmp);
+        if (k <= 0) break;                                          /* EOF: every writer closed */
+        if (n < CL_TOOL_OUT_MAX + 1) {
+            size_t take = (size_t)k;
+            if (take > CL_TOOL_OUT_MAX + 1 - n) take = CL_TOOL_OUT_MAX + 1 - n;
+            memcpy(out + n, tmp, take);
+            n += take;
+        }
+    }
+    sys_close(pf[0]);
+    int st = 0;
+    if (timed_out || stopped) {
+        sys_kill(pid);
+        sys_wait_ex(pid, &st, NTOS_TIMEOUT_INFINITE);
+        *err = 1;
+        if (n > CL_TOOL_OUT_MAX) n = CL_TOOL_OUT_MAX;
+        if (stopped) n += (size_t)snprintf(out + n, 128, "\n[command stopped by the user and killed]");
+        else n += (size_t)snprintf(out + n, 128, "\n[command timed out after %lld ms and was killed]", timeout_ms);
+        return n;
+    }
+    sys_wait_ex(pid, &st, NTOS_TIMEOUT_INFINITE);
+    if (st != 0) {
+        *err = 1;
+        if (n > CL_TOOL_OUT_MAX) n = CL_TOOL_OUT_MAX;
+        n += (size_t)snprintf(out + n, 64, "\n[exit status %d]", st);
+    }
+    return n;
+}
+
+static size_t be_run_tool(void *ctx, const struct cl_call *c, char *out, size_t cap, int *is_err, int (*pump)(void *), void *pu)
 {
     (void)ctx;
     size_t n;
@@ -95,7 +147,7 @@ static size_t be_run_tool(void *ctx, const struct cl_call *c, char *out, size_t 
     case CL_T_READ_FILE: n = tool_read_file(c->path, is_err); break;
     case CL_T_WRITE_FILE: n = tool_write_file(c->path, c->content, is_err); break;
     case CL_T_LIST_DIR: n = tool_list_dir(c->path, is_err); break;
-    default: n = tool_run_command(c->command, c->timeout_ms, is_err); break;
+    default: n = run_command_live(c->command, c->timeout_ms, is_err, pump, pu); break;
     }
     if (n > cap) n = cap;
     memcpy(out, claude_out_buf, n);
