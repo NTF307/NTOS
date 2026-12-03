@@ -331,6 +331,7 @@ static int64_t sys_poll(struct proc *p, uint64_t upfds, int nfds, int64_t timeou
 
 int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
 {
+    if (nr == SYS_SOCKET && a0 != NET_SOCK_TCP && a0 != NET_SOCK_UDP) return -NTOS_EINVAL;   /* bad args first, even with no NIC */
     if (!stack) {
         if (nr == SYS_NET_INFO) {
             struct ntos_net_info z;
