@@ -123,3 +123,34 @@ void fb_panic_line(const char *s)
     draw_text(pan_x, pan_y, s, pan_scale, pack(BRAND_CREAM_R, BRAND_CREAM_G, BRAND_CREAM_B));
     pan_y += lh + 2;
 }
+
+/* ---- text console support ------------------------------------------------------------------ */
+int fb_size(uint32_t *w, uint32_t *h)
+{
+    if (!fbv) return 0;
+    *w = fb.width; *h = fb.height;
+    return 1;
+}
+
+void fb_fill_rgb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb)
+{
+    if (!fbv) return;
+    fill_rect(x, y, w, h, pack((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb));
+}
+
+/* One character cell: cov[w*h] is 0..255 foreground coverage; fg/bg are 0xRRGGBB. */
+void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov, uint32_t fg, uint32_t bg)
+{
+    if (!fbv) return;
+    uint32_t bytes = fb.bpp / 8;
+    for (uint32_t j = 0; j < h && y + j < fb.height; j++) {
+        uint8_t *row = fbv + (uint64_t)(y + j) * fb.pitch + (uint64_t)x * bytes;
+        for (uint32_t i = 0; i < w && x + i < fb.width; i++) {
+            uint32_t a = cov[j * w + i], na = 255 - a;
+            uint8_t r = (uint8_t)((((fg >> 16) & 255) * a + ((bg >> 16) & 255) * na) / 255);
+            uint8_t g = (uint8_t)((((fg >> 8) & 255) * a + ((bg >> 8) & 255) * na) / 255);
+            uint8_t b = (uint8_t)(((fg & 255) * a + (bg & 255) * na) / 255);
+            put_px(row + i * bytes, pack(r, g, b));
+        }
+    }
+}

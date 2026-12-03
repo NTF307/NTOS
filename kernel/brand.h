@@ -15,6 +15,10 @@
 #define BRAND_RED_G   0x22
 #define BRAND_RED_B   0x28
 
+/* text console: cream on ink (0xRRGGBB) */
+#define CONSOLE_FG ((BRAND_CREAM_R << 16) | (BRAND_CREAM_G << 8) | BRAND_CREAM_B)
+#define CONSOLE_BG ((BRAND_INK_R << 16) | (BRAND_INK_G << 8) | BRAND_INK_B)
+
 /* placeholder boot splash: vertical gradient top -> bottom, and the wordmark ink */
 #define SPLASH_TOP_R 8
 #define SPLASH_TOP_G 10

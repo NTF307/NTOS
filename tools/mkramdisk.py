@@ -63,7 +63,7 @@ def build(items):
             entries.append(ENT.pack(name_off[n], FLAG_DIR, 0, 0, 0, 0))
             continue
         data = Path(host).read_bytes()
-        flags = FLAG_EXEC if Path(n).suffix.lower() in EXEC_EXT else 0
+        flags = FLAG_EXEC if (Path(n).suffix.lower() in EXEC_EXT or n.startswith("bin/")) else 0
         entries.append(ENT.pack(name_off[n], flags, pos, len(data), len(data), zlib.crc32(data)))
         blobs.append((pos, data))
         pos = (pos + len(data) + 15) & ~15

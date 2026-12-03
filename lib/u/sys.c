@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+#include <ntos.h>
+#include <string.h>
+
+long sys_call6(long nr, long a, long b, long c, long d, long e, long f)
+{
+    register long r10 __asm__("r10") = d;
+    register long r8 __asm__("r8") = e;
+    register long r9 __asm__("r9") = f;
+    long ret;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(nr), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return ret;
+}
+
+#define S0(nr) sys_call6(nr, 0, 0, 0, 0, 0, 0)
+#define S1(nr, a) sys_call6(nr, (long)(a), 0, 0, 0, 0, 0)
+#define S2(nr, a, b) sys_call6(nr, (long)(a), (long)(b), 0, 0, 0, 0)
+#define S3(nr, a, b, c) sys_call6(nr, (long)(a), (long)(b), (long)(c), 0, 0, 0)
+
+NTOS_NORETURN void sys_exit(int code) { S1(SYS_EXIT, code); for (;;) {} }
+int  sys_spawn(const char *path, const char *const *argv) { return (int)S2(SYS_SPAWN, path, argv); }
+int  sys_wait(int pid, int *status) { return (int)S2(SYS_WAIT, pid, status); }
+int  sys_getpid(void) { return (int)S0(SYS_GETPID); }
+void sys_yield(void) { S0(SYS_YIELD); }
+void sys_sleep_ms(uint64_t ms) { S1(SYS_SLEEP_MS, ms); }
+int  sys_thread_create(void (*fn)(void *), void *arg, void *st) { return (int)S3(SYS_THREAD_CREATE, fn, arg, st); }
+NTOS_NORETURN void sys_thread_exit(void) { S0(SYS_THREAD_EXIT); for (;;) {} }
+int  sys_futex_wait(volatile uint32_t *a, uint32_t e, uint64_t t) { return (int)S3(SYS_FUTEX_WAIT, a, e, t); }
+int  sys_futex_wake(volatile uint32_t *a, int n) { return (int)S2(SYS_FUTEX_WAKE, a, n); }
+int  sys_kill(int pid) { return (int)S1(SYS_KILL, pid); }
+
+void *sys_mmap(void *hint, size_t len, int prot)
+{
+    long r = S3(SYS_MMAP, hint, len, prot);
+    return r < 0 ? 0 : (void *)r;
+}
+int  sys_munmap(void *addr, size_t len) { return (int)S2(SYS_MUNMAP, addr, len); }
+
+int  sys_open(const char *p, int fl) { return (int)S2(SYS_OPEN, p, fl); }
+int  sys_close(int fd) { return (int)S1(SYS_CLOSE, fd); }
+long sys_read(int fd, void *b, size_t n) { return S3(SYS_READ, fd, b, n); }
+long sys_write(int fd, const void *b, size_t n) { return S3(SYS_WRITE, fd, b, n); }
+long sys_seek(int fd, int64_t off, int wh) { return S3(SYS_SEEK, fd, off, wh); }
+int  sys_stat(const char *p, struct ntos_stat *st) { return (int)S2(SYS_STAT, p, st); }
+int  sys_readdir(int fd, struct ntos_dirent *e, size_t max) { return (int)S3(SYS_READDIR, fd, e, max); }
+int  sys_mkdir(const char *p) { return (int)S1(SYS_MKDIR, p); }
+int  sys_unlink(const char *p) { return (int)S1(SYS_UNLINK, p); }
+int  sys_rename(const char *a, const char *b) { return (int)S2(SYS_RENAME, a, b); }
+int  sys_chdir(const char *p) { return (int)S1(SYS_CHDIR, p); }
+int  sys_getcwd(char *b, size_t n) { return (int)S2(SYS_GETCWD, b, n); }
+
+uint64_t sys_time_ms(void) { return (uint64_t)S0(SYS_TIME_MS); }
+uint64_t sys_rtc_time(void) { return (uint64_t)S0(SYS_RTC_TIME); }
+void sys_debug_log(const char *s) { S2(SYS_DEBUG_LOG, s, strlen(s)); }
+int  sys_sysinfo(struct ntos_sysinfo *si) { return (int)S1(SYS_SYSINFO, si); }
+int  sys_random(void *b, size_t n) { return (int)S2(SYS_RANDOM, b, n); }
+
+/* ---- threads and locks -------------------------------------------------------------------------------- */
+struct tstart { void (*fn)(void *); void *arg; };
+
+static void thread_tramp(void *p)
+{
+    struct tstart t = *(struct tstart *)p;
+    t.fn(t.arg);
+    sys_thread_exit();
+}
+
+int thread_start(void (*fn)(void *), void *arg, size_t stack_size)
+{
+    if (stack_size < 16384) stack_size = 16384;
+    char *stack = sys_mmap(0, stack_size, NTOS_PROT_READ | NTOS_PROT_WRITE);
+    if (!stack) return -NTOS_ENOMEM;
+    struct tstart *ts = (struct tstart *)(stack + stack_size - 64);
+    ts->fn = fn;
+    ts->arg = arg;
+    int r = sys_thread_create(thread_tramp, ts, stack + stack_size - 128);
+    if (r < 0) sys_munmap(stack, stack_size);
+    return r;
+}
+
+/* Drepper's futex mutex: 0 unlocked, 1 locked, 2 locked with waiters */
+void ntos_mutex_lock(ntos_mutex *m)
+{
+    uint32_t c = 0;
+    if (__atomic_compare_exchange_n(&m->v, &c, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+    if (c != 2) c = __atomic_exchange_n(&m->v, 2, __ATOMIC_ACQUIRE);
+    while (c != 0) {
+        sys_futex_wait(&m->v, 2, 0);
+        c = __atomic_exchange_n(&m->v, 2, __ATOMIC_ACQUIRE);
+    }
+}
+
+void ntos_mutex_unlock(ntos_mutex *m)
+{
+    if (__atomic_exchange_n(&m->v, 0, __ATOMIC_RELEASE) == 2) sys_futex_wake(&m->v, 1);
+}

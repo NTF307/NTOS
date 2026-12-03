@@ -26,6 +26,10 @@ isr_ %+ i:
 %endrep
 
 isr_common:
+        test byte [rsp+24], 3          ; interrupted ring 3? then switch to the kernel GS base
+        jz .gs_ok
+        swapgs
+.gs_ok:
         push rax
         push rbx
         push rcx
@@ -44,6 +48,8 @@ isr_common:
         cld
         mov rdi, rsp
         call trap_dispatch
+global isr_return
+isr_return:
         pop r15
         pop r14
         pop r13
@@ -60,7 +66,97 @@ isr_common:
         pop rbx
         pop rax
         add rsp, 16
+        test byte [rsp+8], 3           ; returning to ring 3: restore the user GS base
+        jz .iret
+        swapgs
+.iret:
         iretq
+
+; void enter_user(struct regs *r /*rdi*/): never returns; leaves the kernel through the interrupt-return path
+global enter_user
+enter_user:
+        mov rsp, rdi
+        jmp isr_return
+
+; ---- syscall entry (LSTAR). rax = nr, args rdi rsi rdx r10 r8 r9; rcx = user rip, r11 = user rflags.
+; Builds a struct regs frame so the dispatcher, kill/exit paths and the iretq fallback share one layout.
+global syscall_entry
+extern syscall_dispatch
+syscall_entry:
+        swapgs
+        mov [gs:16], rsp
+        mov rsp, [gs:8]
+        push qword 0x23                ; ss  (SEL_UDATA|3)
+        push qword [gs:16]             ; rsp
+        push r11                       ; rflags
+        push qword 0x2b                ; cs  (SEL_UCODE|3)
+        push rcx                       ; rip
+        push qword 0                   ; error
+        push qword 0x80                ; vector (pseudo)
+        push rax
+        push rbx
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push rbp
+        push r8
+        push r9
+        push r10
+        push r11
+        push r12
+        push r13
+        push r14
+        push r15
+        cld
+        mov rdi, rsp
+        call syscall_dispatch
+        cli
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rbp
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rbx
+        pop rax
+        add rsp, 16
+        mov rcx, [rsp]                 ; user rip
+        mov r11, rcx
+        shr r11, 47                    ; sysret #GPs (in ring 0!) on a non-canonical RIP: only use it for user-half RIPs
+        jnz .slow
+        cmp qword [rsp+8], 0x2b        ; frame still describes 64-bit user mode
+        jne .slow
+        mov r11, [rsp+16]              ; user rflags
+        mov rsp, [rsp+24]
+        swapgs
+        o64 sysret
+.slow:
+        swapgs
+        iretq
+
+; long uaccess_copy(void *dst, const void *src, size_t n): 0, or -1 if the access faulted.
+; The page-fault handler recognises a kernel-mode fault at uaccess_copy_insn and resumes at uaccess_fixup.
+global uaccess_copy
+global uaccess_copy_insn
+global uaccess_fixup
+uaccess_copy:
+        mov rcx, rdx
+        cld
+uaccess_copy_insn:
+        rep movsb
+        xor eax, eax
+        ret
+uaccess_fixup:
+        mov eax, -1
+        ret
 
 ; void ctx_switch(uint64_t *old_rsp /*rdi*/, uint64_t new_rsp /*rsi*/)
 global ctx_switch

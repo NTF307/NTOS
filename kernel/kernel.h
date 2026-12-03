@@ -87,7 +87,9 @@ struct vmm_boot { uint64_t cr3; };
 NTOS_NORETURN void vmm_init_and_switch(void (*next)(void));
 int      vmm_map(struct aspace *as, uint64_t va, paddr_t pa, uint32_t flags);
 int      vmm_map_range(struct aspace *as, uint64_t va, paddr_t pa, size_t size, uint32_t flags);
-int      vmm_unmap(struct aspace *as, uint64_t va);                /* local flush only */
+int      vmm_unmap(struct aspace *as, uint64_t va);                /* local flush only; user ASes: call vmm_shootdown after */
+void     vmm_shootdown(struct aspace *as, uint64_t va, size_t pages);   /* thread context, no locks held */
+void     vmm_shootdown_ipi(void);                                  /* VEC_IPI_TLB handler */
 paddr_t  vmm_translate(struct aspace *as, uint64_t va);            /* 0 if unmapped */
 struct aspace *vmm_create_user_as(void);
 void     vmm_destroy_user_as(struct aspace *as);
@@ -113,6 +115,10 @@ void fb_splash(const char *text);
 void fb_panic_begin(void);
 void fb_panic_line(const char *s);
 int  fb_ready(void);
+int  fb_size(uint32_t *w, uint32_t *h);                 /* 0 if there is no framebuffer */
+void fb_fill_rgb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb);
+void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov, uint32_t fg, uint32_t bg);
+void serial_write(const char *s, size_t n);             /* locked, for console mirroring */
 
 /* ---- gdt/idt/trap -------------------------------------------------------------- */
 struct cpu;
@@ -176,6 +182,7 @@ extern uint64_t g_tsc_khz;
 extern uint32_t g_lapic_ticks_per_ms;
 
 /* ---- scheduler -------------------------------------------------------------------------------- */
+struct proc;
 enum { TS_RUNNING = 1, TS_READY, TS_BLOCKED, TS_SLEEPING, TS_DEAD };
 struct thread {
     uint64_t rsp;                  /* must be first (ctx_switch) */
@@ -190,9 +197,15 @@ struct thread {
     void (*fn)(void *);
     void *arg;
     char name[16];
+    struct proc *proc;             /* owning process (user threads), else NULL */
+    uint8_t fpu[512] __attribute__((aligned(16)));   /* FXSAVE area, user threads only */
 };
 struct cpu {
     struct cpu *self;              /* gs:0 */
+    uint64_t kstack_top;           /* gs:8  syscall entry stack (current thread's kstack) */
+    uint64_t user_rsp;             /* gs:16 scratch for the syscall entry */
+    uint64_t cur_cr3;              /* address space loaded on this CPU (TLB shootdowns) */
+    volatile uint32_t sd_pending;  /* TLB shootdown requested */
     uint32_t id, apic_id;
     volatile uint32_t online;
     struct thread *cur, *idle, *prev;
@@ -224,6 +237,9 @@ struct mutex { struct waitq wq; struct thread *owner; };
 void sched_init_bsp(void);                    /* turns the running context into thread "main" */
 void sched_start_cpu_idle(struct cpu *c);     /* AP: become idle thread, never returns */
 struct thread *thread_create(const char *name, void (*fn)(void *), void *arg);
+struct thread *thread_create_proc(const char *name, void (*fn)(void *), void *arg, struct proc *p);
+uint64_t proc_cr3(struct proc *p);
+void proc_thread_reaped(struct proc *p);       /* proc.c, from the scheduler when a user thread is freed */
 NTOS_NORETURN void thread_exit(void);
 void schedule(void);
 void yield(void);
@@ -250,6 +266,9 @@ struct ap_data { uint64_t cr3, stack, entry, arg; };
 /* ---- PCI --------------------------------------------------------------------------------------- */
 void pci_init(void);
 extern uint32_t g_pci_count;
+
+/* ---- user mode: see proc.h / vfs.h / input.h / console.h ---------------------------------- */
+void arch_user_init_cpu(void);                /* EFER.SCE, STAR/LSTAR/FMASK, SSE enable */
 
 /* ---- self tests / misc ---------------------------------------------------------------------------- */
 void sched_selftest(void);
