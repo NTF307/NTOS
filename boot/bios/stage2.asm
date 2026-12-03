@@ -30,6 +30,8 @@ P_KADDR      equ 24
 P_KSIZE      equ 28
 P_RADDR      equ 32
 P_RSIZE      equ 36
+P_CADDR      equ 40
+P_CSIZE      equ 44
 
 FAT_BUF      equ 0x2000
 ROOT_BUF     equ 0x3400
@@ -41,6 +43,8 @@ VBEM_SEG     equ 0x2520
 VBEM_ADDR    equ 0x25200
 KERNEL_STAGE equ 0x1000000
 RAMDISK_STAGE equ 0x1200000
+CMDLINE_STAGE equ 0x1400000
+MAX_CMDLINE  equ 1024
 MAX_FILE     equ 0x200000
 TMP_PT       equ 0x38000
 C_BLOB       equ 0xB000
@@ -58,7 +62,7 @@ stage2_entry:
 
         ; clear PARAMS
         mov di, PARAMS
-        mov cx, 20
+        mov cx, 24
         rep stosw
         movzx ax, byte [boot_drive]
         mov [PARAMS + P_DRIVE], ax
@@ -112,6 +116,19 @@ stage2_entry:
         mov edi, RAMDISK_STAGE
         call load_file
 .noramdisk:
+        ; ---- CMDLINE.TXT (optional, <= 1 KiB) ----
+        xor ax, ax
+        mov es, ax
+        mov si, name_cmdline
+        call find_file
+        jc .nocmdline
+        cmp edx, MAX_CMDLINE
+        ja .nocmdline
+        mov [PARAMS + P_CSIZE], edx
+        mov dword [PARAMS + P_CADDR], CMDLINE_STAGE
+        mov edi, CMDLINE_STAGE
+        call load_file
+.nocmdline:
         call vbe_setup
         jmp go_long
 
@@ -738,6 +755,7 @@ dap_lba:    dq 0
 
 name_kernel:  db 'NTOS    SYS'
 name_ramdisk: db 'RAMDISK IMG'
+name_cmdline: db 'CMDLINE TXT'
 msg_banner:   db 'NTOS stage2', 13, 10, 0
 msg_no64:     db 'NTOS: 64-bit CPU required', 0
 msg_a20:      db 'NTOS: cannot enable A20', 0
