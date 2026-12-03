@@ -16,6 +16,11 @@ int main(int argc, char **argv)
         else host = argv[i];
     }
     if (!host || count < 1) { printf("usage: ping [-c count] <host>\n"); return 2; }
+    for (int i = 0; i < 200; i++) {                          /* wait up to 20 s for DHCP */
+        struct ntos_net_info ni;
+        if (sys_net_info(&ni) == 0 && ni.configured) break;
+        sys_sleep_ms(100);
+    }
     uint32_t ip;
     int r = ntos_resolve(host, &ip);
     if (r < 0) { printf("ping: cannot resolve %s (%d)\n", host, r); return 1; }

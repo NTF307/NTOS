@@ -441,18 +441,26 @@ int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint6
         uint16_t seq = (uint16_t)(a1 >> 16), plen = (uint16_t)a1 ? (uint16_t)a1 : 32;
         uint32_t rtt = 0;
         mutex_lock(&ping_mx);                                /* the stack tracks one outstanding echo request */
-        mutex_lock(&net_mx);
-        r = net_ping_send(stack, (uint32_t)a0, seq, plen);
-        mutex_unlock(&net_mx);
         uint64_t t0 = time_ms(), tmo = a2 ? a2 : 3000;
-        while (r == 0) {
-            uint16_t rs;
+        for (;;) {                                            /* -EAGAIN: ARP for the next hop is in flight, resend shortly */
+            mutex_lock(&net_mx);
+            r = net_ping_send(stack, (uint32_t)a0, seq, plen);
+            uint32_t gen0 = gen_now();
+            mutex_unlock(&net_mx);
+            if (r != -NTOS_EAGAIN) break;
+            if (p->killed) break;
+            if (time_ms() - t0 >= tmo) { r = -NTOS_ETIMEDOUT; break; }
+            wait_gen(p, gen0, 50);
+        }
+        while (r == 0) {                                      /* request is out: wait for the reply */
+            uint16_t rs = 0;
             uint32_t from;
             mutex_lock(&net_mx);
-            r = net_ping_result(stack, &rs, &rtt, &from);
+            int q = net_ping_result(stack, &rs, &rtt, &from);
             uint32_t gen = gen_now();
             mutex_unlock(&net_mx);
-            if (r != -NTOS_EAGAIN) { if (r == 0 && rs != seq) r = -NTOS_EAGAIN; else break; }
+            if (q == 0 && rs == seq) break;                   /* reply */
+            if (q != -NTOS_EAGAIN && q != 0) { r = q; break; }
             if (p->killed) { r = -NTOS_EAGAIN; break; }
             if (time_ms() - t0 >= tmo) { r = -NTOS_ETIMEDOUT; break; }
             wait_gen(p, gen, 100);

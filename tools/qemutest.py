@@ -23,6 +23,7 @@ Markers checked on every normal run (in this order):
   NTOS: vfs ok files=<n>          (n = files in /sys, > 0)
   NTOS: input ok                  (PS/2 controller + keyboard found)
   NTOS: user ok                   (PID 1 made its first syscall from ring 3)
+  NTOS: net ok ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3   (DHCP over the NIC; every run has -netdev user + a NIC)
   NTOS: desktop ok windows=<n>    (the desktop shell is up: n >= 2, wallpaper + taskbar)
   NTOS: utest ok passed=<n> failed=0   (apps/test: files, spawn/wait, threads+futex, mmap, a deliberate
                                         user segfault that must only kill the child, TLB shootdown, ...)
@@ -183,7 +184,7 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
     return text, err
 
 
-def check_normal(text, source, smp, gui=True, hardening=False):
+def check_normal(text, source, smp, gui=True, hardening=False, net=True):
     """-> (ok, info)"""
     lines = [l.strip() for l in text.replace("\r", "").split("\n")]
     nt = [l for l in lines if l.startswith("NTOS")]
@@ -230,6 +231,8 @@ def check_normal(text, source, smp, gui=True, hardening=False):
         d = re.search(r"^NTOS: desktop ok windows=(\d+)$", "\n".join(lines), re.M)
         if not d or int(d.group(1)) < 2:
             return False, "missing 'NTOS: desktop ok windows=<n>' (n >= 2: wallpaper + taskbar)"
+    if net and not re.search(r"^NTOS: net ok ip=10\.0\.2\.15 gw=10\.0\.2\.2 dns=10\.0\.2\.3$", "\n".join(lines), re.M):
+        return False, "missing 'NTOS: net ok ip=10.0.2.15 gw=10.0.2.2 dns=10.0.2.3' (DHCP through the NIC failed)"
     if hardening and not re.search(r"NTOS: hardening: SMEP=1 SMAP=1", text):
         return False, "SMEP/SMAP not enabled on a -cpu max run"
     online = sorted(int(x) for x in re.findall(r"^NTOS: cpu (\d+) online$", "\n".join(lines), re.M))
@@ -239,7 +242,8 @@ def check_normal(text, source, smp, gui=True, hardening=False):
     ut = re.search(r"utest ok passed=(\d+)", text)
     vf = re.search(r"vfs ok files=(\d+)", text)
     hd = re.search(r"NTOS: hardening: (.*)", text)
-    return True, f"{m.group(0)[6:]} | cpus={smp} | {hd.group(1).strip() if hd else ''} | mem={mem.group(1)}/{mem.group(2)} MiB | sys files={vf.group(1)} utest passed={ut.group(1)}"
+    nd = re.search(r"NTOS: net: eth0 mac=\S+ link=(\w+)", text)
+    return True, f"{m.group(0)[6:]} | cpus={smp} | {hd.group(1).strip() if hd else ''} | net={"ok" if net else "-"} | mem={mem.group(1)}/{mem.group(2)} MiB | sys files={vf.group(1)} utest passed={ut.group(1)}"
 
 
 def read_ppm(path):
@@ -330,6 +334,68 @@ def check_gui(text, outdir):
     return True, "start menu opened, About NTOS created and drawn; " + info
 
 
+class HttpHost:
+    """Local HTTP server on 0.0.0.0 serving /file (300000 deterministic bytes); NTOS reaches it as 10.0.2.2:<port>."""
+
+    def __init__(self, tmp):
+        import http.server
+        import socketserver
+        import threading
+        self.data = bytes((i * 7 + 3) & 0xFF for i in range(300000))
+        www = Path(tmp) / "www"
+        www.mkdir(exist_ok=True)
+        (www / "file").write_bytes(self.data)
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(h, *a, **k):
+                super().__init__(*a, directory=str(www), **k)
+
+            def log_message(h, *a):
+                pass
+        self.srv = socketserver.ThreadingTCPServer(("0.0.0.0", 0), Handler)
+        self.srv.daemon_threads = True
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def check_fetch(text, want_status=None, want_bytes=None, want_crc=None):
+    m = re.search(r"^NTOS: fetch ok status=(\d+) bytes=(\d+) crc32=([0-9a-f]{8})$", text, re.M)
+    if not m:
+        f = re.search(r"^NTOS: fetch FAIL.*$", text, re.M)
+        return False, f.group(0) if f else "no 'NTOS: fetch ok' line"
+    st, nb, crc = int(m.group(1)), int(m.group(2)), m.group(3)
+    if want_status is not None and st != want_status:
+        return False, f"HTTP status {st}, wanted {want_status}"
+    if want_bytes is not None and nb != want_bytes:
+        return False, f"{nb} bytes, wanted {want_bytes}"
+    if want_crc is not None and crc != "%08x" % want_crc:
+        return False, f"crc32 {crc}, wanted {want_crc:08x}"
+    return True, f"status={st} bytes={nb} crc32={crc}"
+
+
+def internet_up():
+    try:
+        socket.create_connection(("api.anthropic.com", 443), 4).close()
+        return True
+    except OSError:
+        return False
+
+
+NET_KEYS = "ping -c 2 10.0.2.2\nifconfig\n"
+
+
+def check_shellnet(text):
+    if not re.search(r"^NTOS: ping 10\.0\.2\.2 sent=2 received=2$", text, re.M):
+        return False, "ping 10.0.2.2: expected 2 of 2 replies"
+    if not re.search(r"^\s+ip\s+10\.0\.2\.15$", text, re.M) or not re.search(r"configured \(DHCP\)", text):
+        return False, "ifconfig output lacks the DHCP address 10.0.2.15"
+    return True, "ping 10.0.2.2 2/2 replies; ifconfig shows 10.0.2.15 via DHCP"
+
+
 SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
 
 
@@ -363,7 +429,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,shell,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -399,10 +465,19 @@ def main():
                 continue
             name = f"{tag} smp={smp}"
             text, err = boot(kind, IMG, smp, a.timeout or (150 if kind == "uefi" else 90), tmp,
-                             lambda t: ("NTOS: utest" in t or "FAIL" in t or "PANIC" in t),
+                             lambda t: "FAIL" in t or "PANIC" in t or ("NTOS: utest" in t and "NTOS: net ok" in t),
                              a.verbose, f"{tag}-{smp}", cpu=cpu)
             ok, info = check_normal(text, source, smp, gui=True, hardening=bool(cpu))
             report(name, ok, info, text, err)
+        for nic in ("rtl8139", "e1000e", "virtio-net-pci"):       # e1000 is the default NIC of every run above
+            if not (want("nic") or want(nic)) or (a.smp and a.smp != 2):
+                continue
+            for kind, source in (("bios-floppy", "bios"), ("bios-q35", "bios")):
+                text, err = boot(kind, IMG, 2, a.timeout or 90, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or ("NTOS: utest" in t and "NTOS: net ok" in t),
+                                 a.verbose, f"{nic}-{kind}", cpu="max", nic=nic)
+                ok, info = check_normal(text, source, 2, gui=True, hardening=True)
+                report(f"nic {nic} {kind} smp=2", ok, info, text, err)
         qdir = ROOT / "build" / "qemu"
         qdir.mkdir(parents=True, exist_ok=True)
         if want("shell"):
@@ -418,6 +493,42 @@ def main():
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"shell {kind} smp=4", ok, info, text, err)
+        if want("shellnet"):
+            sn_img = Path(tmp) / "ntos-shellnet.img"
+            with_cmdline(IMG, "console=1", sn_img)
+            text, err = boot("bios-floppy", sn_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "configured (DHCP)" in t,
+                             a.verbose, "shellnet", script=(r"ntos:/> ", lambda m: m.type(NET_KEYS)), cpu="max")
+            ok, info = check_shellnet(text)
+            report("shell net (ping, ifconfig)", ok, info, text, err)
+        if want("fetch"):
+            host = HttpHost(tmp)
+            try:
+                fimg = Path(tmp) / "ntos-fetch.img"
+                with_cmdline(IMG, f"nettest=http://10.0.2.2:{host.port}/file", fimg)
+                for kind, source in (("bios-floppy", "bios"), ("uefi", "uefi")):
+                    text, err = boot(kind, fimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or "NTOS: fetch" in t,
+                                     a.verbose, f"fetch-{kind}", cpu="max")
+                    ok, info = check_fetch(text, 200, len(host.data), zlib.crc32(host.data))
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"fetch http {kind} smp=2", ok, info, text, err)
+            finally:
+                host.close()
+        if want("tls"):
+            if not internet_up():
+                print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")
+            else:
+                timg = Path(tmp) / "ntos-tls.img"
+                with_cmdline(IMG, "nettest=https://api.anthropic.com/", timg)
+                text, err = boot("bios-floppy", timg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or "NTOS: fetch" in t,
+                                 a.verbose, "tls", cpu="max")
+                ok, info = check_fetch(text)
+                if ok and ("FAIL" in text or "PANIC" in text):
+                    ok, info = False, "error line in serial output"
+                report("fetch https api.anthropic.com", ok, "TLS 1.2 handshake + HTTP response: " + info if ok else info, text, err)
         if want("gui"):
             gui_img = Path(tmp) / "ntos-gui.img"
             with_cmdline(IMG, "mouseaccel=0", gui_img)
