@@ -253,13 +253,16 @@ static int item_draw(struct app *a, struct ntos_gc *gc, const struct ntos_theme 
     }
     case IT_TOOL: {
         int inner = w - 24;
+        size_t rl = it->res.len, al = it->text.len;
+        while (rl && it->res.p[rl - 1] == '\n') rl--;
+        while (al && it->text.p[al - 1] == '\n') al--;
         int hh = 34, tr1 = 0, tr2 = 0, body_h = 0;
         int maxl = it->expanded ? EXPAND_LINES : PREVIEW_LINES;
         int res_h = 0, arg_h = 0;
-        if (it->expanded && it->text.len) arg_h = wrap_text(NULL, code, 0, 0, inner, it->text.p, it->text.len, th->text, 1, 12, &tr1);
-        if (it->res.len) res_h = wrap_text(NULL, code, 0, 0, inner, it->res.p, it->res.len, th->text, 1, maxl, &tr2);
+        if (it->expanded && al) arg_h = wrap_text(NULL, code, 0, 0, inner, it->text.p, al, th->text, 1, 12, &tr1);
+        if (rl) res_h = wrap_text(NULL, code, 0, 0, inner, it->res.p, rl, th->text, 1, maxl, &tr2);
         body_h = (arg_h ? arg_h + 8 : 0) + (res_h ? res_h : 0) + (tr1 || tr2 || !it->expanded ? 0 : 0);
-        int more = (tr2 || (!it->expanded && count_lines(it->res.p ? it->res.p : "", it->res.len) > PREVIEW_LINES)) ? 1 : 0;
+        int more = (tr2 || (!it->expanded && count_lines(it->res.p ? it->res.p : "", rl) > PREVIEW_LINES)) ? 1 : 0;
         int total = hh + (body_h ? body_h + 6 : 0) + (more ? ntos_font_line(cap) + 2 : 0) + 6;
         if (gc) {
             struct ntos_rect r = ntos_rect_make(x, y, w, total);
@@ -272,10 +275,10 @@ static int item_draw(struct app *a, struct ntos_gc *gc, const struct ntos_theme 
             if (it->sum[0]) ntos_font_draw_ellipsis(gc, cap, x + 12 + nw + 10, y + 11, it->sum, -1, w - 24 - nw - 10 - sw - 10, th->text_dim);
             int yy = y + hh;
             if (arg_h) {
-                wrap_text(gc, code, x + 12, yy, inner, it->text.p, it->text.len, th->text_dim, 1, 12, NULL);
+                wrap_text(gc, code, x + 12, yy, inner, it->text.p, al, th->text_dim, 1, 12, NULL);
                 yy += arg_h + 8;
             }
-            if (res_h) wrap_text(gc, code, x + 12, yy, inner, it->res.p, it->res.len, th->text, 1, maxl, NULL);
+            if (res_h) wrap_text(gc, code, x + 12, yy, inner, it->res.p, rl, th->text, 1, maxl, NULL);
             if (more) ntos_font_draw(gc, cap, x + 12, y + total - 6 - ntos_font_line(cap), it->expanded ? "(output truncated)" : "click to expand", -1, th->text_dim);
         }
         return total;
@@ -307,7 +310,7 @@ static int item_draw(struct app *a, struct ntos_gc *gc, const struct ntos_theme 
                 const char *t = it->decision == DEC_DENY ? "Denied" : it->decision == DEC_ALWAYS ? "Allowed (always this session)" : "Allowed";
                 ntos_font_draw(gc, cap, x + 12, y + 9, t, -1, it->decision == DEC_DENY ? th->link : th->text_dim);
                 int tw = ntos_font_width(cap, t, -1);
-                ntos_font_draw_ellipsis(gc, cap, x + 12 + tw + 10, y + 9, it->name, -1, w - 24 - tw - 10, th->text_dim);
+                ntos_font_draw_ellipsis(gc, cap, x + 12 + tw + 10, y + 9, it->text.p ? it->text.p : "", -1, w - 24 - tw - 10, th->text_dim);
             }
         }
         return total;
