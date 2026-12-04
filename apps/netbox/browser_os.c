@@ -1,0 +1,269 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* browser: OS glue. A worker thread (256 KiB stack) runs fetch, parse, style and layout (browser/page.c) over the HTTP
+ * client; the main thread owns the window, painting and events. They talk through one mailbox: the newest job wins
+ * (a new navigation abandons the load in flight) and finished layouts come back through a small result queue.
+ *
+ *   browser [url]
+ */
+#include <ntos.h>
+#include <ntos_net.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "browser.h"
+#include "http.h"
+#include "../../gui/app/ntos_app.h"
+
+#define WORKER_STACK (256 * 1024)
+#define RECV_TIMEOUT_MS 30000
+#define QMAX 8
+
+enum { J_NONE = 0, J_NAV, J_RELAYOUT };
+
+struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen; };
+
+static ntos_mutex mx;
+static struct job pending;                              /* newest request, guarded by mx */
+static volatile uint32_t wake;                          /* futex word: bumped for every new job */
+static volatile int cancel_flag;                        /* abandon the load in flight */
+static struct br_event q[QMAX];                         /* results for the UI, guarded by mx */
+static int qn;
+static int worker_started;
+
+static struct http_client client;                       /* ~65 KB, static (not on a stack) */
+static struct http_platform plat;
+
+static void *m_alloc(void *c, size_t n) { (void)c; return malloc(n); }
+static void m_free(void *c, void *p) { (void)c; free(p); }
+static const struct b_mem MEM = { 0, m_alloc, m_free };
+
+static void qpush(struct br_event *ev)
+{
+    ntos_mutex_lock(&mx);
+    if (qn == QMAX) {                                   /* UI is behind: drop the oldest result */
+        if (q[0].lay) { b_layout_free(q[0].lay); free(q[0].lay); }
+        if (q[0].pg) b_page_unref(q[0].pg);
+        memmove(&q[0], &q[1], sizeof q[0] * (QMAX - 1));
+        qn--;
+    }
+    q[qn++] = *ev;
+    ntos_mutex_unlock(&mx);
+}
+
+/* ---- worker side ------------------------------------------------------------------------------------------------ */
+static int should_cancel(void)
+{
+    if (cancel_flag) return 1;
+    int c;
+    ntos_mutex_lock(&mx);
+    c = pending.kind == J_NAV;
+    ntos_mutex_unlock(&mx);
+    return c;
+}
+
+static long w_recv(void *ctx, int h, void *buf, size_t len)
+{
+    (void)ctx;
+    uint64_t t0 = sys_time_ms();
+    for (;;) {
+        if (should_cancel()) return -NTOS_EIO;
+        struct ntos_pollfd p = { h, NTOS_POLLIN, 0 };
+        int r = sys_poll(&p, 1, 50);
+        if (r < 0) return r;
+        if (r > 0) return sys_recv(h, buf, len, 0);
+        if (sys_time_ms() - t0 >= RECV_TIMEOUT_MS) return -NTOS_ETIMEDOUT;
+    }
+}
+
+struct gctx { struct b_resp *r; size_t max, cap; int big; };
+
+static int g_headers(void *u, const struct http_hdrs *h)
+{
+    struct gctx *g = u;
+    const char *v;
+    g->r->status = h->status;
+    if ((v = http_hdr_get(h, "content-type"))) snprintf(g->r->ctype, sizeof g->r->ctype, "%s", v);
+    if ((v = http_hdr_get(h, "content-encoding"))) snprintf(g->r->encoding, sizeof g->r->encoding, "%s", v);
+    if ((v = http_hdr_get(h, "location"))) snprintf(g->r->location, sizeof g->r->location, "%s", v);
+    return 0;
+}
+
+static int g_body(void *u, const void *d, size_t n)
+{
+    struct gctx *g = u;
+    struct b_resp *r = g->r;
+    if (r->len + n > g->max) { g->big = 1; return 1; }
+    if (r->len + n + 1 > g->cap) {
+        size_t nc = g->cap ? g->cap * 2 : 16384;
+        while (nc < r->len + n + 1) nc *= 2;
+        uint8_t *nb = malloc(nc);
+        if (!nb) { g->big = 1; return 1; }
+        if (r->len) memcpy(nb, r->data, r->len);
+        free(r->data);
+        r->data = nb; g->cap = nc;
+    }
+    memcpy(r->data + r->len, d, n);
+    r->len += n;
+    r->data[r->len] = 0;
+    return 0;
+}
+
+static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
+{
+    (void)ctx;
+    struct gctx g = { r, max, 0, 0 };
+    static const struct http_header hdr[] = {
+        { "accept", "text/html,application/xhtml+xml,image/png,image/jpeg,image/bmp,*/*;q=0.5" },
+        { "accept-encoding", "gzip, deflate" },
+        { "accept-language", "en" },
+        { "user-agent", "NTOS-Browser/1.0" },
+    };
+    struct http_request rq = { "GET", url, hdr, 4, 0, 0, -1 };
+    struct http_callbacks cb = { &g, g_headers, g_body };
+    int rc = http_request(&client, &rq, &cb);
+    if (g.big || rc == HTTP_E_ABORT) {
+        http_close(&client);
+        if (r->data) { free(r->data); r->data = 0; r->len = 0; }
+        snprintf(r->err, sizeof r->err, g.big ? "response too large" : "cancelled");
+        return -1;
+    }
+    if (rc != HTTP_OK) {
+        http_close(&client);
+        if (r->data) { free(r->data); r->data = 0; r->len = 0; }
+        snprintf(r->err, sizeof r->err, "%s", http_error(&client) ? http_error(&client) : "connection failed");
+        return -1;
+    }
+    if (!r->data) { r->data = malloc(1); if (r->data) r->data[0] = 0; }
+    return 0;
+}
+
+static int w_cancelled(void *ctx) { (void)ctx; return should_cancel(); }
+static uint64_t w_now(void *ctx) { (void)ctx; return sys_time_ms(); }
+static const struct b_fetcher FETCH = { 0, w_get, w_cancelled, w_now };
+
+static uint32_t run_gen;                                /* worker only: the navigation being served */
+static struct b_page *cur_page;                         /* worker only: page of the last successful load */
+
+static void w_publish(void *user, struct b_page *pg, struct b_layout *lay, int final)
+{
+    (void)user;
+    struct br_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = BRE_PAGE; ev.gen = run_gen; ev.pg = pg; ev.lay = lay; ev.final = final;
+    b_page_ref(pg);
+    qpush(&ev);
+}
+
+static void worker(void *arg)
+{
+    (void)arg;
+    plat = *ntos_http_platform();
+    plat.recv = w_recv;
+    http_init(&client, &plat);
+    uint32_t seen = wake;
+    for (;;) {
+        struct job j;
+        ntos_mutex_lock(&mx);
+        j = pending;
+        pending.kind = J_NONE;
+        ntos_mutex_unlock(&mx);
+        if (j.kind == J_NONE) {
+            sys_futex_wait(&wake, seen, 0);
+            seen = wake;
+            continue;
+        }
+        seen = wake;
+        struct b_load ld;
+        memset(&ld, 0, sizeof ld);
+        ld.mem = &MEM; ld.fetch = &FETCH; ld.viewport_w = j.w; ld.viewport_h = j.h; ld.publish = w_publish;
+        if (j.kind == J_RELAYOUT) {
+            if (cur_page) b_page_relayout(&ld, cur_page);
+            continue;
+        }
+        cancel_flag = 0;
+        run_gen = j.gen;
+        if (cur_page) { b_page_unref(cur_page); cur_page = 0; }
+        int up = 0;
+        for (int i = 0; i < 200 && !up; i++) {                  /* wait for the network to come up (20 s) */
+            struct ntos_net_info ni;
+            if (sys_net_info(&ni) == 0 && ni.configured) up = 1;
+            else if (should_cancel()) break;
+            else sys_sleep_ms(100);
+        }
+        struct b_page *pg = 0;
+        if (up) pg = b_page_load(&ld, j.url);
+        else snprintf(ld.err, sizeof ld.err, "%s", should_cancel() ? "cancelled" : "the network is not configured");
+        if (pg) { cur_page = pg; continue; }
+        if (!strcmp(ld.err, "cancelled")) continue;             /* superseded: the UI already moved on */
+        struct br_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = BRE_ERROR; ev.gen = j.gen;
+        snprintf(ev.err, sizeof ev.err, "%s", ld.err[0] ? ld.err : "unknown error");
+        qpush(&ev);
+    }
+}
+
+/* ---- UI side ---------------------------------------------------------------------------------------------------- */
+static void post(const struct job *j)
+{
+    if (!worker_started) {
+        worker_started = 1;
+        if (thread_start(worker, 0, WORKER_STACK) < 0) worker_started = 0;
+    }
+    ntos_mutex_lock(&mx);
+    pending = *j;
+    ntos_mutex_unlock(&mx);
+    __atomic_add_fetch(&wake, 1, __ATOMIC_SEQ_CST);
+    sys_futex_wake(&wake, 1);
+}
+
+static void be_navigate(void *ctx, const char *url, int w, int h, uint32_t gen)
+{
+    (void)ctx;
+    struct job j;
+    memset(&j, 0, sizeof j);
+    j.kind = J_NAV; j.w = w; j.h = h; j.gen = gen;
+    snprintf(j.url, sizeof j.url, "%s", url);
+    cancel_flag = 0;
+    post(&j);
+}
+
+static void be_relayout(void *ctx, int w, int h)
+{
+    (void)ctx;
+    struct job j;
+    memset(&j, 0, sizeof j);
+    j.kind = J_RELAYOUT; j.w = w; j.h = h;
+    post(&j);
+}
+
+static void be_cancel(void *ctx)
+{
+    (void)ctx;
+    cancel_flag = 1;
+    ntos_mutex_lock(&mx);
+    pending.kind = J_NONE;
+    ntos_mutex_unlock(&mx);
+}
+
+static int be_poll(void *ctx, struct br_event *ev)
+{
+    (void)ctx;
+    int got = 0;
+    ntos_mutex_lock(&mx);
+    if (qn) { *ev = q[0]; memmove(&q[0], &q[1], sizeof q[0] * (size_t)(qn - 1)); qn--; got = 1; }
+    ntos_mutex_unlock(&mx);
+    return got;
+}
+
+static void be_log(void *ctx, const char *m) { (void)ctx; sys_debug_log(m); }
+
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log };
+
+int browser_main(int argc, char **argv)
+{
+    br_backend = &BE;
+    char *av[2] = { argv[0], argc > 1 ? argv[1] : 0 };
+    return ntos_app_main(&app_browser, argc > 1 ? 2 : 1, av);
+}

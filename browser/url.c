@@ -4,6 +4,14 @@
 #include "mem.h"
 #include <string.h>
 
+/* the freestanding lib has no strcspn */
+static size_t span_not(const char *s, const char *set)
+{
+    size_t n = 0;
+    while (s[n] && !strchr(set, s[n])) n++;
+    return n;
+}
+
 static int has_scheme(const char *s, size_t *len)
 {
     size_t i = 0;
@@ -97,7 +105,7 @@ int b_url_resolve(const char *base, const char *ref, char *out, size_t cap)
         for (size_t i = 0; i < sl; i++) out[i] = (char)b_lower((unsigned char)out[i]);
         if (b_url_is_http(out)) {
             const char *a = strstr(out, "://") + 3;
-            const char *slash = a + strcspn(a, "/?#");
+            const char *slash = a + span_not(a, "/?#");
             if (!*slash) { if (strlen(out) + 2 > cap) return -1; strcat(out, "/"); }
             else if (*slash == '?' || *slash == '#') {                /* "http://h?q" -> "http://h/?q" */
                 size_t at = (size_t)(slash - out), n = strlen(out);
@@ -105,13 +113,13 @@ int b_url_resolve(const char *base, const char *ref, char *out, size_t cap)
                 memmove(out + at + 1, out + at, n - at + 1);
                 out[at] = '/';
             }
-            dot_segments(out, (size_t)(strstr(out, "://") + 3 - out) + strcspn(strstr(out, "://") + 3, "/?#"));
+            dot_segments(out, (size_t)(strstr(out, "://") + 3 - out) + span_not(strstr(out, "://") + 3, "/?#"));
         }
         return 0;
     }
     if (!base || !has_scheme(base, &sl) || !b_url_is_http(base)) return -1;
     const char *auth = strstr(base, "://") + 3;
-    size_t alen = strcspn(auth, "/?#");
+    size_t alen = span_not(auth, "/?#");
     size_t abs_end = (size_t)(auth - base) + alen;                       /* end of scheme://authority */
     if (r[0] == '/' && r[1] == '/') {
         if (strlen(r) + sl + 2 > sizeof tmp) return -1;
@@ -122,17 +130,17 @@ int b_url_resolve(const char *base, const char *ref, char *out, size_t cap)
         memcpy(tmp, base, abs_end);
         strcpy(tmp + abs_end, r);
     } else if (r[0] == '#' || r[0] == 0) {
-        size_t bl = strcspn(base, "#");
+        size_t bl = span_not(base, "#");
         if (bl + strlen(r) + 1 > sizeof tmp) return -1;
         memcpy(tmp, base, bl);
         strcpy(tmp + bl, r);
     } else if (r[0] == '?') {
-        size_t bl = strcspn(base, "?#");
+        size_t bl = span_not(base, "?#");
         if (bl + strlen(r) + 1 > sizeof tmp) return -1;
         memcpy(tmp, base, bl);
         strcpy(tmp + bl, r);
     } else {
-        size_t pe = strcspn(base + abs_end, "?#") + abs_end;           /* end of the base path */
+        size_t pe = span_not(base + abs_end, "?#") + abs_end;           /* end of the base path */
         size_t dir = abs_end;
         for (size_t i = pe; i > abs_end; i--) if (base[i - 1] == '/') { dir = i; break; }
         if (dir == abs_end) { memcpy(tmp, base, abs_end); tmp[abs_end] = '/'; dir = abs_end + 1; }
@@ -142,7 +150,7 @@ int b_url_resolve(const char *base, const char *ref, char *out, size_t cap)
     }
     {
         const char *ta = strstr(tmp, "://") + 3;
-        dot_segments(tmp, (size_t)(ta - tmp) + strcspn(ta, "/?#"));
+        dot_segments(tmp, (size_t)(ta - tmp) + span_not(ta, "/?#"));
     }
     if (strlen(tmp) >= cap) return -1;
     strcpy(out, tmp);
@@ -166,7 +174,7 @@ int b_url_from_input(const char *in, char *out, size_t cap)
     }
     if (has_scheme(t, &sl) && !b_isdigit((unsigned char)t[sl + 1])) return -1;     /* javascript:, mailto:, data: ... */
     const char *scheme = "https://";
-    size_t hl = strcspn(t, "/?#");
+    size_t hl = span_not(t, "/?#");
     char host[256];
     if (hl >= sizeof host) return -1;
     memcpy(host, t, hl);

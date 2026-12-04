@@ -19,3 +19,17 @@ gui/app/filetype.c
 gui/app/fs_ntos.c
 gui/app/ntos_app.c
 lib/u/wmclient.c
+browser/html.c
+browser/css.c
+browser/style.c
+browser/layout.c
+browser/paint.c
+browser/mem.c
+browser/encoding.c
+browser/url.c
+browser/page.c
+gui/image/inflate.c
+gui/image/image.c
+gui/image/bmp.c
+gui/image/png.c
+gui/image/jpeg.c
