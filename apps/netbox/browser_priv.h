@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Browser window internals shared by browser.c (chrome, navigation, painting the page) and browser_form.c (form controls). */
+#ifndef NTOS_BROWSER_PRIV_H
+#define NTOS_BROWSER_PRIV_H
+
+#include "browser.h"
+#include "../../browser/url.h"
+#include "../../browser/form.h"
+
+#define PAD 8
+#define TB_H 44
+#define BTN_H 32
+#define FIND_H 38
+#define STATUS_H 24
+#define SB_W 14
+#define MAX_HIST 48
+#define URL_MAX 1024
+#define LINE_STEP 48
+
+enum { F_PAGE = 0, F_ADDR, F_FIND, F_CTL };
+
+struct hist { char url[URL_MAX]; int scroll; uint8_t posted; };      /* posted: the page was the result of a form POST */
+
+struct bf;                                  /* form controls state, browser_form.c */
+
+struct br {
+    struct textedit addr, find;
+    int focus, te_ok;
+    struct hist hist[MAX_HIST];
+    int nhist, hpos;
+    struct b_page *pg;
+    struct b_layout *lay;
+    char url[URL_MAX];                      /* URL of the page on screen (final, no fragment) */
+    char want[URL_MAX];                     /* URL being loaded */
+    char err[160], status[160], anchor[96];
+    uint32_t gen;
+    int loading, have_err, got_first;
+    int scroll, content_h, view_w, view_h, restore, restore_on, anchor_on;
+    int w_seen, req_w;                      /* window width last seen / last width a relayout was asked for */
+    uint64_t w_seen_at;                     /* when the width last changed (relayout waits until it settles) */
+    struct b_pos sel_a, sel_b, find_cur;
+    int selecting, moved, down_x, down_y;
+    const struct b_node *down_link, *hover_link;
+    int sb_drag, sb_grab;
+    int find_open, find_count, find_ver;
+    char find_text[128];
+    char hover_url[URL_MAX];
+    struct bf *bf;                          /* live state of the page's form controls */
+    char home[URL_MAX];                     /* start page (Alt+Home) */
+    char warn[160];                         /* a form-submission warning kept in the status line until the next navigation */
+    int post_note;                          /* the next page is a GET reload of a POST result: say so */
+};
+#define B(a) ((struct br *)(a)->state)
+
+static inline int iabs(int v) { return v < 0 ? -v : v; }
+static inline void *te_ra(void *ctx, void *p, size_t n) { struct app *a = ctx; return n ? app_realloc(a, p, n) : (app_free(a, p), (void *)0); }
+extern void br_log(const char *m);
+
+static inline struct ntos_rect r_page(const struct app *a, const struct br *b)
+{
+    int y0 = TB_H + (b->find_open ? FIND_H : 0);
+    return ntos_rect_make(0, y0, a->content.w, a->content.h - y0 - STATUS_H);
+}
+static inline int max_scroll(const struct br *b) { int m = b->content_h - b->view_h; return m > 0 ? m : 0; }
+static inline void set_scroll(struct br *b, int s)
+{
+    int m = max_scroll(b);
+    b->scroll = s < 0 ? 0 : s > m ? m : s;
+}
+
+/* navigation (browser.c) */
+void br_navigate(struct app *a, const char *url, const struct b_req *post, int push, int restore, int redact);
+void br_say(struct app *a, const char *text);                    /* status line text */
+
+/* form controls (browser_form.c) */
+void bf_new_doc(struct app *a);                                  /* a different page is on screen: forget the field state */
+void bf_layout(struct app *a);                                   /* the layout changed: find the controls again */
+void bf_free(struct app *a);
+void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);
+int  bf_mouse(struct app *a, const struct ntos_event *e);        /* 1 = consumed */
+int  bf_key(struct app *a, const struct ntos_event *e);          /* focus is a control, or Tab from the page */
+void bf_blur(struct app *a);
+int  bf_has_controls(const struct app *a);
+
+#endif

@@ -23,7 +23,8 @@
 
 enum { J_NONE = 0, J_NAV, J_RELAYOUT };
 
-struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen; };
+#define POST_MAX 16384
+struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen; int post; size_t blen; char ctype[128]; char body[POST_MAX]; };
 
 static ntos_mutex mx;
 static struct job pending;                              /* newest request, guarded by mx */
@@ -171,15 +172,16 @@ static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
     (void)ctx;
     if (b_url_is_file(url)) return file_get(url, max, r);
     struct gctx g = { r, max, 0, 0 };
-    struct http_header hdr[5] = {
+    struct http_header hdr[6] = {
         { "accept", "text/html,application/xhtml+xml,image/png,image/jpeg,image/bmp,*/*;q=0.5" },
         { "accept-encoding", "gzip, deflate" },
         { "accept-language", "en" },
         { "user-agent", "NTOS-Browser/1.0" },
     };
-    int nh = 4;
+    int nh = 4, is_post = r->req_post;
+    if (is_post) { hdr[nh].name = "content-type"; hdr[nh].value = r->req_ctype ? r->req_ctype : "application/x-www-form-urlencoded"; nh++; }
     if (r->req_cookie[0]) { hdr[nh].name = "cookie"; hdr[nh].value = r->req_cookie; nh++; }
-    struct http_request rq = { "GET", url, hdr, nh, 0, 0, -1 };
+    struct http_request rq = { is_post ? "POST" : "GET", url, hdr, nh, is_post ? r->req_body : 0, is_post ? r->req_len : 0, -1 };
     struct http_callbacks cb = { &g, g_headers, g_body };
     int rc = http_request(&client, &rq, &cb);
     if (g.big || rc == HTTP_E_ABORT) {
@@ -255,7 +257,8 @@ static void worker(void *arg)
             else sys_sleep_ms(100);
         }
         struct b_page *pg = 0;
-        if (up) pg = b_page_load(&ld, j.url);
+        struct b_req rq = { 1, j.body, j.blen, j.ctype };
+        if (up) pg = b_page_load_req(&ld, j.url, j.post ? &rq : 0);
         else snprintf(ld.err, sizeof ld.err, "%s", should_cancel() ? "cancelled" : "the network is not configured");
         if (pg) { cur_page = pg; continue; }
         if (!strcmp(ld.err, "cancelled")) continue;             /* superseded: the UI already moved on */
@@ -281,12 +284,17 @@ static void post(const struct job *j)
     sys_futex_wake(&wake, 1);
 }
 
-static void be_navigate(void *ctx, const char *url, int w, int h, uint32_t gen)
+static void be_navigate(void *ctx, const char *url, const struct b_req *post_req, int w, int h, uint32_t gen)
 {
     (void)ctx;
-    struct job j;
+    static struct job j;                                /* UI thread only: too big for the stack */
     memset(&j, 0, sizeof j);
     j.kind = J_NAV; j.w = w; j.h = h; j.gen = gen;
+    if (post_req && post_req->post && post_req->len <= POST_MAX) {
+        j.post = 1; j.blen = post_req->len;
+        if (post_req->len) memcpy(j.body, post_req->body, post_req->len);
+        snprintf(j.ctype, sizeof j.ctype, "%s", post_req->ctype ? post_req->ctype : "application/x-www-form-urlencoded");
+    }
     snprintf(j.url, sizeof j.url, "%s", url);
     cancel_flag = 0;
     post(&j);

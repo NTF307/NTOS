@@ -51,8 +51,10 @@ static void resp_free(const struct b_mem *m, struct b_resp *r)
 /* GET with redirects and content decoding. `from` is the page asking (NULL for a typed address): web pages may not read local
  * files, neither directly nor through a redirect. final_url receives the URL of the last response. Returns 0 (any HTTP status in
  * r->status), or a negative value with a message in err. */
-static int fetch_follow(struct b_load *ld, const char *from, const char *url, size_t max, struct b_resp *r, char *final_url, char *err, size_t errcap)
+static int fetch_follow(struct b_load *ld, const char *from, const char *url, size_t max, struct b_resp *r, char *final_url, char *err, size_t errcap,
+                        const struct b_req *rq, int *posted)
 {
+    int post = rq && rq->post;
     const struct b_fetcher *f = ld->fetch;
     char cur[B_URL_MAX];
     if (strlen(url) >= sizeof cur) { strcpy(err, "URL too long"); return -1; }
@@ -63,6 +65,7 @@ static int fetch_follow(struct b_load *ld, const char *from, const char *url, si
         b_url_strip_fragment(cur);
         uint64_t now_s = f->now_s ? f->now_s(f->ctx) : 0;
         if (ld->jar) b_jar_header(ld->jar, cur, now_s, from, r->req_cookie, sizeof r->req_cookie);
+        if (post) { r->req_post = 1; r->req_body = rq->body; r->req_len = rq->len; r->req_ctype = rq->ctype; }
         if (!b_url_is_http(cur) && !b_url_is_file(cur)) { strcpy(err, "unsupported URL scheme"); return -1; }
         if (b_url_is_file(cur) && !b_url_is_file(from ? from : url)) { strcpy(err, "blocked: web pages cannot read local files"); return -1; }
         if (f->get(f->ctx, cur, max, r) < 0) {
@@ -77,6 +80,7 @@ static int fetch_follow(struct b_load *ld, const char *from, const char *url, si
         if ((r->status == 301 || r->status == 302 || r->status == 303 || r->status == 307 || r->status == 308) && r->location[0]) {
             char next[B_URL_MAX];
             int ok = b_url_resolve(cur, r->location, next, sizeof next) == 0;
+            if (r->status != 307 && r->status != 308) post = 0;                    /* the usual browser behaviour: back to GET */
             resp_free(ld->mem, r);
             if (!ok) { strcpy(err, "bad redirect"); return -1; }
             strcpy(cur, next);
@@ -91,6 +95,7 @@ static int fetch_follow(struct b_load *ld, const char *from, const char *url, si
             r->data = out; r->len = on;
         }
         strcpy(final_url, cur);
+        if (posted) *posted = post;
         return 0;
     }
     strcpy(err, "too many redirects");
@@ -174,7 +179,7 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
 {
     struct b_resp r;
     char fin[B_URL_MAX], err[96];
-    if (fetch_follow(ld, pg->url, url, MAX_IMG_BYTES, &r, fin, err, sizeof err) < 0) return -1;
+    if (fetch_follow(ld, pg->url, url, MAX_IMG_BYTES, &r, fin, err, sizeof err, 0, 0) < 0) return -1;
     int rc = -1;
     struct ntos_image_info info;
     if (r.status == 200 && r.data && ntos_image_info(r.data, r.len, &info) == 0 && info.width > 0 && info.height > 0 &&
@@ -193,17 +198,20 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
     return rc;
 }
 
-struct b_page *b_page_load(struct b_load *ld, const char *url)
+struct b_page *b_page_load(struct b_load *ld, const char *url) { return b_page_load_req(ld, url, 0); }
+
+struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct b_req *rq)
 {
     const struct b_mem *m = ld->mem;
     struct b_resp r;
     char fin[B_URL_MAX];
     ld->err[0] = 0;
-    if (fetch_follow(ld, 0, url, MAX_HTML, &r, fin, ld->err, sizeof ld->err) < 0) return 0;
+    int posted = 0;
+    if (fetch_follow(ld, 0, url, MAX_HTML, &r, fin, ld->err, sizeof ld->err, rq, &posted) < 0) return 0;
     struct b_page *pg = m->alloc(m->ctx, sizeof *pg);
     if (!pg) { resp_free(m, &r); strcpy(ld->err, "out of memory"); return 0; }
     memset(pg, 0, sizeof *pg);
-    pg->refs = 1; pg->mem = m; pg->status = r.status;
+    pg->refs = 1; pg->mem = m; pg->status = r.status; pg->posted = posted;
     strcpy(pg->url, fin);
 
     /* what kind of document is it */
@@ -250,7 +258,7 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
         struct b_resp cr;
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) { strcpy(ld->err, "cancelled"); b_page_unref(pg); return 0; }
         if (b_url_resolve(base, hrefs[i], u, sizeof u) != 0) continue;
-        if (fetch_follow(ld, pg->url, u, MAX_CSS, &cr, f2, e, sizeof e) < 0) continue;
+        if (fetch_follow(ld, pg->url, u, MAX_CSS, &cr, f2, e, sizeof e, 0, 0) < 0) continue;
         if (cr.status == 200 && cr.data) { pg->sheets[i] = (char *)cr.data; pg->sheet_len[i] = cr.len; ext[i] = pg->sheets[i]; extn[i] = cr.len; }
         else resp_free(m, &cr);
     }

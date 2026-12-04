@@ -36,6 +36,14 @@ struct b_page {
     char *sheets[B_MAX_SHEETS]; size_t sheet_len[B_MAX_SHEETS];
     size_t img_bytes;
     int nlinks;                             /* stylesheet <link>s (slots of sheets[]), for restyling */
+    int posted;                             /* the document is the response to a POST (history must not resend it) */
+};
+
+/* A request other than a plain GET (form submissions). body/ctype are copied by nobody: they must outlive the load. */
+struct b_req {
+    int post;
+    const void *body; size_t len;
+    const char *ctype;
 };
 
 struct b_resp {
@@ -44,6 +52,8 @@ struct b_resp {
     char ctype[96], encoding[24], location[B_URL_MAX];
     char err[96];                           /* transport failure text */
     char req_cookie[768];                   /* in: the Cookie header value to send ("" = none) */
+    int req_post;                           /* in: 1 = POST req_body/req_len with Content-Type req_ctype (the loader follows the redirect rules) */
+    const void *req_body; size_t req_len; const char *req_ctype;
     char set_cookie[6][320];                /* out: Set-Cookie header values of the response, first nset entries */
     int nset;
 };
@@ -72,6 +82,8 @@ struct b_load {
 
 /* Blocking. Returns the page (caller owns one reference) or NULL (ld->err). Cancelled loads return NULL with err "cancelled". */
 struct b_page *b_page_load(struct b_load *ld, const char *url);
+/* Same with a request (rq NULL = GET). 301/302/303 after a POST become a GET without body; 307/308 repeat the POST. */
+struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct b_req *rq);
 /* New layout of an already loaded page at another width, published as final. When the width crosses an @media breakpoint the
  * styles are computed again first (from the sheets already fetched). 0 or -1. */
 int b_page_relayout(struct b_load *ld, struct b_page *pg);

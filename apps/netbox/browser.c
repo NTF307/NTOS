@@ -4,53 +4,13 @@
  * Chrome colours come from the theme only; page colours come from the page's CSS (browser/paint.c). */
 #include <stdio.h>
 #include <string.h>
-#include "browser.h"
-#include "../../browser/url.h"
+#include "browser_priv.h"
 
 const struct br_backend *br_backend;
 
-#define PAD 8
-#define TB_H 44
-#define BTN_H 32
-#define FIND_H 38
-#define STATUS_H 24
-#define SB_W 14
-#define MAX_HIST 48
-#define URL_MAX 1024
-#define LINE_STEP 48
 
-enum { F_PAGE = 0, F_ADDR, F_FIND };
-
-struct hist { char url[URL_MAX]; int scroll; };
-
-struct br {
-    struct textedit addr, find;
-    int focus, te_ok;
-    struct hist hist[MAX_HIST];
-    int nhist, hpos;
-    struct b_page *pg;
-    struct b_layout *lay;
-    char url[URL_MAX];                      /* URL of the page on screen (final, no fragment) */
-    char want[URL_MAX];                     /* URL being loaded */
-    char err[160], status[160], anchor[96];
-    uint32_t gen;
-    int loading, have_err, got_first;
-    int scroll, content_h, view_w, view_h, restore, restore_on, anchor_on;
-    int w_seen, req_w;                      /* window width last seen / last width a relayout was asked for */
-    uint64_t w_seen_at;                     /* when the width last changed (relayout waits until it settles) */
-    struct b_pos sel_a, sel_b, find_cur;
-    int selecting, moved, down_x, down_y;
-    const struct b_node *down_link, *hover_link;
-    int sb_drag, sb_grab;
-    int find_open, find_count, find_ver;
-    char find_text[128];
-    char hover_url[URL_MAX];
-};
-#define B(a) ((struct br *)(a)->state)
-
-static int iabs(int v) { return v < 0 ? -v : v; }
-static void *te_ra(void *ctx, void *p, size_t n) { struct app *a = ctx; return n ? app_realloc(a, p, n) : (app_free(a, p), (void *)0); }
-static void log_msg(const char *m) { if (br_backend && br_backend->log) br_backend->log(br_backend->ctx, m); }
+void br_log(const char *m) { if (br_backend && br_backend->log) br_backend->log(br_backend->ctx, m); }
+#define log_msg br_log
 
 /* ---- geometry ---------------------------------------------------------------------------------------------------- */
 static struct ntos_rect r_back(void) { return ntos_rect_make(PAD, 6, 64, BTN_H); }
@@ -63,11 +23,6 @@ static struct ntos_rect r_addr(const struct app *a)
 }
 static struct ntos_rect r_find_field(void) { return ntos_rect_make(PAD, TB_H + 5, 240, 28); }
 static struct ntos_rect r_find_btn(int i) { return ntos_rect_make(PAD + 248 + i * 74, TB_H + 5, 68, 28); }
-static struct ntos_rect r_page(const struct app *a, const struct br *b)
-{
-    int y0 = TB_H + (b->find_open ? FIND_H : 0);
-    return ntos_rect_make(0, y0, a->content.w, a->content.h - y0 - STATUS_H);
-}
 static struct ntos_rect r_track(const struct ntos_rect *p) { return ntos_rect_make(p->x + p->w - SB_W, p->y, SB_W, p->h); }
 
 static void thumb(const struct br *b, const struct ntos_rect *tr, int *ty, int *th_h)
@@ -80,12 +35,6 @@ static void thumb(const struct br *b, const struct ntos_rect *tr, int *ty, int *
     *ty = tr->y + (mx > 0 ? (int)((long)range * b->scroll / mx) : 0);
 }
 
-static int max_scroll(const struct br *b) { int m = b->content_h - b->view_h; return m > 0 ? m : 0; }
-static void set_scroll(struct br *b, int s)
-{
-    int m = max_scroll(b);
-    b->scroll = s < 0 ? 0 : s > m ? m : s;
-}
 
 static void update_geometry(struct app *a)
 {
@@ -123,7 +72,14 @@ static void drop_page(struct app *a)
 }
 
 /* Start loading `url`. push: record it in the history. restore: scroll to apply when the page arrives (or -1). */
-static void start_nav(struct app *a, const char *url, int push, int restore)
+void br_say(struct app *a, const char *text)
+{
+    snprintf(B(a)->status, sizeof B(a)->status, "%s", text);
+    app_invalidate(a);
+}
+
+/* post: a form submission (NULL = GET). redact: the URL carries form data, so the status line shows it without the query. */
+void br_navigate(struct app *a, const char *url, const struct b_req *post, int push, int restore, int redact)
 {
     struct br *b = B(a);
     char u[URL_MAX];
@@ -143,18 +99,38 @@ static void start_nav(struct app *a, const char *url, int push, int restore)
         }
         snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u);
         b->hist[b->hpos].scroll = 0;
+        b->hist[b->hpos].posted = post != 0;
     }
+    if (!redact) b->warn[0] = 0;
     b->gen++;
     b->req_w = 0;
     b->loading = 1; b->have_err = 0; b->got_first = 0;
     b->restore = restore; b->restore_on = restore >= 0;
     snprintf(b->want, sizeof b->want, "%s", u);
-    snprintf(b->status, sizeof b->status, "Loading %s", u);
+    {
+        char shown[URL_MAX];
+        snprintf(shown, sizeof shown, "%s", u);
+        char *q = redact ? strchr(shown, '?') : 0;
+        if (q) strcpy(q, "?...");
+        if (b->warn[0]) snprintf(b->status, sizeof b->status, "%s - loading %s", b->warn, shown);
+        else snprintf(b->status, sizeof b->status, "Loading %s", shown);
+    }
     update_geometry(a);
     if (!b->pg) set_addr_text(a, u);
-    br_backend->navigate(br_backend->ctx, u, b->view_w, b->view_h, b->gen);
+    br_backend->navigate(br_backend->ctx, u, post, b->view_w, b->view_h, b->gen);
     log_msg("NTOS: browser navigate");
     app_invalidate(a);
+}
+
+static void start_nav(struct app *a, const char *url, int push, int restore) { br_navigate(a, url, 0, push, restore, 0); }
+
+/* Reload: a page that came from a POST is fetched again with GET, never resent silently */
+static void reload(struct app *a)
+{
+    struct br *b = B(a);
+    if (!b->url[0]) return;
+    if (b->hpos >= 0 && b->hist[b->hpos].posted) b->post_note = 1;
+    start_nav(a, b->url, 0, b->scroll);
 }
 
 static void go_input(struct app *a)
@@ -179,6 +155,7 @@ static void go_hist(struct app *a, int delta)
     if (np < 0 || np >= b->nhist) return;
     b->hist[b->hpos].scroll = b->scroll;
     b->hpos = np;
+    if (b->hist[np].posted) b->post_note = 1;                       /* a POST result is reloaded with GET, not resent */
     start_nav(a, b->hist[np].url, 0, b->hist[np].scroll);
 }
 
@@ -273,12 +250,18 @@ static void take_event(struct app *a, struct br_event *ev)
         b->scroll = 0;
         b->got_first = 1;
         b->have_err = 0;
+        bf_new_doc(a);
     }
+    bf_layout(a);
     update_geometry(a);
     if (new_doc || ev->final) apply_scroll(b);
     if (ev->final) {
         b->loading = 0;
-        snprintf(b->status, sizeof b->status, "Done");
+        if (b->hpos >= 0 && b->hpos < b->nhist) b->hist[b->hpos].posted = b->pg->posted != 0;
+        if (b->post_note) snprintf(b->status, sizeof b->status, "Done - this page came from a form: it was loaded again with GET, the form was not resent");
+        else if (b->warn[0]) snprintf(b->status, sizeof b->status, "%s", b->warn);
+        else snprintf(b->status, sizeof b->status, "Done");
+        b->post_note = 0;
         log_msg("NTOS: browser page ready");
     } else {
         snprintf(b->status, sizeof b->status, "Loading images (%d/%d)", b->pg->nimg, b->pg->nimg_wanted);
@@ -400,6 +383,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
         struct b_paint_env env = { img_pixels, b->pg };
         b_paint(gc, b->lay, &v, &env);
+        bf_paint(a, gc, th, &pr);
         ntos_gc_restore_clip(gc, o2);
         struct ntos_rect tr = r_track(&pr);
         ntos_fill_rect(gc, &tr, th->bg);
@@ -549,7 +533,7 @@ static int event(struct app *a, const struct ntos_event *e)
         if (ntos_rect_contains(&rb, e->x, e->y)) { go_hist(a, -1); return 1; }
         if (ntos_rect_contains(&rf, e->x, e->y)) { go_hist(a, 1); return 1; }
         if (ntos_rect_contains(&rr, e->x, e->y)) {
-            if (b->loading) stop_load(a); else if (b->url[0]) start_nav(a, b->url, 0, b->scroll);
+            if (b->loading) stop_load(a); else reload(a);
             return 1;
         }
         if (ntos_rect_contains(&ra, e->x, e->y)) {
@@ -576,12 +560,14 @@ static int event(struct app *a, const struct ntos_event *e)
         if (t->drag) { te_event(t, e, a->now); app_invalidate(a); return 1; }
     }
     if (e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_MOUSE_UP || e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_WHEEL) {
+        if (bf_mouse(a, e)) return 1;
         if (page_mouse(a, e)) return 1;
         return 0;
     }
     if (e->type == NTOS_EV_KEY_UP) {
         if (b->focus == F_ADDR) te_event(&b->addr, e, a->now);
         else if (b->focus == F_FIND) te_event(&b->find, e, a->now);
+        else if (b->focus == F_CTL) bf_key(a, e);
         return 1;
     }
     if (e->type != NTOS_EV_KEY_DOWN) return 0;
@@ -591,10 +577,13 @@ static int event(struct app *a, const struct ntos_event *e)
     /* global shortcuts */
     if (ctrl && (e->key == 0x0F || ch == 'l' || ch == 'L')) { b->focus = F_ADDR; te_select_all(&b->addr); app_invalidate(a); return 1; }   /* Ctrl+L */
     if (ctrl && (e->key == 0x09 || ch == 'f' || ch == 'F')) { open_find(a); return 1; }                                                      /* Ctrl+F */
-    if (e->key == KEY_F5 || (ctrl && e->key == 0x15)) { if (b->url[0]) start_nav(a, b->url, 0, b->scroll); return 1; }                    /* F5, Ctrl+R */
+    if (e->key == KEY_F5 || (ctrl && e->key == 0x15)) { reload(a); return 1; }                                                            /* F5, Ctrl+R */
     if (alt && e->key == KEY_LEFT) { go_hist(a, -1); return 1; }
     if (alt && e->key == KEY_RIGHT) { go_hist(a, 1); return 1; }
     if (e->key == KEY_F3) { if (!b->find_open) open_find(a); else find_step(a, shift); return 1; }
+    if (alt && e->key == KEY_HOME && b->home[0]) { b->focus = F_PAGE; start_nav(a, b->home, 1, -1); return 1; }
+    if (b->focus == F_CTL) { if (bf_key(a, e)) return 1; }
+    if (e->key == KEY_TAB && b->focus == F_PAGE && bf_has_controls(a)) { if (bf_key(a, e)) return 1; }
 
     if (b->focus == F_ADDR) {
         if (e->key == KEY_ENTER || e->key == 0x58) { go_input(a); return 1; }
@@ -664,10 +653,19 @@ static int init(struct app *a, const char *arg)
     b->focus = F_ADDR;
     a->content = ntos_rect_make(0, 0, a->def->width, a->def->height);
     update_geometry(a);
+    snprintf(b->home, sizeof b->home, "%s", "https://html.duckduckgo.com/html/");
+    if (arg && !strncmp(arg, "--home=", 7)) {                       /* tests and kiosks: a different start page */
+        char u[URL_MAX];
+        if (b_url_from_input(arg + 7, u, sizeof u) == 0) snprintf(b->home, sizeof b->home, "%s", u);
+        arg = 0;
+    }
     if (arg && *arg) {
         char u[URL_MAX];
         if (b_url_from_input(arg, u, sizeof u) == 0) { start_nav(a, u, 1, -1); b->focus = F_PAGE; }
         else set_addr_text(a, arg);
+    } else {                                                         /* no address: the start page */
+        start_nav(a, b->home, 1, -1);
+        b->focus = F_PAGE;
     }
     return 0;
 }
@@ -677,6 +675,7 @@ static void done(struct app *a)
     struct br *b = B(a);
     if (br_backend) br_backend->cancel(br_backend->ctx);
     drop_page(a);
+    bf_free(a);
     if (b->te_ok) { te_free(&b->addr); te_free(&b->find); }
 }
 
