@@ -405,6 +405,8 @@ void test_layout(void)
     L = run("<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:0;width:350px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
     CHECK(find(L->root, "a")->w == 116 && find(L->root, "d")->y > find(L->root, "a")->y);                     /* 3 columns of 350/3 */
     CHECK(sane(L->root, 0));
+    L = run("<div id=a style='width:calc(100% - 40px);height:10px'></div>", "", 500);
+    CHECK(find(L->root, "a")->w == 460);                             /* calc() with a percentage */
     /* ---- colspan: the spanning cell gets the width of the columns it spans, its text does not wrap ---- */
     L = run("<table><tr><td>a</td><td>b</td></tr><tr><td id=w colspan=2>wide text here</td></tr></table>", "", 800);
     b = find(L->root, "w");

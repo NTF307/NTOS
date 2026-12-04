@@ -82,6 +82,7 @@ static int rl(const struct b_len *l, int base)
 {
     if (l->kind == L_PX) return px(l->v);
     if (l->kind == L_PCT) return base < 0 ? AUTO : (int)((int64_t)l->v * base / (100 * V_FP));
+    if (l->kind == L_CALC) return base < 0 ? AUTO : (int)((int64_t)l->v * base / (100 * V_FP)) + px(l->add);
     return AUTO;
 }
 static int nz(int v) { return v == AUTO ? 0 : v; }

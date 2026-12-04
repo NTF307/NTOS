@@ -100,7 +100,8 @@ static void set_len(struct b_len *l, const struct b_val *v, const struct vctx *c
 {
     switch (v->kind) {
     case V_AUTO: l->kind = L_AUTO; l->v = 0; break;
-    case V_PCT: l->kind = L_PCT; l->v = v->n; break;
+    case V_PCT: l->kind = L_PCT; l->v = v->n; l->add = 0; break;
+    case V_CALC: l->kind = L_CALC; l->v = v->n; l->add = (int32_t)v->color; break;
     case V_PX: case V_EM: case V_REM: case V_VW: case V_VH: case V_NUM: l->kind = L_PX; l->v = px_of(c, v); break;
     default: break;
     }

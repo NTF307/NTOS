@@ -45,7 +45,7 @@ enum {
 };
 
 /* ---- values ----------------------------------------------------------------------------------------------- */
-enum { V_NONE = 0, V_KW, V_NUM, V_PX, V_EM, V_REM, V_PCT, V_COLOR, V_AUTO, V_INHERIT, V_INITIAL, V_VW, V_VH, V_STR };
+enum { V_NONE = 0, V_KW, V_NUM, V_PX, V_EM, V_REM, V_PCT, V_COLOR, V_AUTO, V_INHERIT, V_INITIAL, V_VW, V_VH, V_STR, V_CALC };      /* V_CALC: n = percent part, color = px part (x64, as int32) */
 #define V_FP 64                                         /* fixed point: 1/64 */
 #define COLOR_CURRENT 0x01000000u                       /* V_COLOR payload meaning currentColor (alpha byte 01, never a real colour) */
 
@@ -131,8 +131,8 @@ struct b_hover { const struct b_node *node; };
 int b_sel_match(const struct b_sel *sel, const struct b_node *n, const struct b_node *hover);
 
 /* ---- computed style ------------------------------------------------------------------------------------------ */
-struct b_len { int32_t v; uint8_t kind; };              /* kind: 0 = auto, 1 = px, 2 = percent; v x64 */
-enum { L_AUTO = 0, L_PX = 1, L_PCT = 2 };
+struct b_len { int32_t v, add; uint8_t kind; };         /* kind: 0 = auto, 1 = px, 2 = percent, 3 = percent + add px (calc); v, add x64 */
+enum { L_AUTO = 0, L_PX = 1, L_PCT = 2, L_CALC = 3 };
 
 struct b_style {
     uint8_t display, position, float_, clear, visibility, overflow_x, overflow_y, box_sizing;

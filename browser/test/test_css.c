@@ -135,8 +135,10 @@ void test_css(void)
     s = setup("<div id=a>t</div>", "div{display:flex;flex-flow:column wrap;gap:4px 8px;flex:1}", "a");
     CHECK(s && s->display == K_flex && s->flex_dir == K_column && s->flex_wrap == K_wrap && px(s->row_gap) == 4 && px(s->column_gap) == 8);
     CHECK(s && s->flex_grow == V_FP && s->flex_basis.kind == L_PX && s->flex_basis.v == 0);
+    s = setup("<div id=a>t</div>", "div{background:linear-gradient(to right, #336699 0%, #fff 100%)}", "a");
+    CHECK(s && s->bg == 0xFF336699u);                                 /* the first stop stands in for the gradient */
     s = setup("<div id=a>t</div>", "div{width:calc(10px + 2em);height:calc(100% - 4px);max-width:50%}", "a");
-    CHECK(s && s->width.kind == L_PX && px(s->width.v) == 42 && s->height.kind == L_AUTO && s->max_w.kind == L_PCT);
+    CHECK(s && s->width.kind == L_PX && px(s->width.v) == 42 && s->height.kind == L_CALC && px(s->height.add) == -4 && s->height.v == 100 * V_FP && s->max_w.kind == L_PCT);
 
     /* inherit / initial, bad values, hover, media */
     s = setup("<div style='color:red;margin-top:7px'><p id=a style='color:inherit;margin-top:inherit;background-color:initial'>t</p></div>", "", "a");

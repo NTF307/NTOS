@@ -328,14 +328,14 @@ static int tok_len(const struct tok *t, struct b_val *v, int allow_bare_number)
     }
 }
 
-/* calc(): only sums/differences/products of absolute lengths (px, pt, em, rem) are evaluated; anything with % is dropped */
+/* calc(): sums/differences/products of lengths; one percentage part and one absolute part (px, pt, em, rem) are kept: calc(100% - 40px) */
 static int calc_eval(const char *s, size_t n, struct b_val *out)
 {
     long sum = 0;               /* x64 px, em counted as 16px */
     int sign = 1;
     int have_em = 0;
     const char *p = s, *e = s + n;
-    long cur = 0;
+    long cur = 0, curp = 0, sump = 0;
     int have = 0;
     char pend = 0;
     while (p < e) {
@@ -352,22 +352,24 @@ static int calc_eval(const char *s, size_t n, struct b_val *out)
         if (t.kind != T_NUM) return 0;
         struct b_val v;
         if (!tok_len(&t, &v, 1)) return 0;
-        if (v.kind == V_PCT || v.kind == V_VW || v.kind == V_VH) return 0;
-        long x = v.n;
+        if (v.kind == V_VW || v.kind == V_VH) return 0;
+        long x = v.n, xp = 0;
+        if (v.kind == V_PCT) { xp = v.n; x = 0; }
         if (v.kind == V_EM || v.kind == V_REM) { x = x * 16; have_em = 1; }
         if (v.kind == V_NUM) {                                           /* multiplier / divisor */
-            if (pend == '*') { cur = cur * v.n / V_FP; pend = 0; continue; }
-            if (pend == '/') { if (!v.n) return 0; cur = cur * V_FP / v.n; pend = 0; continue; }
+            if (pend == '*') { cur = cur * v.n / V_FP; curp = curp * v.n / V_FP; pend = 0; continue; }
+            if (pend == '/') { if (!v.n) return 0; cur = cur * V_FP / v.n; curp = curp * V_FP / v.n; pend = 0; continue; }
         }
-        if (pend == '*') { cur = cur * x / V_FP; pend = 0; continue; }
-        if (have) { sum += sign * cur; }
+        if (pend == '*') { if (xp) return 0; cur = cur * x / V_FP; curp = curp * x / V_FP; pend = 0; continue; }
+        if (have) { sum += sign * cur; sump += sign * curp; }
         sign = pend == '-' ? -1 : 1;
-        cur = x;
+        cur = x; curp = xp;
         have = 1;
         pend = 0;
     }
-    if (have) sum += sign * cur;
+    if (have) { sum += sign * cur; sump += sign * curp; }
     (void)have_em;
+    if (sump) { out->kind = V_CALC; out->n = (int32_t)sump; out->color = (uint32_t)(int32_t)sum; return 1; }
     out->kind = V_PX;
     out->n = (int32_t)sum;
     return 1;
@@ -396,6 +398,7 @@ static int parse_length_value(const char **pp, const char *end, struct b_val *v,
     if (t.kind == T_FUNC && (b_strneq_ci(t.s, "calc", 4) && t.n == 4)) {
         memset(v, 0, sizeof *v);
         if (!calc_eval(t.arg, t.argn, v)) return 0;
+        if (v->kind == V_CALC && !allow_pct) return 0;
         *pp = p;
         return 1;
     }
@@ -439,6 +442,20 @@ static int parse_color_token(const struct tok *t, struct b_val *v)
         return 1;
     }
     return 0;
+}
+
+/* No gradients are painted: the colour of the first stop stands in, so light text on a gradient does not land on white. */
+static int gradient_color(const struct tok *t, struct b_val *v)
+{
+    if (t->kind != T_FUNC || t->n < 15) return 0;
+    if (!((t->n >= 15 && b_strneq_ci(t->s, "linear-gradient", 15)) || (t->n >= 15 && b_strneq_ci(t->s, "radial-gradient", 15)))) return 0;
+    const char *q = t->arg, *qe = t->arg + t->argn;
+    for (;;) {
+        struct tok u;
+        tok_next(&q, qe, &u);
+        if (u.kind == T_END) return 0;
+        if (parse_color_token(&u, v)) return 1;
+    }
 }
 
 static int parse_color_value(const char **pp, const char *end, struct b_val *v)
@@ -676,6 +693,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     }
     case P_BACKGROUND_IMAGE: {
         tok_next(&p, ve, &t);
+        if (gradient_color(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); return; }
         if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
             const char *a = t.arg, *e = t.arg + t.argn;
             while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
@@ -734,7 +752,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             const char *q = p;
             tok_next(&q, ve, &t);
             if (t.kind == T_END) break;
-            if (parse_color_token(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); got_color = 1; }
+            if (parse_color_token(&t, &v) || gradient_color(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); got_color = 1; }
             else if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
                 const char *a = t.arg, *e = t.arg + t.argn;
                 while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
