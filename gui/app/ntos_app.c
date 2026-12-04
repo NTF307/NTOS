@@ -228,7 +228,7 @@ static int e_persist_status(void *ctx, struct app_persist *out)
     if (r < 0) return r;
     memset(out, 0, sizeof *out);
     out->state = (int)ps.state;
-    out->pending = (int)ps.reserved;          /* "pending" once the persist write-behind ABI lands */
+    out->pending = (int)ps.pending;
     out->bytes_free = ps.bytes_free;
     memcpy(out->dev, ps.dev_name, sizeof out->dev - 1);
     return 0;

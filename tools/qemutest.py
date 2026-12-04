@@ -1076,7 +1076,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1344,6 +1344,24 @@ def main():
                              a.verbose, "netcfg", script=(r"ntos:/> ", netcfg_script), cpu="max")
             ok, info = check_netcfg(text)
             report("net config (static, dhcp)", ok, info, text, err)
+        if want("sysconf"):                      # SYS_INPUT_CONFIG / SYS_RTC_SET from the shell, boot-time internet time
+            sc_img = Path(tmp) / "ntos-sysconf.img"
+            with_cmdline(IMG, "console=1", sc_img)
+
+            def sc_script(m):
+                time.sleep(1.0)
+                m.type("mouse speed 7 left on natural on\ndate set 2030-01-02 03:04\ndate -u\nmouse speed 11\n")
+            text, err = boot("bios-floppy", sc_img, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "speed must be" in t,
+                             a.verbose, "sysconf", script=(r"NTOS: timesync: (ok|failed|no network)", sc_script), cpu="max")
+            ok = ("NTOS: input: mouse speed=7 accel=1 left-handed=1 natural-scroll=1" in text
+                  and "NTOS: time: clock set to 2030-01-02 03:04:00 UTC" in text
+                  and re.search(r"^2030-01-02 03:04:0\d UTC", text, re.M) is not None and "mouse: speed must be 1..10" in text)
+            sync = re.search(r"NTOS: timesync: (.*)", text)
+            info = ("mouse speed 7 + left-handed + natural scrolling applied; hardware clock set to 2030-01-02 03:04 and read back; "
+                    f"speed 11 refused; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
+                   f"log: {[l for l in text.splitlines() if 'input:' in l or 'time' in l or 'mouse' in l][-6:]}"
+            report("sysconf (mouse, clock, internet time)", ok, info, text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
