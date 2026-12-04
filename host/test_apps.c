@@ -1907,12 +1907,12 @@ static void test_font_blob(const char *path)
     unsigned char *c = (unsigned char *)bad;
     CHECK(ntos_font_init(c + 1, n - 1) != 0 && ntos_font_init(c, 20) != 0 && ntos_font_init(c, n - 1) != 0 && ntos_font_init(NULL, n) != 0);
     c[0] = 'X'; CHECK(ntos_font_init(c, n) != 0); c[0] = 'N';
-    c[4] = 2; CHECK(ntos_font_init(c, n) != 0); c[4] = 1;
+    c[4] = 3; CHECK(ntos_font_init(c, n) != 0); c[4] = 2;
     c[n / 2] ^= 0x40; CHECK(ntos_font_init(c, n) != 0); c[n / 2] ^= 0x40;       /* CRC */
     c[40] = 99; CHECK(ntos_font_init(c, n) != 0);                                  /* bad directory (CRC fails first) */
     CHECK(ntos_font_get(NTOS_FONT_UI) == before[1] && ntos_font_get(NTOS_FONT_MONO) == before[4]);
     /* render a string with every font before and after switching to the blob */
-    static const char *const text = "Hamburgefonstiv 0123456789 ,.;:!? XX W";
+    static const char *const text = "Hamburgefonstiv 0123456789 ,.;:!? XX W Ã¤â¬ ââ ââââ â¢â¦";
     static uint32_t ref[5][400 * 40], now[5][400 * 40];
     struct ntos_surface s;
     for (int pass = 0; pass < 2; pass++) {
@@ -1926,6 +1926,16 @@ static void test_font_blob(const char *path)
         }
     }
     for (int i = 0; i < 5; i++) CHECK(!memcmp(ref[i], now[i], sizeof ref[0]));
+    for (int i = 0; i < 5; i++) {                                   /* the extra glyphs: really drawn, inside the blob too */
+        const struct ntos_font *f = ntos_font_get((enum ntos_font_id)i);
+        const struct ntos_glyph *q = ntos_font_glyph(f, '?');
+        for (int k = 0; k < NTOS_FONT_NEXTRA; k++) {
+            const struct ntos_glyph *g = ntos_font_glyph(f, ntos_font_extra[k]);
+            CHECK(g != q && g->w > 0 && g->adv > 0 && g->off != q->off);
+        }
+        CHECK(ntos_font_glyph(f, 0x2603) == q && ntos_font_glyph(f, 0x2012) == q && ntos_font_glyph(f, 0x20AD) == q);   /* near misses stay '?' */
+        CHECK(ntos_font_glyph(f, 0xE4) != q && ntos_font_adv8(f, 0x2014) >= ntos_font_adv8(f, 0x2013) && ntos_font_width(f, "â¦", -1) > 3);
+    }
     CHECK(ntos_font_get(NTOS_FONT_UI) != before[1] && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs >= b && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs < b + n);
     free(bad);                                  /* the good blob stays: the fonts point into it for the rest of the run */
 }

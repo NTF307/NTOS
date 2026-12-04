@@ -6,7 +6,7 @@
 Output: gui/fontdata.c  (committed; regenerate with `python tools/mkfont.py`)
 
 Per font/size the data is:
-  glyph table (U+0020..U+00FF, 224 entries, 8 bytes each)
+  glyph table (U+0020..U+00FF, 224 entries, then the EXTRA code points, 8 bytes each)
   4 bpp coverage bitmaps, cropped to the glyph bbox, rows padded to bytes.
 Glyph record: u16 off (into bitmap data), u8 w, u8 h, i8 bx, i8 by, u8 adv, u8 pad.
   bx = left bearing in px, by = pixels from glyph top to baseline (top = baseline - by,
@@ -28,6 +28,10 @@ FONTS = [
     ("mono_13", "jetbrains-mono/JetBrainsMono.ttf",  13, 400, None, True),
 ]
 FIRST, LAST = 0x20, 0xFF
+# Extra code points after the Latin-1 table, in this order: euro, en/em dash, curly quotes, bullet, ellipsis.
+# Keep in step with ntos_font_extra[] in gui/font.c (host test "font extras" checks both).
+EXTRA = [0x20AC, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026]
+CODEPOINTS = list(range(FIRST, LAST + 1)) + EXTRA
 
 
 def raster(path, size, weight, opsz):
@@ -40,7 +44,7 @@ def raster(path, size, weight, opsz):
     f.set_variation_by_axes(vals)
     asc, desc = f.getmetrics()
     glyphs = []
-    for cp in range(FIRST, LAST + 1):
+    for cp in CODEPOINTS:
         ch = chr(cp)
         adv = f.getlength(ch)
         # 'L' anchor puts origin at (0, ascender top); bbox is relative to that.
@@ -226,7 +230,7 @@ def blob(path):
         ents.append(struct.pack("<BBBBIIIII", i, asc, desc, 1 if mono else 0, to, len(table), bo, len(bm), 0))
     body[:n * 24] = b"".join(ents)
     total = 32 + len(body)
-    hdr = struct.pack("<4sHHIIHHHHII", b"NTFN", 1, 32, total, zlib.crc32(bytes(body)) & 0xFFFFFFFF, n, FIRST, LAST, 0, 32, 0)
+    hdr = struct.pack("<4sHHIIHHHHII", b"NTFN", 2, 32, total, zlib.crc32(bytes(body)) & 0xFFFFFFFF, n, FIRST, LAST, 0, 32, 0)
     assert len(hdr) == 32
     Path(path).write_bytes(hdr + bytes(body))
     print(f"wrote {path}: {total} bytes")
