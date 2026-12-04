@@ -23,6 +23,7 @@ struct b_box {
     int32_t x, y, w, h;                     /* border box, relative to the parent's content origin */
     int16_t mar[4], pad[4], bor[4];         /* top, right, bottom, left */
     int16_t base, raise;                    /* inline: baseline offset from the top of the box; vertical shift */
+    int16_t rx, ry;                         /* inline position: relative offset, applied after the line is placed */
     struct b_box *first, *last, *next, *parent;
     /* text fragments and markers */
     const char *text; uint32_t len;

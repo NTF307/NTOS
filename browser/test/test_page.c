@@ -68,6 +68,13 @@ static void pub(void *u, struct b_page *pg, struct b_layout *lay, int final)
     last_lay = lay;
 }
 
+static const struct b_box *find_id(const struct b_box *b, const char *id)
+{
+    if (b->node && b->kind == BK_BLOCK) { const char *v = b_attr(b->node, "id"); if (v && !strcmp(v, id)) return b; }
+    for (const struct b_box *c = b->first; c; c = c->next) { const struct b_box *r = find_id(c, id); if (r) return r; }
+    return 0;
+}
+
 static const struct b_box *find_img(const struct b_box *b, const char *id)
 {
     if (b->kind == BK_IMG && b->node) { const char *v = b_attr(b->node, "id"); if (v && !strcmp(v, id)) return b; }
@@ -240,6 +247,37 @@ void test_page(void)
     CHECK(pg && pg->nimg == 3 && last_final);
     b_page_unref(pg);
 
+    /* @media re-evaluated on resize: styles are redone only when the width crosses a breakpoint */
+    reset();
+    ld = mkload();
+    ld.viewport_w = 500;
+    adds("http://t/m", 200, "text/html", "<body style=margin:0><link rel=stylesheet href=m.css><p id=a>x</p>"
+         "<style>@media (min-width: 700px) { #a { padding-left: 90px } }</style>");
+    adds("http://t/m.css", 200, "text/css", "#a{margin:0 0 0 5px} @media (max-width:300px){#a{margin-left:50px}}");
+    pg = b_page_load(&ld, "http://t/m");
+    CHECK(pg != 0 && last_lay != 0);
+    if (pg && last_lay) {
+        const struct b_box *pa;
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 5 && pa->pad[3] == 0);
+        ld.viewport_w = 600;                                            /* no breakpoint crossed: no restyle */
+        int vw0 = pg->st.viewport_w;
+        CHECK(b_page_relayout(&ld, pg) == 0 && pg->st.viewport_w == vw0 && last_lay->viewport_w == 600);
+        ld.viewport_w = 250;                                            /* crosses max-width:300px */
+        CHECK(b_page_relayout(&ld, pg) == 0 && pg->st.viewport_w == 250);
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 50);
+        ld.viewport_w = 800;                                            /* back over 300 and over min-width:700px */
+        CHECK(b_page_relayout(&ld, pg) == 0);
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 5 && pa->pad[3] == 90);
+        ld.viewport_w = 500;
+        CHECK(b_page_relayout(&ld, pg) == 0);
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 5 && pa->pad[3] == 0);
+    }
+    if (pg) b_page_unref(pg);
+
     /* fragment anchors: any id, <a name>, inline targets resolve to the first box at or after them */
     reset();
     ld = mkload();
@@ -310,6 +348,21 @@ void test_page(void)
         nfetched = 0;
         pg = b_page_load(&ld, "http://t/page");
         CHECK(pg && !fetched_cookie[0][0]);                             /* ... and the Max-Age=0 reply deleted it */
+        if (pg) b_page_unref(pg);
+        /* SameSite: a third-party image gets only SameSite=None cookies; a same-site one gets all of them */
+        b_jar_init(&jar);
+        b_jar_set(&jar, "https://cdn.other.example/", "lax=1", 0, 0);
+        b_jar_set(&jar, "https://cdn.other.example/", "none=1; SameSite=None; Secure", 0, 0);
+        b_jar_set(&jar, "https://img.shop.example/", "own=1", 0, 0);
+        reset();
+        ld = mkload();
+        ld.jar = &jar;
+        adds("https://www.shop.example/", 200, "text/html", "<img src=\"https://cdn.other.example/a.png\"><img src=\"https://img.shop.example/b.png\">");
+        add("https://cdn.other.example/a.png", 200, "image/png", 0, 0, png, pn);
+        add("https://img.shop.example/b.png", 200, "image/png", 0, 0, png, pn);
+        pg = b_page_load(&ld, "https://www.shop.example/");
+        CHECK(pg && nfetched == 3 && !fetched_cookie[0][0]);
+        CHECK(nfetched == 3 && !strcmp(fetched_cookie[1], "none=1") && !strcmp(fetched_cookie[2], "own=1"));
         if (pg) b_page_unref(pg);
         reset();
         ld = mkload();                                                  /* no jar: nothing is sent or kept */

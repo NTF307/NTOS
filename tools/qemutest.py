@@ -632,7 +632,8 @@ class MockWeb:
             "/pic.png": ("image/png", self.png(96, 64, self.MAGENTA), None),
             "/style.css": ("text/css", b".box{width:120px;height:60px;float:left;margin:8px}#a{background:#ff8800}#b{background:#00aa44}"
                            b"#c{background:#2255dd;border:4px solid #222}.row{display:flex;gap:10px;padding:10px;background:#eeeeaa}"
-                           b".row div{flex:1;height:40px;background:#aa0088;color:#fff}table{border-collapse:collapse}td{background:#ccddff;padding:6px;border:1px solid #003}", None),
+                           b".row div{flex:1;height:40px;background:#aa0088;color:#fff}table{border-collapse:collapse}td{background:#ccddff;padding:6px;border:1px solid #003}"
+                           b"@media (min-width: 960px){.row div{background:#00aaaa}}", None),
             "/css.html": ("text/html", b"<html><head><title>CSS page</title><link rel=stylesheet href=/style.css></head><body style=\"background:#fdf6e3\">"
                           b"<h1 style=\"color:#aa2200\">Styled</h1><div class=box id=a></div><div class=box id=b></div><div class=box id=c></div>"
                           b"<div style=\"clear:both\"></div><div class=row><div>one</div><div>two</div><div>three</div></div>"
@@ -747,8 +748,9 @@ def check_browser(text, mock, shots):
     purple_before = count_color(c, (170, 0, 136), 3, (0, 0, c[0], c[1] - 60))
     rs = read_ppm(shots["resized"])
     purple_after = count_color(rs, (170, 0, 136), 3, (0, 0, rs[0], rs[1] - 60))
-    if purple_after < purple_before * 1.05:
-        return False, "after maximizing, the flex items did not get wider (%d -> %d px)" % (purple_before, purple_after)
+    teal_after = count_color(rs, (0, 170, 170), 3, (0, 0, rs[0], rs[1] - 60))
+    if purple_before < 30000 or purple_after > 500 or teal_after < 30000:
+        return False, "maximizing must restyle the page (@media min-width:960px): purple %d -> %d px, teal after %d px" % (purple_before, purple_after, teal_after)
     fl = read_ppm(shots["file"])
     if count_color(fl, (0, 0, 0), 60, (0, 0, fl[0], fl[1] - 60)) < 50:
         return False, "file:// page shows no text"
@@ -759,7 +761,7 @@ def check_browser(text, mock, shots):
         if n < lo:
             return False, "css page: %s has %d pixels, expected >= %d" % (name, n, lo)
     info.append("css boxes/flex/table/bg ok")
-    return True, "click, back, address bar, gzip, png, cookie round trip, file:// (web->file blocked), maximize relayout: " + ", ".join(info)
+    return True, "click, back, address bar, gzip, png, cookie round trip, file:// (web->file blocked), maximize restyle+relayout (@media): " + ", ".join(info)
 
 
 def check_video(text, wav):

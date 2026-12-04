@@ -205,6 +205,21 @@ void test_layout(void)
     CHECK(find(L->root, "a")->x == -7 && find(L->root, "a")->y == -3);
     L = run("<p id=a style='margin:0;position:relative;left:10%;top:auto'>x</p>", "", 200);
     CHECK(find(L->root, "a")->x == 20 && find(L->root, "a")->y == 0);
+    /* inline: the text moves, the line box and the siblings do not */
+    L = run("<p id=a style='margin:0'>ab<span id=s style='position:relative;left:12px;top:-3px'>cd<b id=n>ef</b></span>gh</p><p id=z style='margin:0'>q</p>", "", 300);
+    {
+        const struct b_box *ln = find(L->root, "a")->first, *t0 = ln->first;          /* "ab" */
+        CHECK(ln->kind == BK_LINE && t0->x == 0 && t0->y == 0);
+        const struct b_box *t1 = t0->next, *t2 = t1->next, *t3 = t2->next;
+        CHECK(t1 && t2 && t3);
+        if (t1 && t2 && t3) {
+            CHECK(t1->x == t0->w + 12 && t1->y == -3);                                  /* "cd" shifted */
+            CHECK(t2->x == t1->x + t1->w);                                             /* nested <b> shifted too */
+            CHECK(t2->y == -3);
+            CHECK(t3->x == t0->w + t1->w + t2->w && t3->y == 0);                        /* "gh" is not */
+        }
+        CHECK(find(L->root, "z")->y == find(L->root, "a")->h);                           /* the flow is untouched */
+    }
     L = run("<p id=a style='margin:0;left:10px;top:5px'>x</p>", "", 200);
     CHECK(find(L->root, "a")->x == 0 && find(L->root, "a")->y == 0);                    /* static: offsets ignored */
     L = run("<div id=f style='float:left;width:40px;height:30px'>ab</div><div id=g style='float:left;width:40px;height:30px'></div>", "", 200);
