@@ -161,6 +161,11 @@ def run_one(vmrun, name, cfg, timeout, keep):
             time.sleep(1.0)
         subprocess.run([str(vmrun), "-T", "ws", "stop", str(vmx), "hard"], capture_output=True, text=True, timeout=120)
         missing = [what for rx, what in NEED if not re.search(rx, text)]
+        if cfg.get("disk") == "ide":                   # the boot volume must be found on the virtual IDE disk and /config saved there
+            for rx, what in ((r"NTOS: disk: /disk = ata\d FAT12", "boot volume mounted at /disk"),
+                             (r"NTOS: persist: /config is saved to the boot medium", "/config persistence enabled")):
+                if not re.search(rx, text):
+                    missing.append(what)
         if "PANIC" in text:
             missing.insert(0, "kernel panic")
         net = re.search(r"NTOS: net: .*?(\d+\.\d+\.\d+\.\d+)", text)
