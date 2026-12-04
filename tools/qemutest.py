@@ -79,9 +79,12 @@ def with_cmdline(img_path, text, out_path, extra_files=None):
 SNAPSHOT = "on"                                                  # "off" only for tests that read the disk image back
 
 
+VGA = "VGA,edid=off"                                             # no EDID: the loaders keep 1024x768 (GUI tests click at fixed spots)
+
+
 def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", hostfwd=None, extra=None):
     mon = f"tcp:127.0.0.1:{monitor_port},server,nowait" if monitor_port else "none"
-    base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon]
+    base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon, "-vga", "none", "-device", VGA]
     if cpu:
         base += ["-cpu", cpu]
     if nic:                                                      # user-mode networking: gateway 10.0.2.2, DNS 10.0.2.3
@@ -1047,7 +1050,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1248,6 +1251,34 @@ def main():
                              a.verbose, "netcfg", script=(r"ntos:/> ", netcfg_script), cpu="max")
             ok, info = check_netcfg(text)
             report("net config (static, dhcp)", ok, info, text, err)
+        if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
+            global VGA
+            cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
+                     ("bios-floppy", "VGA,edid=on,xres=1600,yres=900", "res=1280x1024", (1280, 1024), "res= beats EDID"),
+                     ("bios-floppy", "VGA,edid=on,xres=2560,yres=1440", None, (1920, 1080), "EDID 2560x1440 -> capped, same aspect"),
+                     ("uefi", "VGA,edid=on,xres=1600,yres=900", "res=1280x1024", (1280, 1024), "res= on UEFI"),
+                     ("uefi", "VGA,edid=on,xres=1600,yres=900", None, None, "EDID on UEFI (if the firmware exposes it)")]
+            saved_vga = VGA
+            try:
+                for kind, vga, cmd, want_wh, what in cases:
+                    VGA = vga
+                    dimg = IMG
+                    if cmd:
+                        dimg = Path(tmp) / f"ntos-disp-{cmd[4:]}.img"
+                        with_cmdline(IMG, cmd, dimg)
+                    text, err = boot(kind, dimg, 1, a.timeout or (180 if kind == "uefi" else 90), tmp,
+                                     lambda t: "desktop ok" in t or "PANIC" in t, a.verbose, f"display-{kind}")
+                    m = re.search(r"kernel ok source=\w+ fb=(\d+)x(\d+)", text)
+                    got = (int(m.group(1)), int(m.group(2))) if m else None
+                    if want_wh is None:                  # informational: OVMF may not publish EDID to the loader
+                        ok = got in ((1600, 900), (1024, 768))
+                        info = f"{what}: {got[0]}x{got[1]}" if got else "no kernel-ok line"
+                    else:
+                        ok = got == want_wh and "desktop ok" in text
+                        info = f"{what}: {got[0]}x{got[1]}, desktop up" if ok else f"{what}: wanted {want_wh}, got {got}"
+                    report(f"display {kind} {what}", ok, info, text, err)
+            finally:
+                VGA = saved_vga
         if want("netboot"):                      # boot 1 saves /config/network.conf from the shell; boot 2: init applies it at once
             nb_img = Path(tmp) / "ntos-netboot.img"
             with_cmdline(IMG, "console=1", nb_img)

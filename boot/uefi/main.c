@@ -12,6 +12,8 @@ static const EFI_GUID IMG_GUID   = { 0x5B1B31A1, 0x9562, 0x11d2, { 0x8E, 0x3F, 0
 static const EFI_GUID SFS_GUID   = { 0x964E5B22, 0x6459, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 static const EFI_GUID FINFO_GUID = { 0x09576e92, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
 static const EFI_GUID ACPI2_GUID = { 0x8868e871, 0xe4f1, 0x11d3, { 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81 } };
+static const EFI_GUID EDID_ACTIVE_GUID = { 0xbd8c1056, 0x9f36, 0x44ec, { 0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86 } };
+static const EFI_GUID EDID_DISC_GUID   = { 0x1c0c34f6, 0xd380, 0x41fa, { 0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa } };
 static const EFI_GUID ACPI1_GUID = { 0xeb9d2d30, 0x2d88, 0x11d3, { 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } };
 
 #define KERNEL_PHYS   0x100000ull
@@ -101,18 +103,67 @@ static void fill_masks(struct ntos_framebuffer *fb, const EFI_GOP_MODE_INFO *i)
     }
 }
 
-static void setup_gop(struct ntos_framebuffer *fb)
+/* res=WxH anywhere in the command line (at the start or after a space) */
+static int cmd_res(const char *c, uint32_t *w, uint32_t *h)
+{
+    for (const char *p = c; c && *p; p++) {
+        if ((p != c && p[-1] != ' ') || p[0] != 'r' || p[1] != 'e' || p[2] != 's' || p[3] != '=') continue;
+        uint32_t a = 0, b = 0;
+        const char *q = p + 4;
+        while (*q >= '0' && *q <= '9' && a <= 8192) a = a * 10 + (uint32_t)(*q++ - '0');
+        if ((*q | 0x20) != 'x') return 0;
+        q++;
+        while (*q >= '0' && *q <= '9' && b <= 8192) b = b * 10 + (uint32_t)(*q++ - '0');
+        if (a < 320 || b < 200 || a > 8192 || b > 8192) return 0;
+        *w = a; *h = b;
+        return 1;
+    }
+    return 0;
+}
+
+/* the monitor's preferred mode: first detailed timing of EDID block 0 (active EDID, else discovered) */
+static int edid_pref(uint32_t *w, uint32_t *h)
+{
+    struct { uint32_t size; const uint8_t *edid; } *e = 0;
+    if ((BS->LocateProtocol(&EDID_ACTIVE_GUID, 0, (void **)&e) || !e || e->size < 128 || !e->edid) &&
+        (BS->LocateProtocol(&EDID_DISC_GUID, 0, (void **)&e) || !e || e->size < 128 || !e->edid)) return 0;
+    const uint8_t *d = e->edid;
+    static const uint8_t hdr[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    if (memcmp(d, hdr, 8) || (d[54] | d[55]) == 0) return 0;
+    uint32_t a = d[56] | (uint32_t)(d[58] & 0xF0) << 4, b = d[59] | (uint32_t)(d[61] & 0xF0) << 4;
+    if (a < 640 || b < 400) return 0;
+    *w = a; *h = b;
+    return 1;
+}
+
+/* Mode choice (same rules as the BIOS loader): exact res=WxH or EDID-preferred mode first; else the largest
+ * mode within res=, or within the EDID mode capped at 1920x1200, the monitor's aspect ratio first. With neither,
+ * the largest mode up to 1024x768. */
+static void setup_gop(struct ntos_framebuffer *fb, const char *cmd)
 {
     EFI_GOP *gop;
     memset(fb, 0, sizeof *fb);
     if (BS->LocateProtocol(&GOP_GUID, 0, (void **)&gop) || !gop || !gop->Mode) return;
+    uint32_t ww = 0, wh = 0, lw = 1024, lh = 768, ew = 0, eh = 0;     /* w*: aspect reference, e*: exact pick, l*: limit */
+    if (cmd_res(cmd, &ww, &wh)) { lw = ew = ww; lh = eh = wh; }
+    else if (edid_pref(&ww, &wh)) {
+        lw = ww < 1920 ? ww : 1920; lh = wh < 1200 ? wh : 1200;
+        if (ww <= 1920 && wh <= 1200) { ew = ww; eh = wh; }
+    }
+    uint64_t best = ~0ull; uint32_t best_m = 0;
     for (uint32_t m = 0; m < gop->Mode->MaxMode; m++) {
         EFI_GOP_MODE_INFO *i; UINTN sz;
-        if (gop->QueryMode(gop, m, &sz, &i)) continue;
-        if (i->HorizontalResolution == 1024 && i->VerticalResolution == 768 && i->PixelFormat != PixelBltOnly) {
-            if (m == gop->Mode->Mode || gop->SetMode(gop, m) == EFI_SUCCESS) break;
-        }
+        if (gop->QueryMode(gop, m, &sz, &i) || i->PixelFormat == PixelBltOnly) continue;
+        uint32_t w = i->HorizontalResolution, h = i->VerticalResolution;
+        uint64_t score;
+        if (w == ew && h == eh) score = 0;
+        else if (w >= 640 && w <= lw && h <= lh) {
+            score = (1ull << 32) - (uint64_t)w * h;
+            if (ww && (uint64_t)w * wh != (uint64_t)h * ww) score += 1ull << 33;   /* other aspect ratio */
+        } else continue;
+        if (score < best) { best = score; best_m = m; }
     }
+    if (best != ~0ull && best_m != gop->Mode->Mode) gop->SetMode(gop, best_m);
     const EFI_GOP_MODE_INFO *i = gop->Mode->Info;
     if (!i || i->PixelFormat == PixelBltOnly || !gop->Mode->FrameBufferBase) return;
     fb->phys_addr = gop->Mode->FrameBufferBase;
@@ -187,7 +238,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (!bi || !mm || !ptpool || !stack || !emap) { say(u"NTOS: out of memory\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR; }
     memset(bi, 0, sizeof *bi);
 
-    setup_gop(&bi->fb);
+    setup_gop(&bi->fb, cmd);
     bi->rsdp_addr = find_rsdp();
 
     /* --- final memory map + ExitBootServices (retry on stale key) --- */
