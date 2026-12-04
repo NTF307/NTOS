@@ -1076,7 +1076,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1371,12 +1371,13 @@ def main():
                         info = f"{what}: {got[0]}x{got[1]}, desktop up" if ok else f"{what}: wanted {want_wh}, got {got}"
                     report(f"display {kind} {what}", ok, info, text, err)
                 # live switch after boot (bochs DISPI driver): the device mode really changes, the desktop follows
-                VGA = "VGA,edid=off"
-                for kind in ("bios-floppy", "uefi"):
+                for kind, vga, dname in (("bios-floppy", "VGA,edid=off", "bochs-dispi"), ("uefi", "VGA,edid=off", "bochs-dispi"),
+                                         ("bios-floppy", "vmware-svga", "vmware-svga"), ("uefi", "vmware-svga", "vmware-svga")):
+                    VGA = vga
                     limg = Path(tmp) / "ntos-mode.img"
                     with_cmdline(IMG, "mode=1280x720", limg)
-                    shot = Path(tmp) / f"mode-{kind}.ppm"
-                    shot2 = Path(tmp) / f"mode-{kind}-ptr.ppm"
+                    shot = Path(tmp) / f"mode-{kind}-{dname}.ppm"
+                    shot2 = Path(tmp) / f"mode-{kind}-{dname}-ptr.ppm"
 
                     def live(m, shot=shot, shot2=shot2):
                         time.sleep(2.0)
@@ -1385,8 +1386,10 @@ def main():
                         m.move(2000, 2000)                         # must reach the new bottom-right corner, past 1024x768
                         time.sleep(1.0)
                         m.screendump(str(shot2))
+                        if a.verbose:
+                            shutil.copy(shot2, Path("build") / shot2.name)
                     text, err = boot(kind, limg, 1, a.timeout or (180 if kind == "uefi" else 90), tmp,
-                                     lambda t: "desktop: display" in t or "PANIC" in t, a.verbose, f"mode-{kind}",
+                                     lambda t: "desktop: display" in t or "PANIC" in t, a.verbose, f"mode-{kind}-{dname}",
                                      script=(r"desktop: display", live))
                     ptr = False                                    # the cursor moved into the area only the new mode has
                     if shot.exists() and shot2.exists():
@@ -1401,10 +1404,10 @@ def main():
                         hdr = shot.read_bytes()[:32].split()
                         if len(hdr) >= 3 and hdr[0] == b"P6":
                             dims = (int(hdr[1]), int(hdr[2]))
-                    ok = ("NTOS: display: 1280x720 (bochs-dispi)" in text and "desktop: display 1280x720 set" in text
+                    ok = (f"NTOS: display: 1280x720 ({dname})" in text and "desktop: display 1280x720 set" in text
                           and dims == (1280, 720) and ptr)
-                    report(f"display live mode {kind}", ok,
-                           "booted 1024x768, switched live to 1280x720 (bochs DISPI): device mode 1280x720, desktop resized, "
+                    report(f"display live mode {kind} {dname}", ok,
+                           f"booted 1024x768, switched live to 1280x720 ({dname}): device mode 1280x720, desktop resized, "
                            "pointer reaches the new corner"
                            if ok else f"switch failed: screen {dims}, pointer in new area {ptr}, log: {[l for l in text.splitlines() if 'display' in l][-3:]}",
                            text, err)
@@ -1610,6 +1613,22 @@ def main():
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"audio {card} {kind} {what}", ok, info, text, err)
+        if want("mediakeys"):                                   # volume keys work globally; PS/2 5-button mouse found
+            wav = Path(tmp) / "cap-media.wav"
+
+            def keys(m):
+                time.sleep(1.0)
+                for k in ("volumedown", "volumedown", "audiomute", "audiomute", "volumeup"):
+                    m.cmd("sendkey " + k, 0.4)
+                time.sleep(1.0)
+            text, err = boot("bios-floppy", IMG, 1, a.timeout or 90, tmp,
+                             lambda t: "PANIC" in t or t.count("NTOS: audio: volume") >= 5, a.verbose, "mediakeys",
+                             extra=audio_args("intel-hda", wav), script=(r"NTOS: desktop ok", keys))
+            vols = re.findall(r"NTOS: audio: volume (\d+)%", text)
+            ok = vols == ["95", "90", "0", "90", "95"] and "5-button" in text
+            report("mediakeys bios-floppy", ok,
+                   "Volume -/-/Mute/Mute/+ gave 95 90 0 90 95 %; PS/2 IntelliMouse Explorer (back/forward buttons) detected"
+                   if ok else f"volumes {vols}, 5-button mouse {'5-button' in text}", text, err)
         if want("tls"):
             if not internet_up():
                 print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")

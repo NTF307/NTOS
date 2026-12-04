@@ -36,6 +36,10 @@ CONFIGS = {
     # Pass = ACPI S5 was written (serial) and the VM is gone from `vmrun list` within POWER_OFF_WAIT seconds.
     "power-off": dict(firmware="bios", disk=None, powertest="off"),
     "power-off-uefi": dict(firmware="efi", disk="sata", powertest="off"),
+    # mode=1280x720: the desktop switches the resolution live through the VMware SVGA II driver
+    "mode-uefi": dict(firmware="efi", disk="sata", cmdline="mode=1280x720",
+                      need=[(r"NTOS: display: 1280x720 \(vmware-svga\)", "SVGA II switched to 1280x720"),
+                            (r"NTOS: desktop: display 1280x720 set", "desktop followed the new mode")]),
 }
 POWER_OFF_WAIT = 20
 
@@ -136,6 +140,8 @@ def run_one(vmrun, name, cfg, timeout, keep):
     try:
         if cfg.get("powertest"):
             qemutest.with_cmdline(IMG, "powertest=" + cfg["powertest"], d / "ntos.img")
+        elif cfg.get("cmdline"):
+            qemutest.with_cmdline(IMG, cfg["cmdline"], d / "ntos.img")
         else:
             shutil.copyfile(IMG, d / "ntos.img")
         if cfg["disk"]:
@@ -156,11 +162,11 @@ def run_one(vmrun, name, cfg, timeout, keep):
                 time.sleep(1.0)
                 text = serial.read_text(errors="replace")
                 break
-            if all(re.search(rx, text) for rx, _ in NEED):
+            if all(re.search(rx, text) for rx, _ in NEED + cfg.get("need", [])):
                 break
             time.sleep(1.0)
         subprocess.run([str(vmrun), "-T", "ws", "stop", str(vmx), "hard"], capture_output=True, text=True, timeout=120)
-        missing = [what for rx, what in NEED if not re.search(rx, text)]
+        missing = [what for rx, what in NEED + cfg.get("need", []) if not re.search(rx, text)]
         if cfg.get("disk") in ("ide", "sata"):                   # the boot volume must be found on the virtual IDE disk and /config saved there
             for rx, what in ((r"NTOS: disk: /disk = (ata|sata)\d FAT12", "boot volume mounted at /disk"),
                              (r"NTOS: persist: /config is saved to the boot medium", "/config persistence enabled")):
