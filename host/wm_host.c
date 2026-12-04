@@ -174,6 +174,8 @@ static const uint32_t *env_wall_image(void *ctx, int *w, int *hh, uint32_t *seri
     return h->wall_px;
 }
 
+static void env_screenshot(void *ctx) { ((struct hostwm *)ctx)->screenshots++; }
+
 /* ------------------------------------------------------------------ lifecycle */
 int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, int with_shell)
 {
@@ -211,7 +213,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

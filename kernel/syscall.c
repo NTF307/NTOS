@@ -383,7 +383,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         return 0;
     }
     default:
-        if ((nr >= SYS_WIN_CREATE && nr <= SYS_DISPLAY_SET)) return gfx_syscall(p, nr, a0, a1, a2, a3);
+        if ((nr >= SYS_WIN_CREATE && nr <= SYS_SCREEN_GRAB)) return gfx_syscall(p, nr, a0, a1, a2, a3);
         if (nr >= SYS_SOCKET && nr <= SYS_NET_CONFIG) return net_syscall(p, nr, a0, a1, a2, a3, a4, a5);
         if (nr >= SYS_AUDIO_OPEN && nr <= SYS_AUDIO_STATUS) return audio_syscall(p, nr, a0, a1, a2);
         return -NTOS_ENOSYS;

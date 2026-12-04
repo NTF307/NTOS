@@ -1438,16 +1438,21 @@ def main():
                 bmp += bytes((0, 0, 255)) * (bw // 2) + bytes((255, 0, 0)) * (bw // 2)
             with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=4\npicture=/config/wall.bmp\n",
                                            "CONFIG/time.conf": b"tz=60\nntp=0\n", "CONFIG/wall.bmp": bytes(bmp)})
+            # then PrtSc: the desktop saves the screen as a PNG in /pictures
             text, err = boot("bios-floppy", th_img, 2, a.timeout or 120, tmp,
-                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: picture wallpaper" in t, a.verbose, "theme")
-            ok = ("NTOS: desktop: theme dark accent=teal wallpaper=Picture" in text
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: screenshot" in t, a.verbose, "theme",
+                             script=(r"NTOS: desktop: picture wallpaper", lambda m: m.cmd("sendkey print", 0.5)))
+            shot = re.search(r"NTOS: screenshot /pictures/screenshot-\d{4}-\d\d-\d\d-\d{6}\.png (\d+)x(\d+) (\d+) bytes", text)
+            ok = (shot is not None and 1000 < int(shot.group(3)) < int(shot.group(1)) * int(shot.group(2))
+                  and "NTOS: desktop: theme dark accent=teal wallpaper=Picture" in text
                   and "NTOS: wallpaper /config/wall.bmp: ok" in text and "NTOS: desktop: picture wallpaper 64x32" in text
                   and "NTOS: time: zone UTC+1:00, summer time EU, hardware clock in UTC" in text)
             line = re.search(r"NTOS: desktop: theme.*", text)
             zone = re.search(r"NTOS: time: zone.*", text)
             pic = re.search(r"NTOS: (desktop: picture wallpaper|wallpaper /config).*", text)
-            report("desktop.conf + time.conf at boot (theme, accent, picture wallpaper, summer time)", ok,
+            report("desktop.conf + time.conf at boot (theme, accent, picture wallpaper, summer time) + PrtSc screenshot", ok,
                    f"{line.group(0) if line else 'no theme line'} | {pic.group(0) if pic else 'no picture line'} | "
+                   f"{shot.group(0)[6:] if shot else 'no screenshot line'} | "
                    f"{zone.group(0) if zone else 'no zone line'}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA

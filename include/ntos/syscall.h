@@ -128,6 +128,8 @@ enum ntos_syscall {
     SYS_DISPLAY_SET   = 0x6F,  /* (uint32 width, uint32 height) -> 0: switches now; every window gets NTOS_EV_RESIZE
                                   as needed and the desktop window is resized to the new screen.
                                   -ENODEV: no driver; -EINVAL: not a listed mode; -ENOMEM: no memory for buffers */
+    SYS_SCREEN_GRAB   = 0x70,  /* privileged (desktop shell): (uint32 *out, size_t max_pixels) -> width << 16 | height:
+                                  copies what is on screen now, ARGB, rows packed. -ENOMEM: max_pixels too small */
 
     /* network: 0x80 (BSD-like, IPv4 first) */
     SYS_SOCKET        = 0x80,  /* (int type: 1=TCP 2=UDP) -> fd */

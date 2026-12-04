@@ -1344,6 +1344,58 @@ static void test_wallpaper(void)
     finish();
 }
 
+/* screenshots: PrtSc goes to the desktop whatever is focused; the PNG writer round-trips through our decoder */
+static void *t_re(void *ctx, void *p, size_t n) { (void)ctx; if (!n) { free(p); return NULL; } return realloc(p, n); }
+static void test_screenshot(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", "/documents/notes.txt");
+    hostwm_settle(&H);
+    CHECK(ed && H.screenshots == 0);
+    hostwm_press(&H, NTOS_KEY_PRINTSCREEN, 0); hostwm_settle(&H);
+    CHECK(H.screenshots == 1);
+    hostwm_type(&H, "Q"); hostwm_settle(&H);                         /* other keys still go to the editor */
+    size_t tn; int dirty;
+    const char *tt = editor_text(ed, &tn, &dirty, 0, 0);
+    CHECK(H.screenshots == 1 && dirty && tt && tt[0] == 'Q');
+    /* the whole screen as a PNG, decoded again: same pixels, much smaller than raw */
+    int w = H.screen.width, h = H.screen.height;
+    uint8_t *png = NULL; size_t n = 0;
+    CHECK(ntos_png_encode(H.screen.pixels, w, h, H.screen.stride, t_re, NULL, &png, &n) == 0 && png && n > 100);
+    struct ntos_image_info info;
+    CHECK(png && ntos_image_info(png, n, &info) == 0 && info.format == NTOS_IMG_PNG && info.width == w && info.height == h);
+    uint32_t *px = malloc((size_t)w * h * 4);
+    void *work = malloc(info.work_size ? info.work_size : 1);
+    CHECK(png && ntos_image_decode(png, n, px, w, work, info.work_size) == 0);
+    int bad = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        if ((px[(size_t)y * w + x] & 0xFFFFFFu) != (H.screen.pixels[(size_t)y * H.screen.stride + x] & 0xFFFFFFu)) bad++;
+    CHECK(bad == 0);
+    printf("  screenshot %dx%d: %zu bytes PNG (raw %zu)\n", w, h, n, (size_t)w * h * 3);
+    CHECK(n < (size_t)w * h * 3 / 8);
+    if (getenv("NTOS_SHOTS") && png) { FILE *f = fopen("build/host/screenshot.png", "wb"); if (f) { fwrite(png, 1, n, f); fclose(f); } }
+    free(png); free(work);
+    /* noise (no matches, every filter bad) and odd sizes still round-trip */
+    static const int sz[][2] = { { 1, 1 }, { 3, 2 }, { 257, 13 }, { 640, 9 } };
+    uint32_t seed = 12345;
+    for (int k = 0; k < 4; k++) {
+        int sw = sz[k][0], sh = sz[k][1];
+        for (int i = 0; i < sw * sh; i++) { seed = seed * 1103515245u + 12345u; px[i] = 0xFF000000u | (seed >> 8); }
+        CHECK(ntos_png_encode(px, sw, sh, sw, t_re, NULL, &png, &n) == 0);
+        struct ntos_image_info ii;
+        uint32_t *back = malloc((size_t)sw * sh * 4);
+        int okk = png && ntos_image_info(png, n, &ii) == 0 && ii.width == sw && ii.height == sh;
+        void *wk = okk ? malloc(ii.work_size ? ii.work_size : 1) : NULL;
+        okk = okk && ntos_image_decode(png, n, back, sw, wk, ii.work_size) == 0;
+        for (int i = 0; okk && i < sw * sh; i++) if ((back[i] & 0xFFFFFFu) != (px[i] & 0xFFFFFFu)) okk = 0;
+        CHECK(okk);
+        free(back); free(wk); free(png);
+    }
+    CHECK(ntos_png_encode(px, 0, 5, 0, t_re, NULL, &png, &n) < 0 && png == NULL);
+    free(px);
+    finish();
+}
+
 static void test_settings_display(void)
 {
     fresh(&ntos_theme_light);
@@ -2850,6 +2902,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_files();
     test_settings();
     test_wallpaper();
+    test_screenshot();
     test_netconf();
     test_settings_display();
     test_prefs();

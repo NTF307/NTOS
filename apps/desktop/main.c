@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include "../../gui/shell/shell.h"
 #include "../../gui/app/wallpaper.h"
+#include "../../gui/image/image.h"
 
 static struct shell shell;
 
@@ -119,6 +120,52 @@ static void get_time(void *ctx, struct shell_time *t)
     t->min = (int)(sod / 60 % 60);
 }
 
+/* PrtSc (sent to the desktop whatever is focused): the screen as a PNG in /pictures (RAM; Files can copy it to a disk) */
+static void *png_re(void *ctx, void *p, size_t n) { (void)ctx; if (!n) { free(p); return 0; } return realloc(p, n); }
+static void screenshot(void *ctx)
+{
+    (void)ctx;
+    struct ntos_screen_info si;
+    memset(&si, 0, sizeof si);
+    sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
+    size_t max = (size_t)(si.width > 0 ? si.width : 1) * (size_t)(si.height > 0 ? si.height : 1);
+    uint32_t *px = malloc(max * 4);
+    long r = px ? sys_call6(SYS_SCREEN_GRAB, (long)px, (long)max, 0, 0, 0, 0) : -NTOS_ENOMEM;
+    uint8_t *png = 0; size_t n = 0;
+    int w = (int)(r >> 16), h = (int)(r & 0xFFFF);
+    if (r > 0) r = ntos_png_encode(px, w, h, w, png_re, 0, &png, &n);
+    free(px);
+    char path[64], msg[128];
+    if (r >= 0) {
+        struct ntos_time_config tc;
+        memset(&tc, 0, sizeof tc);
+        sys_time_config(0, &tc);
+        int64_t utc = (int64_t)sys_rtc_time(), t = utc + ntos_utc_offset(&tc, utc), days = t / 86400, sod = t % 86400;
+        int y = ntos_year_of_days(days);
+        int64_t doy = days - ntos_days_from_civil(y, 1, 1);
+        int mo = 1;
+        while (mo < 12 && ntos_days_from_civil(y, mo + 1, 1) - ntos_days_from_civil(y, 1, 1) <= doy) mo++;
+        int md = (int)(days - ntos_days_from_civil(y, mo, 1)) + 1;
+        sys_mkdir("/pictures");
+        struct ntos_stat st;
+        for (int k = 1; k < 100; k++) {
+            int l = snprintf(path, sizeof path, "/pictures/screenshot-%04d-%02d-%02d-%02d%02d%02d", y, mo, md,
+                             (int)(sod / 3600), (int)(sod / 60 % 60), (int)(sod % 60));
+            if (k > 1) l += snprintf(path + l, sizeof path - (size_t)l, "-%d", k);
+            snprintf(path + l, sizeof path - (size_t)l, ".png");
+            if (sys_stat(path, &st) != 0) break;
+        }
+        int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+        long wr = fd >= 0 ? sys_write(fd, png, n) : fd;
+        if (fd >= 0) sys_close(fd);
+        r = wr == (long)n ? 0 : wr < 0 ? wr : -NTOS_ENOSPC;
+    }
+    free(png);
+    if (r < 0) snprintf(msg, sizeof msg, "NTOS: screenshot failed (%ld)", r);
+    else snprintf(msg, sizeof msg, "NTOS: screenshot %s %dx%d %lu bytes", path, w, h, (unsigned long)n);
+    sys_debug_log(msg);
+}
+
 static uint64_t now_ms(void *ctx) { (void)ctx; return sys_time_ms(); }
 
 /* the shell has asked every app to close (or waited 3 s): hand over to the kernel. Returns only if it failed. */
@@ -166,7 +213,7 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot };
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;

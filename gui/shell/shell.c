@@ -613,6 +613,7 @@ void shell_poll(struct shell *s)
     while (s->power_win && s->wm.next_event(s->wm.ctx, s->power_win, &e)) power_event(s, &e);
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e))
         if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
+        else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) s->env.screenshot(s->env.ctx);
 
     if (s->wm.get_theme) {                                /* system theme changed (Settings) */
         uint32_t code = s->wm.get_theme(s->wm.ctx);

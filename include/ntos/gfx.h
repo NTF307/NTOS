@@ -110,6 +110,7 @@ enum ntos_event_type {
 #define NTOS_KEY_STOP      0xE9
 #define NTOS_KEY_PREV      0xEA
 #define NTOS_KEY_NEXT      0xEB
+#define NTOS_KEY_PRINTSCREEN 0x46   /* always sent to the desktop window (screenshot), whatever has the focus */
 
 struct ntos_event {
     uint32_t type;         /* enum ntos_event_type */

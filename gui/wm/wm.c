@@ -509,12 +509,15 @@ void wm_input(struct wm *wm, const struct wm_raw *in)
             post_simple(wm, wm->focus, NTOS_EV_CLOSE, 0, 0, 0);
             return;
         }
-        if (!wm->focus) return;
+        struct wm_win *to = wm->focus;
+        if (in->key == NTOS_KEY_PRINTSCREEN)                   /* PrtSc is global: the desktop takes the screenshot */
+            for (int i = 0; i < wm->n; i++) if (wm->order[i]->flags & NTOS_WIN_DESKTOP) { to = wm->order[i]; break; }
+        if (!to) return;
         struct ntos_event e;
         memset(&e, 0, sizeof e);
         e.type = in->down ? NTOS_EV_KEY_DOWN : NTOS_EV_KEY_UP;
-        e.window = wm->focus->id; e.key = in->key; e.codepoint = in->codepoint; e.mods = in->mods;
-        post(wm, wm->focus, &e);
+        e.window = to->id; e.key = in->key; e.codepoint = in->codepoint; e.mods = in->mods;
+        post(wm, to, &e);
         return;
     }
     int nx = in->kind == WM_RAW_MOUSE_REL ? wm->mx + in->x : in->x;

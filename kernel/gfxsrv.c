@@ -455,6 +455,14 @@ static int64_t priv_calls(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1)
     case SYS_WIN_ACTIVATE: wm_activate(wm, (int)a0); break;
     case SYS_WIN_MINIMIZE: wm_minimize(wm, (int)a0); break;
     case SYS_WIN_CLOSE_REQ: wm_request_close(wm, (int)a0); break;
+    case SYS_SCREEN_GRAB: {                                    /* screenshots: the composed frame as it is now */
+        int w = screen.width, h = screen.height;
+        if (a1 < (uint64_t)w * (uint64_t)h) { r = -NTOS_ENOMEM; break; }
+        for (int y = 0; y < h && !r; y++)
+            if (copy_to_user((uint32_t *)a0 + (size_t)y * w, screen.pixels + (size_t)y * screen.stride, (size_t)w * 4)) r = -NTOS_EFAULT;
+        if (!r) r = (int64_t)w << 16 | h;
+        break;
+    }
     case SYS_WIN_WORK_AREA: {
         struct ntos_rect rc;
         if (copy_from_user(&rc, (const void *)a0, sizeof rc)) r = -NTOS_EFAULT;
@@ -510,6 +518,7 @@ int64_t gfx_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint6
     case SYS_DISPLAY_MODES: return display_modes(a0, (int)a1);
     case SYS_DISPLAY_SET: return display_set((uint32_t)a0, (uint32_t)a1);
     case SYS_WIN_LIST: case SYS_WIN_ACTIVATE: case SYS_WIN_MINIMIZE: case SYS_WIN_CLOSE_REQ: case SYS_WIN_WORK_AREA:
+    case SYS_SCREEN_GRAB:
         return priv_calls(p, nr, a0, a1);
     }
     return -NTOS_ENOSYS;
