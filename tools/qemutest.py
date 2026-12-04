@@ -142,10 +142,23 @@ def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", 
             "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
             "-drive", f"if=none,id=nv,format=raw,file={img},snapshot={SNAPSHOT}",
             "-device", "nvme,serial=ntos0,drive=nv,bootindex=0"]
+    if kind in ("bios-virtio", "bios-virtio-legacy"):             # SeaBIOS booting from virtio-blk (modern, or legacy I/O-port only)
+        return base + ["-drive", f"if=none,id=vd,format=raw,file={img},snapshot={SNAPSHOT}",
+                       "-device", "virtio-blk-pci,drive=vd,bootindex=0" + (",disable-modern=on" if kind.endswith("legacy") else "")]
+    if kind == "uefi-virtio":
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-drive", f"if=none,id=vd,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "virtio-blk-pci,drive=vd,bootindex=0"]
     raise ValueError(kind)
 
 
-DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme")   # ATA PIO, AHCI, USB stick on xHCI, NVMe: BIOS and UEFI
+DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme",
+              "bios-virtio", "bios-virtio-legacy", "uefi-virtio")   # ATA PIO, AHCI, USB stick on xHCI, NVMe, virtio-blk (modern, legacy): BIOS and UEFI
 LAST_REASON = ""                                                 # why the last boot() stopped: done / exited / stalled / timeout
 
 
