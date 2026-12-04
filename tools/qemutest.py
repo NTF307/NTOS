@@ -1073,7 +1073,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1225,6 +1225,27 @@ def main():
                         if "NTOS: disk: /disk = " not in t2:
                             bad.append("the volume after the last power cut does not mount")
                 report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
+        if want("cdrom"):                        # ATAPI CD-ROM (QEMU ide-cd) with an ISO 9660 image, read-only at /cdrom
+            import zlib
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            files = {"readme.txt": b"hello from the cd\n" * 50, "data/Long File Name.bin": bytes(range(256)) * 37,
+                     "data/deep/er/big.bin": bytes((i * 7 + i // 251) & 255 for i in range(300000))}
+            iso = Path(tmp) / "test.iso"
+            iso.write_bytes(mkiso.make(files))
+            cimg = Path(tmp) / "ntos-cdrom.img"
+            with_cmdline(IMG, "disktest=cdrom", cimg)
+            for kind in ("bios-hdd",):                   # legacy IDE channel only (the q35 board has AHCI: no ATAPI there)
+                text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
+                                 extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
+                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD mounted at /cdrom; 3 files (Rock Ridge name, nested dir, 300 kB) read back with the right size and CRC32"
+                for path, data in files.items():
+                    want_line = f"cdtest file /cdrom/{path} size={len(data)} crc={zlib.crc32(data):08x}"
+                    if ok and want_line not in text:
+                        ok, info = False, "missing/different: " + want_line
+                if not ok and "NTOS: cdtest ok" not in text:
+                    info = "no 'NTOS: cdtest ok' / no /cdrom mount"
+                report(f"cdrom {kind}", ok, info, text, err)
         if want("logdisk"):                      # log=disk: the boot log is written to /disk/LOG.TXT as it happens; the previous one is kept as LOG.OLD
             import fatcheck
             for kind in ("bios-hdd", "uefi-usb", "bios-floppy"):

@@ -43,6 +43,7 @@ void diskfs_mount_cdrom(void);          /* /cdrom: the first CD-ROM with an ISO 
 void diskfs_mount_boot(void);
 void diskfs_persist_test(int do_sync); /* disktest=persist[-nosync] */
 void diskfs_config_test(void);        /* disktest=config: /config survives a reboot */
+void diskfs_cdtest(void);
 void diskfs_configq_test(void);       /* disktest=configq: /config saves queued when the power goes */
 void diskfs_usbio_start(void);        /* disktest=usbio: scratch USB stick I/O until it is unplugged */
 void diskfs_churn(void);               /* disktest=churn: never returns */

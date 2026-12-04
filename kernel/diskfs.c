@@ -331,6 +331,21 @@ void diskfs_selftest(void)
     kprintf(bad ? "NTOS: disktest FAIL\n" : "NTOS: disktest ok\n");
 }
 
+/* disktest=cdrom: files of the test ISO (tools/qemutest.py) read back through /cdrom */
+void diskfs_cdtest(void)
+{
+    static const char *const files[] = { "/cdrom/readme.txt", "/cdrom/data/Long File Name.bin", "/cdrom/data/deep/er/big.bin" };
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) {
+        size_t n = 0;
+        uint8_t *b = vfs_read_all(0, files[i], &n);
+        if (!b) { kprintf("NTOS: cdtest FAIL cannot read %s\n", files[i]); bad = 1; continue; }
+        kprintf("NTOS: cdtest file %s size=%llu crc=%08x\n", files[i], (unsigned long long)n, crc32_upd(0, b, n));
+        kfree(b);
+    }
+    kprintf(bad ? "NTOS: cdtest FAIL\n" : "NTOS: cdtest ok\n");
+}
+
 /* ---- persistence self-test (disktest=persist[-nosync]): the first boot writes, the next boot verifies ---- */
 static void pat(uint8_t *b, size_t n, uint32_t seed)
 {
