@@ -55,6 +55,7 @@ void diskfs_persist_test(int do_sync); /* disktest=persist[-nosync] */
 void diskfs_config_test(void);        /* disktest=config: /config survives a reboot */
 void diskfs_cdtest(void);
 void diskfs_configq_test(void);       /* disktest=configq: /config saves queued when the power goes */
+void diskfs_mmcio_start(void);        /* disktest=mmcio: write + verify on a scratch SD card */
 void diskfs_usbio_start(void);        /* disktest=usbio: scratch USB stick I/O until it is unplugged */
 void diskfs_churn(void);               /* disktest=churn: never returns */
 void diskfs_selftest(void);            /* disktest=1: reads /disk files and logs their CRCs */

@@ -95,6 +95,7 @@ static void kmain(void)
     logdisk_start();                                           /* log=disk: boot log to /disk/LOG.TXT */
     const char *dt = cmdline_get("disktest");
     if (dt && !strncmp(dt, "usbio", 5)) diskfs_usbio_start();
+    else if (dt && !strncmp(dt, "mmcio", 5)) diskfs_mmcio_start();
     else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
     else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
     else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();

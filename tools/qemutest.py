@@ -1089,7 +1089,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,cdrom,sdcard,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1262,6 +1262,17 @@ def main():
                 if not ok and "NTOS: cdtest ok" not in text:
                     info = "no 'NTOS: cdtest ok' / no /cdrom mount"
                 report(f"cdrom {kind}", ok, info, text, err)
+        if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
+            scratch = Path(tmp) / "sd.img"
+            scratch.write_bytes(bytes(16 * 1024 * 1024))
+            cimg = Path(tmp) / "ntos-sdio.img"
+            with_cmdline(IMG, "disktest=mmcio", cimg)
+            for kind in ("bios-hdd", "uefi"):
+                text, err = boot(kind, cimg, 2, a.timeout or (180 if kind == "uefi" else 100), tmp,
+                                 lambda t: "NTOS: mmcio" in t or "PANIC" in t, a.verbose, f"sdcard-{kind}",
+                                 extra=["-drive", f"if=none,id=sd0,format=raw,file={scratch},snapshot=on", "-device", "sdhci-pci", "-device", "sd-card,drive=sd0"])
+                ok = "NTOS: mmcio ok mmc0 2048 sectors written and verified (32768 sectors on the device)" in text
+                report(f"sdcard {kind}", ok, "SD card initialised (SDHC, 16 MiB), 2048 sectors written and read back identical" if ok else "no 'mmcio ok' (card init or I/O failed)", text, err)
         if want("logdisk"):                      # log=disk: the boot log is written to /disk/LOG.TXT as it happens; the previous one is kept as LOG.OLD
             import fatcheck
             for kind in ("bios-hdd", "uefi-usb", "bios-floppy"):

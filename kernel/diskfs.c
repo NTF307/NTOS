@@ -563,20 +563,21 @@ static void usbio_fill(uint8_t *b, uint32_t lba, uint32_t n)
     for (uint32_t i = 0; i < n * 512; i++) b[i] = (uint8_t)(lba * 7 + i * 13 + (i >> 8));
 }
 
-static void usbio_thread(void *arg)
+static void usbio_thread(void *arg)             /* arg: device name prefix, "usb" (runs until unplugged) or "mmc" (write, verify, done) */
 {
-    (void)arg;
+    const char *pre = arg;
+    int usb = pre[0] == 'u';
     struct blkdev *dev = 0;
     for (int w = 0; w < 100 && !dev; w++) {                                     /* enumeration runs in the background */
         for (int i = 0; i < blk_count(); i++) {
             struct blkdev *b = blk_get(i);
-            if (b && b->name[0] == 'u' && b->name[1] == 's' && b->name[2] == 'b' && (!boot_vol || boot_vol->dev != b)) dev = b;
+            if (b && !strncmp(b->name, pre, 3) && (!boot_vol || boot_vol->dev != b)) dev = b;
         }
         if (!dev) sleep_ms(100);
     }
-    if (!dev) { kprintf("NTOS: usbio FAIL no usb block device\n"); return; }
+    if (!dev) { kprintf("NTOS: %sio FAIL no %s block device\n", pre, pre); return; }
     uint8_t *w = kmalloc(32768), *r = kmalloc(32768);
-    if (!w || !r) { kprintf("NTOS: usbio FAIL no memory\n"); return; }
+    if (!w || !r) { kprintf("NTOS: %sio FAIL no memory\n", pre); return; }
     int bad = 0;
     uint32_t total = 0;
     for (uint32_t lba = 0; lba + 64 <= 2048 && lba + 64 <= dev->nsect; lba += 64, total += 64) {
@@ -588,8 +589,9 @@ static void usbio_thread(void *arg)
         usbio_fill(w, lba, 64);
         if (blk_read(dev, lba, 64, r) || memcmp(w, r, 32768)) { bad++; break; }
     }
-    if (bad || !total) { kprintf("NTOS: usbio FAIL (%d)\n", bad); return; }
-    kprintf("NTOS: usbio ok %s %u sectors written and verified\n", dev->name, total);
+    if (bad || !total) { kprintf("NTOS: %sio FAIL (%d)\n", pre, bad); return; }
+    kprintf("NTOS: %sio ok %s %u sectors written and verified (%llu sectors on the device)\n", pre, dev->name, total, (unsigned long long)dev->nsect);
+    if (!usb) { kfree(w); kfree(r); return; }
     uint32_t reads = 0;
     kprintf("NTOS: usbio running\n");
     while (blk_read(dev, (reads * 64) % total, 64, r) == 0) reads++;
@@ -597,7 +599,8 @@ static void usbio_thread(void *arg)
     kfree(w); kfree(r);
 }
 
-void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, 0); }
+void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, "usb"); }
+void diskfs_mmcio_start(void) { thread_create("mmcio", usbio_thread, "mmc"); }
 
 /* ---- CD-ROM: the first ATAPI drive with an ISO 9660 disc is mounted read-only at /cdrom ---- */
 void diskfs_mount_cdrom(void)
