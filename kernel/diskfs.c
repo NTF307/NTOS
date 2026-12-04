@@ -291,6 +291,30 @@ void diskfs_sync(void *fs)
     if (e) kprintf("NTOS: disk: sync error %d\n", e);
 }
 
+struct extent_ctx { const char *name; uint32_t cluster, size; int found; };
+static int extent_cb(void *arg, const struct fat_dirent *e)
+{
+    struct extent_ctx *c = arg;
+    if (!(e->attr & FAT_ATTR_DIR) && fat_name_eq(e->name, c->name)) { c->cluster = e->cluster; c->size = e->size; c->found = 1; return 1; }
+    return 0;
+}
+
+int diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uint32_t *nsect)
+{
+    if (!boot_vol || boot_vol->iso) return -1;
+    struct extent_ctx c = { name, 0, 0, 0 };
+    mutex_lock(&boot_vol->mx);
+    int r = fat_list(&boot_vol->fat, 0, extent_cb, &c);
+    if (!r || r > 0) r = c.found ? fat_contig(&boot_vol->fat, c.cluster, c.size, lba) : -1;
+    mutex_unlock(&boot_vol->mx);
+    if (r) return -1;
+    *dev = boot_vol->dev;
+    *nsect = c.size / 512;
+    return 0;
+}
+
+int diskfs_boot_panic_ok(void) { return boot_vol && !boot_vol->iso && !boot_vol->fat.ro && boot_vol->dev->panic_ok; }
+
 int diskfs_boot_slow(void) { return boot_vol && boot_vol->dev->slow; }
 
 void diskfs_persist_status(struct ntos_persist_status *out)

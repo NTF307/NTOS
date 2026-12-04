@@ -209,6 +209,7 @@ static int nvme_probe(struct ntos_pci_dev *pd)
     if (setup(c, pd)) return -1;
     c->blk.drv = c;
     c->blk.read = nvme_read; c->blk.write = nvme_write; c->blk.flush = nvme_flush;
+    c->blk.panic_ok = 1;
     c->blk.name[0] = 'n'; c->blk.name[1] = 'v'; c->blk.name[2] = 'm'; c->blk.name[3] = 'e';
     c->blk.name[4] = (char)('0' + nctrls); c->blk.name[5] = 0;
     if (blk_register(&c->blk)) return -1;

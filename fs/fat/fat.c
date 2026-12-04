@@ -586,6 +586,20 @@ void fat_unmount(struct fat_vol *v)
     v->cdata = 0;
 }
 
+int fat_contig(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t *lba)
+{
+    if (!first || !size) return FAT_EINVAL;
+    uint32_t csz = v->spc * 512u, n = (size + csz - 1) / csz, c = first;
+    for (uint32_t i = 1; i < n; i++) {
+        int32_t nx = fat_next(v, c);
+        if (nx < 0) return nx;
+        if ((uint32_t)nx != c + 1) return FAT_EINVAL;
+        c = (uint32_t)nx;
+    }
+    *lba = v->base + clus_sector(v, first);
+    return 0;
+}
+
 uint64_t fat_total_bytes(const struct fat_vol *v) { return (uint64_t)v->nclusters * v->spc * 512; }
 uint64_t fat_free_bytes(const struct fat_vol *v)
 {

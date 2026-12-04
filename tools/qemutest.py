@@ -1073,7 +1073,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1272,6 +1272,27 @@ def main():
                         f"and wrote a fresh LOG.TXT ({len(log2)} bytes)") if ok else \
                        f"missing in LOG.TXT: {miss1} | LOG.TXT {len(log1)} B, after boot 2: LOG.TXT {len(log2)} B LOG.OLD {len(old2)} B | fatcheck {errs1[:1]} {errs2[:1]}"
                 report(f"log=disk {kind}", ok, info, t1 + t2, e1 + e2)
+        if want("panicdump"):                    # log=disk + a kernel panic: the panic handler writes the log tail into /disk/PANIC.LOG
+            import fatcheck
+            for kind in ("bios-hdd", "bios-q35", "bios-nvme"):
+                pimg = Path(tmp) / f"ntos-pdump-{kind}.img"
+                with_cmdline(IMG, "log=disk latepanic=1", pimg)
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, pimg, 2, a.timeout or 120, tmp, lambda t: "system halted" in t and "panic log saved" in t or "panic dump write failed" in t,
+                                     a.verbose, f"pdump-{kind}")
+                    time.sleep(0.5)
+                    errs, tree, _ = fatcheck.check(pimg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+                pl = next((v for k, v in tree.items() if k.upper() == "PANIC.LOG"), b"").decode("utf-8", "replace")
+                lt = next((v for k, v in tree.items() if k.upper() == "LOG.TXT"), b"").decode("utf-8", "replace")
+                need = ["NTOS: PANIC: page fault", "stack trace:", "system halted"]
+                miss = [n for n in need if n not in pl]
+                ok = not errs and not miss
+                ok = bool(ok) and "armed" in text
+                info = (f"panic at boot: PANIC.LOG holds the last {len(pl.rstrip(chr(0)))} bytes of log incl. the register dump and 'system halted' (LOG.TXT has {len(lt)}); fatcheck clean") if ok else                        f"PANIC.LOG missing {miss} | armed={'armed' in text} | fatcheck {errs[:2]} | tail: {pl.rstrip(chr(0))[-120:]!r}"
+                report(f"panic dump {kind}", ok, info, text, err)
         if want("configq"):                      # /config saves still queued in the write-behind thread when the power goes
             import fatcheck
             for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", " persist-async")):

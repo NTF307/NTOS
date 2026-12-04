@@ -188,6 +188,7 @@ static int setup_port(volatile uint8_t *abar, int idx, int s64)
     p->blk.drv = p;
     p->blk.read = ahci_read;
     p->blk.write = ahci_write;
+    p->blk.panic_ok = 1;
     p->blk.flush = ahci_flush;
     p->blk.name[0] = 's'; p->blk.name[1] = 'a'; p->blk.name[2] = 't'; p->blk.name[3] = 'a';
     p->blk.name[4] = (char)('0' + nports); p->blk.name[5] = 0;

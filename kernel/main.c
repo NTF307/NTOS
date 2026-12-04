@@ -101,6 +101,8 @@ static void kmain(void)
     else if (dt && !strncmp(dt, "churn", 5)) diskfs_churn();
     else if (dt && !strncmp(dt, "persist", 7)) diskfs_persist_test(strcmp(dt, "persist-nosync") != 0);
     else if (cmdline_has("disktest")) diskfs_selftest();
+    const char *plate = cmdline_get("latepanic");          /* after the disks are up (log=disk panic dump test) */
+    if (plate) { sleep_ms(3000); panic_test(plate); }
     int gui = gfx_available() && !cmdline_has("console");
     if (!gui) console_init();                                  /* console=1 (or no framebuffer): text console + shell */
     if (input_init() == 0) kprintf("NTOS: input ok\n");

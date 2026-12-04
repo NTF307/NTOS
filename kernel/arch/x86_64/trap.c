@@ -5,6 +5,7 @@
 #include "../../proc.h"
 
 volatile int g_panicking;
+void logdisk_panic(void);                                  /* kernel/logdisk.c */
 
 static const char *const exc_name[32] = {
     "divide error", "debug", "NMI", "breakpoint", "overflow", "bound range", "invalid opcode",
@@ -86,6 +87,7 @@ static NTOS_NORETURN void do_panic(const struct regs *r, const char *msg)
         backtrace((uint64_t)__builtin_return_address(0), rbp);
     }
     line_both("system halted");
+    logdisk_panic();                                    /* log=disk: the unflushed log tail goes into PANIC.LOG */
     cpu_halt_forever();
 }
 
