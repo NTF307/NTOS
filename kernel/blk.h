@@ -33,6 +33,8 @@ void blk_init(void);                    /* after PCI: probes every built-in stor
 
 /* drivers (drivers/storage/) */
 void ata_probe(void);
+void fdc_probe(void);                   /* needs a floppy drive A in CMOS; registers "fd0" */
+void *blk_dma_low(size_t size, paddr_t *phys);   /* contiguous, 64 KiB aligned, below 16 MiB (ISA DMA); size <= 64 KiB */
 
 /* kernel/diskfs.c: mounts the volume the system booted from at /disk (after blk_init and vfs_init) */
 void diskfs_mount_boot(void);

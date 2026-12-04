@@ -102,14 +102,28 @@ static struct diskvol *scan_device(struct blkdev *dev)
     return 0;
 }
 
+/* the loader (bootinfo v2) tells which FAT volume NTOS.SYS came from: serial + label from its BPB */
+static int is_loader_volume(const struct diskvol *dv)
+{
+    char l[12];
+    size_t n = 11;
+    memcpy(l, g_bi.vol_label, 11);
+    while (n && l[n - 1] == ' ') n--;
+    l[n] = 0;
+    return dv->fat.serial == g_bi.vol_serial && strcmp(dv->fat.label, l) == 0;
+}
+
 void diskfs_mount_boot(void)
 {
     t_base = rtc_unix_time();
     t_ms0 = time_ms();
+    int known = g_bi.vol_serial != 0;                  /* loader identified the volume: look for exactly that one first */
+    for (int pass = known ? 0 : 1; pass < 2; pass++)
     for (int i = 0; i < blk_count(); i++) {
         struct blkdev *dev = blk_get(i);
         struct diskvol *dv = scan_device(dev);
         if (!dv) continue;
+        if (pass == 0 && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); continue; }
         if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
             fat_unmount(&dv->fat);
             kfree(dv);

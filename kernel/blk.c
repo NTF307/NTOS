@@ -48,8 +48,20 @@ int blk_flush(struct blkdev *d)
     return r;
 }
 
+void *blk_dma_low(size_t size, paddr_t *phys)
+{
+    size_t pages = (size + 4095) / 4096;
+    paddr_t p = pmm_alloc_contig(pages, 16, 16 * MIB);
+    if (!p) return 0;
+    void *v = P2V(p);
+    memset(v, 0, pages * 4096);
+    *phys = p;
+    return v;
+}
+
 void blk_init(void)
 {
     ata_probe();
+    fdc_probe();
     if (!ndevs) kprintf("NTOS: blk: no block devices\n");
 }
