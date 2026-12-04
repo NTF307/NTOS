@@ -85,6 +85,8 @@ enum ntos_syscall {
                                   cur_out is checked first: -EINVAL if cur_len < NTOS_KBD_LAYOUT_MAX (nothing changes).
                                   Non-NULL set_name selects a layout (-ENOENT: unknown, nothing changes); non-NULL
                                   cur_out then receives the active name, NUL-terminated. Both NULL = no-op */
+    SYS_SYNC          = 0x34,  /* () -> 0: flush every writable disk volume and block device */
+    SYS_PERSIST_STATUS = 0x35, /* (struct ntos_persist_status *out) -> 0: is /config being saved to disk */
 
     /* time / misc: 0x40 */
     SYS_TIME_MS       = 0x40,  /* monotonic ms since boot */
@@ -191,6 +193,16 @@ struct ntos_stat {
 #define NTOS_FS_RO        0x2   /* read-only (/sys) */
 #define NTOS_FS_RESERVED  0x4   /* whole size set aside */
 #define NTOS_FS_USER      0x8   /* user-created: can be destroyed */
+#define NTOS_FS_DISK      0x10  /* backed by a block device (FAT): survives reboot */
+
+/* SYS_PERSIST_STATUS */
+enum { NTOS_PERSIST_NONE = 0, NTOS_PERSIST_OK = 1, NTOS_PERSIST_RO = 2, NTOS_PERSIST_ERROR = 3 };
+struct ntos_persist_status {
+    uint32_t state;        /* NTOS_PERSIST_*: NONE = no boot volume found, /config is RAM only */
+    uint32_t reserved;
+    uint64_t bytes_free;   /* on the volume that holds /config */
+    char     dev_name[16]; /* e.g. "fd0", "ata0", "ahci0p1" */
+};
 
 struct ntos_statfs {
     uint64_t total, used, free;   /* free = what can still be written right now (also limited by RAM) */
