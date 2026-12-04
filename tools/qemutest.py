@@ -1209,9 +1209,9 @@ def main():
                     SNAPSHOT = "on"
                 disk_ok = (not errs and tree.get("CONFIG/keyboard.conf") == b"fr\n" and tree.get("CONFIG/sub/x.txt") == b"x"
                            and tree.get("CONFIG/new.txt") == b"renamed" and "CONFIG/old.txt" not in tree and "CONFIG/tmp.txt" not in tree
-                           and not any("claude" in p.lower() for p in tree) and not any(p.endswith(".NEW") for p in tree))
+                           and tree.get("CONFIG/claude.conf") == b"key=SECRET\n" and not any(p.endswith(".NEW") for p in tree))
                 ok = "NTOS: config write ok" in t1 and "NTOS: config verify ok" in t2 and disk_ok
-                info = ("boot 1 saved /config (rewrite, subdir, rename, delete; claude.conf excluded); the image holds exactly that "
+                info = ("boot 1 saved /config (rewrite, subdir, rename, delete, claude.conf); the image holds exactly that "
                         "(fatcheck clean); boot 2 restored it before init and persist status is OK")
                 if not ok:
                     info = f"write: {([l for l in t1.splitlines() if 'config' in l] or ['none'])[-1]} | verify: {([l for l in t2.splitlines() if 'config' in l] or ['none'])[-1]} | disk ok={disk_ok} errs={errs[:2]} files={sorted(p for p in tree if p.startswith('CONFIG'))}"
