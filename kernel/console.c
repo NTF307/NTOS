@@ -17,11 +17,7 @@ static uint8_t *cells, *shown;               /* current text / what is on the sc
 static struct mutex con_mx = MUTEX_INIT;
 static int con_on;
 
-static const struct ntos_glyph *glyph(unsigned c)
-{
-    if (c < NTOS_FONT_FIRST || c > NTOS_FONT_LAST) c = '?';
-    return (const struct ntos_glyph *)font->glyphs + (c - NTOS_FONT_FIRST);
-}
+static const struct ntos_glyph *glyph(unsigned c) { return ntos_font_glyph(font, c); }
 
 static void draw_cell(uint32_t col, uint32_t row, uint8_t c, int cursor)
 {
@@ -94,11 +90,27 @@ void console_init(void)
     flush();
 }
 
+static uint32_t u8_acc;
+static int u8_need;
+
 void console_write(const char *s, size_t n)
 {
     if (!con_on) return;
     mutex_lock(&con_mx);
-    for (size_t i = 0; i < n; i++) putc_locked(s[i]);
+    for (size_t i = 0; i < n; i++) {                       /* UTF-8 in; one cell per character (cells are Latin-1: others show '?') */
+        uint8_t b = (uint8_t)s[i];
+        if (u8_need) {
+            if ((b & 0xC0) == 0x80) {
+                u8_acc = u8_acc << 6 | (b & 0x3Fu);
+                if (!--u8_need) putc_locked(u8_acc <= 0xFF ? (char)u8_acc : '?');
+                continue;
+            }
+            u8_need = 0;                                   /* cut-off sequence */
+            putc_locked('?');
+        }
+        if (b >= 0xC2 && b < 0xF8) { u8_need = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : 1; u8_acc = b & (0x3Fu >> u8_need); continue; }
+        putc_locked((char)b);
+    }
     flush();
     mutex_unlock(&con_mx);
 }
@@ -173,7 +185,11 @@ static void tty_char(uint32_t cp)
     size_t en = 0;
     spin_lock(&tty_lock);
     if (cp == '\b' || cp == 0x7F) {
-        if (line_len) { line_len--; echo[0] = '\b'; echo[1] = ' '; echo[2] = '\b'; en = 3; }
+        if (line_len) {
+            while (line_len > 1 && (line[line_len - 1] & 0xC0) == 0x80) line_len--;      /* a whole UTF-8 character */
+            line_len--;
+            echo[0] = '\b'; echo[1] = ' '; echo[2] = '\b'; en = 3;
+        }
     } else if (cp == '\n' || cp == '\r') {
         line[line_len++] = '\n';
         for (uint32_t i = 0; i < line_len; i++) { ring[rhead] = line[i]; rhead = (rhead + 1) % RING; }
@@ -190,6 +206,11 @@ static void tty_char(uint32_t cp)
     } else if (cp >= 32 && cp < 127 && line_len < LINE_MAX - 2) {
         line[line_len++] = (char)cp;
         echo[0] = tty_mask ? '*' : (char)cp; en = 1;
+    } else if (cp >= 0xA0 && cp <= 0xFF && line_len < LINE_MAX - 3) {      /* Latin-1: stored and echoed as UTF-8 */
+        line[line_len++] = (char)(0xC0 | cp >> 6);
+        line[line_len++] = (char)(0x80 | (cp & 0x3F));
+        if (tty_mask) { echo[0] = '*'; en = 1; }
+        else { echo[0] = line[line_len - 2]; echo[1] = line[line_len - 1]; en = 2; }
     }
     waitq_wake_all(&tty_wq);
     spin_unlock(&tty_lock);

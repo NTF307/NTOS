@@ -198,7 +198,7 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
     ran = False
     try:
         while time.time() < deadline:
-            text = log.read_text(errors="replace")
+            text = log.read_text(encoding="utf-8", errors="replace")
             if script and not ran and re.search(script[0], text):
                 ran = True
                 time.sleep(0.5)
@@ -209,7 +209,7 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
                     mon.close()
             if done_pred(text) or p.poll() is not None:
                 time.sleep(0.3)                       # let trailing lines land
-                text = log.read_text(errors="replace")
+                text = log.read_text(encoding="utf-8", errors="replace")
                 break
             time.sleep(0.25)
     finally:
@@ -826,7 +826,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -888,6 +888,29 @@ def main():
                                      a.verbose, f"kbd-{lay}-{kind}", script=(r"ntos:/> ", kbd_script(KBD_CASES[lay][0])))
                     ok, info = check_kbd(text, lay)
                     report(f"keyboard {lay} {kind}", ok, info, text, err)
+        if want("kbdtty"):                       # Latin-1 typed on the console: stored and echoed as UTF-8, Backspace removes the whole character
+            tty_img = Path(tmp) / "ntos-kbdtty.img"
+            with_cmdline(IMG, "console=1 layout=de", tty_img)
+            keys = ("e c h o spc bracket_left semicolon apostrophe minus ret "
+                    "e c h o spc bracket_left semicolon backspace x ret")
+
+            def tty_drive(m):
+                for k in keys.split():
+                    m.cmd("sendkey " + k, 0.15)
+            text, err = boot("bios-floppy", tty_img, 2, a.timeout or 100, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or t.count(chr(0xFC) + "x") >= 2,
+                             a.verbose, "kbdtty", script=(r"ntos:/> ", tty_drive))
+            lines = [l.strip() for l in text.replace(chr(13), "").split(chr(10))]
+            want1, want2 = chr(0xFC) + chr(0xF6) + chr(0xE4) + chr(0xDF), chr(0xFC) + "x"
+            if not any(l.endswith("echo " + want1) for l in lines):
+                ok, info = False, "typed umlauts were not echoed on the console"
+            elif want1 not in lines:
+                ok, info = False, "the shell did not print the umlauts back (UTF-8 line did not arrive)"
+            elif want2 not in lines:
+                ok, info = False, "Backspace did not remove a whole UTF-8 character"
+            else:
+                ok, info = True, "typed 4 Latin-1 characters on the German layout: echoed and read by the shell as UTF-8, Backspace removes one character"
+            report("console latin-1 de", ok, info, text, err)
         if want("shell"):
             shell_img = Path(tmp) / "ntos-console.img"
             with_cmdline(IMG, "console=1", shell_img)
