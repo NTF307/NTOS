@@ -648,6 +648,13 @@ void proc_start_init(int gui)
         arg[k] = 0;
         if (k > 12) kargs_add(&a, arg);
     }
+    {   const char *u = cmdline_get("browsertest");       /* browsertest=URL: init opens the browser on that page (qemutest) */
+        char arg[200] = "--browsertest=";
+        size_t k = strlen(arg);
+        while (u && *u && *u != ' ' && k < sizeof arg - 1) arg[k++] = *u++;
+        arg[k] = 0;
+        if (k > 14) kargs_add(&a, arg);
+    }
     {   const char *u = cmdline_get("powertest");         /* powertest=off|restart: the desktop shuts down by its normal path once it is up (qemutest, vmwaretest) */
         char arg[32] = "--powertest=";
         size_t k = strlen(arg);

@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Page loader: fetches a document through an abstract fetcher, follows redirects, decodes gzip/deflate, parses, fetches
+ * the stylesheets and images it references, styles and lays it out, and publishes layouts as the page fills in. Portable:
+ * the app supplies the network (a worker thread over the HTTP client), the tests supply an in-memory web site.
+ * Threading contract: everything here runs on the loader's thread. Published pages are immutable (doc, styles, boxes);
+ * only the image table grows, and entries [0, nimg) are complete once nimg is read with acquire semantics. */
+#ifndef BROWSER_PAGE_H
+#define BROWSER_PAGE_H
+
+#include "layout.h"
+
+#define B_MAX_IMG 48
+#define B_MAX_SHEETS 8
+#define B_URL_MAX 1024
+
+struct b_pimg {
+    const struct b_node *node;
+    uint32_t *px;                           /* ARGB, w*h, owned by the page unless shared */
+    int w, h;
+    int shared;                             /* px belongs to an earlier entry (same URL) */
+};
+
+struct b_page {
+    int refs;
+    const struct b_mem *mem;
+    struct b_doc *doc;
+    struct b_styles st;
+    char url[B_URL_MAX];                    /* final URL (after redirects) */
+    char title[128];
+    int status;
+    struct b_pimg imgs[B_MAX_IMG];
+    int nimg;                               /* complete entries; see the threading contract above */
+    int nimg_wanted;                        /* images the loader will try */
+    char *sheets[B_MAX_SHEETS]; size_t sheet_len[B_MAX_SHEETS];
+    size_t img_bytes;
+};
+
+struct b_resp {
+    uint8_t *data; size_t len;              /* body from mem->alloc, NUL after len; free with mem->free */
+    int status;
+    char ctype[96], encoding[24], location[B_URL_MAX];
+    char err[96];                           /* transport failure text */
+};
+
+struct b_fetcher {
+    void *ctx;
+    /* One GET, redirects NOT followed. Returns 0 when a response arrived (any status), < 0 on transport failure (r->err
+     * says why). The body may be gzip/deflate: report Content-Encoding in r->encoding, the loader decodes it. */
+    int (*get)(void *ctx, const char *url, size_t max_body, struct b_resp *r);
+    int (*cancelled)(void *ctx);            /* nonzero: abandon the load */
+    uint64_t (*now_ms)(void *ctx);          /* optional: rate-limits relayouts while images arrive */
+};
+
+struct b_load {
+    const struct b_mem *mem;
+    const struct b_fetcher *fetch;
+    int viewport_w, viewport_h;
+    /* Receives each finished layout. lay is allocated with mem and owned by the callee (b_layout_free, then mem->free);
+     * the callee takes its own reference on pg with b_page_ref if it keeps it. final = nothing more will arrive. */
+    void (*publish)(void *user, struct b_page *pg, struct b_layout *lay, int final);
+    void *user;
+    char err[128];                          /* set when b_page_load fails */
+};
+
+/* Blocking. Returns the page (caller owns one reference) or NULL (ld->err). Cancelled loads return NULL with err "cancelled". */
+struct b_page *b_page_load(struct b_load *ld, const char *url);
+/* New layout of an already loaded page at another width, published as final. 0 or -1. */
+int b_page_relayout(struct b_load *ld, struct b_page *pg);
+void b_page_ref(struct b_page *pg);
+void b_page_unref(struct b_page *pg);
+/* The decoded pixels of an <img> element of the page (for paint), or 0. */
+const struct b_pimg *b_page_image(const struct b_page *pg, const struct b_node *img);
+/* Page-coordinate top of the block with this id (or <a name>); 0 if absent. */
+int b_layout_anchor_y(const struct b_layout *L, const char *name, int *page_y);
+
+#endif

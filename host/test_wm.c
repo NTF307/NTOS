@@ -356,7 +356,7 @@ static void test_shell(void)
     CHECK(h.sh.menu == 0);
     hostwm_click(&h, sx, sy); settle(&h);
     mi = info(&h, h.sh.menu);
-    int item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 1 * NTOS_MENU_ITEM_H + 12;      /* second entry: Text Editor */
+    int item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 2 * NTOS_MENU_ITEM_H + 12;      /* third entry: Text Editor (Browser is first) */
     hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
     CHECK(h.sh.menu == 0 && h.launched == 1 && !strcmp(h.last_launch, "editor"));
     CHECK(h.nreal == 1 && wm_focus_id(h.wm) == h.real[0]->win);
@@ -375,7 +375,7 @@ static void test_shell(void)
     /* About via the menu; its close button destroys it */
     hostwm_click(&h, sx, sy); settle(&h);
     mi = info(&h, h.sh.menu);
-    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 6 * NTOS_MENU_ITEM_H + 12;                 /* About: second to last */
+    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 7 * NTOS_MENU_ITEM_H + 12;                 /* About: second to last */
     hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
     CHECK(h.sh.menu == 0 && h.sh.about != 0);
     struct wm_win_info ab = info(&h, h.sh.about);
@@ -392,7 +392,7 @@ static void test_shell(void)
     /* Shut Down...: the sheet opens; Esc and Cancel dismiss it and nothing is called */
     hostwm_click(&h, sx, sy); settle(&h);
     mi = info(&h, h.sh.menu);
-    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 7 * NTOS_MENU_ITEM_H + 10 + 12;
+    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 8 * NTOS_MENU_ITEM_H + 10 + 12;
     hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
     CHECK(h.sh.menu == 0 && h.sh.power_win != 0);
     struct wm_win_info pw = info(&h, h.sh.power_win);

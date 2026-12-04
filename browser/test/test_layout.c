@@ -1,0 +1,375 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+#include <stdarg.h>
+#include "btest.h"
+#include "../layout.h"
+
+static struct b_doc *doc;
+static struct b_styles st;
+static struct b_layout lay;
+static int have_lay;
+
+static int img_cb(void *user, const struct b_node *n, int *w, int *h)
+{
+    (void)user;
+    const char *src = b_attr(n, "src");
+    if (src && !strcmp(src, "big.png")) { *w = 400; *h = 200; return 1; }
+    if (src && !strcmp(src, "small.png")) { *w = 20; *h = 10; return 1; }
+    return 0;
+}
+static const struct b_layout_env env = { img_cb, 0 };
+
+/* body is the document body with margin 0 so numbers stay readable */
+static struct b_layout *run(const char *body, const char *css, int vw)
+{
+    if (have_lay) b_layout_free(&lay);
+    if (doc) b_doc_free(doc);
+    static char buf[16384];
+    snprintf(buf, sizeof buf, "<html><head><style>body{margin:0}%s</style></head><body>%s</body></html>", css, body);
+    doc = b_html_parse(&bt_mem, (const uint8_t *)buf, strlen(buf), 0, 0);
+    b_style_document(&st, doc, vw, 600, 0, 0, 0);
+    b_layout_document(&lay, &bt_mem, &st, vw, 600, &env, 0);
+    have_lay = 1;
+    return &lay;
+}
+
+static const struct b_box *find0(const struct b_box *b, const char *id)
+{
+    if (b->node) { const char *v = b_attr(b->node, "id"); if (v && !strcmp(v, id)) return b; }
+    for (const struct b_box *c = b->first; c; c = c->next) { const struct b_box *r = find0(c, id); if (r) return r; }
+    return 0;
+}
+/* never NULL: a missing box reads as an all-zero one so the CHECKs fail instead of crashing */
+static const struct b_box nobox;
+static const struct b_box *find(const struct b_box *b, const char *id) { const struct b_box *r = find0(b, id); return r ? r : &nobox; }
+
+static const struct b_box *body_box(struct b_layout *L)
+{
+    for (const struct b_box *c = L->root->first; c; c = c->next) if (c->node && c->node->tag == B_T_body) return c;
+    return &nobox;
+}
+
+static char dumpbuf[8192];
+static const char *dump_of(const struct b_box *b) { b_layout_dump(b, dumpbuf, sizeof dumpbuf); return dumpbuf; }
+
+int bt_verbose;
+
+static int W(const char *t) { return ntos_font_width(ntos_font_get(NTOS_FONT_UI), t, (int)strlen(t)); }
+static int WB(const char *t) { return ntos_font_width(ntos_font_get(NTOS_FONT_UI_BOLD), t, (int)strlen(t)); }
+
+static char expbuf[2048];
+static const char *fmt(const char *f, ...)
+{
+    va_list ap;
+    va_start(ap, f);
+    vsnprintf(expbuf, sizeof expbuf, f, ap);
+    va_end(ap);
+    return expbuf;
+}
+
+/* structural invariants every layout must satisfy */
+static int sane(const struct b_box *b, int depth)
+{
+    if (depth > 200) return 0;
+    if (b->w < 0 || b->h < 0) return 0;
+    for (const struct b_box *c = b->first; c; c = c->next) {
+        if (c->parent != b) return 0;
+        if (!sane(c, depth + 1)) return 0;
+    }
+    return 1;
+}
+
+#define GOLD(body, css, vw, id, want) do { L = run(body, css, vw); const struct b_box *bx_ = find(L->root, id); \
+    CHECK(bx_ != &nobox); CHECK_STR(dump_of(bx_), want); CHECK(sane(L->root, 0)); } while (0)
+
+static unsigned rnd(unsigned *s) { *s = *s * 1103515245u + 12345u; return (*s >> 16) & 0x7fff; }
+
+void test_layout(void)
+{
+    struct b_layout *L;
+    const struct b_box *a, *b, *c;
+    const struct ntos_font *f14 = ntos_font_get(NTOS_FONT_UI);
+    int lh = ntos_font_line(f14);
+
+    /* ---- block flow and margin collapsing ---- */
+    GOLD("<p id=a>Hello world</p>", "", 800, "a", fmt("(p 0,0 800x%d (line 0,0 800x%d (t 0,0 %dx%d \"Hello world\")))", lh, lh, W("Hello world"), lh));
+    L = run("<div id=a>one</div><div id=b>two</div>", "div{margin:10px 0}", 800);
+    a = find(L->root, "a"); b = find(L->root, "b");
+    CHECK(a && b && b->y - a->y == lh + 10);                        /* sibling margins collapse to 10 */
+    CHECK(body_box(L)->y == 10);                                     /* first child's margin escapes through body */
+    L = run("<div id=a style='margin-bottom:30px'>a</div><div id=b style='margin-top:10px'>b</div>", "", 800);
+    a = find(L->root, "a"); b = find(L->root, "b");
+    CHECK(b->y - a->y == lh + 30);
+    L = run("<div id=a style='margin:-10px 0 0'>a</div><div id=b style='margin-top:30px'>b</div>", "", 800);
+    b = find(L->root, "b");
+    CHECK(b->y == lh + 30);
+    L = run("<div id=a>a</div><div style='margin:20px 0'></div><div id=b>b</div>", "", 800);   /* empty block collapses through */
+    a = find(L->root, "a"); b = find(L->root, "b");
+    CHECK(b->y - a->y == lh + 20);
+    L = run("<div id=o style='padding:5px'><p id=a style='margin:12px 0'>x</p></div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->y == 12 && find(L->root, "o")->h == lh + 24 + 10);     /* padding stops collapsing */
+    L = run("<div id=o style='overflow:hidden'><p id=a style='margin:12px 0'>x</p></div>", "", 800);
+    CHECK(find(L->root, "a")->y == 12 && find(L->root, "o")->h == lh + 24);   /* BFC root contains its child's margins */
+    L = run("<div id=o><p id=a style='margin:12px 0'>x</p></div>", "", 800);
+    CHECK(body_box(L)->y == 12 && find(L->root, "o")->y == 0 && find(L->root, "o")->h == lh);
+
+    /* ---- widths, auto margins, box-sizing, min/max ---- */
+    L = run("<div id=a style='width:100px;margin:0 auto;padding:5px;border:2px solid'>x</div>", "", 400);
+    a = find(L->root, "a");
+    CHECK(a->w == 114 && a->x == 143);
+    L = run("<div id=a style='width:100px;padding:5px;box-sizing:border-box'>x</div>", "", 400);
+    CHECK(find(L->root, "a")->w == 100);
+    L = run("<div id=a style='max-width:300px;margin:0 auto'>x</div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->w == 300 && a->x == 250);
+    L = run("<div id=a style='min-width:500px'>x</div>", "", 300);
+    CHECK(find(L->root, "a")->w == 500 && L->width >= 500);
+    L = run("<div id=o style='width:200px'><div id=a style='width:50%'>x</div></div>", "", 800);
+    CHECK(find(L->root, "a")->w == 100);
+    L = run("<div id=a style='height:50px'>x</div><div id=b>y</div>", "", 800);
+    CHECK(find(L->root, "a")->h == 50 && find(L->root, "b")->y == 50);
+    L = run("<div id=a style='min-height:80px'>x</div>", "", 800);
+    CHECK(find(L->root, "a")->h == 80);
+    L = run("<div id=a style='height:50%'>x</div>", "", 800);
+    CHECK(find(L->root, "a")->h == lh);                              /* percentage of auto height: ignored */
+    L = run("<div id=a style='height:100px;margin-left:30px;margin-right:30px;width:auto'>x</div>", "", 800);
+    CHECK(find(L->root, "a")->w == 740);
+
+    /* ---- inline formatting ---- */
+    L = run("<p id=a>aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll</p>", "", 100);
+    a = find(L->root, "a");
+    CHECK(a->h == 4 * lh);
+    for (const struct b_box *ln = a->first; ln; ln = ln->next) { for (const struct b_box *t = ln->first; t; t = t->next) CHECK(t->x + t->w <= 100); }
+    L = run("<p id=a style='text-align:center'>mid</p><p id=b style='text-align:right'>end</p>", "", 200);
+    CHECK(find(L->root, "a")->first->first->x == (200 - W("mid")) / 2);
+    CHECK(find(L->root, "b")->first->first->x == 200 - W("end"));
+    GOLD("<p id=a>text <b>bold</b> <a href=x>link</a>.</p>", "", 300, "a",
+         fmt("(p 0,0 300x%d (line 0,0 300x%d (t 0,0 %dx%d \"text\") (t %d,0 %dx%d \"bold\") (t %d,0 %dx%d \"link\") (t %d,0 %dx%d \".\")))",
+             lh, lh, W("text"), lh, W("text ") , WB("bold"), lh, W("text ") + WB("bold") + W(" "), W("link"), lh,
+             W("text ") + WB("bold") + W(" ") + W("link"), W("."), lh));
+    L = run("<p id=a>x <span style='font-size:12px'>y</span></p>", "", 300);     /* 12px maps to the small face */
+    a = find(L->root, "a");
+    CHECK(a->first->first->next && a->first->first->next->font == ntos_font_get(NTOS_FONT_UI_SMALL));
+    L = run("<p id=a>verylongwordwithoutanybreakopportunity</p>", "", 60);
+    a = find(L->root, "a");
+    CHECK(a->h > lh);                                                                   /* an overlong word is split, not overflowed */
+    for (const struct b_box *ln = a->first; ln; ln = ln->next) CHECK(ln->first && ln->first->x + ln->first->w <= 60);
+    L = run("<p id=a style='white-space:nowrap'>aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll</p>", "", 100);
+    CHECK(find(L->root, "a")->h == lh && L->width > 100);
+    L = run("<p id=a>first<br>second<br><br>fourth</p>", "", 300);
+    CHECK(find(L->root, "a")->h == 4 * lh);
+    L = run("<pre id=a>a\n  b\n</pre>", "", 300);
+    a = find(L->root, "a");
+    if (bt_verbose) printf("%s\n", dump_of(L->root));
+    CHECK(a->first->next && a->first->next->first->x == 0 && a->first->next->first->w == ntos_font_width(ntos_font_get(NTOS_FONT_MONO), "  b", 3));
+    L = run("<p id=a style='text-indent:20px'>aa bb</p>", "", 300);
+    CHECK(find(L->root, "a")->first->first->x == 20);
+    L = run("<p id=a style='line-height:30px'>aa</p>", "", 300);
+    CHECK(find(L->root, "a")->h == 30);
+    L = run("<p id=a style='line-height:2'>aa</p>", "", 300);
+    CHECK(find(L->root, "a")->h == 32);                                                 /* 2 x 16px */
+    L = run("<p id=a>x<sup>2</sup>y</p>", "", 300);
+    a = find(L->root, "a");
+    CHECK(a->first->first->next->raise > 0);
+    L = run("<p id=a>  lead   and   trail  </p>", "", 300);
+    a = find(L->root, "a");
+    CHECK(a->first->first->x == 0 && (int)a->first->first->len == 14);                  /* "lead and trail" */
+    L = run("<p id=a style='text-transform:uppercase'>abc</p>", "", 300);
+    CHECK(!strncmp(find(L->root, "a")->first->first->text, "ABC", 3));
+    L = run("<p id=a>a <span style='display:none'>hidden</span>b</p>", "", 300);
+    CHECK(find(L->root, "a")->first->first->next->x == W("a "));
+    L = run("<p><a id=a href=u>click</a></p>", "", 300);
+    {
+        const struct b_box *ln = find(L->root, "a");
+        (void)ln;
+        const struct b_box *p = body_box(L)->first;
+        CHECK(p && p->first && p->first->first && p->first->first->link && !strcmp(p->first->first->link->name, "a"));
+        CHECK(p->first->first->deco == K_underline);
+    }
+
+    /* ---- floats ---- */
+    GOLD("<div style='float:left;width:50px;height:50px'></div><p id=a style='margin:0'>wrapping text around a float box okay fine</p>", "", 200, "a",
+         fmt("(p 0,0 200x%d (line 50,0 150x%d (t 0,0 %dx%d \"wrapping text around\")) (line 50,%d 150x%d (t 0,0 %dx%d \"a float box okay fine\")))",
+             2 * lh, lh, W("wrapping text around"), lh, lh, lh, W("a float box okay fine"), lh));
+    L = run("<div id=f style='float:right;width:40px;height:30px'></div><p id=a style='margin:0'>text</p>", "", 200);
+    CHECK(find(L->root, "f")->x == 160 && find(L->root, "a")->first->w == 160);
+    L = run("<div id=f style='float:left;width:40px;height:100px'></div><p id=a style='clear:left;margin:0'>text</p>", "", 200);
+    CHECK(find(L->root, "a")->y == 100);
+    L = run("<div id=f style='float:left;width:40px;height:30px'>ab</div><div id=g style='float:left;width:40px;height:30px'></div>", "", 200);
+    CHECK(find(L->root, "g")->x == 40 && find(L->root, "g")->y == 0);
+    L = run("<div id=f style='float:left;width:150px;height:30px'></div><div id=g style='float:left;width:150px;height:30px'></div>", "", 200);
+    CHECK(find(L->root, "g")->x == 0 && find(L->root, "g")->y == 30);                  /* does not fit beside: drops below */
+    L = run("<div id=o style='overflow:hidden'><div style='float:left;height:70px;width:10px'></div></div>", "", 200);
+    CHECK(find(L->root, "o")->h == 70);                                                 /* BFC root contains floats */
+    L = run("<div id=o><div style='float:left;height:70px;width:10px'></div></div>", "", 200);
+    CHECK(find(L->root, "o")->h == 0);
+    L = run("<div id=f style='float:left'>shrink wrapped</div>", "", 400);
+    CHECK(find(L->root, "f")->w == W("shrink wrapped"));
+
+    /* ---- inline-block and images ---- */
+    L = run("<span id=a style='display:inline-block;width:30px;height:30px'></span> x", "", 300);
+    a = find(L->root, "a");
+    CHECK(a->w == 30 && a->h == 30);
+    L = run("<img id=a src=big.png>", "", 300);
+    CHECK(find(L->root, "a")->w == 400 && find(L->root, "a")->h == 200);
+    L = run("<img id=a src=big.png style='max-width:100%'>", "", 300);
+    CHECK(find(L->root, "a")->w == 300 && find(L->root, "a")->h == 150);              /* aspect ratio kept */
+    L = run("<img id=a src=big.png width=100>", "", 300);
+    CHECK(find(L->root, "a")->w == 100 && find(L->root, "a")->h == 50);
+    L = run("<img id=a src=small.png width=40 height=40>", "", 300);
+    CHECK(find(L->root, "a")->w == 40 && find(L->root, "a")->h == 40);
+    L = run("<img id=a src=missing.png alt='the alt'>", "", 300);
+    CHECK(!find0(L->root, "a") && body_box(L)->first && body_box(L)->first->first && body_box(L)->first->first->kind == BK_TEXT);   /* alt text instead */
+    L = run("<img id=a src=missing.png width=30 height=20>", "", 300);
+    CHECK(find(L->root, "a")->w == 30 && find(L->root, "a")->h == 20);
+    L = run("<img id=a src=small.png style='display:block;margin:0 auto'>", "", 100);
+    CHECK(find(L->root, "a")->x == 40);
+    L = run("x<img id=a src=small.png style='vertical-align:middle'>y", "", 300);
+    CHECK(sane(L->root, 0));
+
+    /* ---- lists ---- */
+    L = run("<ul id=u><li>one<li>two</ul><ol id=o start=3><li>x<li>y</ol>", "", 300);
+    a = find(L->root, "u");
+    CHECK(a->first->kind == BK_BLOCK && a->first->first->kind == BK_MARKER && a->first->first->marker == MK_DISC);
+    CHECK(a->pad[3] == 40 && a->first->w == 260);                                       /* 40px list indent */
+    b = find(L->root, "o");
+    CHECK(b->first->first->kind == BK_MARKER && !strcmp(b->first->first->text, "3.") && !strcmp(b->first->next->first->text, "4."));
+    L = run("<ol id=o type=a><li>x</ol>", "ol{list-style-type:upper-roman}", 300);
+    CHECK(!strcmp(find(L->root, "o")->first->first->text, "I."));
+    L = run("<ul id=u><li>x<ul><li id=n>y</ul></ul>", "", 300);
+    CHECK(find(L->root, "n")->first->marker == MK_CIRCLE);
+    L = run("<ul id=u style='list-style-position:inside'><li id=i>x</ul>", "", 300);
+    CHECK(find(L->root, "i")->first->kind == BK_LINE);                                  /* inside: marker is inline text */
+
+    /* ---- tables ---- */
+    L = run("<table id=t><tr><td id=a>a<td id=b>bb<tr><td id=c colspan=2>wide</table>", "", 300);
+    a = find(L->root, "a"); b = find(L->root, "b"); c = find(L->root, "c");
+    CHECK(a && b && c && c->w == a->w + b->w + 2);                                      /* spans cover the spacing between columns */
+    CHECK(a->x == 2 && b->x == a->x + a->w + 2);
+    CHECK(find(L->root, "t")->h == 2 * (lh + 2) + 3 * 2);
+    L = run("<table id=t style='width:100%'><tr><td id=a>a<td id=b>b</table>", "", 400);
+    CHECK(find(L->root, "t")->w == 400 && find(L->root, "a")->w + find(L->root, "b")->w + 6 == 400);
+    L = run("<table id=t style='width:400px'><tr><td id=a style='width:25%'>a<td id=b>b</table>", "", 800);
+    CHECK(find(L->root, "a")->w == 98);                                                 /* (400-6)*25% */
+    L = run("<table id=t><tr><td id=a>aaa bbb ccc ddd eee fff ggg hhh<td id=b>x</table>", "", 150);
+    CHECK(find(L->root, "t")->w <= 150 && find(L->root, "a")->h > lh);                  /* wide table shrinks, cell wraps */
+    L = run("<table id=t><tr><td id=a rowspan=2>r<td>b<tr><td>c</table>", "td{height:30px}", 300);
+    a = find(L->root, "a");
+    CHECK(a->h == 2 * 32 + 2 && sane(L->root, 0));              /* two 30px+padding rows and the spacing between */
+    L = run("<table id=t style='border-collapse:collapse'><tr><td id=a style='border:1px solid'>a<td id=b style='border:1px solid'>b</table>", "", 300);
+    CHECK(find(L->root, "b")->bor[3] == 0 && find(L->root, "a")->bor[3] == 1);
+    L = run("<table id=t><caption id=c>cap</caption><tr><td id=a>x</table>", "", 300);
+    CHECK(find(L->root, "c")->y < find(L->root, "a")->parent->y);
+    L = run("<table><tr><td id=a style='vertical-align:bottom;height:60px'>x<td>y</table>", "", 300);
+    CHECK(find(L->root, "a")->first->y > 0);
+    L = run("<table><tr><td><table><tr><td id=a>deep</table></table>", "", 300);
+    CHECK(find(L->root, "a") && sane(L->root, 0));
+    L = run("<table id=t><thead><tr><td id=h>h</thead><tfoot><tr><td id=f>f</tfoot><tbody><tr><td id=b>b</tbody></table>", "", 300);
+    CHECK(find(L->root, "h")->parent->y < find(L->root, "b")->parent->y && find(L->root, "b")->parent->y < find(L->root, "f")->parent->y);
+
+    /* ---- flex ---- */
+    L = run("<div id=c style='display:flex;gap:10px'><div id=a style='flex:1'>a</div><div id=b style='width:50px'>b</div></div>", "", 300);
+    CHECK(find(L->root, "a")->w == 240 && find(L->root, "b")->x == 250 && find(L->root, "c")->h == lh);
+    L = run("<div id=c style='display:flex;justify-content:space-between'><div id=a style='width:20px'>a</div><div id=b style='width:20px'>b</div></div>", "", 300);
+    CHECK(find(L->root, "b")->x == 280);
+    L = run("<div id=c style='display:flex;justify-content:center'><div id=a style='width:20px'>a</div></div>", "", 300);
+    CHECK(find(L->root, "a")->x == 140);
+    L = run("<div id=c style='display:flex;justify-content:flex-end'><div id=a style='width:20px'>a</div></div>", "", 300);
+    CHECK(find(L->root, "a")->x == 280);
+    L = run("<div id=c style='display:flex'><div id=a style='flex:1'>a</div><div id=b style='flex:2'>b</div></div>", "", 300);
+    CHECK(find(L->root, "a")->w == 100 && find(L->root, "b")->w == 200 && find(L->root, "b")->x == 100);
+    L = run("<div id=c style='display:flex;align-items:center;height:100px'><div id=a>a</div></div>", "", 300);
+    CHECK(find(L->root, "a")->y == (100 - lh) / 2);
+    L = run("<div id=c style='display:flex;height:100px'><div id=a>a</div></div>", "", 300);
+    CHECK(find(L->root, "a")->h == 100);                                                /* stretch */
+    L = run("<div id=c style='display:flex;flex-wrap:wrap'><div id=a style='width:200px'>a</div><div id=b style='width:200px'>b</div></div>", "", 300);
+    CHECK(find(L->root, "b")->x == 0 && find(L->root, "b")->y == lh);
+    L = run("<div id=c style='display:flex;flex-direction:column'><div id=a>a</div><div id=b>b</div></div>", "", 300);
+    CHECK(find(L->root, "b")->y == lh && find(L->root, "a")->w == 300 && find(L->root, "c")->h == 2 * lh);
+    L = run("<div id=c style='display:flex;flex-direction:row-reverse'><div id=a style='width:20px'>a</div><div id=b style='width:20px'>b</div></div>", "", 300);
+    CHECK(find(L->root, "a")->x == 280 && find(L->root, "b")->x == 260);
+    L = run("<div id=c style='display:flex'><div id=a style='width:20px'>a</div><div id=b style='margin-left:auto;width:20px'>b</div></div>", "", 300);
+    CHECK(find(L->root, "b")->x == 280);
+    L = run("<div id=c style='display:flex'><div id=a style='width:400px'>a</div><div id=b style='width:400px'>b</div></div>", "", 300);
+    CHECK(find(L->root, "a")->w == 150 && find(L->root, "b")->w == 150);               /* shrink */
+    L = run("<div id=c style='display:flex'><div id=b style='order:2;width:20px'>b</div><div id=a style='order:1;width:20px'>a</div></div>", "", 300);
+    CHECK(find(L->root, "a")->x == 0 && find(L->root, "b")->x == 20);
+
+    /* ---- form controls ---- */
+    L = run("<input id=a type=text value=hi><input id=b type=checkbox><button id=c>Go</button>", "", 600);
+    CHECK(find(L->root, "a") && find(L->root, "a")->w > 100);
+    CHECK(find(L->root, "b") && find(L->root, "b")->w >= 13);
+    CHECK(find(L->root, "c") && find(L->root, "c")->w >= W("Go"));
+    L = run("<textarea id=a cols=10 rows=3>x</textarea><select id=s><option>one<option>two</select>", "", 600);
+    CHECK(find(L->root, "a")->h >= 3 * lh && find(L->root, "s") && sane(L->root, 0));
+
+    /* ---- misc ---- */
+    L = run("<div id=a style='display:none'>x</div><div id=b>y</div>", "", 300);
+    CHECK(!find0(L->root, "a") && find(L->root, "b")->y == 0);
+    L = run("", "", 300);
+    CHECK(L->root != 0 && L->height >= 0);
+    L = run("<p>t</p>", "", 800);
+    CHECK(L->width == 800 && L->height == 16 + lh + 16);
+    L = run("<div style='position:absolute;width:10px;height:10px'></div>", "", 300);
+    CHECK(sane(L->root, 0));
+    L = run("<span>a<div id=a>block in inline</div>b</span>", "", 300);
+    CHECK(find(L->root, "a") && sane(L->root, 0));
+    L = run("<a href=x><div id=a>link block</div></a>", "", 300);
+    CHECK(sane(L->root, 0));
+    L = run("<h1 id=a>Title</h1><p id=b>x</p>", "", 300);
+    CHECK(find(L->root, "a")->first->first->font == ntos_font_get(NTOS_FONT_UI_LARGE));
+    L = run("<code id=a>mono</code>", "", 300);
+        CHECK(body_box(L)->first->first->font == ntos_font_get(NTOS_FONT_MONO));
+    b_layout_free(&lay); have_lay = 0;
+
+    /* ---- robustness: nesting and random soup ---- */
+    {
+        static char deep[200000];
+        size_t k = 0;
+        for (int i = 0; i < 3000; i++) k += (size_t)snprintf(deep + k, sizeof deep - k, "<div style='padding:1px'>");
+        k += (size_t)snprintf(deep + k, sizeof deep - k, "x");
+        L = run(deep, "", 800);
+        CHECK(L->root != 0);
+        k = 0;
+        for (int i = 0; i < 300; i++) k += (size_t)snprintf(deep + k, sizeof deep - k, "<table><tr><td>");
+        k += (size_t)snprintf(deep + k, sizeof deep - k, "x");
+        L = run(deep, "", 800);
+        CHECK(L->root != 0);
+        k = 0;
+        for (int i = 0; i < 60; i++) k += (size_t)snprintf(deep + k, sizeof deep - k, "<div style='display:flex'><div>");
+        k += (size_t)snprintf(deep + k, sizeof deep - k, "x some text here");
+        L = run(deep, "", 800);
+        CHECK(L->root != 0);
+    }
+    {
+        static const char *tags[] = { "div", "p", "span", "table", "tr", "td", "ul", "li", "b", "a", "img", "br", "h1", "pre", "input", "button", "form", "section" };
+        static const char *props[] = { "float:left", "float:right", "display:flex", "display:inline-block", "width:30px", "width:50%", "margin:0 auto",
+            "margin:-5px", "padding:7px", "clear:both", "height:20px", "display:table-cell", "flex-wrap:wrap", "flex:1", "overflow:hidden",
+            "border:3px solid", "max-width:40px", "min-width:90px", "text-align:center", "white-space:nowrap", "display:table", "display:none",
+            "flex-direction:column", "justify-content:space-around", "vertical-align:middle", "line-height:3", "font-size:30px" };
+        unsigned seed = 12345;
+#define RND() rnd(&seed)
+        for (int iter = 0; iter < 300; iter++) {
+            static char soup[12000];
+            size_t k = 0;
+            int n = 5 + (int)(RND() % 60);
+            for (int i = 0; i < n && k < sizeof soup - 300; i++) {
+                int r = (int)(RND() % 10);
+                if (r < 6) {
+                    const char *t = tags[RND() % (sizeof tags / sizeof *tags)];
+                    const char *p1 = props[RND() % (sizeof props / sizeof *props)];
+                    const char *p2 = props[RND() % (sizeof props / sizeof *props)];
+                    int cs = (int)(RND() % 4), rs = (int)(RND() % 3);
+                    k += (size_t)snprintf(soup + k, sizeof soup - k, "<%s style='%s;%s' src=small.png colspan=%d rowspan=%d>", t, p1, p2, cs, rs);
+                } else if (r < 8) k += (size_t)snprintf(soup + k, sizeof soup - k, "word%d another words here ", i);
+                else k += (size_t)snprintf(soup + k, sizeof soup - k, "</%s>", tags[RND() % (sizeof tags / sizeof *tags)]);
+            }
+            L = run(soup, "", 40 + (int)(RND() % 500));
+            CHECK(L->root && sane(L->root, 0));
+        }
+    }
+    b_layout_free(&lay); have_lay = 0;
+    if (doc) { b_doc_free(doc); doc = 0; }
+    (void)bt_verbose;
+}

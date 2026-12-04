@@ -1,0 +1,176 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* CSS: parser (rules, selectors, declarations with shorthand expansion), selector matching with specificity, and the
+ * cascade that produces a computed style per element (style.c). A deliberate subset, see docs/BROWSER.md. */
+#ifndef BROWSER_CSS_H
+#define BROWSER_CSS_H
+
+#include "html.h"
+
+/* ---- keywords --------------------------------------------------------------------------------------------- */
+#define B_KEYWORDS(X) \
+    X(none) X(block) X(inline) X(inline_block, "inline-block") X(list_item, "list-item") X(table) X(table_row, "table-row") \
+    X(table_cell, "table-cell") X(table_row_group, "table-row-group") X(table_header_group, "table-header-group") \
+    X(table_footer_group, "table-footer-group") X(table_caption, "table-caption") X(table_column, "table-column") \
+    X(table_column_group, "table-column-group") X(flex) X(inline_flex, "inline-flex") X(contents) X(grid) X(inline_table, "inline-table") \
+    X(static_, "static") X(relative) X(absolute) X(fixed) X(sticky) \
+    X(left) X(right) X(center) X(justify) X(both) X(top) X(bottom) X(middle) X(baseline) X(sub) X(super) X(text_top, "text-top") X(text_bottom, "text-bottom") \
+    X(normal) X(nowrap) X(pre) X(pre_wrap, "pre-wrap") X(pre_line, "pre-line") X(break_spaces, "break-spaces") \
+    X(bold) X(bolder) X(lighter) X(italic) X(oblique) X(monospace) X(serif) X(sans_serif, "sans-serif") X(cursive) X(fantasy) \
+    X(underline) X(overline) X(line_through, "line-through") X(blink) \
+    X(uppercase) X(lowercase) X(capitalize) \
+    X(visible) X(hidden) X(scroll) X(auto) X(collapse) X(separate) X(clip) \
+    X(disc) X(circle) X(square) X(decimal) X(decimal_leading_zero, "decimal-leading-zero") X(lower_alpha, "lower-alpha") X(upper_alpha, "upper-alpha") \
+    X(lower_latin, "lower-latin") X(upper_latin, "upper-latin") X(lower_roman, "lower-roman") X(upper_roman, "upper-roman") X(inside) X(outside) \
+    X(solid) X(dashed) X(dotted) X(double_, "double") X(groove) X(ridge) X(inset) X(outset) \
+    X(thin) X(medium) X(thick) \
+    X(xx_small, "xx-small") X(x_small, "x-small") X(small_, "small") X(large) X(x_large, "x-large") X(xx_large, "xx-large") X(smaller) X(larger) \
+    X(row) X(row_reverse, "row-reverse") X(column) X(column_reverse, "column-reverse") X(wrap) X(wrap_reverse, "wrap-reverse") \
+    X(flex_start, "flex-start") X(flex_end, "flex-end") X(space_between, "space-between") X(space_around, "space-around") \
+    X(space_evenly, "space-evenly") X(stretch) X(start) X(end) \
+    X(border_box, "border-box") X(content_box, "content-box") \
+    X(transparent) X(currentcolor) X(inherit) X(initial) X(unset) \
+    X(min_content, "min-content") X(max_content, "max-content") X(fit_content, "fit-content") \
+    X(ltr) X(rtl)
+
+enum {
+    K_NONE_ = 0,
+#define B_K_NAME1(n) K_##n,
+#define B_K_NAME2(n, s) K_##n,
+#define B_K_PICK(_1, _2, NAME, ...) NAME
+#define X(...) B_K_PICK(__VA_ARGS__, B_K_NAME2, B_K_NAME1)(__VA_ARGS__)
+    B_KEYWORDS(X)
+#undef X
+    K_COUNT
+};
+
+/* ---- values ----------------------------------------------------------------------------------------------- */
+enum { V_NONE = 0, V_KW, V_NUM, V_PX, V_EM, V_REM, V_PCT, V_COLOR, V_AUTO, V_INHERIT, V_INITIAL, V_VW, V_VH, V_STR };
+#define V_FP 64                                         /* fixed point: 1/64 */
+#define COLOR_CURRENT 0x01000000u                       /* V_COLOR payload meaning currentColor (alpha byte 01, never a real colour) */
+
+struct b_val {
+    uint8_t kind;
+    uint8_t kw2;                                        /* second keyword (e.g. overflow x/y) */
+    uint16_t kw;
+    int32_t n;                                          /* x64 */
+    uint32_t color;                                     /* 0xAARRGGBB */
+    const char *str;
+};
+
+enum {
+    P_NONE = 0,
+    P_DISPLAY, P_POSITION, P_FLOAT, P_CLEAR, P_VISIBILITY, P_OVERFLOW_X, P_OVERFLOW_Y,
+    P_MARGIN_TOP, P_MARGIN_RIGHT, P_MARGIN_BOTTOM, P_MARGIN_LEFT,
+    P_PADDING_TOP, P_PADDING_RIGHT, P_PADDING_BOTTOM, P_PADDING_LEFT,
+    P_BORDER_TOP_WIDTH, P_BORDER_RIGHT_WIDTH, P_BORDER_BOTTOM_WIDTH, P_BORDER_LEFT_WIDTH,
+    P_BORDER_TOP_STYLE, P_BORDER_RIGHT_STYLE, P_BORDER_BOTTOM_STYLE, P_BORDER_LEFT_STYLE,
+    P_BORDER_TOP_COLOR, P_BORDER_RIGHT_COLOR, P_BORDER_BOTTOM_COLOR, P_BORDER_LEFT_COLOR,
+    P_WIDTH, P_HEIGHT, P_MIN_WIDTH, P_MAX_WIDTH, P_MIN_HEIGHT, P_MAX_HEIGHT, P_BOX_SIZING,
+    P_COLOR, P_BACKGROUND_COLOR, P_BACKGROUND_IMAGE,
+    P_FONT_SIZE, P_FONT_WEIGHT, P_FONT_STYLE, P_FONT_FAMILY, P_LINE_HEIGHT,
+    P_TEXT_ALIGN, P_TEXT_DECORATION, P_TEXT_TRANSFORM, P_TEXT_INDENT, P_WHITE_SPACE, P_VERTICAL_ALIGN, P_LETTER_SPACING,
+    P_LIST_STYLE_TYPE, P_LIST_STYLE_POSITION,
+    P_FLEX_DIRECTION, P_FLEX_WRAP, P_JUSTIFY_CONTENT, P_ALIGN_ITEMS, P_ALIGN_SELF, P_FLEX_GROW, P_FLEX_SHRINK, P_FLEX_BASIS,
+    P_ROW_GAP, P_COLUMN_GAP, P_ORDER,
+    P_BORDER_COLLAPSE, P_BORDER_SPACING, P_TABLE_LAYOUT, P_CAPTION_SIDE,
+    P_CURSOR, P_OPACITY, P_TOP, P_RIGHT, P_BOTTOM, P_LEFT, P_Z_INDEX, P_DIRECTION,
+    P_COUNT
+};
+
+struct b_decl { uint8_t prop, important; struct b_val v; struct b_decl *next; };
+
+/* ---- selectors ---------------------------------------------------------------------------------------------- */
+enum { A_EXISTS, A_EQ, A_INCLUDES, A_DASH, A_PREFIX, A_SUFFIX, A_SUBSTR };
+struct b_selattr { const char *name, *value; uint8_t op; };
+enum { PS_FIRST_CHILD = 1, PS_LAST_CHILD = 2, PS_ONLY_CHILD = 4, PS_HOVER = 8, PS_LINK = 16, PS_ROOT = 32, PS_EMPTY = 64, PS_NEVER = 128,
+       PS_FOCUS = 256, PS_FIRST_OF_TYPE = 512, PS_LAST_OF_TYPE = 1024, PS_CHECKED = 2048 };
+
+struct b_cmp {                                          /* one compound selector */
+    const char *tag;                                    /* NULL or "*" = any */
+    const char *id;
+    const char **classes; int nclasses;
+    struct b_selattr *attrs; int nattrs;
+    uint16_t pseudo;                                    /* PS_* */
+    int8_t nth_a, nth_b; uint8_t has_nth;               /* :nth-child(an+b) */
+    struct b_cmp *not_;                                 /* :not(compound) */
+    uint8_t comb;                                       /* how this compound relates to the one on its left: ' ' > + ~ ; 0 for the first */
+};
+
+struct b_sel { struct b_cmp *c; int n; uint32_t spec; };   /* c[0] is the leftmost compound, c[n-1] the subject */
+
+struct b_rule {
+    struct b_sel sel;
+    struct b_decl *decls;
+    uint32_t order;
+    uint8_t origin;                                     /* 0 = user agent, 1 = author */
+    struct b_rule *bucket_next;
+};
+
+struct b_sheet {
+    struct b_arena *arena;
+    struct b_rule **rules; int nrules, cap;
+    uint32_t next_order;
+    int viewport_w;                                     /* for @media (min/max-width) */
+    /* lookup buckets built by b_sheet_index() */
+    struct b_rule **by_id, **by_class, **by_tag, *universal;
+    int nbuckets;
+    int indexed;
+};
+
+void b_sheet_init(struct b_sheet *s, struct b_arena *a, int viewport_w);
+/* Parse CSS text and append its rules. origin 0 = UA, 1 = author. Never fails on bad input (it skips it). */
+void b_css_parse(struct b_sheet *s, const char *css, size_t len, int origin);
+void b_sheet_index(struct b_sheet *s);
+/* Parse a style="..." attribute into a declaration list. */
+struct b_decl *b_css_parse_decls(struct b_arena *a, const char *css, size_t len);
+
+struct b_hover { const struct b_node *node; };
+int b_sel_match(const struct b_sel *sel, const struct b_node *n, const struct b_node *hover);
+
+/* ---- computed style ------------------------------------------------------------------------------------------ */
+struct b_len { int32_t v; uint8_t kind; };              /* kind: 0 = auto, 1 = px, 2 = percent; v x64 */
+enum { L_AUTO = 0, L_PX = 1, L_PCT = 2 };
+
+struct b_style {
+    uint8_t display, position, float_, clear, visibility, overflow_x, overflow_y, box_sizing;
+    uint8_t text_align, text_decoration, text_transform, white_space, vertical_align, direction;
+    uint8_t font_bold, font_italic, font_mono;
+    uint8_t list_style_type, list_inside;
+    uint8_t flex_dir, flex_wrap, justify, align_items, align_self;
+    uint8_t border_collapse, table_fixed;
+    uint8_t border_style[4];                            /* 0 none 1 solid 2 dashed 3 dotted 4 double ... (K_*) */
+    struct b_len margin[4], padding[4], width, height, min_w, max_w, min_h, max_h, flex_basis, text_indent;
+    int32_t border_w[4];                                /* px x64 */
+    uint32_t border_color[4], color, bg;
+    int32_t font_px;                                    /* x64 */
+    int32_t line_height;                                /* x64 px; <0 = normal; resolved against the used face at layout */
+    int32_t line_height_num;                            /* x64 multiplier when the author gave a number, else 0 */
+    int32_t flex_grow, flex_shrink;                     /* x64 */
+    int32_t row_gap, column_gap;                        /* px x64 */
+    int32_t border_spacing;                             /* px x64 */
+    int32_t order;
+    const char *bg_image;
+};
+/* margin/padding/border index order: 0 top, 1 right, 2 bottom, 3 left */
+
+struct b_styles {                                       /* per-document style context */
+    struct b_doc *doc;
+    struct b_sheet sheet;
+    int viewport_w, viewport_h;
+    const struct b_node *hover;
+};
+
+/* Build the UA sheet, collect <style> elements (and the caller-supplied external sheets) and compute every element's style.
+ * ext_css[i] are the texts of external stylesheets in document order of their <link>s (may be NULL). */
+int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next);
+/* Recompute styles after hover changes (cheap enough for pages of this size). */
+void b_style_recompute(struct b_styles *st);
+const struct b_style *b_node_style(const struct b_node *n);
+/* <link rel=stylesheet href> targets in document order (up to max); returns the count. */
+int b_style_links(const struct b_doc *d, const char **hrefs, int max);
+
+int b_parse_color(const char *s, size_t n, uint32_t *out);
+const char *b_ua_css(void);
+
+#endif

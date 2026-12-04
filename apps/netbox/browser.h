@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Browser window (portable GUI front end). All loading goes through struct br_backend: the OS glue (browser_os.c) runs
+ * the page loader on a worker thread over the HTTP client; hosted tests run it synchronously on an in-memory site.
+ * The UI thread never blocks on the network: it asks the backend to navigate and polls for published layouts. */
+#ifndef NTOS_BROWSER_H
+#define NTOS_BROWSER_H
+
+#include "../../gui/app/app.h"
+#include "../../browser/page.h"
+#include "../../browser/paint.h"
+
+enum { BRE_PAGE = 1, BRE_ERROR };
+
+struct br_event {
+    int kind;
+    uint32_t gen;                           /* the navigation it belongs to */
+    struct b_page *pg;                      /* BRE_PAGE: a reference the UI owns and must release */
+    struct b_layout *lay;                   /* BRE_PAGE: owned by the UI, freed with b_layout_free + mem->free */
+    int final;                              /* BRE_PAGE: nothing more will follow for this navigation */
+    char err[128];                          /* BRE_ERROR */
+};
+
+struct br_backend {
+    void *ctx;
+    const struct b_mem *mem;
+    /* Start loading url, abandoning anything in flight. Results come back through poll() tagged with gen. */
+    void (*navigate)(void *ctx, const char *url, int viewport_w, int viewport_h, uint32_t gen);
+    /* Lay the current page out again at a new size (published as BRE_PAGE final with the same gen). */
+    void (*relayout)(void *ctx, int viewport_w, int viewport_h);
+    void (*cancel)(void *ctx);
+    /* Next finished result for the UI, or 0. Called from the UI thread. */
+    int  (*poll)(void *ctx, struct br_event *ev);
+    void (*log)(void *ctx, const char *msg);
+};
+
+extern const struct br_backend *br_backend;
+extern const struct app_def app_browser;
+
+/* Introspection for tests */
+struct br_info {
+    int loading, has_page, has_error, scroll, content_h, view_h, view_w, nhist, hpos, find_open, find_count;
+    char url[1024], title[128], status[160], err[160];
+    struct ntos_rect page, addr, back, fwd, reload;
+    const struct b_layout *lay;
+};
+void br_info(struct app *a, struct br_info *out);
+
+#endif

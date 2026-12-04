@@ -1,0 +1,698 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Browser window: toolbar (back, forward, reload/stop, address bar), find bar, the page, a scroll bar and a status line.
+ * Chrome colours come from the theme only; page colours come from the page's CSS (browser/paint.c). */
+#include <stdio.h>
+#include <string.h>
+#include "browser.h"
+#include "../../browser/url.h"
+
+const struct br_backend *br_backend;
+
+#define PAD 8
+#define TB_H 44
+#define BTN_H 32
+#define FIND_H 38
+#define STATUS_H 24
+#define SB_W 14
+#define MAX_HIST 48
+#define URL_MAX 1024
+#define LINE_STEP 48
+
+enum { F_PAGE = 0, F_ADDR, F_FIND };
+
+struct hist { char url[URL_MAX]; int scroll; };
+
+struct br {
+    struct textedit addr, find;
+    int focus, te_ok;
+    struct hist hist[MAX_HIST];
+    int nhist, hpos;
+    struct b_page *pg;
+    struct b_layout *lay;
+    char url[URL_MAX];                      /* URL of the page on screen (final, no fragment) */
+    char want[URL_MAX];                     /* URL being loaded */
+    char err[160], status[160], anchor[96];
+    uint32_t gen;
+    int loading, have_err, got_first;
+    int scroll, content_h, view_w, view_h, restore, restore_on, anchor_on;
+    int last_lay_w;
+    struct b_pos sel_a, sel_b, find_cur;
+    int selecting, moved, down_x, down_y;
+    const struct b_node *down_link, *hover_link;
+    int sb_drag, sb_grab;
+    int find_open, find_count, find_ver;
+    char find_text[128];
+    char hover_url[URL_MAX];
+};
+#define B(a) ((struct br *)(a)->state)
+
+static int iabs(int v) { return v < 0 ? -v : v; }
+static void *te_ra(void *ctx, void *p, size_t n) { struct app *a = ctx; return n ? app_realloc(a, p, n) : (app_free(a, p), (void *)0); }
+static void log_msg(const char *m) { if (br_backend && br_backend->log) br_backend->log(br_backend->ctx, m); }
+
+/* ---- geometry ---------------------------------------------------------------------------------------------------- */
+static struct ntos_rect r_back(void) { return ntos_rect_make(PAD, 6, 64, BTN_H); }
+static struct ntos_rect r_fwd(void) { return ntos_rect_make(PAD + 70, 6, 78, BTN_H); }
+static struct ntos_rect r_reload(void) { return ntos_rect_make(PAD + 154, 6, 72, BTN_H); }
+static struct ntos_rect r_addr(const struct app *a)
+{
+    int x = PAD + 234;
+    return ntos_rect_make(x, 6, a->content.w - x - PAD, BTN_H);
+}
+static struct ntos_rect r_find_field(void) { return ntos_rect_make(PAD, TB_H + 5, 240, 28); }
+static struct ntos_rect r_find_btn(int i) { return ntos_rect_make(PAD + 248 + i * 74, TB_H + 5, 68, 28); }
+static struct ntos_rect r_page(const struct app *a, const struct br *b)
+{
+    int y0 = TB_H + (b->find_open ? FIND_H : 0);
+    return ntos_rect_make(0, y0, a->content.w, a->content.h - y0 - STATUS_H);
+}
+static struct ntos_rect r_track(const struct ntos_rect *p) { return ntos_rect_make(p->x + p->w - SB_W, p->y, SB_W, p->h); }
+
+static void thumb(const struct br *b, const struct ntos_rect *tr, int *ty, int *th_h)
+{
+    int vis = b->view_h, tot = b->content_h;
+    int h = (int)((long)tr->h * vis / (tot > 0 ? tot : 1));
+    if (h < 24) h = 24;
+    int range = tr->h - h, mx = tot - vis;
+    *th_h = h;
+    *ty = tr->y + (mx > 0 ? (int)((long)range * b->scroll / mx) : 0);
+}
+
+static int max_scroll(const struct br *b) { int m = b->content_h - b->view_h; return m > 0 ? m : 0; }
+static void set_scroll(struct br *b, int s)
+{
+    int m = max_scroll(b);
+    b->scroll = s < 0 ? 0 : s > m ? m : s;
+}
+
+static void update_geometry(struct app *a)
+{
+    struct br *b = B(a);
+    struct ntos_rect p = r_page(a, b);
+    b->view_w = p.w - SB_W > 0 ? p.w - SB_W : 1;
+    b->view_h = p.h > 0 ? p.h : 1;
+    b->content_h = b->lay ? b->lay->height : 0;
+    set_scroll(b, b->scroll);
+}
+
+/* ---- history and navigation -------------------------------------------------------------------------------------- */
+static void set_addr_text(struct app *a, const char *s)
+{
+    struct br *b = B(a);
+    te_set_text(&b->addr, s, strlen(s));
+}
+
+static void clear_selection(struct br *b)
+{
+    memset(&b->sel_a, 0, sizeof b->sel_a);
+    memset(&b->sel_b, 0, sizeof b->sel_b);
+    memset(&b->find_cur, 0, sizeof b->find_cur);
+}
+
+static void drop_page(struct app *a)
+{
+    struct br *b = B(a);
+    if (b->lay) { b_layout_free(b->lay); br_backend->mem->free(br_backend->mem->ctx, b->lay); b->lay = 0; }
+    if (b->pg) { b_page_unref(b->pg); b->pg = 0; }
+    clear_selection(b);
+    b->hover_link = b->down_link = 0;
+    b->hover_url[0] = 0;
+    b->content_h = 0;
+}
+
+/* Start loading `url`. push: record it in the history. restore: scroll to apply when the page arrives (or -1). */
+static void start_nav(struct app *a, const char *url, int push, int restore)
+{
+    struct br *b = B(a);
+    char u[URL_MAX];
+    snprintf(u, sizeof u, "%s", url);
+    const char *frag = b_url_fragment(u);
+    b->anchor[0] = 0; b->anchor_on = 0;
+    if (frag && *frag) { snprintf(b->anchor, sizeof b->anchor, "%s", frag); b->anchor_on = 1; }
+    b_url_strip_fragment(u);
+    if (push) {
+        if (b->nhist && b->hpos >= 0) b->hist[b->hpos].scroll = b->scroll;
+        if (b->hpos + 1 < MAX_HIST) {
+            b->nhist = b->hpos + 2;
+            b->hpos++;
+        } else {                                                    /* full: drop the oldest */
+            memmove(&b->hist[0], &b->hist[1], sizeof b->hist[0] * (MAX_HIST - 1));
+            b->nhist = MAX_HIST; b->hpos = MAX_HIST - 1;
+        }
+        snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u);
+        b->hist[b->hpos].scroll = 0;
+    }
+    b->gen++;
+    b->loading = 1; b->have_err = 0; b->got_first = 0;
+    b->restore = restore; b->restore_on = restore >= 0;
+    snprintf(b->want, sizeof b->want, "%s", u);
+    snprintf(b->status, sizeof b->status, "Loading %s", u);
+    update_geometry(a);
+    if (!b->pg) set_addr_text(a, u);
+    br_backend->navigate(br_backend->ctx, u, b->view_w, b->view_h, b->gen);
+    log_msg("NTOS: browser navigate");
+    app_invalidate(a);
+}
+
+static void go_input(struct app *a)
+{
+    struct br *b = B(a);
+    size_t n;
+    const char *t = te_flatten(&b->addr, &n);
+    char u[URL_MAX];
+    if (!t || b_url_from_input(t, u, sizeof u) != 0) {
+        snprintf(b->status, sizeof b->status, "Not a web address: only http and https are supported");
+        app_invalidate(a);
+        return;
+    }
+    b->focus = F_PAGE;
+    start_nav(a, u, 1, -1);
+}
+
+static void go_hist(struct app *a, int delta)
+{
+    struct br *b = B(a);
+    int np = b->hpos + delta;
+    if (np < 0 || np >= b->nhist) return;
+    b->hist[b->hpos].scroll = b->scroll;
+    b->hpos = np;
+    start_nav(a, b->hist[np].url, 0, b->hist[np].scroll);
+}
+
+static void stop_load(struct app *a)
+{
+    struct br *b = B(a);
+    if (!b->loading) return;
+    br_backend->cancel(br_backend->ctx);
+    b->gen++;                                                       /* whatever still arrives is stale */
+    b->loading = 0;
+    snprintf(b->status, sizeof b->status, "Stopped");
+    app_invalidate(a);
+}
+
+static void resolve_link(const struct br *b, const struct b_node *link, char *out, size_t cap)
+{
+    const char *href = link ? b_attr(link, "href") : 0;
+    out[0] = 0;
+    if (!href || !b->pg) return;
+    char base[URL_MAX];
+    snprintf(base, sizeof base, "%s", b->pg->url);
+    if (b->pg->doc->base_href && *b->pg->doc->base_href) { char t[URL_MAX]; if (b_url_resolve(b->pg->url, b->pg->doc->base_href, t, sizeof t) == 0) snprintf(base, sizeof base, "%s", t); }
+    if (b_url_resolve(base, href, out, cap) != 0) out[0] = 0;
+}
+
+static void follow_link(struct app *a, const struct b_node *link)
+{
+    struct br *b = B(a);
+    char u[URL_MAX];
+    resolve_link(b, link, u, sizeof u);
+    if (!u[0] || !b_url_is_http(u)) { snprintf(b->status, sizeof b->status, "This link type is not supported"); app_invalidate(a); return; }
+    char cur[URL_MAX], tgt[URL_MAX];
+    snprintf(cur, sizeof cur, "%s", b->url);
+    snprintf(tgt, sizeof tgt, "%s", u);
+    b_url_strip_fragment(tgt);
+    const char *frag = b_url_fragment(u);
+    int y;
+    if (b->lay && !strcmp(cur, tgt) && frag && *frag) {             /* same document: just scroll */
+        if (b->nhist) b->hist[b->hpos].scroll = b->scroll;
+        if (b_layout_anchor_y(b->lay, frag, &y)) set_scroll(b, y);
+        if (b->hpos + 1 < MAX_HIST) { b->nhist = b->hpos + 2; b->hpos++; snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u); b->hist[b->hpos].scroll = b->scroll; }
+        app_invalidate(a);
+        return;
+    }
+    start_nav(a, u, 1, -1);
+}
+
+/* ---- results from the loader ------------------------------------------------------------------------------------- */
+static void apply_scroll(struct br *b)
+{
+    int y;
+    if (b->anchor_on && b->lay && b_layout_anchor_y(b->lay, b->anchor, &y)) set_scroll(b, y);
+    else if (b->restore_on) set_scroll(b, b->restore);
+}
+
+static void take_event(struct app *a, struct br_event *ev)
+{
+    struct br *b = B(a);
+    const struct b_mem *m = br_backend->mem;
+    if (ev->gen != b->gen) {                                        /* stale: release what it carries */
+        if (ev->lay) { b_layout_free(ev->lay); m->free(m->ctx, ev->lay); }
+        if (ev->pg) b_page_unref(ev->pg);
+        return;
+    }
+    if (ev->kind == BRE_ERROR) {
+        b->loading = 0;
+        if (!b->pg) { b->have_err = 1; snprintf(b->err, sizeof b->err, "%s", ev->err); }
+        snprintf(b->status, sizeof b->status, "Failed: %s", ev->err);
+        char msg[200];
+        snprintf(msg, sizeof msg, "NTOS: browser error %s", ev->err);
+        log_msg(msg);
+        app_invalidate(a);
+        return;
+    }
+    int new_doc = !b->pg || b->pg != ev->pg;
+    struct b_layout *old_lay = b->lay;
+    struct b_page *old_pg = b->pg;
+    b->lay = ev->lay; b->pg = ev->pg;                               /* takes over the event's reference */
+    if (old_lay) { b_layout_free(old_lay); m->free(m->ctx, old_lay); }
+    if (old_pg) b_page_unref(old_pg);
+    if (new_doc) {
+        clear_selection(b);
+        b->hover_link = b->down_link = 0;
+        b->selecting = 0;
+        b->find_ver++;
+        snprintf(b->url, sizeof b->url, "%s", b->pg->url);
+        if (b->nhist && b->hpos >= 0) snprintf(b->hist[b->hpos].url, URL_MAX, "%s", b->url);
+        set_addr_text(a, b->url);
+        app_set_title(a, b->pg->title[0] ? b->pg->title : b->url, 0);
+        b->scroll = 0;
+        b->got_first = 1;
+        b->have_err = 0;
+    }
+    update_geometry(a);
+    if (new_doc || ev->final) apply_scroll(b);
+    if (ev->final) {
+        b->loading = 0;
+        snprintf(b->status, sizeof b->status, "Done");
+        log_msg("NTOS: browser page ready");
+    } else {
+        snprintf(b->status, sizeof b->status, "Loading images (%d/%d)", b->pg->nimg, b->pg->nimg_wanted);
+    }
+    app_invalidate(a);
+}
+
+/* ---- find -------------------------------------------------------------------------------------------------------- */
+static void find_update(struct app *a, int from_top)
+{
+    struct br *b = B(a);
+    size_t n;
+    const char *t = te_flatten(&b->find, &n);
+    snprintf(b->find_text, sizeof b->find_text, "%s", t ? t : "");
+    b->find_count = b->lay ? b_find_count(b->lay, b->find_text) : 0;
+    memset(&b->find_cur, 0, sizeof b->find_cur);
+    if (from_top && b->find_count) {
+        int y;
+        if (b_find_next(b->lay, b->find_text, 0, 0, &b->find_cur, &y)) set_scroll(b, y - b->view_h / 3);
+    }
+    app_invalidate(a);
+}
+
+static void find_step(struct app *a, int back)
+{
+    struct br *b = B(a);
+    if (!b->lay || !b->find_text[0]) return;
+    int y;
+    struct b_pos p;
+    if (b_find_next(b->lay, b->find_text, b->find_cur.box ? &b->find_cur : 0, back, &p, &y)) {
+        b->find_cur = p;
+        set_scroll(b, y - b->view_h / 3);
+    }
+    app_invalidate(a);
+}
+
+static void open_find(struct app *a)
+{
+    struct br *b = B(a);
+    b->find_open = 1;
+    b->focus = F_FIND;
+    te_select_all(&b->find);
+    update_geometry(a);
+    find_update(a, 0);
+}
+
+static void close_find(struct app *a)
+{
+    struct br *b = B(a);
+    b->find_open = 0;
+    b->find_text[0] = 0;
+    b->find_count = 0;
+    memset(&b->find_cur, 0, sizeof b->find_cur);
+    b->focus = F_PAGE;
+    update_geometry(a);
+    app_invalidate(a);
+}
+
+/* ---- painting ---------------------------------------------------------------------------------------------------- */
+static int img_pixels(void *u, const struct b_node *n, const uint32_t **px, int *w, int *h, int *stride)
+{
+    const struct b_page *pg = u;
+    const struct b_pimg *p = pg ? b_page_image(pg, n) : 0;
+    if (!p || !p->px) return 0;
+    *px = p->px; *w = p->w; *h = p->h; *stride = p->w;
+    return 1;
+}
+
+static void centered(struct ntos_gc *gc, const struct ntos_rect *r, int dy, const struct ntos_font *f, const char *s, uint32_t col)
+{
+    int w = ntos_font_width(f, s, (int)strlen(s));
+    ntos_font_draw(gc, f, r->x + (r->w - w) / 2, r->y + r->h / 2 + dy, s, -1, col);
+}
+
+static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
+{
+    struct br *b = B(a);
+    update_geometry(a);
+    struct ntos_rect all = a->content;
+    ntos_fill_rect(gc, &all, th->bg);
+    const struct ntos_font *fui = ntos_font_get(NTOS_FONT_UI), *fsm = ntos_font_get(NTOS_FONT_UI_SMALL), *fh = ntos_font_get(NTOS_FONT_UI_LARGE);
+
+    /* toolbar */
+    struct ntos_rect rb = r_back(), rf = r_fwd(), rr = r_reload(), ra = r_addr(a);
+    app_button(a, gc, th, &rb, "Back", b->hpos > 0 ? 0 : NTOS_UI_DISABLED);
+    app_button(a, gc, th, &rf, "Forward", b->hpos + 1 < b->nhist ? 0 : NTOS_UI_DISABLED);
+    app_button(a, gc, th, &rr, b->loading ? "Stop" : "Reload", b->url[0] || b->loading ? 0 : NTOS_UI_DISABLED);
+    struct ntos_rect ain = ntos_rect_inset(ra, 2);
+    te_set_view(&b->addr, &ain);
+    te_paint(&b->addr, gc, th, b->focus == F_ADDR && !a->nov, a->blink_on);
+    ntos_rect_outline(gc, &ra, b->focus == F_ADDR ? th->accent : th->border);
+
+    /* find bar */
+    if (b->find_open) {
+        struct ntos_rect fr = r_find_field(), fin = ntos_rect_inset(fr, 2);
+        te_set_view(&b->find, &fin);
+        te_paint(&b->find, gc, th, b->focus == F_FIND && !a->nov, a->blink_on);
+        ntos_rect_outline(gc, &fr, b->focus == F_FIND ? th->accent : th->border);
+        struct ntos_rect p = r_find_btn(0), n = r_find_btn(1), c = r_find_btn(2);
+        app_button(a, gc, th, &p, "Prev", 0);
+        app_button(a, gc, th, &n, "Next", 0);
+        app_button(a, gc, th, &c, "Close", 0);
+        char cnt[48];
+        size_t k = 0;
+        if (b->find_text[0]) { cnt[0] = 0; app_cat_u(cnt, sizeof cnt, (uint64_t)b->find_count); app_cat(cnt, sizeof cnt, b->find_count == 1 ? " match" : " matches"); k = 1; }
+        if (k) ntos_font_draw(gc, fui, c.x + c.w + 12, c.y + 6, cnt, -1, b->find_count ? th->text_dim : th->danger);
+    }
+
+    /* page */
+    struct ntos_rect pr = r_page(a, b);
+    struct ntos_rect old = ntos_gc_push_clip(gc, &pr);
+    if (b->lay && b->lay->root) {
+        struct b_view v;
+        memset(&v, 0, sizeof v);
+        v.theme = th; v.x = pr.x; v.y = pr.y - b->scroll;
+        v.sel_a = b->sel_a; v.sel_b = b->sel_b;
+        if (b->find_open && b->find_text[0]) { v.find = b->find_text; v.find_cur = b->find_cur; }
+        struct ntos_rect pc = ntos_rect_make(pr.x, pr.y, pr.w - SB_W, pr.h);
+        struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
+        struct b_paint_env env = { img_pixels, b->pg };
+        b_paint(gc, b->lay, &v, &env);
+        ntos_gc_restore_clip(gc, o2);
+        struct ntos_rect tr = r_track(&pr);
+        ntos_fill_rect(gc, &tr, th->bg);
+        ntos_ui_scrollbar(gc, th, &tr, b->scroll, b->view_h, b->content_h);
+    } else {
+        ntos_fill_rect(gc, &pr, th->surface);
+        if (b->have_err) {
+            centered(gc, &pr, -34, fh, "This page can't be loaded", th->text);
+            centered(gc, &pr, 0, fui, b->err, th->text_dim);
+            struct ntos_rect tr = ntos_rect_make(pr.x + (pr.w - 140) / 2, pr.y + pr.h / 2 + 28, 140, NTOS_CTRL_H);
+            app_button(a, gc, th, &tr, "Try again", NTOS_UI_DEFAULT);
+        } else if (b->loading) {
+            centered(gc, &pr, -8, fui, "Loading...", th->text_dim);
+        } else {
+            centered(gc, &pr, -26, fh, "NTOS Browser", th->text);
+            centered(gc, &pr, 4, fui, "Type an address above and press Enter.", th->text_dim);
+        }
+    }
+    ntos_gc_restore_clip(gc, old);
+
+    /* status line */
+    struct ntos_rect sr = ntos_rect_make(0, a->content.h - STATUS_H, a->content.w, STATUS_H);
+    ntos_fill_rect(gc, &sr, th->surface_alt);
+    ntos_hline(gc, 0, sr.y, sr.w, th->border);
+    const char *st = b->hover_url[0] ? b->hover_url : b->status;
+    struct ntos_rect sc = ntos_rect_inset(sr, 0);
+    struct ntos_rect sold = ntos_gc_push_clip(gc, &sc);
+    ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, sr.w - 20, th->text_dim);
+    ntos_gc_restore_clip(gc, sold);
+}
+
+/* ---- events ------------------------------------------------------------------------------------------------------ */
+static void select_all(struct br *b)
+{
+    struct b_pos p0, p1;
+    if (b->lay && b_nearest_pos(b->lay, 0, 0, &p0) && b_nearest_pos(b->lay, 1 << 20, 1 << 24, &p1)) { b->sel_a = p0; b->sel_b = p1; }
+}
+
+static void copy_selection(struct app *a)
+{
+    struct br *b = B(a);
+    if (!b->lay || !b->sel_a.box || !a->env->clip) return;
+    size_t cap = 1 << 16;
+    char *buf = app_alloc(a, cap);
+    if (!buf) return;
+    size_t n = b_extract_text(b->lay, b->sel_a, b->sel_b, buf, cap);
+    if (n) a->env->clip->set(a->env->clip->ctx, buf, n);
+    app_free(a, buf);
+}
+
+static void hover_at(struct app *a, int x, int y)
+{
+    struct br *b = B(a);
+    struct ntos_rect pr = r_page(a, b);
+    const struct b_node *l = 0;
+    if (b->lay && x >= pr.x && x < pr.x + pr.w - SB_W && y >= pr.y && y < pr.y + pr.h) {
+        struct b_hit h;
+        if (b_hit_test(b->lay, x - pr.x, y - pr.y + b->scroll, &h)) l = h.link;
+    }
+    if (l != b->hover_link) {
+        b->hover_link = l;
+        resolve_link(b, l, b->hover_url, sizeof b->hover_url);
+        app_invalidate(a);
+    }
+}
+
+static int page_mouse(struct app *a, const struct ntos_event *e)
+{
+    struct br *b = B(a);
+    struct ntos_rect pr = r_page(a, b), tr = r_track(&pr);
+    int inside = ntos_rect_contains(&pr, e->x, e->y);
+    if (e->type == NTOS_EV_MOUSE_WHEEL) {
+        if (!inside) return 0;
+        set_scroll(b, b->scroll - e->wheel * LINE_STEP);
+        b->anchor_on = b->restore_on = 0;
+        app_invalidate(a);
+        return 1;
+    }
+    if (e->type == NTOS_EV_MOUSE_DOWN && e->button == 1) {
+        if (!inside) return 0;
+        b->focus = F_PAGE;
+        if (ntos_rect_contains(&tr, e->x, e->y)) {
+            int ty, th_h;
+            thumb(b, &tr, &ty, &th_h);
+            if (e->y >= ty && e->y < ty + th_h) { b->sb_drag = 1; b->sb_grab = e->y - ty; }
+            else set_scroll(b, b->scroll + (e->y < ty ? -1 : 1) * (b->view_h - 40));
+            b->anchor_on = b->restore_on = 0;
+            app_invalidate(a);
+            return 1;
+        }
+        if (!b->lay) return 1;
+        struct b_hit h;
+        int px = e->x - pr.x, py = e->y - pr.y + b->scroll;
+        b->down_x = e->x; b->down_y = e->y; b->moved = 0;
+        b->down_link = b_hit_test(b->lay, px, py, &h) ? h.link : 0;
+        struct b_pos p;
+        if (b_nearest_pos(b->lay, px, py, &p)) { b->sel_a = b->sel_b = p; b->selecting = 1; }
+        app_invalidate(a);
+        return 1;
+    }
+    if (e->type == NTOS_EV_MOUSE_MOVE) {
+        if (b->sb_drag) {
+            int ty, th_h;
+            thumb(b, &tr, &ty, &th_h);
+            int range = tr.h - th_h, mx = max_scroll(b);
+            if (range > 0) set_scroll(b, (int)((long)(e->y - b->sb_grab - tr.y) * mx / range));
+            app_invalidate(a);
+            return 1;
+        }
+        if (b->selecting && b->lay) {
+            if (iabs(e->x - b->down_x) + iabs(e->y - b->down_y) > 3) b->moved = 1;
+            if (b->moved) {
+                if (e->y < pr.y) set_scroll(b, b->scroll - 24);
+                else if (e->y >= pr.y + pr.h) set_scroll(b, b->scroll + 24);
+                struct b_pos p;
+                if (b_nearest_pos(b->lay, e->x - pr.x, e->y - pr.y + b->scroll, &p)) b->sel_b = p;
+                app_invalidate(a);
+            }
+            return 1;
+        }
+        hover_at(a, e->x, e->y);
+        return 0;
+    }
+    if (e->type == NTOS_EV_MOUSE_UP && e->button == 1) {
+        if (b->sb_drag) { b->sb_drag = 0; return 1; }
+        if (b->selecting) {
+            b->selecting = 0;
+            if (!b->moved) {
+                memset(&b->sel_a, 0, sizeof b->sel_a); memset(&b->sel_b, 0, sizeof b->sel_b);
+                const struct b_node *l = b->down_link;
+                b->down_link = 0;
+                if (l) follow_link(a, l);
+            }
+            app_invalidate(a);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int event(struct app *a, const struct ntos_event *e)
+{
+    struct br *b = B(a);
+    struct ntos_rect rb = r_back(), rf = r_fwd(), rr = r_reload(), ra = r_addr(a);
+
+    if (e->type == NTOS_EV_MOUSE_DOWN && e->button == 1) {
+        if (ntos_rect_contains(&rb, e->x, e->y)) { go_hist(a, -1); return 1; }
+        if (ntos_rect_contains(&rf, e->x, e->y)) { go_hist(a, 1); return 1; }
+        if (ntos_rect_contains(&rr, e->x, e->y)) {
+            if (b->loading) stop_load(a); else if (b->url[0]) start_nav(a, b->url, 0, b->scroll);
+            return 1;
+        }
+        if (ntos_rect_contains(&ra, e->x, e->y)) {
+            if (b->focus != F_ADDR) { b->focus = F_ADDR; te_select_all(&b->addr); }
+            else te_event(&b->addr, e, a->now);
+            app_invalidate(a);
+            return 1;
+        }
+        if (b->find_open) {
+            struct ntos_rect ff = r_find_field(), p = r_find_btn(0), n = r_find_btn(1), c = r_find_btn(2);
+            if (ntos_rect_contains(&ff, e->x, e->y)) { b->focus = F_FIND; te_event(&b->find, e, a->now); app_invalidate(a); return 1; }
+            if (ntos_rect_contains(&p, e->x, e->y)) { find_step(a, 1); return 1; }
+            if (ntos_rect_contains(&n, e->x, e->y)) { find_step(a, 0); return 1; }
+            if (ntos_rect_contains(&c, e->x, e->y)) { close_find(a); return 1; }
+        }
+        if (b->have_err && !b->lay) {
+            struct ntos_rect pr = r_page(a, b);
+            struct ntos_rect tr = ntos_rect_make(pr.x + (pr.w - 140) / 2, pr.y + pr.h / 2 + 28, 140, NTOS_CTRL_H);
+            if (ntos_rect_contains(&tr, e->x, e->y) && b->want[0]) { start_nav(a, b->want, 0, -1); return 1; }
+        }
+    }
+    if ((e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_UP) && (b->focus == F_ADDR || b->focus == F_FIND) && !b->selecting) {
+        struct textedit *t = b->focus == F_ADDR ? &b->addr : &b->find;
+        if (t->drag) { te_event(t, e, a->now); app_invalidate(a); return 1; }
+    }
+    if (e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_MOUSE_UP || e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_WHEEL) {
+        if (page_mouse(a, e)) return 1;
+        return 0;
+    }
+    if (e->type == NTOS_EV_KEY_UP) {
+        if (b->focus == F_ADDR) te_event(&b->addr, e, a->now);
+        else if (b->focus == F_FIND) te_event(&b->find, e, a->now);
+        return 1;
+    }
+    if (e->type != NTOS_EV_KEY_DOWN) return 0;
+
+    int ctrl = (e->mods & NTOS_MOD_CTRL) != 0, alt = (e->mods & NTOS_MOD_ALT) != 0, shift = (e->mods & NTOS_MOD_SHIFT) != 0;
+    int ch = (int)e->codepoint;
+    /* global shortcuts */
+    if (ctrl && (e->key == 0x0F || ch == 'l' || ch == 'L')) { b->focus = F_ADDR; te_select_all(&b->addr); app_invalidate(a); return 1; }   /* Ctrl+L */
+    if (ctrl && (e->key == 0x09 || ch == 'f' || ch == 'F')) { open_find(a); return 1; }                                                      /* Ctrl+F */
+    if (e->key == KEY_F5 || (ctrl && e->key == 0x15)) { if (b->url[0]) start_nav(a, b->url, 0, b->scroll); return 1; }                    /* F5, Ctrl+R */
+    if (alt && e->key == KEY_LEFT) { go_hist(a, -1); return 1; }
+    if (alt && e->key == KEY_RIGHT) { go_hist(a, 1); return 1; }
+    if (e->key == KEY_F3) { if (!b->find_open) open_find(a); else find_step(a, shift); return 1; }
+
+    if (b->focus == F_ADDR) {
+        if (e->key == KEY_ENTER || e->key == 0x58) { go_input(a); return 1; }
+        if (e->key == KEY_ESC) { set_addr_text(a, b->url); b->focus = F_PAGE; app_invalidate(a); return 1; }
+        te_event(&b->addr, e, a->now);
+        app_invalidate(a);
+        return 1;
+    }
+    if (b->focus == F_FIND) {
+        if (e->key == KEY_ENTER || e->key == 0x58) { find_step(a, shift); return 1; }
+        if (e->key == KEY_ESC) { close_find(a); return 1; }
+        unsigned r = te_event(&b->find, e, a->now);
+        if (r & TE_CHANGED) find_update(a, 1);
+        app_invalidate(a);
+        return 1;
+    }
+    /* page focus */
+    if (ctrl && (ch == 'c' || ch == 'C' || e->key == 0x06)) { copy_selection(a); return 1; }
+    if (ctrl && (ch == 'a' || ch == 'A' || e->key == 0x04)) { select_all(b); app_invalidate(a); return 1; }
+    if (e->key == KEY_ESC) {
+        if (b->loading) stop_load(a);
+        else { clear_selection(b); app_invalidate(a); }
+        return 1;
+    }
+    int step = 0;
+    if (e->key == KEY_DOWN) step = LINE_STEP;
+    else if (e->key == KEY_UP) step = -LINE_STEP;
+    else if (e->key == KEY_PGDN || (e->key == KEY_SPACE && !shift)) step = b->view_h - 40;
+    else if (e->key == KEY_PGUP || (e->key == KEY_SPACE && shift)) step = -(b->view_h - 40);
+    if (step) { set_scroll(b, b->scroll + step); b->anchor_on = b->restore_on = 0; app_invalidate(a); return 1; }
+    if (e->key == KEY_HOME) { set_scroll(b, 0); app_invalidate(a); return 1; }
+    if (e->key == KEY_END) { set_scroll(b, max_scroll(b)); app_invalidate(a); return 1; }
+    return 0;
+}
+
+/* ---- lifecycle ---------------------------------------------------------------------------------------------------- */
+static void tick(struct app *a, uint64_t now)
+{
+    struct br *b = B(a);
+    (void)now;
+    struct br_event ev;
+    int guard = 0;
+    while (guard++ < 8 && br_backend->poll(br_backend->ctx, &ev)) take_event(a, &ev);
+    if (b->loading) a->wants_fast = 0;
+}
+
+static void resized(struct app *a)
+{
+    struct br *b = B(a);
+    update_geometry(a);
+    if (b->lay && b->view_w != b->last_lay_w && !b->loading) {
+        b->last_lay_w = b->view_w;
+        br_backend->relayout(br_backend->ctx, b->view_w, b->view_h);
+    } else if (b->lay) b->last_lay_w = b->lay->viewport_w;
+    app_invalidate(a);
+}
+
+static int init(struct app *a, const char *arg)
+{
+    struct br *b = B(a);
+    if (!br_backend) return -1;
+    te_init(&b->addr, te_ra, a, a->env->clip, TE_SINGLE);
+    te_init(&b->find, te_ra, a, a->env->clip, TE_SINGLE);
+    b->te_ok = 1;
+    b->hpos = -1;
+    a->wants_blink = 1;
+    b->focus = F_ADDR;
+    a->content = ntos_rect_make(0, 0, a->def->width, a->def->height);
+    update_geometry(a);
+    if (arg && *arg) {
+        char u[URL_MAX];
+        if (b_url_from_input(arg, u, sizeof u) == 0) { start_nav(a, u, 1, -1); b->focus = F_PAGE; }
+        else set_addr_text(a, arg);
+    }
+    return 0;
+}
+
+static void done(struct app *a)
+{
+    struct br *b = B(a);
+    if (br_backend) br_backend->cancel(br_backend->ctx);
+    drop_page(a);
+    if (b->te_ok) { te_free(&b->addr); te_free(&b->find); }
+}
+
+const struct app_def app_browser = {
+    .id = "browser", .name = "Browser", .width = 900, .height = 640,
+    .state_size = sizeof(struct br), .nmenus = 0,
+    .init = init, .done = done, .paint = paint, .event = event, .tick = tick, .resized = resized,
+};
+
+void br_info(struct app *a, struct br_info *o)
+{
+    struct br *b = B(a);
+    memset(o, 0, sizeof *o);
+    o->loading = b->loading; o->has_page = b->lay != 0; o->has_error = b->have_err; o->scroll = b->scroll;
+    o->content_h = b->content_h; o->view_h = b->view_h; o->view_w = b->view_w; o->nhist = b->nhist; o->hpos = b->hpos;
+    o->find_open = b->find_open; o->find_count = b->find_count;
+    snprintf(o->url, sizeof o->url, "%s", b->url);
+    snprintf(o->title, sizeof o->title, "%s", b->pg ? b->pg->title : "");
+    snprintf(o->status, sizeof o->status, "%s", b->status);
+    snprintf(o->err, sizeof o->err, "%s", b->err);
+    o->page = r_page(a, b); o->addr = r_addr(a); o->back = r_back(); o->fwd = r_fwd(); o->reload = r_reload();
+    o->lay = b->lay;
+}

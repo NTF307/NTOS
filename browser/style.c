@@ -1,0 +1,523 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* The cascade: UA sheet, presentational attributes, <style>/<link> sheets and style="" attributes, ordered by
+ * (importance, origin, specificity, source order); inheritance; conversion to computed values. */
+#include "css.h"
+#include <string.h>
+
+/* Web-content defaults (page colours), not GUI chrome: exempt from the theme.h colour rule. */
+static const char ua_css[] =
+    "html,body,address,article,aside,blockquote,center,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,header,hgroup,"
+    "main,menu,nav,ol,p,section,summary,ul,h1,h2,h3,h4,h5,h6,hr,pre,xmp,legend,optgroup,noscript,frameset,frame{display:block}"
+    "head,link,meta,script,style,title,base,template,area,param,source,track,datalist,noframes,svg,canvas,audio,video,iframe,object,embed,map{display:none}"
+    "body{margin:8px}"
+    "h1{font-size:2em;font-weight:bold;margin:.67em 0}h2{font-size:1.5em;font-weight:bold;margin:.83em 0}"
+    "h3{font-size:1.17em;font-weight:bold;margin:1em 0}h4{font-weight:bold;margin:1.33em 0}"
+    "h5{font-size:.83em;font-weight:bold;margin:1.67em 0}h6{font-size:.67em;font-weight:bold;margin:2.33em 0}"
+    "p,dl,menu,pre,xmp,figure{margin:1em 0}ul,ol{margin:1em 0}blockquote{margin:1em 40px}dd{margin-left:40px}"
+    "ul,ol,menu,dir{padding-left:40px}ul ul,ul ol,ol ul,ol ol{margin:0}"
+    "ul{list-style-type:disc}ol{list-style-type:decimal}ul ul{list-style-type:circle}ul ul ul{list-style-type:square}li{display:list-item}"
+    "pre,xmp,textarea{white-space:pre;font-family:monospace}code,kbd,samp,tt{font-family:monospace}"
+    "b,strong,th{font-weight:bold}i,em,cite,var,dfn,address{font-style:italic}u,ins{text-decoration:underline}s,strike,del{text-decoration:line-through}"
+    "a:link{color:#0000ee;text-decoration:underline}small{font-size:.83em}big{font-size:1.17em}"
+    "sub{vertical-align:sub;font-size:.83em}sup{vertical-align:super;font-size:.83em}mark{background-color:#ffff00;color:#000}"
+    "hr{border-top:1px solid #9a9a9a;margin:8px 0;height:0}center{text-align:center}"
+    "table{display:table;border-spacing:2px;box-sizing:border-box}caption{display:table-caption;text-align:center}"
+    "thead{display:table-header-group}tbody{display:table-row-group}tfoot{display:table-footer-group}tr{display:table-row}"
+    "td,th{display:table-cell;padding:1px;vertical-align:middle}th{text-align:center}colgroup{display:table-column-group}col{display:table-column}"
+    "button,input,select,textarea{display:inline-block;border:2px solid #767676;padding:1px 6px;background-color:#efefef;color:#000}"
+    "input[type=hidden]{display:none}input[type=checkbox],input[type=radio]{padding:0}"
+    "fieldset{border:2px groove #c0c0c0;padding:7px 12px 10px;margin:0 2px}legend{padding:0 2px}"
+    "img{display:inline}";
+
+const char *b_ua_css(void) { return ua_css; }
+
+/* ---- computed style storage -------------------------------------------------------------------------------- */
+const struct b_style *b_node_style(const struct b_node *n) { return n->style; }
+
+static void style_defaults(struct b_style *s)
+{
+    memset(s, 0, sizeof *s);
+    s->display = K_inline;
+    s->position = K_static_;
+    s->float_ = K_none; s->clear = K_none;
+    s->visibility = K_visible;
+    s->overflow_x = s->overflow_y = K_visible;
+    s->box_sizing = K_content_box;
+    s->text_align = K_left;
+    s->text_decoration = K_none;
+    s->text_transform = K_none;
+    s->white_space = K_normal;
+    s->vertical_align = K_baseline;
+    s->list_style_type = K_disc;
+    s->flex_dir = K_row; s->flex_wrap = K_nowrap; s->justify = K_flex_start; s->align_items = K_stretch; s->align_self = K_auto;
+    s->border_collapse = K_separate;
+    s->color = 0xFF000000u;
+    s->bg = 0;
+    s->font_px = 16 * V_FP;
+    s->line_height = -1;
+    s->flex_shrink = V_FP;
+    for (int i = 0; i < 4; i++) { s->margin[i].kind = L_PX; s->padding[i].kind = L_PX; }   /* unset = 0, not auto */
+    for (int i = 0; i < 4; i++) { s->border_w[i] = 3 * V_FP; s->border_color[i] = COLOR_CURRENT; s->border_style[i] = K_none; }
+}
+
+static void inherit_from(struct b_style *s, const struct b_style *p)
+{
+    s->visibility = p->visibility;
+    s->text_align = p->text_align;
+    s->text_decoration = p->text_decoration;
+    s->text_transform = p->text_transform;
+    s->white_space = p->white_space;
+    s->list_style_type = p->list_style_type;
+    s->list_inside = p->list_inside;
+    s->color = p->color;
+    s->font_px = p->font_px;
+    s->font_bold = p->font_bold; s->font_italic = p->font_italic; s->font_mono = p->font_mono;
+    s->line_height = p->line_height; s->line_height_num = p->line_height_num;
+    s->border_collapse = p->border_collapse;
+    s->border_spacing = p->border_spacing;
+    s->direction = p->direction;
+    s->text_indent = p->text_indent;
+}
+
+/* ---- value conversion ------------------------------------------------------------------------------------- */
+struct vctx { const struct b_styles *st; int32_t em; };            /* em in px x64 */
+
+static int32_t px_of(const struct vctx *c, const struct b_val *v)
+{
+    switch (v->kind) {
+    case V_PX: return v->n;
+    case V_EM: return (int32_t)((int64_t)v->n * c->em / V_FP);
+    case V_REM: return (int32_t)((int64_t)v->n * 16);
+    case V_VW: return (int32_t)((int64_t)v->n * c->st->viewport_w / 100);
+    case V_VH: return (int32_t)((int64_t)v->n * c->st->viewport_h / 100);
+    case V_NUM: return v->n == 0 ? 0 : v->n;
+    }
+    return 0;
+}
+
+static void set_len(struct b_len *l, const struct b_val *v, const struct vctx *c)
+{
+    switch (v->kind) {
+    case V_AUTO: l->kind = L_AUTO; l->v = 0; break;
+    case V_PCT: l->kind = L_PCT; l->v = v->n; break;
+    case V_PX: case V_EM: case V_REM: case V_VW: case V_VH: case V_NUM: l->kind = L_PX; l->v = px_of(c, v); break;
+    default: break;
+    }
+}
+
+static int is_len_prop(int p)
+{
+    return (p >= P_MARGIN_TOP && p <= P_PADDING_LEFT) || (p >= P_WIDTH && p <= P_MAX_HEIGHT) || p == P_FLEX_BASIS || p == P_TEXT_INDENT;
+}
+
+static struct b_len *len_field(struct b_style *s, int p)
+{
+    switch (p) {
+    case P_MARGIN_TOP: case P_MARGIN_RIGHT: case P_MARGIN_BOTTOM: case P_MARGIN_LEFT: return &s->margin[p - P_MARGIN_TOP];
+    case P_PADDING_TOP: case P_PADDING_RIGHT: case P_PADDING_BOTTOM: case P_PADDING_LEFT: return &s->padding[p - P_PADDING_TOP];
+    case P_WIDTH: return &s->width;
+    case P_HEIGHT: return &s->height;
+    case P_MIN_WIDTH: return &s->min_w;
+    case P_MAX_WIDTH: return &s->max_w;
+    case P_MIN_HEIGHT: return &s->min_h;
+    case P_MAX_HEIGHT: return &s->max_h;
+    case P_FLEX_BASIS: return &s->flex_basis;
+    case P_TEXT_INDENT: return &s->text_indent;
+    }
+    return 0;
+}
+
+static uint8_t *kw_field(struct b_style *s, int p)
+{
+    switch (p) {
+    case P_DISPLAY: return &s->display;
+    case P_POSITION: return &s->position;
+    case P_FLOAT: return &s->float_;
+    case P_CLEAR: return &s->clear;
+    case P_VISIBILITY: return &s->visibility;
+    case P_OVERFLOW_X: return &s->overflow_x;
+    case P_OVERFLOW_Y: return &s->overflow_y;
+    case P_BOX_SIZING: return &s->box_sizing;
+    case P_TEXT_ALIGN: return &s->text_align;
+    case P_TEXT_DECORATION: return &s->text_decoration;
+    case P_TEXT_TRANSFORM: return &s->text_transform;
+    case P_WHITE_SPACE: return &s->white_space;
+    case P_VERTICAL_ALIGN: return &s->vertical_align;
+    case P_DIRECTION: return &s->direction;
+    case P_LIST_STYLE_TYPE: return &s->list_style_type;
+    case P_FLEX_DIRECTION: return &s->flex_dir;
+    case P_FLEX_WRAP: return &s->flex_wrap;
+    case P_JUSTIFY_CONTENT: return &s->justify;
+    case P_ALIGN_ITEMS: return &s->align_items;
+    case P_ALIGN_SELF: return &s->align_self;
+    case P_BORDER_COLLAPSE: return &s->border_collapse;
+    case P_BORDER_TOP_STYLE: case P_BORDER_RIGHT_STYLE: case P_BORDER_BOTTOM_STYLE: case P_BORDER_LEFT_STYLE: return &s->border_style[p - P_BORDER_TOP_STYLE];
+    }
+    return 0;
+}
+
+static void apply_decl(struct b_style *s, const struct b_style *par, const struct b_decl *d, const struct vctx *c, const struct b_style *def)
+{
+    int p = d->prop;
+    const struct b_val *v = &d->v;
+    if (v->kind == V_INHERIT || v->kind == V_INITIAL) {
+        const struct b_style *src = v->kind == V_INHERIT ? (par ? par : def) : def;
+        struct b_len *l = len_field(s, p);
+        if (l) { *l = *len_field((struct b_style *)src, p); return; }
+        uint8_t *k = kw_field(s, p);
+        if (k) { *k = *kw_field((struct b_style *)src, p); return; }
+        switch (p) {
+        case P_COLOR: s->color = src->color; return;
+        case P_BACKGROUND_COLOR: s->bg = src->bg; return;
+        case P_FONT_SIZE: s->font_px = src->font_px; return;
+        case P_FONT_WEIGHT: s->font_bold = src->font_bold; return;
+        case P_FONT_STYLE: s->font_italic = src->font_italic; return;
+        case P_FONT_FAMILY: s->font_mono = src->font_mono; return;
+        case P_LINE_HEIGHT: s->line_height = src->line_height; s->line_height_num = src->line_height_num; return;
+        case P_BORDER_TOP_WIDTH: case P_BORDER_RIGHT_WIDTH: case P_BORDER_BOTTOM_WIDTH: case P_BORDER_LEFT_WIDTH: s->border_w[p - P_BORDER_TOP_WIDTH] = src->border_w[p - P_BORDER_TOP_WIDTH]; return;
+        case P_BORDER_TOP_COLOR: case P_BORDER_RIGHT_COLOR: case P_BORDER_BOTTOM_COLOR: case P_BORDER_LEFT_COLOR: s->border_color[p - P_BORDER_TOP_COLOR] = src->border_color[p - P_BORDER_TOP_COLOR]; return;
+        case P_ROW_GAP: s->row_gap = src->row_gap; return;
+        case P_COLUMN_GAP: s->column_gap = src->column_gap; return;
+        case P_BORDER_SPACING: s->border_spacing = src->border_spacing; return;
+        case P_FLEX_GROW: s->flex_grow = src->flex_grow; return;
+        case P_FLEX_SHRINK: s->flex_shrink = src->flex_shrink; return;
+        case P_ORDER: s->order = src->order; return;
+        case P_LIST_STYLE_POSITION: s->list_inside = src->list_inside; return;
+        }
+        return;
+    }
+    if (is_len_prop(p)) {
+        struct b_len *l = len_field(s, p);
+        if (p == P_TEXT_INDENT && v->kind == V_AUTO) return;
+        set_len(l, v, c);
+        return;
+    }
+    uint8_t *k = kw_field(s, p);
+    if (k && v->kind == V_KW) {
+        if (p == P_TEXT_DECORATION) { *k = (uint8_t)v->kw; return; }
+        *k = (uint8_t)v->kw;
+        return;
+    }
+    switch (p) {
+    case P_COLOR: if (v->kind == V_COLOR) s->color = v->color == COLOR_CURRENT ? (par ? par->color : 0xFF000000u) : v->color; break;
+    case P_BACKGROUND_COLOR: if (v->kind == V_COLOR) s->bg = v->color == COLOR_CURRENT ? s->color : v->color; break;
+    case P_BACKGROUND_IMAGE: if (v->kind == V_STR) s->bg_image = v->str && v->str[0] ? v->str : 0; break;
+    case P_BORDER_TOP_COLOR: case P_BORDER_RIGHT_COLOR: case P_BORDER_BOTTOM_COLOR: case P_BORDER_LEFT_COLOR:
+        if (v->kind == V_COLOR) s->border_color[p - P_BORDER_TOP_COLOR] = v->color;
+        break;
+    case P_BORDER_TOP_WIDTH: case P_BORDER_RIGHT_WIDTH: case P_BORDER_BOTTOM_WIDTH: case P_BORDER_LEFT_WIDTH:
+        s->border_w[p - P_BORDER_TOP_WIDTH] = px_of(c, v);
+        break;
+    case P_FONT_SIZE:
+        if (v->kind == V_PCT) s->font_px = (int32_t)((int64_t)v->n * (par ? par->font_px : 16 * V_FP) / (100 * V_FP));
+        else if (v->kind == V_EM) s->font_px = (int32_t)((int64_t)v->n * (par ? par->font_px : 16 * V_FP) / V_FP);
+        else s->font_px = px_of(c, v);
+        if (s->font_px < 1 * V_FP) s->font_px = V_FP;
+        break;
+    case P_FONT_WEIGHT: s->font_bold = v->kw == K_bold; break;
+    case P_FONT_STYLE: s->font_italic = v->kw == K_italic || v->kw == K_oblique; break;
+    case P_FONT_FAMILY: s->font_mono = v->kw == K_monospace; break;
+    case P_LINE_HEIGHT:
+        if (v->kind == V_NUM) { s->line_height_num = v->n; s->line_height = -1; }
+        else if (v->kind == V_AUTO) { s->line_height = -1; s->line_height_num = 0; }
+        else if (v->kind == V_PCT) { s->line_height_num = (int32_t)((int64_t)v->n / 100); s->line_height = -1; }
+        else { s->line_height = px_of(c, v); s->line_height_num = 0; }
+        break;
+    case P_ROW_GAP: s->row_gap = v->kind == V_PCT ? 0 : px_of(c, v); break;
+    case P_COLUMN_GAP: s->column_gap = v->kind == V_PCT ? 0 : px_of(c, v); break;
+    case P_BORDER_SPACING: s->border_spacing = px_of(c, v); break;
+    case P_FLEX_GROW: s->flex_grow = v->n; break;
+    case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
+    case P_ORDER: s->order = v->n / V_FP; break;
+    case P_LIST_STYLE_POSITION: s->list_inside = v->kw == K_inside; break;
+    case P_TABLE_LAYOUT: s->table_fixed = v->kw == K_fixed; break;
+    default: break;
+    }
+}
+
+/* ---- presentational attributes ----------------------------------------------------------------------------- */
+static struct b_decl *hint_decl(struct b_arena *a, struct b_decl **tail_, const char *css)
+{
+    struct b_decl *h = b_css_parse_decls(a, css, strlen(css));
+    if (h) { struct b_decl *t = h; while (t->next) t = t->next; t->next = *tail_; *tail_ = h; }
+    return h;
+}
+
+static void length_hint(struct b_arena *a, struct b_decl **list, const char *prop, const char *val)
+{
+    char css[160];
+    size_t n = strlen(val), k = 0, digits = 0;
+    while (n && b_isspace((unsigned char)*val)) { val++; n--; }
+    const char *pp = prop;
+    while (*pp && k + 1 < sizeof css) css[k++] = *pp++;
+    css[k++] = ':';
+    size_t i = 0;
+    for (; i < n && k + 4 < sizeof css && (b_isdigit((unsigned char)val[i]) || val[i] == '.'); i++) { css[k++] = val[i]; digits++; }
+    if (!digits) return;
+    if (i < n && val[i] == '%') css[k++] = '%'; else { css[k++] = 'p'; css[k++] = 'x'; }
+    css[k] = 0;
+    hint_decl(a, list, css);
+}
+
+static void color_hint(struct b_arena *a, struct b_decl **list, const char *prop, const char *val)
+{
+    uint32_t c;
+    char css[128];
+    size_t vl = strlen(val);
+    if (vl > 60) return;
+    /* legacy colours may omit the '#': "ff0000" */
+    int hexonly = vl == 6;
+    for (size_t i = 0; hexonly && i < vl; i++) if (!((val[i] >= '0' && val[i] <= '9') || (b_lower(val[i]) >= 'a' && b_lower(val[i]) <= 'f'))) hexonly = 0;
+    size_t k = 0;
+    while (*prop && k < 30) css[k++] = *prop++;
+    css[k++] = ':';
+    if (hexonly) css[k++] = '#';
+    for (size_t i = 0; i < vl; i++) css[k++] = val[i];
+    css[k] = 0;
+    if (hexonly || b_parse_color(val, vl, &c)) hint_decl(a, list, css);
+}
+
+static struct b_decl *presentational(struct b_arena *a, const struct b_node *n)
+{
+    struct b_decl *list = 0;
+    const char *v;
+    int t = n->tag;
+    if ((v = b_attr(n, "align"))) {
+        if (t == B_T_table || t == B_T_img) {
+            if (b_streq_ci(v, "left")) hint_decl(a, &list, "float:left");
+            else if (b_streq_ci(v, "right")) hint_decl(a, &list, "float:right");
+            else if (b_streq_ci(v, "center") && t == B_T_table) hint_decl(a, &list, "margin-left:auto;margin-right:auto");
+        } else if (b_streq_ci(v, "center") || b_streq_ci(v, "left") || b_streq_ci(v, "right") || b_streq_ci(v, "justify")) {
+            char css[40];
+            size_t k = 0;
+            const char *pre = "text-align:";
+            while (*pre) css[k++] = *pre++;
+            for (const char *q = v; *q && k < 38; q++) css[k++] = (char)b_lower((unsigned char)*q);
+            css[k] = 0;
+            hint_decl(a, &list, css);
+        }
+    }
+    if ((v = b_attr(n, "valign")) && (t == B_T_td || t == B_T_th || t == B_T_tr || t == B_T_tbody)) {
+        if (b_streq_ci(v, "top")) hint_decl(a, &list, "vertical-align:top");
+        else if (b_streq_ci(v, "bottom")) hint_decl(a, &list, "vertical-align:bottom");
+        else if (b_streq_ci(v, "middle")) hint_decl(a, &list, "vertical-align:middle");
+    }
+    if ((v = b_attr(n, "bgcolor"))) color_hint(a, &list, "background-color", v);
+    if (t == B_T_body) {
+        if ((v = b_attr(n, "text"))) color_hint(a, &list, "color", v);
+    }
+    if (t == B_T_font) {
+        if ((v = b_attr(n, "color"))) color_hint(a, &list, "color", v);
+        if ((v = b_attr(n, "size"))) {
+            static const char *const sz[] = { "x-small", "small", "medium", "large", "x-large", "xx-large", "xx-large" };
+            int k = (v[0] == '+' || v[0] == '-') ? 3 + (v[0] == '-' ? -(v[1] - '0') : (v[1] - '0')) : (v[0] - '0') - 1;
+            if (k < 0) k = 0;
+            if (k > 6) k = 6;
+            if (b_isdigit((unsigned char)v[v[0] == '+' || v[0] == '-' ? 1 : 0])) {
+                char css[40] = "font-size:";
+                strcat(css, sz[k]);
+                hint_decl(a, &list, css);
+            }
+        }
+        if ((v = b_attr(n, "face")) && (strstr(v, "mono") || strstr(v, "Courier") || strstr(v, "courier"))) hint_decl(a, &list, "font-family:monospace");
+    }
+    if (t == B_T_img || t == B_T_table || t == B_T_td || t == B_T_th || t == B_T_hr || t == B_T_col || t == B_T_iframe) {
+        if ((v = b_attr(n, "width"))) length_hint(a, &list, "width", v);
+        if ((v = b_attr(n, "height"))) length_hint(a, &list, "height", v);
+    }
+    if (t == B_T_img) {
+        if ((v = b_attr(n, "hspace"))) { length_hint(a, &list, "margin-left", v); length_hint(a, &list, "margin-right", v); }
+        if ((v = b_attr(n, "vspace"))) { length_hint(a, &list, "margin-top", v); length_hint(a, &list, "margin-bottom", v); }
+        if ((v = b_attr(n, "border")) && v[0] != '0') hint_decl(a, &list, "border:1px solid");
+    }
+    if (t == B_T_table) {
+        if ((v = b_attr(n, "border")) && v[0] && v[0] != '0') hint_decl(a, &list, "border:1px solid #808080");
+        if ((v = b_attr(n, "cellspacing"))) length_hint(a, &list, "border-spacing", v);
+    }
+    return list;
+}
+
+/* table: cellpadding applies to the cells, and border>0 draws a thin cell border */
+static void table_cell_hints(struct b_arena *a, const struct b_node *cell, struct b_decl **list)
+{
+    const struct b_node *t = cell->parent;
+    while (t && t->tag != B_T_table) t = t->parent;
+    if (!t) return;
+    const char *v;
+    if ((v = b_attr(t, "cellpadding"))) {
+        length_hint(a, list, "padding-top", v); length_hint(a, list, "padding-right", v);
+        length_hint(a, list, "padding-bottom", v); length_hint(a, list, "padding-left", v);
+    }
+    if ((v = b_attr(t, "border")) && v[0] && v[0] != '0') hint_decl(a, list, "border:1px solid #a0a0a0");
+}
+
+/* ---- cascade ----------------------------------------------------------------------------------------------- */
+struct pair { uint64_t key; const struct b_decl *d; };
+
+#define MAX_PAIRS 4096
+static struct pair pairs[MAX_PAIRS];                 /* scratch for one element at a time */
+static int npairs;
+
+static void add_pairs(const struct b_decl *list, uint64_t base)
+{
+    for (const struct b_decl *d = list; d && npairs < MAX_PAIRS; d = d->next) {
+        /* importance outranks everything: author !important > UA !important is the CSS rule; we keep UA important out of it */
+        uint64_t lvl = d->important ? 1ull << 56 : 0;
+        pairs[npairs].key = lvl | base;
+        pairs[npairs].d = d;
+        npairs++;
+    }
+}
+
+static void sort_pairs(void)
+{
+    for (int i = 1; i < npairs; i++) {
+        struct pair t = pairs[i];
+        int j = i - 1;
+        while (j >= 0 && pairs[j].key > t.key) { pairs[j + 1] = pairs[j]; j--; }
+        pairs[j + 1] = t;
+    }
+}
+
+#define KEY(origin, spec, order) (((uint64_t)(origin) << 48) | ((uint64_t)(spec) << 20) | (uint64_t)((order) & 0xFFFFF))
+
+static void rules_of(struct b_styles *st, const struct b_node *n, struct b_rule *head)
+{
+    for (struct b_rule *r = head; r; r = r->bucket_next)
+        if (b_sel_match(&r->sel, n, st->hover)) add_pairs(r->decls, KEY(r->origin ? 2 : 0, r->sel.spec, r->order));
+}
+
+static uint32_t hash_ci(const char *s)
+{
+    uint32_t h = 5381;
+    while (*s) h = h * 33 + (uint32_t)b_lower((unsigned char)*s++);
+    return h;
+}
+
+static void compute(struct b_styles *st, struct b_node *n, const struct b_style *par, struct b_style *defaults)
+{
+    struct b_sheet *sh = &st->sheet;
+    struct b_style *s = n->style ? n->style : b_alloc(&st->doc->arena, sizeof *s);
+    if (!s) return;
+    style_defaults(s);
+    if (par) inherit_from(s, par);
+    npairs = 0;
+    /* candidate rules */
+    const char *id = b_attr(n, "id");
+    if (id && sh->by_id) rules_of(st, n, sh->by_id[hash_ci(id) % sh->nbuckets]);
+    const char *cl = b_attr(n, "class");
+    if (cl && sh->by_class) {
+        const char *p = cl;
+        while (*p) {
+            while (*p && b_isspace((unsigned char)*p)) p++;
+            const char *w = p;
+            while (*p && !b_isspace((unsigned char)*p)) p++;
+            if (p > w) {
+                char tmp[64];
+                size_t l = (size_t)(p - w);
+                if (l < sizeof tmp) { memcpy(tmp, w, l); tmp[l] = 0; rules_of(st, n, sh->by_class[hash_ci(tmp) % sh->nbuckets]); }
+            }
+        }
+    }
+    if (sh->by_tag) rules_of(st, n, sh->by_tag[hash_ci(n->name) % sh->nbuckets]);
+    rules_of(st, n, sh->universal);
+    /* presentational hints sit between UA and author rules */
+    struct b_decl *hints = presentational(&st->doc->arena, n);
+    if (n->tag == B_T_td || n->tag == B_T_th) table_cell_hints(&st->doc->arena, n, &hints);
+    add_pairs(hints, KEY(1, 0, 0));
+    const char *sa = b_attr(n, "style");
+    if (sa) add_pairs(b_css_parse_decls(&st->doc->arena, sa, strlen(sa)), KEY(3, 0, 0));
+    sort_pairs();
+    /* pass 1: font-size (so em units resolve against the final size) */
+    struct vctx c = { st, s->font_px };
+    for (int i = 0; i < npairs; i++) if (pairs[i].d->prop == P_FONT_SIZE) apply_decl(s, par, pairs[i].d, &c, defaults);
+    c.em = s->font_px;
+    int has_color = 0;
+    for (int i = 0; i < npairs; i++) if (pairs[i].d->prop == P_COLOR) { apply_decl(s, par, pairs[i].d, &c, defaults); has_color = 1; }
+    (void)has_color;
+    for (int i = 0; i < npairs; i++) {
+        int p = pairs[i].d->prop;
+        if (p != P_FONT_SIZE && p != P_COLOR) apply_decl(s, par, pairs[i].d, &c, defaults);
+    }
+    /* resolve computed values */
+    for (int i = 0; i < 4; i++) {
+        if (s->border_style[i] == K_none || s->border_style[i] == K_hidden) s->border_w[i] = 0;
+        if (s->border_color[i] == COLOR_CURRENT) s->border_color[i] = s->color;
+        else if ((s->border_color[i] >> 24) == 0) s->border_color[i] = s->border_color[i];
+    }
+    if (s->display == K_inline && (s->float_ == K_left || s->float_ == K_right)) s->display = K_block;
+    if (s->float_ != K_none && (s->display == K_inline_block || s->display == K_inline)) s->display = K_block;
+    if (s->position == K_absolute || s->position == K_fixed) { if (s->display == K_inline) s->display = K_block; }
+    n->style = s;
+    for (struct b_node *ch = n->first; ch; ch = ch->next)
+        if (ch->type == B_NODE_ELEMENT) compute(st, ch, s, defaults);
+}
+
+/* ---- document ---------------------------------------------------------------------------------------------- */
+static int link_is_stylesheet(const struct b_node *n)
+{
+    const char *rel = b_attr(n, "rel");
+    if (!n->tag || n->tag != B_T_link || !rel) return 0;
+    char buf[64];
+    size_t k = 0;
+    for (; rel[k] && k + 1 < sizeof buf; k++) buf[k] = (char)b_lower((unsigned char)rel[k]);
+    buf[k] = 0;
+    if (!strstr(buf, "stylesheet") || strstr(buf, "alternate")) return 0;
+    const char *media = b_attr(n, "media");
+    if (media && (b_streq_ci(media, "print") || b_streq_ci(media, "speech"))) return 0;
+    return b_attr(n, "href") != 0;
+}
+
+static void walk_sheets(struct b_styles *st, struct b_node *n, const char *const *ext, const size_t *ext_len, int next, int *ei)
+{
+    for (struct b_node *c = n->first; c; c = c->next) {
+        if (c->type != B_NODE_ELEMENT) continue;
+        if (c->tag == B_T_style) {
+            const char *media = b_attr(c, "media");
+            if (media && (b_streq_ci(media, "print") || b_streq_ci(media, "speech"))) continue;
+            for (struct b_node *t = c->first; t; t = t->next) if (t->type == B_NODE_TEXT) b_css_parse(&st->sheet, t->text, t->len, 1);
+        } else if (link_is_stylesheet(c)) {
+            int i = (*ei)++;
+            if (i < next && ext && ext[i]) b_css_parse(&st->sheet, ext[i], ext_len ? ext_len[i] : strlen(ext[i]), 1);
+        } else if (c->tag == B_T_head || c->tag == B_T_html || c->tag == B_T_body) walk_sheets(st, c, ext, ext_len, next, ei);
+        else if (c->first && c->tag != B_T_script) walk_sheets(st, c, ext, ext_len, next, ei);
+    }
+}
+
+int b_style_links(const struct b_doc *d, const char **hrefs, int max)
+{
+    int n = 0;
+    const struct b_node *c = d->root;
+    while (c) {                                                         /* iterative document-order walk */
+        if (c->type == B_NODE_ELEMENT && link_is_stylesheet(c)) { if (n < max) hrefs[n] = b_attr(c, "href"); n++; }
+        if (c->first) { c = c->first; continue; }
+        while (c && !c->next) c = c->parent;
+        if (!c) break;
+        c = c->next;
+    }
+    return n < max ? n : max;
+}
+
+static struct b_style defaults_style;
+
+int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next)
+{
+    memset(st, 0, sizeof *st);
+    st->doc = d;
+    st->viewport_w = viewport_w;
+    st->viewport_h = viewport_h;
+    b_sheet_init(&st->sheet, &d->arena, viewport_w);
+    b_css_parse(&st->sheet, ua_css, sizeof ua_css - 1, 0);
+    int ei = 0;
+    walk_sheets(st, d->root, ext_css, ext_len, next, &ei);
+    b_sheet_index(&st->sheet);
+    style_defaults(&defaults_style);
+    if (d->html) compute(st, d->html, 0, &defaults_style);
+    return d->arena.oom ? -1 : 0;
+}
+
+void b_style_recompute(struct b_styles *st)
+{
+    if (st->doc->html) compute(st, st->doc->html, 0, &defaults_style);
+}

@@ -109,7 +109,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot"}
+KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot", ":": "shift-semicolon"}
 
 
 class Monitor:
@@ -578,6 +578,139 @@ def check_claude_gui(text, mock):
     return True, "window typed into with sendkey: 2 requests (tool_use then end_turn), key not logged"
 
 
+class MockWeb:
+    """Tiny web site on 0.0.0.0 for the browser test: a text page with one link, an image page (PNG + link), and a CSS-heavy
+    page served gzip-compressed. NTOS reaches it as 10.0.2.2:<port>. self.hits records the paths asked for."""
+    MAGENTA = (255, 0, 255)
+
+    @staticmethod
+    def png(w, h, rgb):
+        def chunk(t, d):
+            return len(d).to_bytes(4, "big") + t + d + (zlib.crc32(t + d) & 0xFFFFFFFF).to_bytes(4, "big")
+        raw = b"".join(b"\0" + bytes(rgb) * w for _ in range(h))
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\x08\x02\0\0\0") + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+    def __init__(self):
+        import gzip
+        import http.server
+        import socketserver
+        import threading
+        self.hits = []
+        pages = {
+            "/index.html": ("text/html", b"<!doctype html><html><head><title>Text page</title></head><body>"
+                            b"<h1>NTOS browser test</h1><p>The quick brown fox jumps over the lazy dog. This paragraph is long enough to wrap "
+                            b"onto a second line inside the window, and it has <b>bold</b> and <i>italic</i> words.</p>"
+                            b"<ul><li>first item</li><li>second item</li></ul><p><a href=\"/img.html\">Go to the image page</a></p></body></html>", None),
+            "/img.html": ("text/html", b"<html><head><title>Image page</title></head><body><h2>Images</h2><p>A 96x64 magenta PNG:</p>"
+                          b"<img src=\"/pic.png\" width=96 height=64><p>End of page.</p></body></html>", None),
+            "/pic.png": ("image/png", self.png(96, 64, self.MAGENTA), None),
+            "/style.css": ("text/css", b".box{width:120px;height:60px;float:left;margin:8px}#a{background:#ff8800}#b{background:#00aa44}"
+                           b"#c{background:#2255dd;border:4px solid #222}.row{display:flex;gap:10px;padding:10px;background:#eeeeaa}"
+                           b".row div{flex:1;height:40px;background:#aa0088;color:#fff}table{border-collapse:collapse}td{background:#ccddff;padding:6px;border:1px solid #003}", None),
+            "/css.html": ("text/html", b"<html><head><title>CSS page</title><link rel=stylesheet href=/style.css></head><body style=\"background:#fdf6e3\">"
+                          b"<h1 style=\"color:#aa2200\">Styled</h1><div class=box id=a></div><div class=box id=b></div><div class=box id=c></div>"
+                          b"<div style=\"clear:both\"></div><div class=row><div>one</div><div>two</div><div>three</div></div>"
+                          b"<table><tr><td>cell 1</td><td>cell 2</td></tr><tr><td colspan=2>wide cell</td></tr></table></body></html>", "gzip"),
+        }
+        mock = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(h, *a):
+                pass
+
+            def do_GET(h):
+                mock.hits.append(h.path)
+                if h.path not in pages:
+                    h.send_response(404)
+                    h.send_header("Content-Length", "0")
+                    h.end_headers()
+                    return
+                ctype, body, enc = pages[h.path]
+                if enc == "gzip":
+                    body = gzip.compress(body)
+                h.send_response(200)
+                h.send_header("Content-Type", ctype)
+                h.send_header("Content-Length", str(len(body)))
+                if enc:
+                    h.send_header("Content-Encoding", enc)
+                h.end_headers()
+                h.wfile.write(body)
+        self.srv = socketserver.ThreadingTCPServer(("0.0.0.0", 0), Handler)
+        self.srv.daemon_threads = True
+        self.srv.handle_error = lambda *a: None                  # QEMU drops keep-alive connections when it exits
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def count_color(img, want, tol=6, box=None):
+    """Number of pixels near `want` (inside box = (x0, y0, x1, y1) when given). The taskbar is excluded by the caller's box."""
+    w, h, px = img
+    x0, y0, x1, y1 = box or (0, 0, w, h)
+    n = 0
+    for y in range(y0, y1):
+        o = (y * w + x0) * 3
+        for x in range(x0, x1):
+            if abs(px[o] - want[0]) <= tol and abs(px[o + 1] - want[1]) <= tol and abs(px[o + 2] - want[2]) <= tol:
+                n += 1
+            o += 3
+    return n
+
+
+def find_color(img, want, tol=24, min_run=8):
+    """First (x, y) of a horizontal run of >= min_run pixels near `want` (an underline), scanning above the taskbar."""
+    w, h, px = img
+    for y in range(0, h - 60):
+        run = 0
+        for x in range(w):
+            o = (y * w + x) * 3
+            if abs(px[o] - want[0]) <= tol and abs(px[o + 1] - want[1]) <= tol and abs(px[o + 2] - want[2]) <= tol:
+                run += 1
+                if run >= min_run:
+                    return x - run // 2, y
+            else:
+                run = 0
+    return None
+
+
+def check_browser(text, mock, shots):
+    if len(re.findall(r"^NTOS: browser page ready$", text, re.M)) != 4:
+        return False, "expected 4 'NTOS: browser page ready' lines (text, image, back, css), got %d" % len(re.findall(r"^NTOS: browser page ready$", text, re.M))
+    if "NTOS: browser error" in text:
+        return False, "browser reported an error: " + re.search(r"^NTOS: browser error.*$", text, re.M).group(0)
+    for path in ("/index.html", "/img.html", "/pic.png", "/css.html", "/style.css"):
+        if path not in mock.hits:
+            return False, "server never saw a request for " + path
+    info = []
+    t = read_ppm(shots["text"])
+    link = find_color(t, (0, 0, 238))
+    if not link:
+        return False, "text page: no blue link underline on screen"
+    dark = count_color(t, (0, 0, 0), 40, (0, 0, t[0], t[1] - 60))
+    if dark < 300:
+        return False, "text page: only %d dark text pixels" % dark
+    info.append(f"text {dark}px")
+    im = read_ppm(shots["images"])
+    mg = count_color(im, MockWeb.MAGENTA, 6, (0, 0, im[0], im[1] - 60))
+    if mg < 96 * 64 * 0.95:
+        return False, "image page: %d magenta pixels, expected about %d" % (mg, 96 * 64)
+    info.append(f"image {mg}px")
+    c = read_ppm(shots["css"])
+    box = (0, 0, c[0], c[1] - 60)
+    for name, col, lo in (("orange box", (255, 136, 0), 120 * 60 * 0.9), ("green box", (0, 170, 68), 120 * 60 * 0.9), ("blue box", (34, 85, 221), 112 * 52 * 0.9),
+                          ("flex items (below the floats)", (170, 0, 136), 30000), ("body bg", (253, 246, 227), 20000), ("table cells", (204, 221, 255), 400)):
+        n = count_color(c, col, 3, box)
+        if n < lo:
+            return False, "css page: %s has %d pixels, expected >= %d" % (name, n, lo)
+    info.append("css boxes/flex/table/bg ok")
+    return True, "click, back (alt-left), address bar, gzip, png: " + ", ".join(info)
+
+
 def check_video(text, wav):
     m = re.search(r"^NTOS: video ok frames=(\d+) dropped=(\d+) bad=(\d+) audio=(\w+)$", text, re.M)
     if not m:
@@ -829,7 +962,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1105,6 +1238,55 @@ def main():
             finally:
                 mock.close()
 
+
+        if want("browser"):
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browser.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/index.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    shots = {k: ROOT / "build" / "qemu" / f"browser-{k}-{kind}.ppm" for k in ("text", "images", "css")}
+                    shots["images"] = shots["images"]
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browser-{kind}.log"
+
+                    def ready(n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall(r"^NTOS: browser page ready$", logp.read_text(errors="replace"), re.M)) >= n:
+                                time.sleep(1.0)                           # painted
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, shots=shots, state=state):
+                        ready(1)
+                        m.screendump(shots["text"])
+                        pos = find_color(read_ppm(shots["text"]), (0, 0, 238))
+                        if pos:
+                            m.move_abs(*pos)
+                            time.sleep(0.5)
+                            m.click()
+                        ready(2)
+                        m.screendump(shots["images"])
+                        m.cmd("sendkey alt-left", 0.5)                    # back to the text page
+                        ready(3)
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/css.html")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(4)
+                        m.screendump(shots["css"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browser-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = check_browser(text, mock, shots) if state["done"] else (False, "the test script did not finish")
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
 
         if want("audio"):
             plan = [                                        # (card, kind, playtest=, checker, label)

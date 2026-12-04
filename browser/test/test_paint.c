@@ -1,0 +1,243 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+#include "btest.h"
+#include "../paint.h"
+
+#define SW 240
+#define SH 160
+static uint32_t pix[SW * SH];
+static struct ntos_surface surf = { pix, SW, SH, SW, 0 };
+
+static struct b_doc *doc;
+static struct b_styles st;
+static struct b_layout lay;
+static int have;
+static uint32_t img_px[4 * 4];
+
+static int img_cb(void *u, const struct b_node *n, int *w, int *h) { (void)u; (void)n; *w = 4; *h = 4; return 1; }
+static const struct b_layout_env lenv = { img_cb, 0 };
+static int pix_cb(void *u, const struct b_node *n, const uint32_t **px, int *w, int *h, int *stride)
+{
+    (void)u;
+    const char *src = b_attr(n, "src");
+    if (!src || strcmp(src, "a.png")) return 0;
+    *px = img_px; *w = 4; *h = 4; *stride = 4;
+    return 1;
+}
+static const struct b_paint_env penv = { pix_cb, 0 };
+
+static struct b_layout *run(const char *body, const char *css)
+{
+    if (have) b_layout_free(&lay);
+    if (doc) b_doc_free(doc);
+    static char buf[8192];
+    snprintf(buf, sizeof buf, "<html><head><style>body{margin:0}%s</style></head><body>%s</body></html>", css, body);
+    doc = b_html_parse(&bt_mem, (const uint8_t *)buf, strlen(buf), 0, 0);
+    b_style_document(&st, doc, SW, SH, 0, 0, 0);
+    b_layout_document(&lay, &bt_mem, &st, SW, SH, &lenv, 0);
+    have = 1;
+    return &lay;
+}
+
+static struct b_view view(void)
+{
+    struct b_view v;
+    memset(&v, 0, sizeof v);
+    v.theme = &ntos_theme_light;
+    return v;
+}
+
+static void render(struct b_layout *L, const struct b_view *v)
+{
+    struct ntos_gc gc;
+    ntos_gc_init(&gc, &surf);
+    b_paint(&gc, L, v, &penv);
+}
+
+static int count_not(int x, int y, int w, int h, uint32_t c)
+{
+    int n = 0;
+    for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) if (pix[j * SW + i] != c) n++;
+    return n;
+}
+
+/* worst-case nesting under a bounded stack: see the Windows thread in test_stack() */
+#ifdef _WIN32
+#include <windows.h>
+static struct b_layout stack_lay;
+static int stack_ok;
+static DWORD WINAPI stack_thread(LPVOID arg)
+{
+    (void)arg;
+    static char deep[400000];
+    size_t k = 0;
+    for (int i = 0; i < 400; i++) k += (size_t)snprintf(deep + k, sizeof deep - k, "<div style='padding:1px;border:1px solid;overflow:hidden'><ul><li><table><tr><td><div style='display:flex'><div style='float:left'><span>");
+    k += (size_t)snprintf(deep + k, sizeof deep - k, "text <b>x</b>");
+    struct b_doc *d = b_html_parse(&bt_mem, (const uint8_t *)deep, k, 0, 0);
+    struct b_styles s2;
+    b_style_document(&s2, d, SW, SH, 0, 0, 0);
+    b_layout_document(&stack_lay, &bt_mem, &s2, SW, SH, 0, 0);
+    struct b_view v = view();
+    render(&stack_lay, &v);
+    struct b_hit h;
+    b_hit_test(&stack_lay, 5, 5, &h);
+    struct b_pos pa, pb;
+    char out[64];
+    if (b_nearest_pos(&stack_lay, 0, 0, &pa) && b_nearest_pos(&stack_lay, 9999, 9999, &pb)) b_extract_text(&stack_lay, pa, pb, out, sizeof out);
+    b_find_count(&stack_lay, "x");
+    b_layout_free(&stack_lay);
+    b_doc_free(d);
+    stack_ok = 1;
+    return 0;
+}
+static void test_stack(void)
+{
+    /* the same parse/layout/paint pipeline on a 256 KiB thread stack (the size the app gives its worker). Under
+     * ASan frames are several times larger than in the -Os build, so passing here leaves headroom. */
+    const char *e = getenv("BT_STACK_KB");
+    HANDLE t = CreateThread(0, (SIZE_T)(e ? atoi(e) : 256) * 1024, stack_thread, 0, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
+    CHECK(t != 0);
+    if (t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
+    CHECK(stack_ok);
+}
+#else
+static void test_stack(void) {}
+#endif
+
+void test_paint(void)
+{
+    struct b_layout *L;
+    struct b_view v = view();
+    const uint32_t red = NTOS_ARGB(255, 255, 0, 0), white = NTOS_ARGB(255, 255, 255, 255), blue = NTOS_ARGB(255, 0, 0, 255);
+    for (int i = 0; i < 16; i++) img_px[i] = (i & 1) ? blue : red;
+
+    /* backgrounds, canvas, borders */
+    L = run("<div style='width:50px;height:30px;background:rgb(255,0,0)'></div>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == red && pix[10 * SW + 60] == white && pix[40 * SW + 10] == white);
+    L = run("<div style='height:10px'></div>", "html{background:rgb(255,0,0)}");
+    render(L, &v);
+    CHECK(pix[100 * SW + 100] == red);                                       /* canvas takes the root background */
+    L = run("<div style='width:40px;height:20px;border:3px solid rgb(0,0,255)'></div>", "");
+    render(L, &v);
+    CHECK(pix[1 * SW + 10] == blue && pix[10 * SW + 1] == blue && pix[10 * SW + 20] == white && pix[24 * SW + 20] == blue);
+    L = run("<div style='width:40px;height:20px;border:2px dashed rgb(0,0,255)'></div>", "");
+    render(L, &v);
+    CHECK(count_not(0, 0, 44, 2, white) > 0 && count_not(0, 0, 44, 2, white) < 88);   /* dashes leave gaps */
+    L = run("<div style='position:relative;width:20px;height:20px;overflow:hidden'><div style='width:100px;height:100px;background:rgb(255,0,0)'></div></div>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == red && pix[10 * SW + 30] == white && pix[30 * SW + 10] == white);   /* clipped */
+    L = run("<div style='width:30px;height:30px;background:rgb(255,0,0);visibility:hidden'></div>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == white);
+
+    /* text and decoration */
+    L = run("<p style='margin:0'>Hello</p>", "");
+    render(L, &v);
+    CHECK(count_not(0, 0, 40, 20, white) > 20);
+    L = run("<p style='margin:0;color:rgb(255,0,0)'>Hello</p>", "");
+    render(L, &v);
+    {
+        int found = 0;
+        for (int i = 0; i < SW * 20; i++) if (pix[i] != white && (pix[i] >> 16 & 255) > 200 && (pix[i] >> 8 & 255) < 80) { found = 1; break; }
+        CHECK(found);
+    }
+    L = run("<p style='margin:0'><a href=u>link</a></p>", "");
+    render(L, &v);
+    CHECK(count_not(0, 0, 30, 20, white) > 10);
+
+    /* images */
+    L = run("<img src=a.png width=8 height=8 style='display:block'>", "");
+    render(L, &v);
+    CHECK(pix[1 * SW + 1] == red && pix[1 * SW + 3] == blue && pix[1 * SW + 9] == white);
+    L = run("<img src=zzz.png width=30 height=20 alt=picture>", "");
+    render(L, &v);
+    CHECK(pix[0] != white && count_not(0, 0, 30, 20, white) > 30);         /* placeholder: outline and alt text */
+
+    /* list markers, form controls */
+    L = run("<ul style='margin:0'><li>item</ul>", "");
+    render(L, &v);
+    CHECK(count_not(20, 0, 20, 20, white) > 5);                          /* the bullet sits in the 40px indent */
+    L = run("<input type=checkbox checked>", "");
+    render(L, &v);
+    CHECK(count_not(0, 0, 16, 16, white) > 30);
+
+    /* hit testing */
+    L = run("<p style='margin:0'>plain <a href=u>link text</a></p><div id=d style='width:100px;height:30px'></div>", "");
+    {
+        struct b_hit h;
+        int lx = ntos_font_width(ntos_font_get(NTOS_FONT_UI), "plain ", 6) + 4;
+        CHECK(b_hit_test(L, lx, 5, &h) && h.link && !strcmp(h.link->name, "a") && h.pos.box);
+        CHECK(b_hit_test(L, 2, 5, &h) && !h.link && h.pos.off == 0);
+        CHECK(b_hit_test(L, 50, 30, &h) && h.box && h.box->kind == BK_BLOCK && !h.link);
+        CHECK(!b_hit_test(L, 5000, 5000, &h));
+    }
+    L = run("<a href=u><img src=a.png width=20 height=20></a>", "");
+    {
+        struct b_hit h;
+        CHECK(b_hit_test(L, 5, 5, &h) && h.link && h.box->kind == BK_IMG);
+    }
+    L = run("<div style='float:left;width:50px;height:50px'></div><div style='position:absolute;width:50px;height:50px'></div>", "");
+    {
+        struct b_hit h;
+        CHECK(b_hit_test(L, 5, 5, &h) && h.box);
+    }
+
+    /* selection, extraction, find */
+    L = run("<p style='margin:0'>alpha beta</p><p style='margin:0'>gamma <b>delta</b></p>", "");
+    {
+        struct b_pos a = { 0, 0 }, b = { 0, 0 }, w1, w2;
+        char out[128];
+        CHECK(b_nearest_pos(L, 0, 0, &a) && b_nearest_pos(L, 9999, 9999, &b));
+        b_extract_text(L, a, b, out, sizeof out);
+        CHECK_STR(out, "alpha beta\ngamma delta");
+        b_extract_text(L, b, a, out, sizeof out);                          /* order does not matter */
+        CHECK_STR(out, "alpha beta\ngamma delta");
+        struct b_hit h;
+        CHECK(b_hit_test(L, 3, 5, &h));
+        b_word_at(h.pos, &w1, &w2);
+        b_extract_text(L, w1, w2, out, sizeof out);
+        CHECK_STR(out, "alpha");
+        b_extract_text(L, a, b, out, 8);
+        CHECK(strlen(out) == 7);                                           /* truncation keeps the NUL */
+        /* selection paints the accent_soft strip behind the text */
+        v.sel_a = a; v.sel_b = b;
+        render(L, &v);
+        CHECK(pix[1 * SW + 1] == ntos_theme_light.accent_soft || count_not(0, 0, 40, 20, white) > 0);
+        int n_sel = count_not(0, 0, 60, 20, white);
+        memset(&v.sel_a, 0, sizeof v.sel_a); memset(&v.sel_b, 0, sizeof v.sel_b);
+        render(L, &v);
+        CHECK(count_not(0, 0, 60, 20, white) < n_sel);
+        CHECK(b_find_count(L, "a") == 6 && b_find_count(L, "DELTA") == 1 && b_find_count(L, "zzz") == 0 && b_find_count(L, "") == 0);
+        struct b_pos m1, m2, m3;
+        int y1, y2;
+        CHECK(b_find_next(L, "a", 0, 0, &m1, &y1) && m1.off == 0 && y1 == 0);
+        CHECK(b_find_next(L, "a", &m1, 0, &m2, &y2) && b_pos_cmp(m2, m1) > 0);
+        CHECK(b_find_next(L, "a", &m1, 1, &m3, &y2) && b_pos_cmp(m3, m1) > 0 && y2 > 0);      /* backward from the first wraps to the last */
+        CHECK(b_find_next(L, "delta", 0, 0, &m3, &y2) && y2 > 10 && !b_find_next(L, "nope", 0, 0, &m3, &y2));
+        v.find = "beta"; v.find_cur = m1;
+        render(L, &v);
+        CHECK(count_not(0, 0, 100, 20, white) > 0);
+        v.find = 0;
+    }
+
+    /* scrolling moves the page; clipping to a dirty rect leaves the rest untouched */
+    L = run("<div style='width:50px;height:30px;background:rgb(255,0,0)'></div>", "");
+    v.x = 20; v.y = -10;
+    render(L, &v);
+    CHECK(pix[5 * SW + 30] == red && pix[25 * SW + 30] == white && pix[5 * SW + 10] == white);
+    {
+        struct ntos_gc gc;
+        for (int i = 0; i < SW * SH; i++) pix[i] = 0;
+        ntos_gc_init(&gc, &surf);
+        struct ntos_rect r = { 100, 100, 10, 10 };
+        ntos_gc_set_clip(&gc, &r);
+        b_paint(&gc, L, &v, &penv);
+        CHECK(pix[105 * SW + 105] == white && pix[5 * SW + 5] == 0);
+    }
+    v.x = v.y = 0;
+
+    test_stack();
+    if (have) { b_layout_free(&lay); have = 0; }
+    if (doc) { b_doc_free(doc); doc = 0; }
+}

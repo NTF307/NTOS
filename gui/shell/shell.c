@@ -9,7 +9,7 @@
 #include <ntos/syscall.h>
 
 const struct shell_app shell_apps[] = {
-    { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" },
+    { "Browser", "browser" }, { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" },
     { "Settings", "settings" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" }, { "Shut Down...", "power" },
 };
 const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
