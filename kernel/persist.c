@@ -12,9 +12,9 @@
 #include "vfs.h"
 
 /* ---- THE switch for what is NOT saved: names relative to /config, NULL terminated.
- * claude.conf holds the API key in plain text; it stays RAM-only until the user decides otherwise.
- * Remove the entry (or set PERSIST_EXCLUDE_NONE) to save it. */
-static const char *const excluded[] = { "claude.conf", 0 };
+ * Empty: everything is saved, including claude.conf (the API key, in plain text: the user chose to keep it across
+ * restarts; the Claude settings sheet says where it is stored). Add a name here to keep that file RAM-only. */
+static const char *const excluded[] = { 0 };
 
 #define DISK_CFG "/disk/CONFIG"
 #define MAX_FILE (1u << 20)             /* /config holds small text files; bigger ones are not mirrored */

@@ -14,6 +14,7 @@
 #ifndef NTOS_GUI_APP_APP_H
 #define NTOS_GUI_APP_APP_H
 
+#include <ntos/netcfg.h>
 #include "../wm/wm_client.h"
 #include "../widgets.h"
 #include "fs.h"
@@ -70,6 +71,14 @@ struct app_env {
     /* optional: keyboard layout. set: a layout id ("de") or NULL; cur (>= 16 bytes) gets the active id or NULL. 0 or -errno.
      * Setting one switches it live and remembers it (/config/keyboard.conf). */
     int (*kbd_layout)(void *ctx, const char *set, char *cur, size_t n);
+    /* optional: wired network. net_info: the live state (address, lease...), 0 or -errno.
+     * net_config: get (if not NULL) receives the saved choice (DHCP when nothing is saved); set (if not NULL) is applied
+     * at once and remembered (/config/network.conf). 0 or -errno. */
+    int (*net_info)(void *ctx, struct ntos_net_info *ni);
+    int (*net_config)(void *ctx, const struct ntos_net_config *set, struct ntos_net_config *get);
+    /* optional: master volume. set 0..100 applies it and remembers it (/config/sound.conf); set < 0 only reads.
+     * Returns the percent, or -errno (-NTOS_ENODEV: no sound device). */
+    int (*master_volume)(void *ctx, int set);
 };
 
 /* menu bar / popup menu items */

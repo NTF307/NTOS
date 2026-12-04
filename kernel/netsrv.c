@@ -116,6 +116,7 @@ static void ip_str(char *o, uint32_t ip_be)
 
 /* ---- the network thread ------------------------------------------------------------------------------------ */
 static uint8_t tmpframe[NTOS_ETH_FRAME_MAX + 8];
+static struct ntos_net_config want_cfg;          /* SYS_NET_CONFIG: applied now, and to a stack created later */
 
 static void pick_device(void)
 {
@@ -132,8 +133,41 @@ static void pick_device(void)
     active = d;
     spin_unlock(&netq.lock);
     stack = n;
-    kprintf("NTOS: net: using %s, starting DHCP\n", d->name);
-    net_up(n);
+    if (want_cfg.mode == NTOS_NET_STATIC) {
+        kprintf("NTOS: net: using %s, static address\n", d->name);
+        net_set_static(n, want_cfg.ip_be, want_cfg.mask_be, want_cfg.gateway_be, want_cfg.dns_be[0], want_cfg.dns_be[1]);
+    } else {
+        kprintf("NTOS: net: using %s, starting DHCP\n", d->name);
+        net_up(n);
+    }
+}
+
+static int net_config_set(uint64_t uaddr)
+{
+    struct ntos_net_config c;
+    if (copy_from_user(&c, (const void *)uaddr, sizeof c)) return -NTOS_EFAULT;
+    if (c.mode == NTOS_NET_STATIC) {
+        uint32_t m = __builtin_bswap32(c.mask_be);                     /* host order: ones then zeros */
+        if (!c.ip_be || !m || ((~m + 1) & ~m)) return -NTOS_EINVAL;
+    } else if (c.mode != NTOS_NET_DHCP) {
+        return -NTOS_EINVAL;
+    } else {
+        memset(&c, 0, sizeof c);
+    }
+    mutex_lock(&net_mx);
+    want_cfg = c;
+    if (stack) {
+        if (c.mode == NTOS_NET_STATIC) net_set_static(stack, c.ip_be, c.mask_be, c.gateway_be, c.dns_be[0], c.dns_be[1]);
+        else net_use_dhcp(stack);
+        announced = 0;
+    }
+    mutex_unlock(&net_mx);
+    kprintf("NTOS: net: config %s\n", c.mode == NTOS_NET_STATIC ? "static" : "dhcp");
+    spin_lock(&netq.lock);                                              /* let the thread run the new timers now */
+    kick = 1;
+    waitq_wake_one(&netq);
+    spin_unlock(&netq.lock);
+    return 0;
 }
 
 static void net_thread(void *arg)
@@ -331,6 +365,7 @@ static int64_t sys_poll(struct proc *p, uint64_t upfds, int nfds, int64_t timeou
 
 int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
 {
+    if (nr == SYS_NET_CONFIG) return net_config_set(a0);
     if (nr == SYS_SOCKET && a0 != NET_SOCK_TCP && a0 != NET_SOCK_UDP) return -NTOS_EINVAL;   /* bad args first, even with no NIC */
     if (!stack) {
         if (nr == SYS_NET_INFO) {

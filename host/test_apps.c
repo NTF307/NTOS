@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wm_host.h"
+#include "../lib/include/netconf.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
@@ -1219,6 +1220,115 @@ static void test_settings(void)
     finish();
 }
 
+/* lib/netconf.c: the /config/network.conf text form */
+static void test_netconf(void)
+{
+    struct ntos_net_config c;
+    char out[NTOS_NETCONF_MAX];
+    CHECK(ntos_netconf_parse("dhcp\n", &c) == 0 && c.mode == NTOS_NET_DHCP && !c.ip_be);
+    CHECK(ntos_netconf_parse("  static 192.168.7.5/16 192.168.0.1 8.8.8.8 1.1.1.1\r\n", &c) == 0 && c.mode == NTOS_NET_STATIC);
+    CHECK(c.ip_be == 0x0507A8C0u && c.mask_be == 0x0000FFFFu && c.gateway_be == 0x0100A8C0u && c.dns_be[0] == 0x08080808u && c.dns_be[1] == 0x01010101u);
+    ntos_netconf_format(&c, out);
+    CHECK(!strcmp(out, "static 192.168.7.5/16 192.168.0.1 8.8.8.8 1.1.1.1\n"));
+    CHECK(ntos_netconf_parse("static 10.0.0.9", &c) == 0 && c.mask_be == 0x00FFFFFFu && !c.gateway_be);   /* /24 by default */
+    ntos_netconf_format(&c, out);
+    CHECK(!strcmp(out, "static 10.0.0.9/24\n"));
+    CHECK(ntos_netconf_parse("static 10.0.0.9/32 10.0.0.1", &c) == 0 && c.mask_be == 0xFFFFFFFFu);
+    ntos_netconf_format(&c, out);
+    CHECK(!strcmp(out, "static 10.0.0.9/32 10.0.0.1\n"));
+    static const char *const bad[] = { "", "dhcpx", "static", "static 10.0.0", "static 10.0.0.256", "static 1.2.3.4/0", "static 1.2.3.4/33",
+                                       "static 1.2.3.4/", "static 1.2.3.4x", "static 1.2.3.4 5.6.7", "static 1.2.3.4 1.1.1.1 2.2.2.2 3.3.3.3 4.4.4.4",
+                                       "static 1.2.3.4 garbage", "Static 1.2.3.4", "static 1234.2.3.4" };
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(ntos_netconf_parse(bad[i], &c) == -NTOS_EINVAL);
+    memset(&c, 0, sizeof c);
+    ntos_netconf_format(&c, out);
+    CHECK(!strcmp(out, "dhcp\n"));
+    uint32_t ip;
+    char t[16];
+    CHECK(ntos_netconf_ip(" 172.16.254.3 ", &ip) == 0 && ip == 0x03FE10ACu);
+    CHECK(ntos_netconf_ip("172.16.254", &ip) < 0 && ntos_netconf_ip("1.2.3.4.5", &ip) < 0);
+    ntos_netconf_ip_text(0x03FE10ACu, t);
+    CHECK(!strcmp(t, "172.16.254.3"));
+}
+
+/* Settings > Network (DHCP / manual, apply + save through the env hook) and Settings > Sound (master volume) */
+static void test_settings_net_sound(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Network");
+    hostwm_settle(&H);
+    CHECK(a != NULL);
+    int mx = 184 + 20, my = a->content.y + 20;
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_app_click(&H, a, mx + 212 + 60, my + 102 + 20, NTOS_BTN_LEFT);            /* Manual */
+    hostwm_settle(&H);
+    int fx = mx + 130 + 60, fy = my + 156 + 16;
+    hostwm_app_click(&H, a, fx, fy, NTOS_BTN_LEFT);                                   /* IP address */
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_PROMPT);
+    hostwm_type(&H, "10.0.0.5\n"); hostwm_settle(&H);
+    CHECK(a->nov == 0);
+    hostwm_app_click(&H, a, fx, fy + 2 * 40, NTOS_BTN_LEFT);                          /* Gateway */
+    hostwm_type(&H, "10.0.0.1\n"); hostwm_settle(&H);
+    hostwm_app_click(&H, a, fx, fy + 3 * 40, NTOS_BTN_LEFT);                          /* DNS: not an address -> message */
+    hostwm_type(&H, "300.1.1.1\n"); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    hostwm_app_click(&H, a, fx, fy + 1 * 40, NTOS_BTN_LEFT);                          /* mask that is not contiguous */
+    hostwm_type(&H, "255.0.255.0\n"); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(H.net_sets == 0);
+    int ax = mx + 30, ay = my + 156 + 4 * 40 + 8 + 16;
+    hostwm_app_click(&H, a, ax, ay, NTOS_BTN_LEFT);                                   /* Apply */
+    hostwm_settle(&H);
+    CHECK(H.net_sets == 1 && H.net_saved.mode == NTOS_NET_STATIC && H.net_saved.ip_be == 0x0500000Au &&
+          H.net_saved.mask_be == 0x00FFFFFFu && H.net_saved.gateway_be == 0x0100000Au && !H.net_saved.dns_be[0]);
+    CHECK(H.net.configured && !H.net.dhcp);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_app_click(&H, a, mx + 60, my + 102 + 20, NTOS_BTN_LEFT);                   /* Automatic */
+    hostwm_app_click(&H, a, ax, ay, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.net_sets == 2 && H.net_saved.mode == NTOS_NET_DHCP && !H.net_saved.ip_be && H.net.dhcp);
+    H.net_fail = 1;                                                                   /* the OS refuses: an error message, nothing saved */
+    hostwm_app_click(&H, a, ax, ay, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG && H.net_sets == 2);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* a fresh window starts from the saved choice */
+    hostwm_shutdown(&H);
+    fresh(&ntos_theme_dark);
+    H.net_saved.mode = NTOS_NET_STATIC; H.net_saved.ip_be = 0x0200A8C0u; H.net_saved.mask_be = 0x00FFFFFFu;
+    a = hostwm_launch_app(&H, "settings", "Network");
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_app_click(&H, a, mx + 30, my + 156 + 4 * 40 + 8 + 16, NTOS_BTN_LEFT);      /* Apply straight away keeps it */
+    hostwm_settle(&H);
+    CHECK(H.net_sets == 1 && H.net_saved.mode == NTOS_NET_STATIC && H.net_saved.ip_be == 0x0200A8C0u);
+    /* Sound */
+    H.volume = 40;
+    hostwm_app_click(&H, a, 60, 12 + 4 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);                                     /* Right: +5 */
+    CHECK(H.volume == 45 && H.vol_sets == 1);
+    hostwm_app_click(&H, a, mx + 320 * 80 / 100, my + 112 + 12, NTOS_BTN_LEFT);       /* click on the track */
+    hostwm_settle(&H);
+    CHECK(H.volume == 80);
+    hostwm_press(&H, 0x50, 0); hostwm_settle(&H);
+    CHECK(H.volume == 75);
+    CHECK(hostwm_verify_full(&H) == 0);
+    H.no_sound = 1;                                                                   /* no device: a note, keys do nothing */
+    int sets = H.vol_sets;
+    hostwm_app_click(&H, a, 60, 12 + 3 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 4 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);
+    CHECK(H.vol_sets == sets);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
 /* ------------------------------------------------------------------ Claude chat window */
 #define FK_MAXQ 8
 struct fk_resp { const char *file; const char *inl; int status; const char *body; };
@@ -2375,6 +2485,8 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_imgview();
     test_files();
     test_settings();
+    test_netconf();
+    test_settings_net_sound();
     test_storage();
     test_claude_gui();
     test_claude_gui_more();
