@@ -90,7 +90,10 @@ static void kmain(void)
     kprintf(vfs_sys_files() > 0 ? "NTOS: vfs ok files=%d\n" : "NTOS: vfs FAIL files=%d\n", vfs_sys_files());
     blk_init();
     diskfs_mount_boot();
-    if (cmdline_has("disktest")) diskfs_selftest();
+    const char *dt = cmdline_get("disktest");
+    if (dt && !strncmp(dt, "churn", 5)) diskfs_churn();
+    else if (dt && !strncmp(dt, "persist", 7)) diskfs_persist_test(strcmp(dt, "persist-nosync") != 0);
+    else if (cmdline_has("disktest")) diskfs_selftest();
     int gui = gfx_available() && !cmdline_has("console");
     if (!gui) console_init();                                  /* console=1 (or no framebuffer): text console + shell */
     if (input_init() == 0) kprintf("NTOS: input ok\n");

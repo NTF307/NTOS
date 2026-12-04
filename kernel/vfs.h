@@ -29,6 +29,8 @@ struct vnode {
     void    *fs;                       /* NULL = RAM node, else the mounted volume */
     uint32_t fcl;                      /* first cluster (0 = root directory / empty file) */
     uint8_t  loaded;                   /* directory contents have been read from disk */
+    uint8_t  fnl;                      /* long-name entries before the short entry */
+    uint32_t fidx;                     /* index of the short entry in the parent directory */
 };
 
 struct file {
@@ -53,10 +55,17 @@ int  vfs_ramdrive_destroy(const char *name);
 
 /* disk volumes (kernel/diskfs.c backs them; vfs.c only knows this interface) */
 struct vnode *vfs_disk_mount(const char *name, void *fs, uint32_t flags);    /* /<name>; NULL on failure */
-struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl);
+struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl, uint32_t eidx, uint8_t nlfn);
 int  diskfs_load_dir(struct vnode *dir);                                     /* adds the children (vfs_mx held) */
 int  diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n);        /* bytes or -errno (vfs_mx held) */
 void diskfs_statfs(void *fs, uint64_t *total, uint64_t *free_bytes);
+int  diskfs_create(struct vnode *dir, struct vnode *v, const char *name, int is_dir);   /* fills v->fcl/fidx/fnl */
+int  diskfs_write(struct vnode *v, uint64_t off, const void *buf, size_t n);            /* bytes or -errno; grows v->size */
+int  diskfs_truncate(struct vnode *v, uint64_t size);
+int  diskfs_remove(struct vnode *v);
+int  diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name);            /* updates v->fidx/fnl */
+void diskfs_sync(void *fs);
+void vfs_sync(void);                                                                     /* flush every disk volume */
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */
 int  vfs_open(const char *cwd, const char *path, int flags, struct file **out);
