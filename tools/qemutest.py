@@ -826,7 +826,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -911,6 +911,25 @@ def main():
             else:
                 ok, info = True, "typed 4 Latin-1 characters on the German layout: echoed and read by the shell as UTF-8, Backspace removes one character"
             report("console latin-1 de", ok, info, text, err)
+        if want("disk"):                         # the boot volume read back through the kernel's FAT driver (/disk)
+            import zlib
+            disk_img = Path(tmp) / "ntos-disktest.img"
+            with_cmdline(IMG, "disktest=1", disk_img)
+            exp = {"/disk/NTOS.SYS": ROOT / "build" / "NTOS.SYS.ntlz", "/disk/ramdisk.img": ROOT / "build" / "RAMDISK.IMG.ntlz",
+                   "/disk/EFI/BOOT/BOOTX64.EFI": ROOT / "build" / "BOOTX64.EFI"}
+            for kind in ("bios-hdd",):
+                text, err = boot(kind, disk_img, 2, a.timeout or 100, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or "NTOS: disktest ok" in t,
+                                 a.verbose, f"disk-{kind}")
+                ok, info = True, "boot volume mounted at /disk; 3 files read back with the right size and CRC32"
+                if "NTOS: disktest ok" not in text:
+                    ok, info = False, "no 'NTOS: disktest ok' (no /disk mount or a read failed)"
+                for path, src in exp.items():
+                    data = src.read_bytes()
+                    want_line = f"disktest file {path} size={len(data)} crc={zlib.crc32(data):08x}"
+                    if ok and want_line not in text:
+                        ok, info = False, "missing/different: " + want_line
+                report(f"disk {kind}", ok, info, text, err)
         if want("shell"):
             shell_img = Path(tmp) / "ntos-console.img"
             with_cmdline(IMG, "console=1", shell_img)

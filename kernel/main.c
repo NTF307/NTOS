@@ -2,6 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* NTOS kernel entry and boot sequence. */
 #include "proc.h"
+#include "blk.h"
 #include "input.h"
 
 struct ntos_bootinfo g_bi;
@@ -87,6 +88,9 @@ static void kmain(void)
     /* userspace: file system, console, input, then PID 1 */
     vfs_init();
     kprintf(vfs_sys_files() > 0 ? "NTOS: vfs ok files=%d\n" : "NTOS: vfs FAIL files=%d\n", vfs_sys_files());
+    blk_init();
+    diskfs_mount_boot();
+    if (cmdline_has("disktest")) diskfs_selftest();
     int gui = gfx_available() && !cmdline_has("console");
     if (!gui) console_init();                                  /* console=1 (or no framebuffer): text console + shell */
     if (input_init() == 0) kprintf("NTOS: input ok\n");

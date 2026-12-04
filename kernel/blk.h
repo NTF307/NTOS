@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* Block devices: the registry storage drivers (drivers/storage/) plug into, and the volume finder.
+ * 512-byte sectors only. PROPOSED to move to include/ntos/blk.h (see the persistence plan). */
+#ifndef NTOS_BLK_H
+#define NTOS_BLK_H
+
+#include <ntos/types.h>
+
+struct blkdev {
+    char     name[12];                  /* "ata0", "ahci0", "fd0", "usb0" */
+    uint64_t nsect;                     /* 512-byte sectors */
+    uint8_t  ro;                        /* write protected / no write support */
+    uint8_t  removable;
+    void    *drv;                       /* driver private */
+    int  (*read)(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);          /* 0 = ok, <0 = error */
+    int  (*write)(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);   /* NULL if ro */
+    int  (*flush)(struct blkdev *d);                                              /* may be NULL */
+};
+
+#define BLK_MAX 8
+
+/* registry (kernel/blk.c). The device structure must stay alive forever. */
+int  blk_register(struct blkdev *d);
+int  blk_count(void);
+struct blkdev *blk_get(int i);
+/* checked, serialised access (one global mutex: PIO controllers share channels) */
+int  blk_read(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);
+int  blk_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);
+int  blk_flush(struct blkdev *d);
+
+void blk_init(void);                    /* after PCI: probes every built-in storage driver */
+
+/* drivers (drivers/storage/) */
+void ata_probe(void);
+
+/* kernel/diskfs.c: mounts the volume the system booted from at /disk (after blk_init and vfs_init) */
+void diskfs_mount_boot(void);
+void diskfs_selftest(void);            /* disktest=1: reads /disk files and logs their CRCs */
+
+#endif
