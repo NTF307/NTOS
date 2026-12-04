@@ -61,8 +61,9 @@ IMG = toolchain.BUILD / "ntos.img"
 KOK = re.compile(r"NTOS: kernel ok source=(\w+) fb=(\d+)x(\d+) mmap=(\d+) ramdisk=(\d+)")
 
 
-def with_cmdline(img_path, text, out_path):
-    """Rebuild the image with a CMDLINE.TXT added (stage1/stage2 and files taken from the image)."""
+def with_cmdline(img_path, text, out_path, extra_files=None):
+    """Rebuild the image with a CMDLINE.TXT added (stage1/stage2 and files taken from the image).
+    extra_files: {"CONFIG/network.conf": bytes, ...} are added too."""
     raw = Path(img_path).read_bytes()
     files = mkfloppy.read_fat12(raw)
     files.pop("\0free_bytes")
@@ -70,6 +71,8 @@ def with_cmdline(img_path, text, out_path):
     for name, data in files.items():
         b.add_file(name, data)
     b.add_file("CMDLINE.TXT", text.encode("ascii"))
+    for name, data in (extra_files or {}).items():
+        b.add_file(name, data)
     Path(out_path).write_bytes(b.build(raw[:512], raw[512:64 * 512]))
 
 
@@ -123,7 +126,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot", ":": "shift-semicolon"}
+KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot", ":": "shift-semicolon", ">": "shift-dot"}
 
 
 class Monitor:
@@ -1016,7 +1019,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1217,6 +1220,26 @@ def main():
                              a.verbose, "netcfg", script=(r"ntos:/> ", netcfg_script), cpu="max")
             ok, info = check_netcfg(text)
             report("net config (static, dhcp)", ok, info, text, err)
+        if want("netboot"):                      # boot 1 saves /config/network.conf from the shell; boot 2: init applies it at once
+            nb_img = Path(tmp) / "ntos-netboot.img"
+            with_cmdline(IMG, "console=1", nb_img)
+            SNAPSHOT = "off"
+            try:
+                t1, e1 = boot("bios-hdd", nb_img, 2, a.timeout or 120, tmp,
+                              lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos:/> ") >= 3, a.verbose, "netboot1",
+                              script=(r"ntos:/> ", lambda m: m.type("echo static 10.0.2.77/24 10.0.2.2 10.0.2.3 > /config/network.conf\n"
+                                                                    "echo 30 > /config/sound.conf\n")), cpu="max")
+                t2, e2 = boot("bios-hdd", nb_img, 2, a.timeout or 120, tmp,
+                              lambda t: "FAIL" in t or "PANIC" in t or re.search(r"^NTOS: ping .* sent=1", t, re.M),
+                              a.verbose, "netboot2", script=(r"ntos:/> ", lambda m: (time.sleep(1.0), m.type("ifconfig\nping -c 1 10.0.2.2\n"))), cpu="max")
+            finally:
+                SNAPSHOT = "on"
+            ok = bool(re.search(r"configured \(static\)", t2) and re.search(r"^\s+ip\s+10\.0\.2\.77$", t2, re.M)
+                      and re.search(r"^NTOS: ping 10\.0\.2\.2 sent=1 received=1$", t2, re.M) and "bad /config/network.conf" not in t2
+                      and "net: config static" in t2)
+            report("net config from /config at boot", ok,
+                   "boot 1 saved network.conf + sound.conf; boot 2: init applied the static 10.0.2.77, ping 1/1 from it"
+                   if ok else "the saved static address was not used on the next boot", t1 + t2, e1 + e2)
         NL = chr(10)
         if want("claudekey"):                       # typing the API key at claude's prompt must not echo it to serial/screen
             ck_img = Path(tmp) / "ntos-claudekey.img"
