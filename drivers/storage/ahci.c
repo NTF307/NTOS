@@ -1,0 +1,224 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* AHCI (SATA) disks: polled, one command slot, DMA through a 64 KiB bounce buffer per port (callers'
+ * buffers need not be physically contiguous). 512-byte sectors; LBA48 when the drive has it. Interrupts
+ * stay off (GHC.IE clear); every wait has a timeout. Serialised by blk.c's mutex. ATAPI and port
+ * multipliers are ignored. */
+#include <ntos/driver.h>
+#include <string.h>
+#include "../../kernel/blk.h"
+
+#define HBA_CAP   0x00
+#define HBA_GHC   0x04
+#define HBA_IS    0x08
+#define HBA_PI    0x0C
+#define GHC_AE    (1u << 31)
+#define PX(p)     (0x100 + (p) * 0x80)
+#define PX_CLB    0x00
+#define PX_CLBU   0x04
+#define PX_FB     0x08
+#define PX_FBU    0x0C
+#define PX_IS     0x10
+#define PX_IE     0x14
+#define PX_CMD    0x18
+#define PX_TFD    0x20
+#define PX_SIG    0x24
+#define PX_SSTS   0x28
+#define PX_SERR   0x30
+#define PX_SACT   0x34
+#define PX_CI     0x38
+#define CMD_ST    (1u << 0)
+#define CMD_FRE   (1u << 4)
+#define CMD_FR    (1u << 14)
+#define CMD_CR    (1u << 15)
+#define TFD_ERR   0x01
+#define TFD_DRQ   0x08
+#define TFD_BSY   0x80
+#define IS_TFES   (1u << 30)
+#define BOUNCE    (64 * 1024)
+
+struct ahci_port {
+    struct blkdev blk;
+    volatile uint8_t *regs;            /* this port's registers */
+    uint8_t *clb, *fis, *ct, *buf;     /* command list, received FIS, command table, bounce buffer */
+    paddr_t clb_p, fis_p, ct_p, buf_p;
+    uint8_t lba48;
+};
+
+static struct ahci_port ports[8];
+static int nports;
+
+static uint32_t prd(volatile uint8_t *r, uint32_t off) { return mmio_read32(r, off); }
+
+static int wait_clear(volatile uint8_t *r, uint32_t off, uint32_t mask, uint32_t ms)
+{
+    uint64_t t0 = time_ms();
+    while (prd(r, off) & mask) if (time_ms() - t0 > ms) return -1;
+    return 0;
+}
+
+static int engine_stop(volatile uint8_t *r)
+{
+    uint32_t c = prd(r, PX_CMD);
+    if (c & (CMD_ST | CMD_CR | CMD_FRE | CMD_FR)) {
+        mmio_write32(r, PX_CMD, c & ~(CMD_ST | CMD_FRE));
+        if (wait_clear(r, PX_CMD, CMD_CR | CMD_FR, 1000)) return -1;
+    }
+    return 0;
+}
+
+static void engine_start(volatile uint8_t *r)
+{
+    wait_clear(r, PX_CMD, CMD_CR, 500);
+    mmio_write32(r, PX_CMD, prd(r, PX_CMD) | CMD_FRE);
+    mmio_write32(r, PX_CMD, prd(r, PX_CMD) | CMD_FRE | CMD_ST);
+}
+
+/* one command: FIS in the command table, optional data through the bounce buffer. 0 = ok */
+static int run(struct ahci_port *p, uint8_t cmd, uint64_t lba, uint32_t n, int write, uint32_t bytes)
+{
+    volatile uint8_t *r = p->regs;
+    if (wait_clear(r, PX_TFD, TFD_BSY | TFD_DRQ, 2000)) return -1;
+    uint8_t *ct = p->ct;
+    memset(ct, 0, 128 + 16);
+    ct[0] = 0x27; ct[1] = 0x80; ct[2] = cmd; ct[3] = 0;           /* host-to-device register FIS, command bit */
+    ct[4] = (uint8_t)lba; ct[5] = (uint8_t)(lba >> 8); ct[6] = (uint8_t)(lba >> 16);
+    ct[7] = 0x40;                                                  /* LBA mode */
+    ct[8] = (uint8_t)(lba >> 24); ct[9] = (uint8_t)(lba >> 32); ct[10] = (uint8_t)(lba >> 40);
+    if (!p->lba48) { ct[7] = (uint8_t)(0x40 | ((lba >> 24) & 0x0F)); ct[8] = ct[9] = ct[10] = 0; }   /* 28-bit: LBA 24..27 live in the device byte */
+    ct[12] = (uint8_t)n; ct[13] = (uint8_t)(n >> 8);
+    if (bytes) {                                                   /* one PRDT entry */
+        uint8_t *e = ct + 0x80;
+        uint64_t a = p->buf_p;
+        e[0] = (uint8_t)a; e[1] = (uint8_t)(a >> 8); e[2] = (uint8_t)(a >> 16); e[3] = (uint8_t)(a >> 24);
+        e[4] = (uint8_t)(a >> 32); e[5] = (uint8_t)(a >> 40); e[6] = (uint8_t)(a >> 48); e[7] = (uint8_t)(a >> 56);
+        uint32_t dbc = bytes - 1;
+        e[12] = (uint8_t)dbc; e[13] = (uint8_t)(dbc >> 8); e[14] = (uint8_t)(dbc >> 16);
+    }
+    uint32_t *h = (uint32_t *)p->clb;                              /* command header 0 */
+    h[0] = 5u | (write ? 1u << 6 : 0) | (bytes ? 1u << 16 : 0);    /* CFL 5 dwords, W, PRDTL */
+    h[1] = 0;
+    h[2] = (uint32_t)p->ct_p; h[3] = (uint32_t)(p->ct_p >> 32);
+    mmio_write32(r, PX_IS, 0xFFFFFFFFu);
+    mmio_write32(r, PX_SERR, 0xFFFFFFFFu);
+    __asm__ volatile("" ::: "memory");
+    mmio_write32(r, PX_CI, 1);
+    uint64_t t0 = time_ms();
+    for (;;) {
+        if (!(prd(r, PX_CI) & 1)) break;
+        if (prd(r, PX_IS) & IS_TFES) return -2;
+        if (time_ms() - t0 > 8000) return -3;
+    }
+    if (prd(r, PX_IS) & IS_TFES) return -2;
+    if (prd(r, PX_TFD) & (TFD_ERR | 0x20)) return -2;
+    return 0;
+}
+
+static int ahci_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
+{
+    struct ahci_port *p = b->drv;
+    uint8_t *o = buf;
+    while (n) {
+        uint32_t c = n > BOUNCE / 512 ? BOUNCE / 512 : n;
+        int r = p->lba48 ? run(p, 0x25, lba, c, 0, c * 512) : run(p, 0xC8, lba, c, 0, c * 512);
+        if (r) return -1;
+        memcpy(o, p->buf, (size_t)c * 512);
+        o += (size_t)c * 512; lba += c; n -= c;
+    }
+    return 0;
+}
+
+static int ahci_write(struct blkdev *b, uint64_t lba, uint32_t n, const void *buf)
+{
+    struct ahci_port *p = b->drv;
+    const uint8_t *s = buf;
+    while (n) {
+        uint32_t c = n > BOUNCE / 512 ? BOUNCE / 512 : n;
+        memcpy(p->buf, s, (size_t)c * 512);
+        int r = p->lba48 ? run(p, 0x35, lba, c, 1, c * 512) : run(p, 0xCA, lba, c, 1, c * 512);
+        if (r) return -1;
+        s += (size_t)c * 512; lba += c; n -= c;
+    }
+    return 0;
+}
+
+static int ahci_flush(struct blkdev *b)
+{
+    struct ahci_port *p = b->drv;
+    return run(p, p->lba48 ? 0xEA : 0xE7, 0, 0, 0, 0) ? -1 : 0;
+}
+
+static int identify(struct ahci_port *p)
+{
+    if (run(p, 0xEC, 0, 0, 0, 512)) return -1;
+    const uint16_t *id = (const uint16_t *)p->buf;
+    p->lba48 = (id[83] & 0x0400) != 0;
+    uint64_t n = id[60] | (uint32_t)id[61] << 16;
+    if (p->lba48) n = (uint64_t)id[100] | (uint64_t)id[101] << 16 | (uint64_t)id[102] << 32 | (uint64_t)id[103] << 48;
+    if (!n) return -1;
+    if ((id[106] & 0xC000) == 0x4000 && (id[106] & 0x1000)) {      /* logical sector size reported: 512 only */
+        uint32_t words = id[117] | (uint32_t)id[118] << 16;
+        if (words != 256) return -1;
+    }
+    if (!p->lba48 && n > 0x0FFFFFFF) n = 0x0FFFFFFF;
+    p->blk.nsect = n;
+    return 0;
+}
+
+static int setup_port(volatile uint8_t *abar, int idx, int s64)
+{
+    struct ahci_port *p = &ports[nports];
+    memset(p, 0, sizeof *p);
+    p->regs = abar + PX(idx);
+    volatile uint8_t *r = p->regs;
+    if (engine_stop(r)) return -1;
+    p->clb = dma_alloc(1024, 1024, &p->clb_p);
+    p->fis = dma_alloc(256, 256, &p->fis_p);
+    p->ct = dma_alloc(256, 128, &p->ct_p);
+    p->buf = dma_alloc(BOUNCE, 4096, &p->buf_p);
+    if (!p->clb || !p->fis || !p->ct || !p->buf) return -1;
+    (void)s64;                                                      /* dma_alloc stays below 4 GiB */
+    mmio_write32(r, PX_CLB, (uint32_t)p->clb_p); mmio_write32(r, PX_CLBU, 0);
+    mmio_write32(r, PX_FB, (uint32_t)p->fis_p);  mmio_write32(r, PX_FBU, 0);
+    mmio_write32(r, PX_SERR, 0xFFFFFFFFu);
+    mmio_write32(r, PX_IS, 0xFFFFFFFFu);
+    mmio_write32(r, PX_IE, 0);
+    engine_start(r);
+    if (identify(p)) { engine_stop(r); return -1; }
+    p->blk.drv = p;
+    p->blk.read = ahci_read;
+    p->blk.write = ahci_write;
+    p->blk.flush = ahci_flush;
+    p->blk.name[0] = 's'; p->blk.name[1] = 'a'; p->blk.name[2] = 't'; p->blk.name[3] = 'a';
+    p->blk.name[4] = (char)('0' + nports); p->blk.name[5] = 0;
+    if (blk_register(&p->blk)) return -1;
+    nports++;
+    return 0;
+}
+
+static int ahci_probe(struct ntos_pci_dev *pd)
+{
+    if (pd->bar_is_io[5] || !pd->bar[5]) return -1;
+    pci_enable_bus_master(pd);
+    uint32_t cmd = pci_read32(pd, 4);
+    pci_write32(pd, 4, cmd | 0x6);                                 /* memory space + bus master */
+    volatile uint8_t *abar = mmio_map(pd->bar[5], pd->bar_size[5] ? pd->bar_size[5] : 0x2000);
+    if (!abar) return -1;
+    mmio_write32(abar, HBA_GHC, mmio_read32(abar, HBA_GHC) | GHC_AE);
+    mmio_write32(abar, HBA_GHC, mmio_read32(abar, HBA_GHC) & ~2u);  /* no interrupts */
+    uint32_t cap = mmio_read32(abar, HBA_CAP), pi = mmio_read32(abar, HBA_PI);
+    int found = 0;
+    for (int i = 0; i < 32; i++) {
+        if (!(pi & (1u << i)) || nports >= 8) continue;
+        volatile uint8_t *r = abar + PX(i);
+        uint32_t ssts = prd(r, PX_SSTS);
+        if ((ssts & 0xF) != 3 || ((ssts >> 8) & 0xF) != 1) continue;   /* no device, or no phy communication */
+        if (prd(r, PX_SIG) != 0x00000101) continue;                    /* ATAPI, port multiplier, enclosure: not handled */
+        if (setup_port(abar, i, (cap >> 31) & 1) == 0) found++;
+    }
+    return found ? 0 : -1;
+}
+
+static const struct ntos_pci_id ahci_ids[] = { { NTOS_PCI_ANY, NTOS_PCI_ANY, 0x01, 0x06, 0x01, 1 }, { 0, 0, 0, 0, 0, 0 } };
+static const struct ntos_driver ahci_driver = { "ahci", ahci_ids, ahci_probe, 0 };
+NTOS_DRIVER(ahci_driver);

@@ -100,7 +100,21 @@ def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", 
             "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
             "-drive", f"if=none,id=stick,format=raw,file={img},snapshot=on",
             "-device", "usb-ehci,id=ehci", "-device", "usb-storage,bus=ehci.0,drive=stick"]
+    if kind == "uefi-sata":                                      # UEFI firmware, the image as an AHCI (SATA) disk
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-device", "ich9-ahci,id=ahci",
+            "-drive", f"if=none,id=hd,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "ide-hd,drive=hd,bus=ahci.0"]
     raise ValueError(kind)
+
+
+DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata")                # ATA PIO, AHCI under BIOS, AHCI under UEFI
+LAST_REASON = ""                                                 # why the last boot() stopped: done / exited / stalled / timeout
 
 
 def free_port():
@@ -185,7 +199,7 @@ class Monitor:
 LAST_EXIT = None
 
 
-def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000", extra=None):
+def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000", extra=None, stall=None):
     """script = (ready_regex, fn(Monitor)): once ready_regex shows up on serial, fn drives the guest through the
     monitor (keys, mouse, screendump); boot() keeps waiting for done_pred."""
     log = Path(tmp) / f"{label}.log"
@@ -199,9 +213,19 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
     deadline = time.time() + timeout
     text = ""
     ran = False
+    global LAST_REASON
+    LAST_REASON = "timeout"
+    last_len, last_progress = -1, time.time()
     try:
         while time.time() < deadline:
             text = log.read_text(encoding="utf-8", errors="replace")
+            if len(text) != last_len:                  # serial output is still coming: the guest is alive
+                last_len, last_progress = len(text), time.time()
+                if stall:                              # `timeout` then only caps the total, `stall` is the real limit
+                    pass
+            elif stall and time.time() - last_progress > stall:
+                LAST_REASON = "stalled (no serial output for %d s)" % stall
+                break
             if script and not ran and re.search(script[0], text):
                 ran = True
                 time.sleep(0.5)
@@ -211,6 +235,7 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
                 finally:
                     mon.close()
             if done_pred(text) or p.poll() is not None:
+                LAST_REASON = "done" if done_pred(text) else "QEMU exited by itself (status %s)" % p.poll()
                 time.sleep(0.3)                       # let trailing lines land
                 text = log.read_text(encoding="utf-8", errors="replace")
                 break
@@ -764,7 +789,7 @@ def check_power_off(text, exited):
 
 def check_restart(text):
     if len(re.findall(r"NTOS: kernel ok ", text)) < 2:
-        return False, "no second 'NTOS: kernel ok': the machine did not restart"
+        return False, "no second 'NTOS: kernel ok': the machine did not restart (boot() stopped: %s)" % LAST_REASON
     for want in ("NTOS: power: restart requested", "NTOS: desktop: restarting"):
         if want not in text:
             return False, "serial log has no '%s'" % want
@@ -1082,8 +1107,8 @@ def main():
             with_cmdline(IMG, "disktest=1", disk_img)
             exp = {"/disk/NTOS.SYS": ROOT / "build" / "NTOS.SYS.ntlz", "/disk/ramdisk.img": ROOT / "build" / "RAMDISK.IMG.ntlz",
                    "/disk/EFI/BOOT/BOOTX64.EFI": ROOT / "build" / "BOOTX64.EFI"}
-            for kind in ("bios-hdd",):
-                text, err = boot(kind, disk_img, 2, a.timeout or 100, tmp,
+            for kind in DISK_KINDS:
+                text, err = boot(kind, disk_img, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp,
                                  lambda t: "FAIL" in t or "PANIC" in t or "NTOS: disktest ok" in t,
                                  a.verbose, f"disk-{kind}")
                 ok, info = True, "boot volume mounted at /disk; 3 files read back with the right size and CRC32"
@@ -1097,14 +1122,14 @@ def main():
                 report(f"disk {kind}", ok, info, text, err)
         if want("persist"):                      # data written by one boot is there after the next one (disk image NOT in snapshot mode)
             global SNAPSHOT
-            for kind in ("bios-hdd",):
+            for kind in DISK_KINDS:
                 for variant, mode in (("synced", "persist"), ("unsynced", "persist-nosync")):
                     pimg = Path(tmp) / f"ntos-persist-{variant}.img"
                     with_cmdline(IMG, "disktest=" + mode, pimg)
                     SNAPSHOT = "off"
                     try:
-                        t1, e1 = boot(kind, pimg, 2, a.timeout or 100, tmp, lambda t: "persist write" in t or "PANIC" in t, a.verbose, f"persist1-{variant}")
-                        t2, e2 = boot(kind, pimg, 2, a.timeout or 100, tmp, lambda t: "persist verify" in t or "PANIC" in t, a.verbose, f"persist2-{variant}")
+                        t1, e1 = boot(kind, pimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist write" in t or "PANIC" in t, a.verbose, f"persist1-{variant}")
+                        t2, e2 = boot(kind, pimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist verify" in t or "PANIC" in t, a.verbose, f"persist2-{variant}")
                     finally:
                         SNAPSHOT = "on"
                     ok = "NTOS: persist write ok" in t1 and "NTOS: persist verify ok" in t2
@@ -1114,7 +1139,7 @@ def main():
                     report(f"persist {kind} {variant}", ok, info, t1 + t2, e1 + e2)
         if want("churn"):                        # power cut at random moments while the kernel creates/renames/deletes files
             import fatcheck
-            for kind in ("bios-hdd",):
+            for kind in DISK_KINDS:
                 cut_points = (1, 2, 4, 7, 11, 16, 23, 31)
                 bad = []
                 for k in cut_points:
@@ -1122,7 +1147,7 @@ def main():
                     with_cmdline(IMG, "disktest=churn", cimg)
                     SNAPSHOT = "off"
                     try:
-                        text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t, k=k: f"NTOS: churn {k}\n" in t or "PANIC" in t, a.verbose, f"churn-{k}")
+                        text, err = boot(kind, cimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t, k=k: f"NTOS: churn {k}\n" in t or "PANIC" in t, a.verbose, f"churn-{k}")
                     finally:
                         SNAPSHOT = "on"
                     errs, tree, info = fatcheck.check(cimg.read_bytes(), strict=False)
@@ -1135,7 +1160,7 @@ def main():
                     elif k == cut_points[-1]:
                         SNAPSHOT = "off"
                         try:
-                            t2, e2 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: disk: /disk" in t or "boot volume not found" in t or "PANIC" in t, a.verbose, "churn-reboot")
+                            t2, e2 = boot(kind, cimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "NTOS: disk: /disk" in t or "boot volume not found" in t or "PANIC" in t, a.verbose, "churn-reboot")
                         finally:
                             SNAPSHOT = "on"
                         if "NTOS: disk: /disk = " not in t2:
@@ -1143,14 +1168,14 @@ def main():
                 report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
         if want("config"):                       # /config written through to the boot medium and restored by the next boot
             import fatcheck
-            for kind in ("bios-hdd",):
-                cimg = Path(tmp) / "ntos-config.img"
+            for kind in DISK_KINDS:
+                cimg = Path(tmp) / f"ntos-config-{kind}.img"
                 with_cmdline(IMG, "disktest=config", cimg)
                 SNAPSHOT = "off"
                 try:
-                    t1, e1 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "config write" in t or "PANIC" in t, a.verbose, "config1")
+                    t1, e1 = boot(kind, cimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "config write" in t or "PANIC" in t, a.verbose, "config1")
                     errs, tree, finfo = fatcheck.check(cimg.read_bytes(), strict=True)          # the image as boot 1 left it
-                    t2, e2 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "config verify" in t or "PANIC" in t, a.verbose, "config2")
+                    t2, e2 = boot(kind, cimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "config verify" in t or "PANIC" in t, a.verbose, "config2")
                 finally:
                     SNAPSHOT = "on"
                 disk_ok = (not errs and tree.get("CONFIG/keyboard.conf") == b"fr\n" and tree.get("CONFIG/sub/x.txt") == b"x"
@@ -1464,10 +1489,12 @@ def main():
         for kind in ("bios-floppy", "uefi"):
             if not want(f"restart {kind}") and not want("restart") and not want("power"):
                 continue
-            text, err = boot(kind, IMG, 2, a.timeout or 150, tmp,
+            # two full boots in one run: judged by progress (serial output still arriving), not by one wall-clock budget;
+            # the total cap only guards against a guest that keeps printing forever
+            text, err = boot(kind, IMG, 2, a.timeout or 600, tmp,
                              lambda t: "FAIL" in t or "PANIC" in t or len(re.findall(r"NTOS: desktop ok", t)) >= 2,
                              a.verbose, f"restart-{kind}", script=("NTOS: desktop ok", power_script(True)), cpu="max",
-                             extra=["-action", "reboot=reset"])
+                             extra=["-action", "reboot=reset"], stall=90)
             ok, info = check_restart(text)
             report(f"restart {kind} smp=2", ok, info, text, err)
         if want("shots"):

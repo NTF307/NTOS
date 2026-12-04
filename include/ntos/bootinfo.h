@@ -27,7 +27,7 @@
 #include <ntos/types.h>
 
 #define NTOS_BOOTINFO_MAGIC   0x534F544E544F4F42ull   /* "BOOTNTOS" */
-#define NTOS_BOOTINFO_VERSION 1
+#define NTOS_BOOTINFO_VERSION 2
 
 #define NTOS_KERNEL_VMA       0xFFFFFFFF80000000ull   /* kernel linked here (-2 GiB) */
 #define NTOS_KERNEL_PHYS      0x0000000000100000ull   /* preferred physical load (1 MiB) */
@@ -91,7 +91,21 @@ struct ntos_bootinfo {
     uint64_t cmdline_addr;       /* NUL-terminated ASCII, 0 if none */
 
     uint8_t  boot_drive;         /* BIOS drive number (DL), 0 under UEFI */
-    uint8_t  reserved1[7];
+    uint8_t  boot_media;         /* v2: NTOS_BOOTMEDIA_*: what the loader read the boot volume from */
+    uint8_t  boot_part;          /* v2: MBR slot 0..3 / GPT index when known; 0xFF = whole disk (superfloppy), 0xFE = unknown */
+    uint8_t  reserved1[5];
+
+    /* v2: identity of the FAT volume the loader read NTOS.SYS from (kernel matches it to find /disk).
+     * vol_serial/vol_label come from the FAT boot sector (BPB); all zero/blank if unknown. */
+    uint64_t boot_lba_start;     /* first sector of that volume on its disk (BPB hidden sectors under BIOS), 0 if unknown */
+    uint32_t vol_serial;         /* BPB volume ID */
+    char     vol_label[11];      /* BPB volume label, space padded, no NUL */
+    uint8_t  reserved2;
 } NTOS_PACKED;
+
+#define NTOS_BOOTMEDIA_UNKNOWN  0
+#define NTOS_BOOTMEDIA_FLOPPY   1    /* BIOS drive < 0x80 */
+#define NTOS_BOOTMEDIA_BIOSDISK 2    /* BIOS drive >= 0x80 (hard disk, USB stick) */
+#define NTOS_BOOTMEDIA_UEFI     3    /* UEFI block device */
 
 #endif
