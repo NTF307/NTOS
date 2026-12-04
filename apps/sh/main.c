@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ntos/version.h>
 
 #define MAXW 24
 
@@ -98,6 +99,30 @@ static void ip_out(const char *label, uint32_t ip_be)
     printf("  %-8s %u.%u.%u.%u\n", label, b[0], b[1], b[2], b[3]);
 }
 
+/* ifconfig dhcp | ifconfig static IP[/LEN] [GATEWAY [DNS [DNS2]]]: live, not saved (Settings > Network saves) */
+static int cmd_netset(int argc, char **argv)
+{
+    char line[NTOS_NETCONF_MAX * 2];
+    size_t n = 0;
+    for (int i = 1; i < argc; i++) {
+        size_t l = strlen(argv[i]);
+        if (n + l + 2 > sizeof line) break;
+        memcpy(line + n, argv[i], l);
+        n += l;
+        line[n++] = ' ';
+    }
+    line[n] = 0;
+    struct ntos_net_config c;
+    if (ntos_netconf_parse(line, &c)) {
+        puts("usage: ifconfig [dhcp | static IP[/LEN] [GATEWAY [DNS [DNS2]]]]");
+        return 1;
+    }
+    int r = sys_net_config(&c);
+    if (r) { printf("ifconfig: error %d\n", r); return 1; }
+    printf("ifconfig: %s\n", c.mode == NTOS_NET_STATIC ? "static address set" : "DHCP started");
+    return 0;
+}
+
 /* ifconfig / net: the stack's view of the first NIC (SYS_NET_INFO) */
 static int cmd_net(void)
 {
@@ -118,7 +143,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -178,6 +203,7 @@ static int exec_line(char *line)
     const char *c = argv[0];
     if (!c) rc = 0;
     else if (!strcmp(c, "help")) rc = help();
+    else if (!strcmp(c, "ver")) { puts("NTOS " NTOS_VERSION); rc = 0; }
     else if (!strcmp(c, "ls")) rc = cmd_ls(argc, argv);
     else if (!strcmp(c, "cat")) rc = cmd_cat(argc, argv);
     else if (!strcmp(c, "echo")) rc = cmd_echo(argc, argv);
@@ -187,7 +213,7 @@ static int exec_line(char *line)
     else if (!strcmp(c, "cd")) { int r = sys_chdir(argc > 1 ? argv[1] : "/"); if (r) { printf("cd: error %d\n", r); rc = 1; } }
     else if (!strcmp(c, "pwd")) { char b[256]; sys_getcwd(b, sizeof b); out(b); out("\n"); }
     else if (!strcmp(c, "mem")) rc = cmd_mem();
-    else if (!strcmp(c, "ifconfig") || !strcmp(c, "net")) rc = cmd_net();
+    else if (!strcmp(c, "ifconfig") || !strcmp(c, "net")) rc = argc > 1 ? cmd_netset(argc, argv) : cmd_net();
     else if (!strcmp(c, "uptime")) rc = cmd_uptime();
     else if (!strcmp(c, "cpus")) rc = cmd_cpus();
     else if (!strcmp(c, "date")) rc = cmd_date();

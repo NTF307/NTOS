@@ -5,6 +5,7 @@
  * Always runs the userspace self-test once. */
 #include <ntos.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int start2(const char *path, const char *a1, const char *a2)
@@ -44,6 +45,38 @@ static void keyboard_conf(void)
     b[n] = 0;
     for (long i = 0; i < n; i++) if (b[i] == '\n' || b[i] == '\r' || b[i] == ' ') { b[i] = 0; break; }
     if (sys_kbd_layout(b, 0, 0) < 0) printf("init: unknown keyboard layout '%s' in /config/keyboard.conf\n", b);
+}
+
+/* small /config file -> b (NUL-terminated); length or <= 0 */
+static long conf_read(const char *path, char *b, long size)
+{
+    int fd = sys_open(path, NTOS_O_READ);
+    if (fd < 0) return -1;
+    long n = sys_read(fd, b, size - 1);
+    sys_close(fd);
+    if (n < 0) n = 0;
+    b[n] = 0;
+    return n;
+}
+
+/* /config/network.conf ("dhcp" or "static IP/LEN GW DNS", written by Settings): set before the link comes up */
+static void network_conf(void)
+{
+    char b[NTOS_NETCONF_MAX];
+    struct ntos_net_config c;
+    if (conf_read("/config/network.conf", b, sizeof b) <= 0) return;
+    if (ntos_netconf_parse(b, &c)) { printf("init: bad /config/network.conf, using DHCP\n"); return; }
+    int r = sys_net_config(&c);
+    if (r < 0) printf("init: network config not applied (%d)\n", r);
+}
+
+/* /config/sound.conf (master volume percent, written by Settings) */
+static void sound_conf(void)
+{
+    char b[8];
+    if (conf_read("/config/sound.conf", b, sizeof b) <= 0) return;
+    int v = atoi(b);
+    if (v >= 0 && v <= 100) sys_audio_volume(-1, v);
 }
 
 /* nettest=<url> on the kernel command line: fetch it once (qemutest's network test) */
@@ -137,6 +170,8 @@ int main(int argc, char **argv)
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
     keyboard_conf();
+    network_conf();
+    sound_conf();
     struct ntos_stat st;
     int have_test = sys_stat("/sys/bin/test", &st) == 0;
     if (gui) {

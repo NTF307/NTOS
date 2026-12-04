@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Settings: light / dark theme (live across all windows), 12 h / 24 h clock, About, and
- * placeholders for Network, Sound and Display. */
+/* Settings: light / dark theme (live across all windows), 12 h / 24 h clock, keyboard layout, wired network
+ * (DHCP or a manual address, applied at once and saved), master volume, RAM drives, About. */
 #include <string.h>
+#include "../../lib/include/netconf.h"
 #include "../../gui/app/apps.h"
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
@@ -18,7 +19,7 @@ static const struct { const char *id, *label; } KB[] = {
 };
 #define NKB ((int)(sizeof KB / sizeof KB[0]))
 #define KB_ROW 36
-enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_NET_FIELD /* + field index */ };
 
 #define SIDE_W 184
 #define SIDE_ROW 38
@@ -28,6 +29,11 @@ struct st {
     struct fs_drive drv[FS_DRIVES_MAX]; int ndrv, sel, scroll, reserve, resizing;
     char pname[FS_NAME_MAX];
     uint64_t ram_total, ram_free;
+    /* network: the choice being edited, the live state, a result line */
+    struct ntos_net_config ncfg; struct ntos_net_info ni; int ni_ok, net_loaded; uint64_t ni_at;
+    char nmsg[80];
+    /* sound: master volume percent, or -errno; dragging the slider */
+    int vol, vol_drag;
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -138,6 +144,214 @@ static void note(struct ntos_gc *gc, const struct ntos_theme *th, int x, int y, 
     }
 }
 
+
+/* ---- Network ---- */
+enum { NF_IP, NF_MASK, NF_GW, NF_DNS, NF_COUNT };
+static const char *const NF_LABEL[NF_COUNT] = { "IP address", "Subnet mask", "Gateway", "DNS server" };
+#define NROW 40
+
+static uint32_t *nf_val(struct st *s, int i)
+{
+    uint32_t *v[NF_COUNT] = { &s->ncfg.ip_be, &s->ncfg.mask_be, &s->ncfg.gateway_be, &s->ncfg.dns_be[0] };
+    return v[i];
+}
+
+static void net_refresh(struct app *a)
+{
+    struct st *s = ST(a);
+    struct ntos_net_info ni;
+    memset(&ni, 0, sizeof ni);
+    int ok = a->env->net_info && a->env->net_info(a->env->ctx, &ni) == 0;
+    if (ok != s->ni_ok || memcmp(&ni, &s->ni, sizeof ni)) { s->ni = ni; s->ni_ok = ok; app_invalidate(a); }
+    s->ni_at = app_now(a);
+}
+
+static void net_load(struct app *a)                       /* on entering the page: the saved choice; manual fields start from the live address */
+{
+    struct st *s = ST(a);
+    net_refresh(a);
+    if (s->net_loaded) return;
+    s->net_loaded = 1;
+    memset(&s->ncfg, 0, sizeof s->ncfg);
+    if (a->env->net_config) a->env->net_config(a->env->ctx, 0, &s->ncfg);
+    if (s->ncfg.mode != NTOS_NET_STATIC && s->ni.configured) {
+        s->ncfg.ip_be = s->ni.ip_be; s->ncfg.mask_be = s->ni.mask_be; s->ncfg.gateway_be = s->ni.gateway_be;
+        s->ncfg.dns_be[0] = s->ni.dns_be[0]; s->ncfg.dns_be[1] = s->ni.dns_be[1];
+    }
+}
+
+static struct ntos_rect nmode_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x + i * 212, m.y + 102, 200, 40);
+}
+static struct ntos_rect nfield_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x + 130, m.y + 156 + i * NROW, 220, NROW - 8);
+}
+static struct ntos_rect napply_rect(struct app *a)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x, m.y + 156 + NF_COUNT * NROW + 8, 120, 32);
+}
+
+static void paint_network(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cap = ntos_font_get(NTOS_FONT_CAPTION);
+    heading(gc, th, m, "Network", NULL);
+    if (!a->env->net_config || !s->ni_ok) {
+        note(gc, th, m->x, m->y + 40, m->w > 460 ? 460 : m->w, "No network card was found. NTOS supports Intel e1000-family, Realtek RTL8139/8169 and virtio-net cards.");
+        return;
+    }
+    const struct ntos_net_info *ni = &s->ni;
+    char line[128], ip[16];
+    line[0] = 0;
+    if (!ni->configured) app_cat(line, sizeof line, s->ncfg.mode == NTOS_NET_STATIC ? "Not connected" : "Waiting for an address (DHCP)...");
+    else {
+        app_cat(line, sizeof line, "Connected  \xC2\xB7  ");
+        ntos_netconf_ip_text(ni->ip_be, ip); app_cat(line, sizeof line, ip);
+        app_cat(line, sizeof line, "  \xC2\xB7  ");
+        if (ni->dhcp) {
+            app_cat(line, sizeof line, "DHCP lease ");
+            app_cat_u(line, sizeof line, ni->lease_left_s >= 7200 ? ni->lease_left_s / 3600 : ni->lease_left_s / 60);
+            app_cat(line, sizeof line, ni->lease_left_s >= 7200 ? " h" : " min");
+        } else app_cat(line, sizeof line, "manual address");
+    }
+    ntos_font_draw(gc, f, m->x, m->y + 38, line, -1, ni->configured ? th->text : th->text_dim);
+    static const char HEX[] = "0123456789abcdef";
+    char mac[18];
+    for (int i = 0; i < 6; i++) { mac[i * 3] = HEX[ni->mac[i] >> 4]; mac[i * 3 + 1] = HEX[ni->mac[i] & 15]; mac[i * 3 + 2] = i < 5 ? ':' : 0; }
+    app_copy(line, sizeof line, "MAC ");
+    app_cat(line, sizeof line, mac);
+    if (ni->configured) {
+        app_cat(line, sizeof line, "  \xC2\xB7  gateway ");
+        ntos_netconf_ip_text(ni->gateway_be, ip); app_cat(line, sizeof line, ip);
+        app_cat(line, sizeof line, "  \xC2\xB7  DNS ");
+        ntos_netconf_ip_text(ni->dns_be[0], ip); app_cat(line, sizeof line, ip);
+    }
+    ntos_font_draw(gc, cap, m->x, m->y + 64, line, -1, th->text_dim);
+    static const char *const L[2] = { "Automatic (DHCP)", "Manual" };
+    int manual = s->ncfg.mode == NTOS_NET_STATIC;
+    for (int i = 0; i < 2; i++) {
+        struct ntos_rect r = nmode_rect(a, i);
+        int sel = manual == i;
+        ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, sel ? th->accent_soft : app_hot(a, &r) ? th->surface_alt : th->surface, th->border);
+        circle(gc, r.x + 20, r.y + r.h / 2, 7, sel ? th->accent : th->bg, sel ? 0 : th->border);
+        if (sel) circle(gc, r.x + 20, r.y + r.h / 2, 3, th->accent_text, 0);
+        ntos_font_draw(gc, f, r.x + 40, r.y + (r.h - ntos_font_height(f)) / 2, L[i], -1, th->text);
+    }
+    for (int i = 0; i < NF_COUNT; i++) {
+        struct ntos_rect r = nfield_rect(a, i);
+        uint32_t v = *nf_val(s, i);
+        ntos_font_draw(gc, f, m->x, r.y + (r.h - ntos_font_height(f)) / 2, NF_LABEL[i], -1, manual ? th->text : th->text_disabled);
+        ip[0] = 0;
+        if (v) ntos_netconf_ip_text(v, ip);
+        ntos_ui_textfield(gc, th, &r, ip, i >= NF_GW ? "optional" : "", -1, manual ? (app_hot(a, &r) ? NTOS_UI_HOVER : 0) : NTOS_UI_DISABLED);
+    }
+    struct ntos_rect ar = napply_rect(a);
+    app_button(a, gc, th, &ar, "Apply", 0);
+    if (s->nmsg[0]) ntos_font_draw(gc, f, ar.x + ar.w + 14, ar.y + (ar.h - ntos_font_height(f)) / 2, s->nmsg, -1, th->text_dim);
+}
+
+static void net_error(struct app *a, const char *msg)
+{
+    app_msgbox(a, D_NET_ERR, "Network", msg, "OK", 0, 0);
+}
+
+static void net_field_edit(struct app *a, int i)
+{
+    struct st *s = ST(a);
+    char ip[16] = "";
+    if (*nf_val(s, i)) ntos_netconf_ip_text(*nf_val(s, i), ip);
+    app_prompt(a, D_NET_FIELD + i, "Network", NF_LABEL[i], ip);
+}
+
+static void net_field_done(struct app *a, int i, const char *text)
+{
+    struct st *s = ST(a);
+    uint32_t v = 0;
+    const char *p = text;
+    while (*p == ' ') p++;
+    if (!*p && i >= NF_GW) { *nf_val(s, i) = 0; return; }
+    if (ntos_netconf_ip(text, &v) || !v) { net_error(a, "That is not an address. Type four numbers 0-255 separated by dots, like 192.168.1.20."); return; }
+    if (i == NF_MASK) {
+        uint32_t m = __builtin_bswap32(v);
+        if ((~m + 1) & ~m) { net_error(a, "That is not a subnet mask. A mask looks like 255.255.255.0."); return; }
+    }
+    *nf_val(s, i) = v;
+    if (i == NF_IP && !s->ncfg.mask_be) s->ncfg.mask_be = __builtin_bswap32(0xFFFFFF00u);
+    s->nmsg[0] = 0;
+}
+
+static void net_apply(struct app *a)
+{
+    struct st *s = ST(a);
+    if (!a->env->net_config) return;
+    struct ntos_net_config c = s->ncfg;
+    if (c.mode == NTOS_NET_STATIC && (!c.ip_be || !c.mask_be)) { net_error(a, "Enter an IP address and a subnet mask, or choose Automatic (DHCP)."); return; }
+    if (c.mode != NTOS_NET_STATIC) memset(&c, 0, sizeof c);
+    int r = a->env->net_config(a->env->ctx, &c, 0);
+    if (r < 0) {
+        char msg[APP_RESULT_TEXT];
+        app_copy(msg, sizeof msg, "The settings were not applied.\n");
+        app_cat(msg, sizeof msg, app_err_text(r));
+        net_error(a, msg);
+        return;
+    }
+    app_copy(s->nmsg, sizeof s->nmsg, "Applied and saved.");
+    net_refresh(a);
+    app_invalidate(a);
+}
+
+/* ---- Sound ---- */
+static struct ntos_rect vol_rect(struct app *a)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x, m.y + 112, m.w > 320 ? 320 : m.w, 24);
+}
+
+static void vol_set(struct app *a, int v)
+{
+    struct st *s = ST(a);
+    if (!a->env->master_volume || s->vol < 0) return;
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    if (v == s->vol) return;
+    int r = a->env->master_volume(a->env->ctx, v);
+    s->vol = r;
+    app_invalidate(a);
+}
+
+static void vol_at(struct app *a, int x)
+{
+    struct ntos_rect r = vol_rect(a);
+    vol_set(a, ((x - r.x) * 100 + r.w / 2) / (r.w > 0 ? r.w : 1));
+}
+
+static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY);
+    heading(gc, th, m, "Sound", NULL);
+    if (s->vol < 0) {
+        note(gc, th, m->x, m->y + 40, m->w > 460 ? 460 : m->w, s->vol == -NTOS_ENODEV
+             ? "No sound device was found. NTOS supports Intel HD Audio and AC'97 output."
+             : "Sound settings are not available.");
+        return;
+    }
+    note(gc, th, m->x, m->y + 40, m->w > 460 ? 460 : m->w, "Master volume for every app. Saved for the next start.");
+    struct ntos_rect r = vol_rect(a);
+    char pct[8] = "";
+    app_cat_u(pct, sizeof pct, (uint64_t)s->vol); app_cat(pct, sizeof pct, " %");
+    ntos_font_draw(gc, f, m->x, r.y - 28, "Output volume", -1, th->text);
+    ntos_font_draw(gc, f, r.x + r.w - ntos_font_width(f, pct, -1), r.y - 28, pct, -1, th->text_dim);
+    struct ntos_rect tr = ntos_rect_make(r.x, r.y + (r.h - NTOS_PROGRESS_H) / 2, r.w, NTOS_PROGRESS_H);
+    ntos_ui_progress(gc, th, &tr, s->vol, 100);
+    int kx = r.x + r.w * s->vol / 100;
+    circle(gc, kx, r.y + r.h / 2, 9, th->accent, th->bg);
+}
 
 /* ---- Storage ---- */
 #define SROW 46
@@ -274,6 +488,8 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
                             : fs->drive_create(fs->ctx, s->pname, mb << 20, s->reserve);
         refresh_drives(a);
         if (r < 0) storage_error(a, s->resizing ? "Could not resize the drive." : "Could not create the drive.", r);
+    } else if (id >= D_NET_FIELD && id < D_NET_FIELD + NF_COUNT) {
+        if (result == 1) net_field_done(a, id - D_NET_FIELD, text);
     } else if (id == D_DEL && result == 0) {
         int r = fs->drive_destroy(fs->ctx, s->pname);
         refresh_drives(a);
@@ -340,18 +556,11 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         break;
     }
     case P_NETWORK:
-        heading(gc, th, &m, "Network", NULL);
-        note(gc, th, m.x, m.y + 40, m.w > 460 ? 460 : m.w, "Networking is not available yet. Wired and wireless connections will be configured here.");
-        ntos_ui_checkbox(gc, th, m.x, m.y + 110, "Connect automatically", NTOS_UI_DISABLED);
+        paint_network(a, gc, th, &m);
         break;
-    case P_SOUND: {
-        heading(gc, th, &m, "Sound", NULL);
-        note(gc, th, m.x, m.y + 40, m.w > 460 ? 460 : m.w, "Audio output is not available yet. Volume and device settings will appear here.");
-        ntos_font_draw(gc, f, m.x, m.y + 110, "Output volume", -1, th->text_disabled);
-        struct ntos_rect tr = ntos_rect_make(m.x, m.y + 138, m.w > 320 ? 320 : m.w, NTOS_PROGRESS_H);
-        ntos_round_rect(gc, &tr, NTOS_PROGRESS_H / 2, th->track, 0);
+    case P_SOUND:
+        paint_sound(a, gc, th, &m);
         break;
-    }
     case P_DISPLAY: {
         heading(gc, th, &m, "Display", NULL);
         struct ntos_screen_info si;
@@ -374,11 +583,40 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     ntos_gc_restore_clip(gc, old);
 }
 
+static void page_enter(struct app *a, int page)
+{
+    struct st *s = ST(a);
+    s->page = page;
+    if (page == P_STORAGE) refresh_drives(a);
+    if (page == P_NETWORK) net_load(a);
+    if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
+    app_invalidate(a);
+}
+
+static void tick(struct app *a, uint64_t now)
+{
+    struct st *s = ST(a);
+    if (s->page == P_NETWORK && now - s->ni_at >= 1000) net_refresh(a);    /* DHCP lands, lease counts down */
+}
+
 static int event(struct app *a, const struct ntos_event *e)
 {
     struct st *s = ST(a);
+    if (e->type == NTOS_EV_MOUSE_UP) s->vol_drag = 0;
+    if (e->type == NTOS_EV_MOUSE_MOVE && s->vol_drag) { vol_at(a, e->x); return 1; }
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
-        for (int i = 0; i < P_COUNT; i++) { struct ntos_rect r = side_row(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { s->page = i; if (i == P_STORAGE) refresh_drives(a); return 1; } }
+        for (int i = 0; i < P_COUNT; i++) { struct ntos_rect r = side_row(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { page_enter(a, i); return 1; } }
+        if (s->page == P_NETWORK && a->env->net_config && s->ni_ok) {
+            for (int i = 0; i < 2; i++) { struct ntos_rect r = nmode_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { s->ncfg.mode = i ? NTOS_NET_STATIC : NTOS_NET_DHCP; s->nmsg[0] = 0; app_invalidate(a); return 1; } }
+            if (s->ncfg.mode == NTOS_NET_STATIC)
+                for (int i = 0; i < NF_COUNT; i++) { struct ntos_rect r = nfield_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { net_field_edit(a, i); return 1; } }
+            struct ntos_rect ar = napply_rect(a);
+            if (ntos_rect_contains(&ar, e->x, e->y)) { net_apply(a); return 1; }
+        }
+        if (s->page == P_SOUND && s->vol >= 0) {
+            struct ntos_rect r = ntos_rect_inset(vol_rect(a), -6);
+            if (ntos_rect_contains(&r, e->x, e->y)) { s->vol_drag = 1; vol_at(a, e->x); return 1; }
+        }
         if (s->page == P_STORAGE) {
             refresh_drives(a);
             for (int i = s->scroll; i < s->ndrv && i < s->scroll + srows(a); i++) { struct ntos_rect r = srow_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { s->sel = i; return 1; } }
@@ -398,8 +636,9 @@ static int event(struct app *a, const struct ntos_event *e)
         if (s->scroll < 0) s->scroll = 0;
         return 1;
     } else if (e->type == NTOS_EV_KEY_DOWN && e->key) {
-        if (e->key == KEY_DOWN) { s->page = (s->page + 1) % P_COUNT; if (s->page == P_STORAGE) refresh_drives(a); return 1; }
-        if (e->key == KEY_UP) { s->page = (s->page + P_COUNT - 1) % P_COUNT; if (s->page == P_STORAGE) refresh_drives(a); return 1; }
+        if (e->key == KEY_DOWN) { page_enter(a, (s->page + 1) % P_COUNT); return 1; }
+        if (e->key == KEY_UP) { page_enter(a, (s->page + P_COUNT - 1) % P_COUNT); return 1; }
+        if (s->page == P_SOUND && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { vol_set(a, s->vol + (e->key == KEY_RIGHT ? 5 : -5)); return 1; }
         if (s->page == P_APPEARANCE && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_dark(a, e->key == KEY_RIGHT); return 1; }
         if (s->page == P_TIME && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_clock24(a, e->key == KEY_RIGHT); return 1; }
         if (s->page == P_KEYBOARD && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { kb_set(a, (kb_current(a) + NKB + (e->key == KEY_RIGHT ? 1 : -1)) % NKB); return 1; }
@@ -413,12 +652,12 @@ static int init(struct app *a, const char *arg)
     if (arg) for (int i = 0; i < P_COUNT; i++) if (!strcmp(arg, PAGES[i])) s->page = i;
     if (arg && !strcmp(arg, "about")) s->page = P_ABOUT;
     s->sel = -1;
-    if (s->page == P_STORAGE) refresh_drives(a);
+    page_enter(a, s->page);
     return 0;
 }
 
 const struct app_def app_settings = {
     .id = "settings", .name = "Settings", .width = 760, .height = 520,
     .state_size = sizeof(struct st), .nmenus = 0,
-    .init = init, .paint = paint, .event = event, .dialog_done = dialog_done,
+    .init = init, .paint = paint, .event = event, .dialog_done = dialog_done, .tick = tick,
 };

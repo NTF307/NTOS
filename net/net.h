@@ -87,6 +87,8 @@ void   net_up(net_t *n);
 /* Static configuration (host-order-agnostic: *_be values). dns2 may be 0. */
 void   net_set_static(net_t *n, uint32_t ip_be, uint32_t mask_be, uint32_t gw_be,
                       uint32_t dns1_be, uint32_t dns2_be);
+/* Drop the current address (static or leased) and start DHCP from scratch. */
+void   net_use_dhcp(net_t *n);
 
 /* ---- driving ---- */
 void     net_rx(net_t *n, const void *frame, size_t len);
