@@ -519,6 +519,13 @@ int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int v
     return d->arena.oom ? -1 : 0;
 }
 
+int b_style_needs_restyle(const struct b_styles *st, int new_w)
+{
+    for (int i = 0; i < st->sheet.nbp; i++)
+        if ((st->viewport_w >= st->sheet.bp[i]) != (new_w >= st->sheet.bp[i])) return 1;
+    return 0;
+}
+
 void b_style_recompute(struct b_styles *st)
 {
     if (st->doc->html) compute(st, st->doc->html, 0, &defaults_style);

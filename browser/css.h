@@ -112,6 +112,7 @@ struct b_sheet {
     struct b_rule **rules; int nrules, cap;
     uint32_t next_order;
     int viewport_w;                                     /* for @media (min/max-width) */
+    int bp[16], nbp;                                    /* widths where some @media result flips: it depends on (viewport_w >= bp[i]) */
     /* lookup buckets built by b_sheet_index() */
     struct b_rule **by_id, **by_class, **by_tag, *universal;
     int nbuckets;
@@ -167,6 +168,8 @@ struct b_styles {                                       /* per-document style co
 int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next);
 /* Recompute styles after hover changes (cheap enough for pages of this size). */
 void b_style_recompute(struct b_styles *st);
+/* 1 if moving the viewport to new_w changes the outcome of an @media query the sheets contained (so styles must be redone). */
+int b_style_needs_restyle(const struct b_styles *st, int new_w);
 const struct b_style *b_node_style(const struct b_node *n);
 /* <link rel=stylesheet href> targets in document order (up to max); returns the count. */
 int b_style_links(const struct b_doc *d, const char **hrefs, int max);

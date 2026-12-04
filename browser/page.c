@@ -62,7 +62,7 @@ static int fetch_follow(struct b_load *ld, const char *from, const char *url, si
         memset(r, 0, sizeof *r);
         b_url_strip_fragment(cur);
         uint64_t now_s = f->now_s ? f->now_s(f->ctx) : 0;
-        if (ld->jar) b_jar_header(ld->jar, cur, now_s, r->req_cookie, sizeof r->req_cookie);
+        if (ld->jar) b_jar_header(ld->jar, cur, now_s, from, r->req_cookie, sizeof r->req_cookie);
         if (!b_url_is_http(cur) && !b_url_is_file(cur)) { strcpy(err, "unsupported URL scheme"); return -1; }
         if (b_url_is_file(cur) && !b_url_is_file(from ? from : url)) { strcpy(err, "blocked: web pages cannot read local files"); return -1; }
         if (f->get(f->ctx, cur, max, r) < 0) {
@@ -73,7 +73,7 @@ static int fetch_follow(struct b_load *ld, const char *from, const char *url, si
             resp_free(ld->mem, r);
             return -1;
         }
-        if (ld->jar) for (int i = 0; i < r->nset && i < 6; i++) b_jar_set(ld->jar, cur, r->set_cookie[i], now_s);
+        if (ld->jar) for (int i = 0; i < r->nset && i < 6; i++) b_jar_set(ld->jar, cur, r->set_cookie[i], now_s, from);
         if ((r->status == 301 || r->status == 302 || r->status == 303 || r->status == 307 || r->status == 308) && r->location[0]) {
             char next[B_URL_MAX];
             int ok = b_url_resolve(cur, r->location, next, sizeof next) == 0;
@@ -139,6 +139,12 @@ static struct b_layout *make_layout(struct b_load *ld, struct b_page *pg, int *e
 int b_page_relayout(struct b_load *ld, struct b_page *pg)
 {
     int err;
+    if (b_style_needs_restyle(&pg->st, ld->viewport_w)) {
+        const char *ext[B_MAX_SHEETS];
+        size_t extn[B_MAX_SHEETS];
+        for (int i = 0; i < B_MAX_SHEETS; i++) { ext[i] = pg->sheets[i]; extn[i] = pg->sheet_len[i]; }
+        b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
+    }
     struct b_layout *L = make_layout(ld, pg, &err);
     if (!L) return -1;
     ld->publish(ld->user, pg, L, 1);
@@ -249,6 +255,7 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
         else resp_free(m, &cr);
     }
     b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, nl);
+    pg->nlinks = nl;
 
     /* images wanted */
     const struct b_node *imgs[B_MAX_IMG];

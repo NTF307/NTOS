@@ -85,6 +85,34 @@ static int split(const char *url, char *host, size_t hc, char *path, size_t pc, 
     return 0;
 }
 
+/* the site of a host: its last two labels, three when the TLD has 2 letters and the label before it is a generic one (co.uk) */
+static void site_of(const char *host, char *out, size_t cap)
+{
+    size_t n = strlen(host), start = 0;
+    if (n >= cap) n = cap - 1;
+    if (!is_ip(host)) {
+        size_t dot[3], nd = 0;                                      /* positions of the last three dots, last first */
+        for (size_t p = n; p > 0 && nd < 3; p--) if (host[p - 1] == '.') dot[nd++] = p - 1;
+        size_t tld = nd ? n - dot[0] - 1 : 0, second = nd > 1 ? dot[0] - dot[1] - 1 : 0;
+        static const char *const GEN[] = { "co", "com", "org", "net", "gov", "edu", "ac" };
+        int want = 2;
+        if (tld == 2 && nd >= 2) for (size_t g = 0; g < sizeof GEN / sizeof GEN[0]; g++) if (strlen(GEN[g]) == second && b_strneq_ci(host + dot[1] + 1, GEN[g], second)) want = 3;
+        if (nd >= (size_t)want) start = dot[want - 1] + 1;
+    }
+    memcpy(out, host + start, n - start);
+    out[n - start] = 0;
+    for (char *q = out; *q; q++) *q = (char)b_lower((unsigned char)*q);
+}
+
+int b_same_site(const char *a, const char *b)
+{
+    char ha[96], hb[96], sa[96], sb[96];
+    if (b_url_host(a, ha, sizeof ha) != 0 || b_url_host(b, hb, sizeof hb) != 0) return 0;
+    site_of(ha, sa, sizeof sa);
+    site_of(hb, sb, sizeof sb);
+    return !strcmp(sa, sb);
+}
+
 static int expired(const struct b_cookie *c, uint64_t now_s) { return c->expires && now_s && c->expires <= now_s; }
 
 /* ---- Set-Cookie -------------------------------------------------------------------------------------------------- */
@@ -94,7 +122,7 @@ static void trim(const char **b, const char **e)
     while (*e > *b && b_isspace((unsigned char)(*e)[-1])) (*e)--;
 }
 
-int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s)
+int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s, const char *top_url)
 {
     char host[96], rpath[256];
     int https;
@@ -135,6 +163,7 @@ int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s)
         if (vl >= sizeof val) vl = sizeof val - 1;
         memcpy(val, av, vl); val[vl] = 0;
         if (kl == 6 && b_strneq_ci(kb, "secure", 6)) c.secure = 1;
+        else if (kl == 8 && b_strneq_ci(kb, "samesite", 8)) c.samesite = b_streq_ci(val, "strict") ? 1 : b_streq_ci(val, "lax") ? 2 : b_streq_ci(val, "none") ? 3 : 0;
         else if (kl == 6 && b_strneq_ci(kb, "domain", 6)) {
             const char *d = val;
             if (*d == '.') d++;
@@ -166,6 +195,8 @@ int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s)
         }
     }
     if (c.secure && !https) return 0;                                    /* insecure origins cannot set Secure cookies */
+    if (c.samesite == 3 && !c.secure) return 0;                          /* SameSite=None needs Secure */
+    if (top_url && c.samesite != 3 && !b_same_site(top_url, url)) return 0;   /* a third party may only set SameSite=None cookies */
     int slot = -1, changed = 0;
     for (int i = 0; i < B_JAR_MAX; i++) {
         struct b_cookie *o = &j->c[i];
@@ -188,7 +219,7 @@ int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s)
     return 1;
 }
 
-size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, char *out, size_t cap)
+size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, const char *top_url, char *out, size_t cap)
 {
     char host[96], rpath[256];
     int https;
@@ -196,12 +227,13 @@ size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, char *out,
     if (cap) out[0] = 0;
     if (split(url, host, sizeof host, rpath, sizeof rpath, &https) != 0) return 0;
     const struct b_cookie *pick[B_JAR_MAX];
-    int np = 0;
+    int np = 0, cross = top_url && !b_same_site(top_url, url);
     for (int i = 0; i < B_JAR_MAX; i++) {
         struct b_cookie *c = &j->c[i];
         if (!c->used) continue;
         if (expired(c, now_s)) { c->used = 0; continue; }
         if (c->secure && !https) continue;
+        if (cross && c->samesite != 3) continue;                          /* Lax (the default) and Strict stay home in third-party requests */
         if (c->hostonly ? !b_streq_ci(host, c->domain) : !domain_match(host, c->domain)) continue;
         if (!path_match(rpath, c->path)) continue;
         pick[np++] = c;

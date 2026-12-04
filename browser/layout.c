@@ -24,6 +24,7 @@ struct item {
     const struct b_style *st;
     const struct ntos_font *font;
     const struct b_node *link, *tn;
+    int16_t rx, ry;                                     /* position: relative offset of the inline element(s) around it */
     uint32_t bg;
     struct b_box *box;
 };
@@ -41,6 +42,7 @@ struct ctx {
     struct b_box sink;
     int mk_n, mk_valid;                                 /* list marker handed from place_block to layout_box */
     const struct b_node *cur_tn;                        /* text node being added (see struct b_box tn) */
+    int rel_x, rel_y;                                   /* accumulated position: relative offset of the inline elements being walked */
 };
 
 struct flow {
@@ -156,6 +158,7 @@ static struct item *item_add(struct ctx *c, int kind)
     struct item *it = &c->items[c->nitems++];
     memset(it, 0, sizeof *it);
     it->kind = (uint8_t)kind;
+    it->rx = (int16_t)imin(imax(c->rel_x, -32000), 32000); it->ry = (int16_t)imin(imax(c->rel_y, -32000), 32000);
     return it;
 }
 
@@ -376,8 +379,8 @@ static void ln_close(struct flow *f, struct line *ln)
         else if (f->st->text_align == K_right) shift = freew;
     }
     for (struct b_box *ch = lb->first; ch; ch = ch->next) {
-        ch->x += shift;
-        ch->y = ln->above - ch->base - ch->raise;
+        ch->x += shift + ch->rx;
+        ch->y = ln->above - ch->base - ch->raise + ch->ry;
     }
     lb->x = ln->x0; lb->y = ln->y0; lb->w = ln->avail; lb->h = lh;
     append(c, f->box, lb);
@@ -421,7 +424,7 @@ static void put_text(struct flow *f, struct line *ln, int idx, int p, int q, int
         const struct b_style *st = it->st;
         int lh = style_lh(st, it->font), fh = it->font->ascent + it->font->descent;
         fr->flags = BF_INLINE; fr->style = st; fr->text = it->text + p; fr->len = (uint32_t)(q - p); fr->font = it->font;
-        fr->color = st->color; fr->bg = it->bg; fr->link = it->link; fr->tn = it->tn;
+        fr->color = st->color; fr->bg = it->bg; fr->link = it->link; fr->tn = it->tn; fr->rx = it->rx; fr->ry = it->ry;
         fr->deco = st->text_decoration == K_underline || st->text_decoration == K_line_through ? (uint8_t)st->text_decoration : 0;
         fr->x = ln->cur + ln->pend; fr->w = wq; fr->h = lh;
         fr->base = (int16_t)(((lh - fh) >> 1) + it->font->ascent);
@@ -527,6 +530,7 @@ static void place_atom(struct flow *f, struct line *ln, int idx)
         b->x = ln->cur + pend_w + ml;
         b->flags |= BF_INLINE;
         b->link = it->link;
+        b->rx = it->rx; b->ry = it->ry;
         append(c, ln->lb, b);
         ln->cur = b->x + b->w + mr;
         ln->nfrag++; ln->pend = 0; ln->curfrag = 0; ln->cur_item = -1;
@@ -603,6 +607,14 @@ static void add_text(struct flow *f, const char *text, size_t len, const struct 
     }
 }
 
+/* position: relative offset in px: left wins over right, top over bottom */
+static void rel_offset(const struct b_style *s, int cw, int *dx, int *dy)
+{
+    int l = rl(&s->off[3], cw), r = rl(&s->off[1], cw), t = rl(&s->off[0], cw), b = rl(&s->off[2], cw);
+    *dx = l != AUTO ? l : -nz(r);
+    *dy = t != AUTO ? t : -nz(b);
+}
+
 static void place_block(struct flow *f, const struct b_node *n, const struct b_style *s);
 static void walk(struct flow *f, const struct b_node *parent, const struct b_node *link, uint32_t bg);
 
@@ -642,6 +654,14 @@ static void walk_one(struct flow *f, const struct b_node *ch, const struct b_sty
     case K_inline:
         if (ch->tag == B_T_img) goto atom;
         if (ctl_text(c, ch)) goto atom;
+        if (s->position == K_relative) {                            /* shifts everything inline inside it, not the flow */
+            int sx = c->rel_x, sy = c->rel_y, dx, dy;
+            rel_offset(s, f->cw, &dx, &dy);
+            c->rel_x += dx; c->rel_y += dy;
+            walk(f, ch, (ch->tag == B_T_a && b_attr(ch, "href")) ? ch : link, nbg);
+            c->rel_x = sx; c->rel_y = sy;
+            return;
+        }
         walk(f, ch, (ch->tag == B_T_a && b_attr(ch, "href")) ? ch : link, nbg);
         return;
     case K_contents:
@@ -656,9 +676,17 @@ static void walk_one(struct flow *f, const struct b_node *ch, const struct b_sty
             b = newbox(c, BK_IMG);
             b->node = ch; b->style = s; b->w = w; b->h = h;
             for (int i = 0; i < 4; i++) b->mar[i] = (int16_t)nz(rl(&s->margin[i], f->cw));
-        } else b = layout_box(c, f, ch, s, f->cw, f->defh, AUTO, 1, 0, f->y, 0);
+        } else {
+            int sx = c->rel_x, sy = c->rel_y;
+            c->rel_x = c->rel_y = 0;                                    /* the atom's insides move with it */
+            b = layout_box(c, f, ch, s, f->cw, f->defh, AUTO, 1, 0, f->y, 0);
+            c->rel_x = sx; c->rel_y = sy;
+        }
         struct item *it = item_add(c, IT_ATOM);
-        if (it) { it->box = b; it->st = s; it->font = b_style_font(s); it->link = link; it->bg = nbg; }
+        if (it) {
+            it->box = b; it->st = s; it->font = b_style_font(s); it->link = link; it->bg = nbg;
+            if (s->position == K_relative) { int dx, dy; rel_offset(s, f->cw, &dx, &dy); it->rx = (int16_t)(it->rx + dx); it->ry = (int16_t)(it->ry + dy); }
+        }
         return;
     }
     default:
@@ -789,6 +817,8 @@ static void place_block(struct flow *f, const struct b_node *n, const struct b_s
 {
     struct ctx *c = f->c;
     flush_inline(f);
+    int srx = c->rel_x, sry = c->rel_y;
+    c->rel_x = c->rel_y = 0;                                        /* a block inside a relative inline is not shifted by it */
     int cl = clear_target(f, s), num = 0;
     if (s->display == K_list_item) {
         const char *v = b_attr(n, "value");
@@ -828,11 +858,13 @@ static void place_block(struct flow *f, const struct b_node *n, const struct b_s
     }
     b->x = L + nz(b->mar[3]);
     if (s->position == K_relative) {                                /* shifts the box and its contents, not the flow */
-        int l = rl(&s->off[3], f->cw), r = rl(&s->off[1], f->cw), t = rl(&s->off[0], f->cw), bt = rl(&s->off[2], f->cw);
-        b->x += l != AUTO ? l : -nz(r);
-        b->y += t != AUTO ? t : -nz(bt);
+        int dx, dy;
+        rel_offset(s, f->cw, &dx, &dy);
+        b->x += dx;
+        b->y += dy;
     }
     if (s->display == K_list_item && b->kind == BK_BLOCK) { b->flags |= BF_LISTITEM; add_marker(f, b, num); }
+    c->rel_x = srx; c->rel_y = sry;
     append(c, f->box, b);
 }
 

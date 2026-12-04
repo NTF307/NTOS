@@ -1247,7 +1247,7 @@ static size_t skip_block(const char *s, size_t i, size_t n)                 /* i
     return n;
 }
 
-static int media_feature(const struct b_sheet *sh, const char *f, size_t n)
+static int media_feature(struct b_sheet *sh, const char *f, size_t n)
 {
     const char *colon = memchr(f, ':', n);
     size_t nl = colon ? (size_t)(colon - f) : n;
@@ -1261,8 +1261,11 @@ static int media_feature(const struct b_sheet *sh, const char *f, size_t n)
         struct b_val bv;
         if (t.kind == T_NUM && tok_len(&t, &bv, 1)) v = bv.kind == V_EM || bv.kind == V_REM ? bv.n * 16 / V_FP : bv.n / V_FP;
     }
-    if (nl == 9 && b_strneq_ci(f, "max-width", 9)) return sh->viewport_w <= v;
-    if (nl == 9 && b_strneq_ci(f, "min-width", 9)) return sh->viewport_w >= v;
+    if (nl == 9 && (b_strneq_ci(f, "max-width", 9) || b_strneq_ci(f, "min-width", 9))) {
+        int mx = b_strneq_ci(f, "max-width", 9), bp = (int)v + (mx ? 1 : 0);        /* max-width: v matches while width < v + 1 */
+        if (sh->nbp < 16) sh->bp[sh->nbp++] = bp;
+        return mx ? sh->viewport_w <= v : sh->viewport_w >= v;
+    }
     if (nl == 10 && b_strneq_ci(f, "max-height", 10)) return 1;
     if (nl == 10 && b_strneq_ci(f, "min-height", 10)) return 1;
     if (nl == 5 && b_strneq_ci(f, "hover", 5)) return 1;
@@ -1273,7 +1276,7 @@ static int media_feature(const struct b_sheet *sh, const char *f, size_t n)
     return 0;
 }
 
-static int media_matches(const struct b_sheet *sh, const char *q, size_t n)
+static int media_matches(struct b_sheet *sh, const char *q, size_t n)
 {
     /* comma separated media queries: any may match */
     size_t i = 0;

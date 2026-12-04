@@ -35,6 +35,7 @@ struct b_page {
     int nimg_wanted;                        /* images the loader will try */
     char *sheets[B_MAX_SHEETS]; size_t sheet_len[B_MAX_SHEETS];
     size_t img_bytes;
+    int nlinks;                             /* stylesheet <link>s (slots of sheets[]), for restyling */
 };
 
 struct b_resp {
@@ -71,7 +72,8 @@ struct b_load {
 
 /* Blocking. Returns the page (caller owns one reference) or NULL (ld->err). Cancelled loads return NULL with err "cancelled". */
 struct b_page *b_page_load(struct b_load *ld, const char *url);
-/* New layout of an already loaded page at another width, published as final. 0 or -1. */
+/* New layout of an already loaded page at another width, published as final. When the width crosses an @media breakpoint the
+ * styles are computed again first (from the sheets already fetched). 0 or -1. */
 int b_page_relayout(struct b_load *ld, struct b_page *pg);
 void b_page_ref(struct b_page *pg);
 void b_page_unref(struct b_page *pg);
