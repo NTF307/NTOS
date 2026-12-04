@@ -54,7 +54,23 @@ void test_url(void)
     CHECK_STR(inp("HTTPS://Example.com/A"), "https://Example.com/A");
     CHECK_STR(inp("//cdn.example/x"), "https://cdn.example/x");
     CHECK_STR(inp("javascript:alert(1)"), "ERR");
-    CHECK_STR(inp("file:///etc/passwd"), "ERR");
+    CHECK_STR(inp("file:///etc/passwd"), "file:///etc/passwd");
+    CHECK_STR(inp("/disk/a/../b.html"), "file:///disk/b.html");
+    CHECK_STR(inp("file:///sys/./x/"), "file:///sys/x/");
+    CHECK_STR(res("file:///disk/d/p.html", "img/a.png"), "file:///disk/d/img/a.png");
+    CHECK_STR(res("file:///disk/d/p.html", "../q.html#f"), "file:///disk/q.html#f");
+    CHECK_STR(res("file:///disk/d/p.html", "/root.css"), "file:///root.css");
+    CHECK_STR(res("file:///disk/d/p.html", "#top"), "file:///disk/d/p.html#top");
+    CHECK_STR(res("http://a.example/x", "file:///etc/passwd"), "file:///etc/passwd");
+    {
+        char pth[64];
+        CHECK(b_url_file_path("file:///disk/My%20File.htm?q#f", pth, sizeof pth) == 0 && !strcmp(pth, "/disk/My File.htm"));
+        CHECK(b_url_file_path("file://localhost/a/b", pth, sizeof pth) == 0 && !strcmp(pth, "/a/b"));
+        CHECK(b_url_file_path("file:///a%00b", pth, sizeof pth) == -1);
+        CHECK(b_url_file_path("http://x/", pth, sizeof pth) == -1);
+        CHECK(b_url_file_path("file:///aaaaaaaaaa", pth, 8) == -1);
+        CHECK(b_url_is_file("FILE:///x") && !b_url_is_file("http://x"));
+    }
     CHECK_STR(inp(""), "ERR");
     CHECK_STR(inp("   "), "ERR");
 

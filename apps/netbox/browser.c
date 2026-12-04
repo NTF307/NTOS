@@ -36,7 +36,8 @@ struct br {
     uint32_t gen;
     int loading, have_err, got_first;
     int scroll, content_h, view_w, view_h, restore, restore_on, anchor_on;
-    int last_lay_w;
+    int w_seen, req_w;                      /* window width last seen / last width a relayout was asked for */
+    uint64_t w_seen_at;                     /* when the width last changed (relayout waits until it settles) */
     struct b_pos sel_a, sel_b, find_cur;
     int selecting, moved, down_x, down_y;
     const struct b_node *down_link, *hover_link;
@@ -144,6 +145,7 @@ static void start_nav(struct app *a, const char *url, int push, int restore)
         b->hist[b->hpos].scroll = 0;
     }
     b->gen++;
+    b->req_w = 0;
     b->loading = 1; b->have_err = 0; b->got_first = 0;
     b->restore = restore; b->restore_on = restore >= 0;
     snprintf(b->want, sizeof b->want, "%s", u);
@@ -162,7 +164,7 @@ static void go_input(struct app *a)
     const char *t = te_flatten(&b->addr, &n);
     char u[URL_MAX];
     if (!t || b_url_from_input(t, u, sizeof u) != 0) {
-        snprintf(b->status, sizeof b->status, "Not a web address: only http and https are supported");
+        snprintf(b->status, sizeof b->status, "Not an address I can open: use http, https or file");
         app_invalidate(a);
         return;
     }
@@ -207,7 +209,8 @@ static void follow_link(struct app *a, const struct b_node *link)
     struct br *b = B(a);
     char u[URL_MAX];
     resolve_link(b, link, u, sizeof u);
-    if (!u[0] || !b_url_is_http(u)) { snprintf(b->status, sizeof b->status, "This link type is not supported"); app_invalidate(a); return; }
+    if (!u[0] || (!b_url_is_http(u) && !b_url_is_file(u))) { snprintf(b->status, sizeof b->status, "This link type is not supported"); app_invalidate(a); return; }
+    if (b_url_is_file(u) && b->url[0] && !b_url_is_file(b->url)) { snprintf(b->status, sizeof b->status, "Blocked: web pages cannot open local files"); log_msg("NTOS: browser blocked file link"); app_invalidate(a); return; }
     char cur[URL_MAX], tgt[URL_MAX];
     snprintf(cur, sizeof cur, "%s", b->url);
     snprintf(tgt, sizeof tgt, "%s", u);
@@ -260,6 +263,7 @@ static void take_event(struct app *a, struct br_event *ev)
     if (new_doc) {
         clear_selection(b);
         b->hover_link = b->down_link = 0;
+        b->hover_url[0] = 0;
         b->selecting = 0;
         b->find_ver++;
         snprintf(b->url, sizeof b->url, "%s", b->pg->url);
@@ -630,21 +634,21 @@ static int event(struct app *a, const struct ntos_event *e)
 static void tick(struct app *a, uint64_t now)
 {
     struct br *b = B(a);
-    (void)now;
     struct br_event ev;
     int guard = 0;
     while (guard++ < 8 && br_backend->poll(br_backend->ctx, &ev)) take_event(a, &ev);
+    /* resize: lay the page out again (no fetch, no parse) 150 ms after the width stopped changing, and only between loads */
+    if (b->view_w != b->w_seen) { b->w_seen = b->view_w; b->w_seen_at = now; }
+    else if (b->lay && !b->loading && b->view_w != b->lay->viewport_w && b->view_w != b->req_w && now - b->w_seen_at >= 150) {
+        b->req_w = b->view_w;
+        br_backend->relayout(br_backend->ctx, b->view_w, b->view_h);
+    }
     if (b->loading) a->wants_fast = 0;
 }
 
 static void resized(struct app *a)
 {
-    struct br *b = B(a);
-    update_geometry(a);
-    if (b->lay && b->view_w != b->last_lay_w && !b->loading) {
-        b->last_lay_w = b->view_w;
-        br_backend->relayout(br_backend->ctx, b->view_w, b->view_h);
-    } else if (b->lay) b->last_lay_w = b->lay->viewport_w;
+    update_geometry(a);                                                 /* the layout follows once the width has settled: see tick */
     app_invalidate(a);
 }
 

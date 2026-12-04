@@ -2273,6 +2273,7 @@ static void video_errors(void)
     hostwm_press(&H, KEY_ESC, 0); hostwm_step(&H);
     /* opened from Files by extension */
     CHECK(!strcmp(app_for_file("x.AVI"), "video") && app_find("video") == &app_video);
+    CHECK(!strcmp(app_for_file("page.HTM"), "browser") && !strcmp(app_for_file("a.html"), "browser") && !strcmp(app_for_file("a.css"), "editor"));
     ctrl(0x1A); hostwm_step(&H);
     finish();
 }

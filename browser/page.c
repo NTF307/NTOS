@@ -48,9 +48,10 @@ static void resp_free(const struct b_mem *m, struct b_resp *r)
     r->data = 0; r->len = 0;
 }
 
-/* GET with redirects and content decoding. final_url receives the URL of the last response. Returns 0 (any HTTP status in
+/* GET with redirects and content decoding. `from` is the page asking (NULL for a typed address): web pages may not read local
+ * files, neither directly nor through a redirect. final_url receives the URL of the last response. Returns 0 (any HTTP status in
  * r->status), or a negative value with a message in err. */
-static int fetch_follow(struct b_load *ld, const char *url, size_t max, struct b_resp *r, char *final_url, char *err, size_t errcap)
+static int fetch_follow(struct b_load *ld, const char *from, const char *url, size_t max, struct b_resp *r, char *final_url, char *err, size_t errcap)
 {
     const struct b_fetcher *f = ld->fetch;
     char cur[B_URL_MAX];
@@ -60,7 +61,10 @@ static int fetch_follow(struct b_load *ld, const char *url, size_t max, struct b
         if (f->cancelled && f->cancelled(f->ctx)) { strcpy(err, "cancelled"); return -2; }
         memset(r, 0, sizeof *r);
         b_url_strip_fragment(cur);
-        if (!b_url_is_http(cur)) { strcpy(err, "unsupported URL scheme"); return -1; }
+        uint64_t now_s = f->now_s ? f->now_s(f->ctx) : 0;
+        if (ld->jar) b_jar_header(ld->jar, cur, now_s, r->req_cookie, sizeof r->req_cookie);
+        if (!b_url_is_http(cur) && !b_url_is_file(cur)) { strcpy(err, "unsupported URL scheme"); return -1; }
+        if (b_url_is_file(cur) && !b_url_is_file(from ? from : url)) { strcpy(err, "blocked: web pages cannot read local files"); return -1; }
         if (f->get(f->ctx, cur, max, r) < 0) {
             size_t n = strlen(r->err);
             if (n >= errcap) n = errcap - 1;
@@ -69,6 +73,7 @@ static int fetch_follow(struct b_load *ld, const char *url, size_t max, struct b
             resp_free(ld->mem, r);
             return -1;
         }
+        if (ld->jar) for (int i = 0; i < r->nset && i < 6; i++) b_jar_set(ld->jar, cur, r->set_cookie[i], now_s);
         if ((r->status == 301 || r->status == 302 || r->status == 303 || r->status == 307 || r->status == 308) && r->location[0]) {
             char next[B_URL_MAX];
             int ok = b_url_resolve(cur, r->location, next, sizeof next) == 0;
@@ -163,7 +168,7 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
 {
     struct b_resp r;
     char fin[B_URL_MAX], err[96];
-    if (fetch_follow(ld, url, MAX_IMG_BYTES, &r, fin, err, sizeof err) < 0) return -1;
+    if (fetch_follow(ld, pg->url, url, MAX_IMG_BYTES, &r, fin, err, sizeof err) < 0) return -1;
     int rc = -1;
     struct ntos_image_info info;
     if (r.status == 200 && r.data && ntos_image_info(r.data, r.len, &info) == 0 && info.width > 0 && info.height > 0 &&
@@ -188,7 +193,7 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
     struct b_resp r;
     char fin[B_URL_MAX];
     ld->err[0] = 0;
-    if (fetch_follow(ld, url, MAX_HTML, &r, fin, ld->err, sizeof ld->err) < 0) return 0;
+    if (fetch_follow(ld, 0, url, MAX_HTML, &r, fin, ld->err, sizeof ld->err) < 0) return 0;
     struct b_page *pg = m->alloc(m->ctx, sizeof *pg);
     if (!pg) { resp_free(m, &r); strcpy(ld->err, "out of memory"); return 0; }
     memset(pg, 0, sizeof *pg);
@@ -239,7 +244,7 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
         struct b_resp cr;
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) { strcpy(ld->err, "cancelled"); b_page_unref(pg); return 0; }
         if (b_url_resolve(base, hrefs[i], u, sizeof u) != 0) continue;
-        if (fetch_follow(ld, u, MAX_CSS, &cr, f2, e, sizeof e) < 0) continue;
+        if (fetch_follow(ld, pg->url, u, MAX_CSS, &cr, f2, e, sizeof e) < 0) continue;
         if (cr.status == 200 && cr.data) { pg->sheets[i] = (char *)cr.data; pg->sheet_len[i] = cr.len; ext[i] = pg->sheets[i]; extn[i] = cr.len; }
         else resp_free(m, &cr);
     }
@@ -266,7 +271,7 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
         const char *src = b_attr(imgs[i], "src");
         char u[B_URL_MAX];
         seen[i] = 0;
-        if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !b_url_is_http(u)) continue;
+        if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
         b_url_strip_fragment(u);
         seen[i] = fnv(u);
         struct b_pimg pi;
@@ -296,25 +301,49 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
 }
 
 /* ---- anchors ----------------------------------------------------------------------------------------------- */
-static const struct b_box *anchor_rec(const struct b_box *b, const char *name, int ox, int oy, int depth, int *y)
+/* The element a fragment names: id="name" on any element, or <a name="name">; first in document order. */
+static const struct b_node *anchor_node(const struct b_node *root, const char *name)
+{
+    const struct b_node *c = root;
+    while (c) {
+        if (c->type == B_NODE_ELEMENT) {
+            const char *id = b_attr(c, "id"), *nm = c->tag == B_T_a ? b_attr(c, "name") : 0;
+            if ((id && !strcmp(id, name)) || (nm && !strcmp(nm, name))) return c;
+        }
+        if (c->first) { c = c->first; continue; }
+        while (c && !c->next) c = c->parent;
+        if (!c) break;
+        c = c->next;
+    }
+    return 0;
+}
+
+/* Page y of the first box made from `want` (a block or atom of that element, or a text fragment of that text node). */
+static int locate(const struct b_box *b, const struct b_node *want, int oy, int depth, int *y)
 {
     int ay = oy + b->y;
-    if (b->node && b->kind == BK_BLOCK) {
-        const char *id = b_attr(b->node, "id");
-        if (id && !strcmp(id, name)) { *y = ay; return b; }
-    }
+    if ((b->node == want && b->kind != BK_LINE) || b->tn == want) { *y = ay; return 1; }
     if (depth > 100) return 0;
-    int cy = ay + b->bor[0] + b->pad[0];
-    if (b->kind == BK_LINE) cy = ay;
-    for (const struct b_box *c = b->first; c; c = c->next) { const struct b_box *r = anchor_rec(c, name, 0, cy, depth + 1, y); if (r) return r; }
+    int cy = b->kind == BK_LINE ? ay : ay + b->bor[0] + b->pad[0];
+    for (const struct b_box *c = b->first; c; c = c->next) if (locate(c, want, cy, depth + 1, y)) return 1;
     return 0;
 }
 
 int b_layout_anchor_y(const struct b_layout *L, const char *name, int *page_y)
 {
-    if (!L->root || !name || !*name) return 0;
-    int y = 0;
-    if (!anchor_rec(L->root, name, 0, 0, 0, &y)) return 0;
-    *page_y = y;
-    return 1;
+    if (!L->root || !L->root->node || !name || !*name) return 0;
+    const struct b_node *top = L->root->node;
+    while (top->parent) top = top->parent;
+    const struct b_node *t = anchor_node(top, name);
+    /* an inline element has no box of its own: scroll to the first thing laid out at or after it, in document order */
+    const struct b_node *c = t;
+    for (int tries = 0; c && tries < 64; tries++) {
+        int y;
+        if (locate(L->root, c, 0, 0, &y)) { *page_y = y; return 1; }
+        if (c->first) { c = c->first; continue; }
+        while (c && !c->next) c = c->parent;
+        if (!c) break;
+        c = c->next;
+    }
+    return 0;
 }

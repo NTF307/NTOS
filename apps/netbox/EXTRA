@@ -27,6 +27,7 @@ browser/paint.c
 browser/mem.c
 browser/encoding.c
 browser/url.c
+browser/cookie.c
 browser/page.c
 gui/image/inflate.c
 gui/image/image.c

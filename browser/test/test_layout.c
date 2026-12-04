@@ -196,6 +196,17 @@ void test_layout(void)
     CHECK(find(L->root, "f")->x == 160 && find(L->root, "a")->first->w == 160);
     L = run("<div id=f style='float:left;width:40px;height:100px'></div><p id=a style='clear:left;margin:0'>text</p>", "", 200);
     CHECK(find(L->root, "a")->y == 100);
+    L = run("<div style='float:left;width:40px;height:100px'></div><div style='clear:both'></div><p id=a style='margin:0'>text</p>", "", 200);
+    CHECK(find(L->root, "a")->y == 100);                                                /* an empty clearing block still clears */
+    /* ---- position: relative moves the box, not the flow ---- */
+    L = run("<p id=a style='margin:0;position:relative;left:10px;top:5px'>x</p><p id=b style='margin:0'>y</p>", "", 200);
+    CHECK(find(L->root, "a")->x == 10 && find(L->root, "a")->y == 5 && find(L->root, "b")->x == 0 && find(L->root, "b")->y == lh);
+    L = run("<p id=a style='margin:0;position:relative;right:7px;bottom:3px'>x</p>", "", 200);
+    CHECK(find(L->root, "a")->x == -7 && find(L->root, "a")->y == -3);
+    L = run("<p id=a style='margin:0;position:relative;left:10%;top:auto'>x</p>", "", 200);
+    CHECK(find(L->root, "a")->x == 20 && find(L->root, "a")->y == 0);
+    L = run("<p id=a style='margin:0;left:10px;top:5px'>x</p>", "", 200);
+    CHECK(find(L->root, "a")->x == 0 && find(L->root, "a")->y == 0);                    /* static: offsets ignored */
     L = run("<div id=f style='float:left;width:40px;height:30px'>ab</div><div id=g style='float:left;width:40px;height:30px'></div>", "", 200);
     CHECK(find(L->root, "g")->x == 40 && find(L->root, "g")->y == 0);
     L = run("<div id=f style='float:left;width:150px;height:30px'></div><div id=g style='float:left;width:150px;height:30px'></div>", "", 200);

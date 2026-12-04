@@ -27,6 +27,40 @@ int b_url_is_http(const char *url)
     return b_strneq_ci(url, "http://", 7) || b_strneq_ci(url, "https://", 8);
 }
 
+int b_url_is_file(const char *url)
+{
+    return b_strneq_ci(url, "file://", 7);
+}
+
+/* http(s) and file URLs share the scheme://authority/path shape (the authority of a file URL is empty) */
+static int hier(const char *url) { return b_url_is_http(url) || b_url_is_file(url); }
+
+static int hexv(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int b_url_file_path(const char *url, char *out, size_t cap)
+{
+    if (!b_url_is_file(url)) return -1;
+    const char *p = url + 7;
+    if (b_strneq_ci(p, "localhost/", 10)) p += 9;
+    if (*p != '/') return -1;
+    size_t o = 0;
+    for (; *p && *p != '?' && *p != '#'; p++) {
+        int c = (unsigned char)*p;
+        if (c == '%' && hexv(p[1]) >= 0 && hexv(p[2]) >= 0) { c = hexv(p[1]) * 16 + hexv(p[2]); p += 2; }
+        if (c == 0) return -1;
+        if (o + 1 >= cap) return -1;
+        out[o++] = (char)c;
+    }
+    out[o] = 0;
+    return 0;
+}
+
 const char *b_url_fragment(const char *url)
 {
     const char *h = strchr(url, '#');
@@ -103,7 +137,7 @@ int b_url_resolve(const char *base, const char *ref, char *out, size_t cap)
         if (strlen(r) >= cap) return -1;
         strcpy(out, r);
         for (size_t i = 0; i < sl; i++) out[i] = (char)b_lower((unsigned char)out[i]);
-        if (b_url_is_http(out)) {
+        if (hier(out)) {
             const char *a = strstr(out, "://") + 3;
             const char *slash = a + span_not(a, "/?#");
             if (!*slash) { if (strlen(out) + 2 > cap) return -1; strcat(out, "/"); }
@@ -117,7 +151,7 @@ int b_url_resolve(const char *base, const char *ref, char *out, size_t cap)
         }
         return 0;
     }
-    if (!base || !has_scheme(base, &sl) || !b_url_is_http(base)) return -1;
+    if (!base || !has_scheme(base, &sl) || !hier(base)) return -1;
     const char *auth = strstr(base, "://") + 3;
     size_t alen = span_not(auth, "/?#");
     size_t abs_end = (size_t)(auth - base) + alen;                       /* end of scheme://authority */
@@ -169,8 +203,15 @@ int b_url_from_input(const char *in, char *out, size_t cap)
     t[n] = 0;
     size_t sl;
     if (has_scheme(t, &sl) && strncmp(t + sl, "://", 3) == 0) {
-        if (!b_url_is_http(t)) return -1;
+        if (!hier(t)) return -1;
         return b_url_resolve(t, t, out, cap);
+    }
+    if (t[0] == '/' && t[1] != '/') {                            /* a plain path is a local file */
+        char full[1100];
+        if (n + 8 >= sizeof full) return -1;
+        strcpy(full, "file://");
+        strcat(full, t);
+        return b_url_resolve(full, full, out, cap);
     }
     if (has_scheme(t, &sl) && !b_isdigit((unsigned char)t[sl + 1])) return -1;     /* javascript:, mailto:, data: ... */
     const char *scheme = "https://";
