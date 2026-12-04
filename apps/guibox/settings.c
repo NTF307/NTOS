@@ -205,27 +205,39 @@ static void note(struct ntos_gc *gc, const struct ntos_theme *th, int x, int y, 
 
 
 /* ---- Date & time ---- */
-static const struct { int16_t min; const char *label; } TZ[] = {
-    { -720, "UTC-12:00  Baker Island" }, { -660, "UTC-11:00  Pago Pago" }, { -600, "UTC-10:00  Honolulu" },
-    { -540, "UTC-09:00  Anchorage" }, { -480, "UTC-08:00  Los Angeles, Vancouver" }, { -420, "UTC-07:00  Denver, Phoenix" },
-    { -360, "UTC-06:00  Chicago, Mexico City" }, { -300, "UTC-05:00  New York, Toronto" }, { -240, "UTC-04:00  Halifax, Santiago" },
-    { -210, "UTC-03:30  St. John's" }, { -180, "UTC-03:00  S\xC3\xA3o Paulo, Buenos Aires" }, { -120, "UTC-02:00  South Georgia" },
-    { -60, "UTC-01:00  Azores, Cape Verde" }, { 0, "UTC  London, Lisbon, Dublin" }, { 60, "UTC+01:00  Paris, Berlin, Rome" },
-    { 120, "UTC+02:00  Athens, Cairo, Helsinki" }, { 180, "UTC+03:00  Moscow, Istanbul, Riyadh" }, { 210, "UTC+03:30  Tehran" },
-    { 240, "UTC+04:00  Dubai, Baku" }, { 270, "UTC+04:30  Kabul" }, { 300, "UTC+05:00  Karachi, Tashkent" },
-    { 330, "UTC+05:30  Mumbai, New Delhi" }, { 345, "UTC+05:45  Kathmandu" }, { 360, "UTC+06:00  Dhaka, Almaty" },
-    { 390, "UTC+06:30  Yangon" }, { 420, "UTC+07:00  Bangkok, Jakarta, Hanoi" }, { 480, "UTC+08:00  Beijing, Singapore, Perth" },
-    { 540, "UTC+09:00  Tokyo, Seoul" }, { 570, "UTC+09:30  Adelaide, Darwin" }, { 600, "UTC+10:00  Sydney, Brisbane" },
-    { 660, "UTC+11:00  Noum\xC3\xA9" "a, Solomon Islands" }, { 720, "UTC+12:00  Auckland, Fiji" }, { 780, "UTC+13:00  Tonga, Samoa" },
-    { 840, "UTC+14:00  Kiritimati" },
+/* standard offset, summer-time rule, label */
+static const struct { int16_t min; uint8_t dst; const char *label; } TZ[] = {
+    { -720, 0, "UTC-12:00  Baker Island" }, { -660, 0, "UTC-11:00  Pago Pago" },
+    { -600, 0, "UTC-10:00  Honolulu" }, { -540, NTOS_DST_US, "UTC-09:00  Anchorage" },
+    { -480, NTOS_DST_US, "UTC-08:00  Los Angeles, Vancouver" }, { -420, NTOS_DST_US, "UTC-07:00  Denver, Edmonton" },
+    { -420, 0, "UTC-07:00  Phoenix" }, { -360, NTOS_DST_US, "UTC-06:00  Chicago, Winnipeg" },
+    { -360, 0, "UTC-06:00  Mexico City, Costa Rica" }, { -300, NTOS_DST_US, "UTC-05:00  New York, Toronto" },
+    { -300, 0, "UTC-05:00  Bogot\xC3\xA1, Lima" }, { -240, NTOS_DST_US, "UTC-04:00  Halifax" },
+    { -240, 0, "UTC-04:00  Caracas, La Paz" }, { -210, NTOS_DST_US, "UTC-03:30  St. John's" },
+    { -180, 0, "UTC-03:00  S\xC3\xA3o Paulo, Buenos Aires" }, { -120, 0, "UTC-02:00  South Georgia" },
+    { -60, NTOS_DST_EU, "UTC-01:00  Azores" }, { -60, 0, "UTC-01:00  Cape Verde" },
+    { 0, NTOS_DST_EU, "UTC  London, Lisbon, Dublin" }, { 0, 0, "UTC  Reykjavik, Accra" },
+    { 60, NTOS_DST_EU, "UTC+01:00  Paris, Berlin, Rome, Madrid" }, { 60, 0, "UTC+01:00  Lagos, Algiers" },
+    { 120, NTOS_DST_EU, "UTC+02:00  Athens, Helsinki, Kyiv" }, { 120, 0, "UTC+02:00  Cairo, Johannesburg" },
+    { 180, 0, "UTC+03:00  Moscow, Istanbul, Riyadh" }, { 210, 0, "UTC+03:30  Tehran" },
+    { 240, 0, "UTC+04:00  Dubai, Baku" }, { 270, 0, "UTC+04:30  Kabul" },
+    { 300, 0, "UTC+05:00  Karachi, Tashkent" }, { 330, 0, "UTC+05:30  Mumbai, New Delhi" },
+    { 345, 0, "UTC+05:45  Kathmandu" }, { 360, 0, "UTC+06:00  Dhaka, Almaty" },
+    { 390, 0, "UTC+06:30  Yangon" }, { 420, 0, "UTC+07:00  Bangkok, Jakarta, Hanoi" },
+    { 480, 0, "UTC+08:00  Beijing, Singapore, Perth" }, { 540, 0, "UTC+09:00  Tokyo, Seoul" },
+    { 570, NTOS_DST_AU, "UTC+09:30  Adelaide" }, { 570, 0, "UTC+09:30  Darwin" },
+    { 600, NTOS_DST_AU, "UTC+10:00  Sydney, Melbourne" }, { 600, 0, "UTC+10:00  Brisbane" },
+    { 660, 0, "UTC+11:00  Noum\xC3\xA9" "a, Solomon Islands" }, { 720, NTOS_DST_NZ, "UTC+12:00  Auckland" },
+    { 720, 0, "UTC+12:00  Fiji" }, { 780, 0, "UTC+13:00  Tonga, Samoa" },
+    { 840, 0, "UTC+14:00  Kiritimati" },
 };
 #define NTZ ((int)(sizeof TZ / sizeof TZ[0]))
 
-static int tz_index(int min)
+static int tz_index(int min, int dst)
 {
-    int best = 13;
-    for (int i = 0; i < NTZ; i++) if (TZ[i].min == min) return i;
-    return best;
+    int best = -1;
+    for (int i = 0; i < NTZ; i++) if (TZ[i].min == min) { if (TZ[i].dst == dst) return i; if (best < 0) best = i; }
+    return best >= 0 ? best : 18;                                     /* London */
 }
 
 static void time_load(struct app *a)
@@ -250,6 +262,9 @@ static void time_apply(struct app *a)                     /* zone / clock mode: 
         app_cat_u(b, sizeof b, (uint64_t)v);
         a->env->pref_set(a->env->ctx, "time", "tz", b);
         a->env->pref_set(a->env->ctx, "time", "rtc", s->tc.rtc_local ? "local" : "utc");
+        b[0] = 0;
+        app_cat_u(b, sizeof b, s->tc.dst);
+        a->env->pref_set(a->env->ctx, "time", "dst", b);
     }
     app_invalidate(a);
 }
@@ -274,7 +289,8 @@ static void local_text(struct app *a, char *b, size_t n)
     static const char *const MO[12] = { "January", "February", "March", "April", "May", "June", "July", "August",
                                         "September", "October", "November", "December" };
     struct st *s = ST(a);
-    uint64_t t = a->env->utc_now(a->env->ctx) + (uint64_t)((int64_t)s->tc.tz_min * 60);
+    int64_t u = (int64_t)a->env->utc_now(a->env->ctx);
+    uint64_t t = (uint64_t)(u + ntos_utc_offset(&s->tc, u));
     int y, mo, d, wd;
     civil(t, &y, &mo, &d, &wd);
     int sod = (int)(t % 86400), h = sod / 3600;
@@ -310,7 +326,7 @@ static void paint_time(struct app *a, struct ntos_gc *gc, const struct ntos_them
     if (!s->tc_ok) return;
     struct ntos_rect zb = tzbox_rect(a);
     ntos_font_draw(gc, f, m->x, zb.y + fy, "Time zone", -1, th->text);
-    ntos_ui_textfield(gc, th, &zb, TZ[tz_index(s->tc.tz_min)].label, "", -1, app_hot(a, &zb) ? NTOS_UI_HOVER : 0);
+    ntos_ui_textfield(gc, th, &zb, TZ[tz_index(s->tc.tz_min, s->tc.dst)].label, "", -1, app_hot(a, &zb) ? NTOS_UI_HOVER : 0);
     for (int i = 0; i < 2; i++) { struct ntos_rect r = tzbtn_rect(a, i); app_button(a, gc, th, &r, i ? ">" : "<", 0); }
     static const char *const CHK[2] = { "The PC's clock keeps local time (as Windows does)", "Set the time automatically from the internet" };
     for (int i = 0; i < 2; i++) {
@@ -333,10 +349,11 @@ static void time_zone_step(struct app *a, int d)
 {
     struct st *s = ST(a);
     if (!s->tc_ok) return;
-    int i = tz_index(s->tc.tz_min) + d;
+    int i = tz_index(s->tc.tz_min, s->tc.dst) + d;
     if (i < 0) i = NTZ - 1;
     if (i >= NTZ) i = 0;
     s->tc.tz_min = TZ[i].min;
+    s->tc.dst = TZ[i].dst;
     time_apply(a);
 }
 
@@ -344,7 +361,8 @@ static void time_set_prompt(struct app *a)
 {
     char now[24] = "";
     struct st *s = ST(a);
-    uint64_t t = a->env->utc_now(a->env->ctx) + (uint64_t)((int64_t)s->tc.tz_min * 60);
+    int64_t u = (int64_t)a->env->utc_now(a->env->ctx);
+    uint64_t t = (uint64_t)(u + ntos_utc_offset(&s->tc, u));
     int y, mo, d, wd;
     civil(t, &y, &mo, &d, &wd);
     app_cat_u(now, sizeof now, (uint64_t)y); app_cat(now, sizeof now, "-"); two(now, sizeof now, mo); app_cat(now, sizeof now, "-");
@@ -354,7 +372,7 @@ static void time_set_prompt(struct app *a)
 }
 
 /* "YYYY-MM-DD HH:MM[:SS]" local -> unix UTC, or -1 */
-static int64_t time_parse(const char *t, int tz_min)
+static int64_t time_parse(const char *t, const struct ntos_time_config *tc)
 {
     int v[6] = { 0, 0, 0, 0, 0, 0 }, k = 0;
     for (const char *p = t; *p && k < 6; ) {
@@ -365,13 +383,14 @@ static int64_t time_parse(const char *t, int tz_min)
     if (k < 5 || v[0] < 2000 || v[0] > 2099 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 59) return -1;
     int64_t y = v[0] - (v[1] <= 2), era = y / 400, yoe = y - era * 400;
     int64_t doy = (153 * (v[1] + (v[1] > 2 ? -3 : 9)) + 2) / 5 + v[2] - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return (era * 146097 + doe - 719468) * 86400 + v[3] * 3600 + v[4] * 60 + v[5] - (int64_t)tz_min * 60;
+    int64_t l = (era * 146097 + doe - 719468) * 86400 + v[3] * 3600 + v[4] * 60 + v[5];
+    return l - ntos_utc_offset(tc, l - (int64_t)tc->tz_min * 60);
 }
 
 static void time_set_done(struct app *a, const char *text)
 {
     struct st *s = ST(a);
-    int64_t t = time_parse(text, s->tc.tz_min);
+    int64_t t = time_parse(text, &s->tc);
     int r = t < 0 ? -NTOS_EINVAL : a->env->time_set(a->env->ctx, (uint64_t)t);
     if (r < 0) {
         app_msgbox(a, D_TIME_ERR, "Date & time", t < 0 ? "Type the date and time like 2026-12-04 21:30 (years 2000 to 2099)."

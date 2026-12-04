@@ -585,7 +585,7 @@ static uint64_t env_utc_now(void *ctx) { return ((struct hostwm *)ctx)->utc; }
 static int env_time_config(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get)
 {
     struct hostwm *h = ctx;
-    if (set) { if (set->tz_min < -720 || set->tz_min > 840) return -NTOS_EINVAL; h->tcfg = *set; h->tcfg_sets++; }
+    if (set) { if (set->tz_min < -720 || set->tz_min > 840 || set->dst >= NTOS_DST_COUNT) return -NTOS_EINVAL; h->tcfg = *set; h->tcfg_sets++; }
     if (get) *get = h->tcfg;
     return 0;
 }

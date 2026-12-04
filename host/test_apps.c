@@ -1330,6 +1330,35 @@ static void test_prefs(void)
 }
 
 /* lib/sntp.c: request / reply */
+/* daylight-saving transitions (include/ntos/sysconf.h), 2026, one second either side */
+static int64_t dst_off(int tz, int rule, int64_t t)
+{
+    struct ntos_time_config c;
+    memset(&c, 0, sizeof c);
+    c.tz_min = (int16_t)tz; c.dst = (uint8_t)rule;
+    return ntos_utc_offset(&c, t);
+}
+
+static void test_dst(void)
+{
+    static const struct { int tz, rule; int64_t on, off; } k[] = {
+        { 60, NTOS_DST_EU, 1774746000, 1792890000 },     /* Paris: 29 Mar 01:00 UTC .. 25 Oct 01:00 UTC */
+        { 0, NTOS_DST_EU, 1774746000, 1792890000 },      /* London: same instants */
+        { -300, NTOS_DST_US, 1772953200, 1793512800 },   /* New York: 8 Mar 02:00 EST .. 1 Nov 02:00 EDT */
+        { -480, NTOS_DST_US, 1772953200 + 3 * 3600, 1793512800 + 3 * 3600 },   /* Los Angeles: local 02:00 too */
+        { 600, NTOS_DST_AU, 1791043200, 1775318400 },    /* Sydney: 4 Oct 02:00 AEST .. 5 Apr 03:00 AEDT */
+        { 720, NTOS_DST_NZ, 1790431200, 1775311200 },    /* Auckland: 27 Sep 02:00 .. 5 Apr 03:00 */
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        int64_t std = k[i].tz * 60;
+        CHECK(dst_off(k[i].tz, k[i].rule, k[i].on - 1) == std && dst_off(k[i].tz, k[i].rule, k[i].on) == std + 3600);
+        CHECK(dst_off(k[i].tz, k[i].rule, k[i].off - 1) == std + 3600 && dst_off(k[i].tz, k[i].rule, k[i].off) == std);
+    }
+    CHECK(dst_off(60, NTOS_DST_EU, 1806195600 - 1) == 3600 && dst_off(60, NTOS_DST_EU, 1806195600) == 7200);   /* 2027 */
+    CHECK(dst_off(60, NTOS_DST_NONE, 1780000000) == 3600 && dst_off(-210, NTOS_DST_NONE, 0) == -210 * 60);
+    CHECK(dst_off(600, NTOS_DST_AU, 1767225600) == 39600 && dst_off(600, NTOS_DST_AU, 1782864000) == 36000);  /* Jan: summer, Jul: winter */
+}
+
 static void test_sntp(void)
 {
     uint8_t q[NTOS_SNTP_LEN], r[NTOS_SNTP_LEN];
@@ -1361,12 +1390,13 @@ static void test_settings_time_mouse(void)
     hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 36 + 16, my + 118 + 16, NTOS_BTN_LEFT);   /* zone > : UTC+01:00 */
     hostwm_settle(&H);
     char v[16];
-    CHECK(H.tcfg.tz_min == 60 && H.tcfg_sets == 1);
+    CHECK(H.tcfg.tz_min == 60 && H.tcfg.dst == NTOS_DST_EU && H.tcfg_sets == 1);                   /* Paris: EU summer time */
     CHECK(H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "60"));
-    hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);         /* < twice: UTC-01:00 */
-    hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);
+    CHECK(H.env.pref_get(&H, "time", "dst", v, sizeof v) == 0 && !strcmp(v, "1"));
+    for (int i = 0; i < 3; i++)                                                               /* < 3 times: Reykjavik, London, Cape Verde */
+        hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);
     hostwm_settle(&H);
-    CHECK(H.tcfg.tz_min == -60 && H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "-60"));
+    CHECK(H.tcfg.tz_min == -60 && H.tcfg.dst == NTOS_DST_NONE && H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "-60"));
     hostwm_app_click(&H, a, mx + 8, my + 170 + 12, NTOS_BTN_LEFT);                       /* hardware clock in local time */
     hostwm_settle(&H);
     CHECK(H.tcfg.rtc_local == 1 && H.env.pref_get(&H, "time", "rtc", v, sizeof v) == 0 && !strcmp(v, "local"));
@@ -2741,6 +2771,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_settings_display();
     test_prefs();
     test_sntp();
+    test_dst();
     test_settings_time_mouse();
     test_settings_devices();
     test_settings_net_sound();

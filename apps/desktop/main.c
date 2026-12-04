@@ -70,7 +70,8 @@ static void get_time(void *ctx, struct shell_time *t)
     struct ntos_time_config tc;                                      /* local time: UTC + the zone (Settings > Date & time) */
     memset(&tc, 0, sizeof tc);
     sys_time_config(0, &tc);
-    uint64_t s = (uint64_t)((int64_t)sys_rtc_time() + (int64_t)tc.tz_min * 60), d = s / 86400, sod = s % 86400;
+    int64_t utc = (int64_t)sys_rtc_time();
+    uint64_t s = (uint64_t)(utc + ntos_utc_offset(&tc, utc)), d = s / 86400, sod = s % 86400;
     int64_t z = (int64_t)d + 719468, era = z / 146097, doe = z - era * 146097;
     int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;

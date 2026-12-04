@@ -1366,12 +1366,17 @@ def main():
             report("sysconf (mouse, clock, internet time)", ok, info, text, err)
         if want("theme"):                        # Settings > Appearance saved in /config/desktop.conf: applied at boot
             th_img = Path(tmp) / "ntos-theme.img"
-            with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=3\n"})
+            # time.conf as saved before summer time existed (no dst=): Paris gets the EU rule
+            with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=3\n",
+                                           "CONFIG/time.conf": b"tz=60\nntp=0\n"})
             text, err = boot("bios-floppy", th_img, 2, a.timeout or 120, tmp,
                              lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: theme" in t, a.verbose, "theme")
-            ok = "NTOS: desktop: theme dark accent=teal wallpaper=Fox" in text
+            ok = ("NTOS: desktop: theme dark accent=teal wallpaper=Fox" in text
+                  and "NTOS: time: zone UTC+1:00, summer time EU, hardware clock in UTC" in text)
             line = re.search(r"NTOS: desktop: theme.*", text)
-            report("theme from desktop.conf (dark, accent, wallpaper)", ok, line.group(0) if line else "no theme line", text, err)
+            zone = re.search(r"NTOS: time: zone.*", text)
+            report("desktop.conf + time.conf at boot (theme, accent, wallpaper, summer time)", ok,
+                   f"{line.group(0) if line else 'no theme line'} | {zone.group(0) if zone else 'no zone line'}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
