@@ -4,6 +4,7 @@
 #include "encoding.h"
 #include "url.h"
 #include "../gui/image/image.h"
+#include "gif.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -182,7 +183,14 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
     if (fetch_follow(ld, pg->url, url, MAX_IMG_BYTES, &r, fin, err, sizeof err, 0, 0) < 0) return -1;
     int rc = -1;
     struct ntos_image_info info;
-    if (r.status == 200 && r.data && ntos_image_info(r.data, r.len, &info) == 0 && info.width > 0 && info.height > 0 &&
+    int gw, gh;
+    if (r.status == 200 && r.data && b_gif_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
+        pg->img_bytes + (size_t)gw * (size_t)gh * 4 <= MAX_IMG_TOTAL) {
+        size_t pxb = (size_t)gw * (size_t)gh * 4;
+        uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
+        if (px && b_gif_decode(r.data, r.len, px, gw) == 0) { out->px = px; out->w = gw; out->h = gh; pg->img_bytes += pxb; rc = 0; }
+        else if (px) ld->mem->free(ld->mem->ctx, px);
+    } else if (r.status == 200 && r.data && ntos_image_info(r.data, r.len, &info) == 0 && info.width > 0 && info.height > 0 &&
         (uint64_t)info.width * (uint64_t)info.height <= MAX_IMG_PIXELS && pg->img_bytes + (size_t)info.width * (size_t)info.height * 4 <= MAX_IMG_TOTAL) {
         size_t pxb = (size_t)info.width * (size_t)info.height * 4;
         uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
