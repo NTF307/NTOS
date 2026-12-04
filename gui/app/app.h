@@ -102,6 +102,8 @@ struct app_env {
      * the device name; sync writes everything out now */
     int (*persist_status)(void *ctx, struct app_persist *out);
     int (*sync)(void *ctx);
+    /* optional: the hardware list (PCI devices with their drivers, disks) -> count, or -errno */
+    int (*dev_list)(void *ctx, struct ntos_dev_info *out, int max);
 };
 
 /* menu bar / popup menu items */

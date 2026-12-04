@@ -102,6 +102,7 @@ enum ntos_syscall {
                                   NTOS_RTC_HW also writes the PC's hardware clock (in UTC or local time, as configured);
                                   without it only NTOS's own clock is adjusted, until restart (internet time does this,
                                   so another OS sharing the hardware clock is never disturbed). SYS_RTC_TIME is UTC */
+    SYS_DEV_LIST      = 0x48,  /* (struct ntos_dev_info *out, int max) -> count: PCI devices (and their drivers), disks */
     SYS_INPUT_CONFIG  = 0x47,  /* (const struct ntos_input_config *set or NULL, struct ntos_input_config *get or NULL)
                                   -> 0: pointer speed, acceleration, left-handed buttons, scroll direction */
 

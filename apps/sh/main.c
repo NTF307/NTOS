@@ -156,6 +156,25 @@ static int cmd_timesync(int argc, char **argv)
     return r < 0;
 }
 
+/* devices: what NTOS found (PCI devices with their drivers, disks); `devices > /disk/DEVICES.TXT` keeps a copy */
+static int cmd_devices(void)
+{
+    static struct ntos_dev_info d[NTOS_DEV_MAX];
+    int n = sys_dev_list(d, NTOS_DEV_MAX);
+    if (n < 0) { printf("devices: error %d\n", n); return 1; }
+    char line[160];
+    for (int g = 0; g < NTOS_DEVGRP_COUNT; g++) {
+        int first = 1;
+        for (int i = 0; i < n; i++) {
+            if (ntos_dev_group(&d[i]) != g) continue;
+            if (first) { printf("%s:\n", ntos_dev_group_name(g)); first = 0; }
+            ntos_dev_line(&d[i], line, sizeof line);
+            printf("  %s\n", line);
+        }
+    }
+    return 0;
+}
+
 static int onoff(const char *s) { return !strcmp(s, "on") || !strcmp(s, "1") || !strcmp(s, "yes"); }
 
 /* mouse [speed 1-10] [accel on|off] [left on|off] [natural on|off]: live, not saved (Settings > Mouse saves) */
@@ -227,7 +246,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse devices");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -303,6 +322,7 @@ static int exec_line(char *line)
     else if (!strcmp(c, "date")) rc = cmd_date(argc, argv);
     else if (!strcmp(c, "timesync")) rc = cmd_timesync(argc, argv);
     else if (!strcmp(c, "mouse")) rc = cmd_mouse(argc, argv);
+    else if (!strcmp(c, "devices") || !strcmp(c, "lspci")) rc = cmd_devices();
     else if (!strcmp(c, "clear")) out("\f");
     else if (!strcmp(c, "exit")) exit(argc > 1 ? atoi(argv[1]) : 0);
     else rc = run_program(argc, argv);

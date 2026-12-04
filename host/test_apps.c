@@ -11,6 +11,7 @@
 #include "../lib/include/netconf.h"
 #include "../lib/include/prefs.h"
 #include "../lib/include/sntp.h"
+#include "../lib/include/devnames.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
@@ -1228,14 +1229,14 @@ static void test_settings(void)
     hostwm_settle(&H);
     CHECK(!strcmp(H.kbd, "us"));
     /* every page paints without trouble */
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 10; i++) {
         hostwm_app_click(&H, a, 60, 12 + i * 38 + 19, NTOS_BTN_LEFT);
         hostwm_settle(&H);
         CHECK(hostwm_verify_full(&H) == 0);
     }
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
-    for (int i = 0; i < 9; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
+    for (int i = 0; i < 10; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
     CHECK(hostwm_verify_full(&H) == 0);
     finish();
 }
@@ -1400,6 +1401,40 @@ static void test_settings_time_mouse(void)
     hostwm_settle(&H);
     CHECK(H.syncs == 1 && H.persist.pending == 0);
     shot("settings-storage");
+    hostwm_set_theme(&H, &ntos_theme_dark);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
+/* Settings > Devices + lib/devnames.c: grouped hardware list, driver badges, "Save list to a file" */
+static void test_settings_devices(void)
+{
+    struct ntos_dev_info e = { NTOS_DEV_PCI, 0x02, 0x00, 0x00, 0x8086, 0x100E, 0, 3, 0, 0, "", "e1000", 0 };
+    char line[160];
+    ntos_dev_line(&e, line, sizeof line);
+    CHECK(!strcmp(line, "00:03.0  8086:100e  class 02.00.00  Intel Ethernet controller  [e1000]"));
+    struct ntos_dev_info w = { NTOS_DEV_PCI, 0x02, 0x80, 0x00, 0x14C3, 0x7961, 2, 0, 0, 0, "", "", 0 };
+    ntos_dev_line(&w, line, sizeof line);
+    CHECK(strstr(line, "MediaTek Network controller (Wi-Fi?)  [no driver]") != NULL);
+    struct ntos_dev_info k = { NTOS_DEV_DISK, 0, 0, 0, 0, 0, 0, 0, 0, NTOS_DEVF_RO | NTOS_DEVF_REMOVABLE, "fd0", "", 1474560 };
+    ntos_dev_line(&k, line, sizeof line);
+    CHECK(!strcmp(line, "fd0  disk  1.4 MB  removable  read-only"));
+    CHECK(ntos_dev_group(&e) == NTOS_DEVGRP_NETWORK && ntos_dev_group(&k) == NTOS_DEVGRP_DISK);
+    CHECK(!strcmp(ntos_pci_class_name(0x0C, 0x03, 0x30), "USB 3 controller (xHCI)") && ntos_pci_vendor_name(0xFFFF) == NULL);
+    fresh(&ntos_theme_light);
+    H.devs[0] = e; H.devs[1] = w; H.devs[2] = k;
+    struct ntos_dev_info v = { NTOS_DEV_PCI, 0x03, 0x00, 0x00, 0x1234, 0x1111, 0, 2, 0, 0, "", "bochs-display", 0 };
+    struct ntos_dev_info u = { NTOS_DEV_PCI, 0x0C, 0x03, 0x30, 0x1B36, 0x000D, 0, 4, 0, 0, "", "xhci", 0 };
+    H.devs[3] = v; H.devs[4] = u; H.ndevs = 5;
+    struct app *a = hostwm_launch_app(&H, "settings", "Devices");
+    hostwm_settle(&H);
+    CHECK(a != NULL && hostwm_verify_full(&H) == 0);
+    shot("settings-devices");
+    hostwm_app_click(&H, a, 184 + 20 + 40, a->content.y + a->content.h - 20 - 34 + 16, NTOS_BTN_LEFT);   /* Save list */
+    hostwm_settle(&H);
+    struct fs_stat st;
+    CHECK(H.fs.stat(H.fs.ctx, "/home/devices.txt", &st) == 0 && st.size > 100);
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
@@ -2676,6 +2711,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_prefs();
     test_sntp();
     test_settings_time_mouse();
+    test_settings_devices();
     test_settings_net_sound();
     test_storage();
     test_claude_gui();

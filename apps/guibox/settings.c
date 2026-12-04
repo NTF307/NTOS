@@ -6,12 +6,14 @@
  * allows it), RAM drives and where settings are saved, About. Every change applies at once and is saved in /config. */
 #include <string.h>
 #include "../../lib/include/netconf.h"
+#include "../../lib/include/devnames.h"
 #include "../../gui/app/apps.h"
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
 
-enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_ABOUT, P_COUNT };
-static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage", "About" };
+enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_ABOUT, P_COUNT };
+static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
+                                            "Devices", "About" };
 
 /* layout ids are the kernel's (kernel/keymap.c) */
 static const struct { const char *id, *label; } KB[] = {
@@ -46,6 +48,10 @@ struct st {
     struct ntos_input_config ic; int ic_ok, spd_drag;
     /* storage: where /config is saved */
     struct app_persist ps; int ps_ok;
+    /* devices: the hardware list, display rows (group headers are rows too), scroll, a result line */
+    struct ntos_dev_info dev[NTOS_DEV_MAX]; int ndev;
+    int16_t drow[NTOS_DEV_MAX + NTOS_DEVGRP_COUNT]; int ndrow, dscroll;
+    char devmsg[96];
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -728,6 +734,111 @@ static void disp_pick(struct app *a, int i)
     app_invalidate(a);
 }
 
+/* ---- Devices ---- */
+#define DVROW 44
+static void dev_load(struct app *a)
+{
+    struct st *s = ST(a);
+    s->ndev = a->env->dev_list ? a->env->dev_list(a->env->ctx, s->dev, NTOS_DEV_MAX) : -NTOS_ENOSYS;
+    s->ndrow = 0;
+    for (int g = 0; g < NTOS_DEVGRP_COUNT && s->ndev > 0; g++) {          /* rows: -1-g = group header, else device index */
+        int first = 1;
+        for (int i = 0; i < s->ndev; i++) {
+            if (ntos_dev_group(&s->dev[i]) != g) continue;
+            if (first) { s->drow[s->ndrow++] = (int16_t)(-1 - g); first = 0; }
+            s->drow[s->ndrow++] = (int16_t)i;
+        }
+    }
+    if (s->dscroll > s->ndrow - 1) s->dscroll = 0;
+}
+
+static int dvis(struct app *a) { struct ntos_rect m = main_rect(a); int r = (m.h - 66 - 50) / DVROW; return r < 1 ? 1 : r; }
+static struct ntos_rect dsave_rect(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + m.h - 34, 170, 32); }
+
+static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cap = ntos_font_get(NTOS_FONT_CAPTION), *bold = ntos_font_get(NTOS_FONT_TITLE);
+    heading(gc, th, m, "Devices", s->ndev > 0 ? "What NTOS found in this computer, and the driver that runs each part." : NULL);
+    if (s->ndev <= 0) { note(gc, th, m->x, m->y + 40, m->w > 460 ? 460 : m->w, "The hardware list is not available."); return; }
+    int w = m->w > 600 ? 600 : m->w, vis = dvis(a);
+    char line[96], b[24];
+    for (int k = 0; k < vis && s->dscroll + k < s->ndrow; k++) {
+        int idx = s->drow[s->dscroll + k], y = m->y + 66 + k * DVROW;
+        if (idx < 0) {
+            ntos_font_draw(gc, bold, m->x, y + DVROW - ntos_font_height(bold) - 6, ntos_dev_group_name(-1 - idx), -1, th->text);
+            continue;
+        }
+        const struct ntos_dev_info *d = &s->dev[idx];
+        struct ntos_rect r = ntos_rect_make(m->x, y, w, DVROW - 4);
+        ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, th->surface, th->border);
+        line[0] = 0;
+        if (d->kind == NTOS_DEV_DISK) {
+            app_cat(line, sizeof line, "Disk ");
+            app_cat(line, sizeof line, d->name);
+            app_cat(line, sizeof line, "  \xC2\xB7  ");
+            fs_format_size(d->size, b, sizeof b); app_cat(line, sizeof line, b);
+        } else {
+            const char *v = ntos_pci_vendor_name(d->vendor);
+            if (v) { app_cat(line, sizeof line, v); app_cat(line, sizeof line, " "); }
+            app_cat(line, sizeof line, ntos_pci_class_name(d->class_code, d->subclass, d->prog_if));
+        }
+        ntos_font_draw(gc, f, r.x + 12, r.y + 5, line, -1, th->text);
+        line[0] = 0;
+        if (d->kind == NTOS_DEV_DISK) {
+            app_cat(line, sizeof line, d->flags & NTOS_DEVF_RO ? "read-only" : "read and write");
+            if (d->flags & NTOS_DEVF_REMOVABLE) app_cat(line, sizeof line, ", removable");
+        } else {
+            static const char HEX[] = "0123456789abcdef";
+            char id[10] = { HEX[d->vendor >> 12], HEX[(d->vendor >> 8) & 15], HEX[(d->vendor >> 4) & 15], HEX[d->vendor & 15], ':',
+                            HEX[d->device >> 12], HEX[(d->device >> 8) & 15], HEX[(d->device >> 4) & 15], HEX[d->device & 15], 0 };
+            app_cat(line, sizeof line, id);
+        }
+        ntos_font_draw(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, th->text_dim);
+        const char *badge = d->kind == NTOS_DEV_DISK ? "storage" : d->driver[0] ? d->driver : "No driver";
+        int bw = ntos_font_width(cap, badge, -1) + 16, ok = d->kind == NTOS_DEV_DISK || d->driver[0];
+        struct ntos_rect bg = ntos_rect_make(r.x + r.w - bw - 10, r.y + (r.h - 22) / 2, bw, 22);
+        ntos_round_rect(gc, &bg, 11, ok ? th->accent_soft : th->surface_alt, ok ? 0 : th->border);
+        ntos_font_draw(gc, cap, bg.x + 8, bg.y + (bg.h - ntos_font_height(cap)) / 2, badge, -1, ok ? th->text : th->text_dim);
+    }
+    if (s->ndrow > vis) {
+        struct ntos_rect sb = ntos_rect_make(m->x + w + 6, m->y + 66, 6, vis * DVROW - 4);
+        ntos_ui_scrollbar(gc, th, &sb, s->dscroll, vis, s->ndrow);
+    }
+    struct ntos_rect sv = dsave_rect(a);
+    app_button(a, gc, th, &sv, "Save list to a file", 0);
+    if (s->devmsg[0]) ntos_font_draw(gc, f, sv.x + sv.w + 14, sv.y + (sv.h - ntos_font_height(f)) / 2, s->devmsg, -1, th->text_dim);
+}
+
+/* /disk/DEVICES.TXT on the boot disk when there is one (to bring the list to another computer), else /home */
+static void dev_save(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_fs *fs = a->env->fs;
+    size_t cap = (size_t)(s->ndev + 8) * 168, len = 0;
+    char *t = app_realloc(a, 0, cap);
+    if (!t) return;
+    t[0] = 0;
+    for (int g = 0; g < NTOS_DEVGRP_COUNT; g++) {
+        int first = 1;
+        for (int i = 0; i < s->ndev; i++) {
+            if (ntos_dev_group(&s->dev[i]) != g) continue;
+            if (first) { app_cat(t, cap, ntos_dev_group_name(g)); app_cat(t, cap, ":\n"); first = 0; }
+            char line[160];
+            ntos_dev_line(&s->dev[i], line, sizeof line);
+            app_cat(t, cap, "  "); app_cat(t, cap, line); app_cat(t, cap, "\n");
+        }
+    }
+    len = strlen(t);
+    struct fs_stat st;
+    const char *path = fs->stat && fs->stat(fs->ctx, "/disk", &st) == 0 ? "/disk/DEVICES.TXT" : "/home/devices.txt";
+    int r = fs_write_file(fs, path, t, len);
+    app_free(a, t);
+    if (r < 0) { app_copy(s->devmsg, sizeof s->devmsg, "Could not save: "); app_cat(s->devmsg, sizeof s->devmsg, fs_error_text(r)); }
+    else { app_copy(s->devmsg, sizeof s->devmsg, "Saved as "); app_cat(s->devmsg, sizeof s->devmsg, path); }
+    app_invalidate(a);
+}
+
 /* ---- Storage ---- */
 #define SROW 46
 static void refresh_drives(struct app *a)
@@ -959,6 +1070,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     case P_STORAGE:
         paint_storage(a, gc, th, &m);
         break;
+    case P_DEVICES:
+        paint_devices(a, gc, th, &m);
+        break;
     default:
         ntos_about_paint(gc, th, is_dark(a), m.x, m.y, m.w > 480 ? 480 : m.w);
         break;
@@ -973,6 +1087,7 @@ static void page_enter(struct app *a, int page)
     if (page == P_STORAGE) { refresh_drives(a); persist_load(a); }
     if (page == P_TIME) time_load(a);
     if (page == P_MOUSE) mouse_load(a);
+    if (page == P_DEVICES) dev_load(a);
     if (page == P_NETWORK) net_load(a);
     if (page == P_DISPLAY) disp_load(a);
     if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
@@ -1030,6 +1145,16 @@ static int event(struct app *a, const struct ntos_event *e)
             for (int i = 0; i < NKB; i++) { struct ntos_rect r = kb_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { kb_set(a, i); return 1; } }
         if (s->page == P_TIME && time_click(a, e->x, e->y)) return 1;
         if (s->page == P_MOUSE && mouse_click(a, e->x, e->y)) return 1;
+        if (s->page == P_DEVICES && s->ndev > 0) {
+            struct ntos_rect sv = dsave_rect(a);
+            if (ntos_rect_contains(&sv, e->x, e->y)) { dev_save(a); return 1; }
+        }
+    } else if (e->type == NTOS_EV_MOUSE_WHEEL && s->page == P_DEVICES) {
+        s->dscroll -= e->wheel * 2;
+        if (s->dscroll > s->ndrow - dvis(a)) s->dscroll = s->ndrow - dvis(a);
+        if (s->dscroll < 0) s->dscroll = 0;
+        app_invalidate(a);
+        return 1;
     } else if (e->type == NTOS_EV_MOUSE_WHEEL && s->page == P_STORAGE) {
         s->scroll -= e->wheel;
         if (s->scroll > s->ndrv - srows(a)) s->scroll = s->ndrv - srows(a);

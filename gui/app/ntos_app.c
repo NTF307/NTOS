@@ -234,6 +234,7 @@ static int e_persist_status(void *ctx, struct app_persist *out)
     return 0;
 }
 static int e_sync(void *ctx) { (void)ctx; return sys_sync(); }
+static int e_dev_list(void *ctx, struct ntos_dev_info *out, int max) { (void)ctx; return sys_dev_list(out, max); }
 
 static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
 
@@ -255,7 +256,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.display_modes = e_display_modes; env.display_set = e_display_set;
     env.pref_get = e_pref_get; env.pref_set = e_pref_set;
     env.utc_now = e_utc_now; env.time_config = e_time_config; env.time_set = e_time_set; env.time_sync = e_time_sync;
-    env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync;
+    env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync; env.dev_list = e_dev_list;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;

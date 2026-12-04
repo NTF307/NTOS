@@ -26,4 +26,19 @@ struct ntos_input_config {
     uint32_t reserved;
 };
 
+/* SYS_DEV_LIST: what NTOS found in the machine (Settings > Devices, `devices` in the shell) */
+enum { NTOS_DEV_PCI = 1, NTOS_DEV_DISK = 2 };
+struct ntos_dev_info {
+    uint8_t  kind;                 /* NTOS_DEV_* */
+    uint8_t  class_code, subclass, prog_if;    /* PCI class */
+    uint16_t vendor, device;       /* PCI ids */
+    uint8_t  bus, slot, func, flags;           /* PCI address; flags: NTOS_DEVF_* */
+    char     name[16];             /* disks: "ata0", "fd0", "usb0" */
+    char     driver[24];           /* the NTOS driver that took it, "" = none */
+    uint64_t size;                 /* disks: bytes */
+};
+#define NTOS_DEVF_RO        0x1    /* disk: read-only */
+#define NTOS_DEVF_REMOVABLE 0x2
+#define NTOS_DEV_MAX 64
+
 #endif

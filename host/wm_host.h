@@ -72,6 +72,7 @@ struct hostwm {
     struct ntos_time_config tcfg; int tcfg_sets;
     struct ntos_input_config icfg; int icfg_sets;
     struct app_persist persist; int syncs;
+    struct ntos_dev_info devs[8]; int ndevs;
     char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;
     struct app *real[HOSTWM_MAX_REAL]; int nreal;

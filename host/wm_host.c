@@ -98,6 +98,7 @@ static int env_time_sync(void *ctx, int64_t *delta);
 static int env_input_config(void *ctx, const struct ntos_input_config *set, struct ntos_input_config *get);
 static int env_persist_status(void *ctx, struct app_persist *out);
 static int env_sync(void *ctx);
+static int env_dev_list(void *ctx, struct ntos_dev_info *out, int max);
 static uint64_t env_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
 static void env_sleep(void *ctx, int ms) { (void)ctx; host_sleep_ms(ms); }
 
@@ -179,6 +180,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.pref_get = env_pref_get; h->env.pref_set = env_pref_set;
     h->env.utc_now = env_utc_now; h->env.time_config = env_time_config; h->env.time_set = env_time_set; h->env.time_sync = env_time_sync;
     h->env.input_config = env_input_config; h->env.persist_status = env_persist_status; h->env.sync = env_sync;
+    h->env.dev_list = env_dev_list;
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
     h->icfg.speed = 5; h->icfg.accel = 1;
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
@@ -606,6 +608,13 @@ static int env_input_config(void *ctx, const struct ntos_input_config *set, stru
 }
 static int env_persist_status(void *ctx, struct app_persist *out) { *out = ((struct hostwm *)ctx)->persist; return 0; }
 static int env_sync(void *ctx) { struct hostwm *h = ctx; h->syncs++; h->persist.pending = 0; return 0; }
+static int env_dev_list(void *ctx, struct ntos_dev_info *out, int max)
+{
+    struct hostwm *h = ctx;
+    int n = h->ndevs < max ? h->ndevs : max;
+    memcpy(out, h->devs, (size_t)n * sizeof *out);
+    return n;
+}
 
 static int env_display_set(void *ctx, int w, int hh)
 {
