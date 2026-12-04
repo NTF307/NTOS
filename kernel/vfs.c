@@ -91,7 +91,7 @@ static void free_data(struct vnode *v)
 static void node_free(struct vnode *v)
 {
     free_data(v);
-    charge_vol(v)->used -= NODE_COST;
+    if (!v->fs) charge_vol(v)->used -= NODE_COST;
     kfree(v->name);
     kfree(v);
 }
@@ -105,10 +105,27 @@ static void node_detach(struct vnode *v)
     v->parent->mtime = now_unix();
 }
 
+static int ci_eq(const char *a, const char *b, size_t len)       /* ASCII case-insensitive (FAT names) */
+{
+    for (size_t i = 0; i < len; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+static void dir_load(struct vnode *dir)                           /* disk directories fill on first use */
+{
+    if (dir->fs && dir->type == VN_DIR && !dir->loaded) { dir->loaded = 1; diskfs_load_dir(dir); }
+}
+
 static struct vnode *find_child(struct vnode *dir, const char *name, size_t len)
 {
+    dir_load(dir);
     for (struct vnode *c = dir->child; c; c = c->sibling)
-        if (strlen(c->name) == len && !memcmp(c->name, name, len)) return c;
+        if (strlen(c->name) == len && (dir->fs ? ci_eq(c->name, name, len) : !memcmp(c->name, name, len))) return c;
     return 0;
 }
 
@@ -348,7 +365,19 @@ ssize_t file_read(struct file *f, void *buf, size_t n, int user)
     }
     mutex_lock(&vfs_mx);
     ssize_t r = 0;
-    if (f->pos < v->size) {
+    if (v->fs && f->pos < v->size) {
+        uint8_t tmp[1024];
+        size_t done = 0, want = v->size - f->pos < n ? v->size - f->pos : n;
+        while (done < want) {
+            size_t c = want - done < sizeof tmp ? want - done : sizeof tmp;
+            int g = diskfs_read(v, f->pos + done, tmp, c);
+            if (g <= 0) { r = done ? (ssize_t)done : -NTOS_EIO; break; }
+            if (out_copy(user, (uint8_t *)buf + done, tmp, (size_t)g)) { r = done ? (ssize_t)done : -NTOS_EFAULT; break; }
+            done += (size_t)g;
+            r = (ssize_t)done;
+        }
+        if (done) f->pos += done;
+    } else if (f->pos < v->size) {
         size_t c = v->size - f->pos < n ? v->size - f->pos : n;
         if (v->rom ? out_copy(user, buf, v->rom + f->pos, c) : pg_copy(v, f->pos, buf, c, user, 0)) r = -NTOS_EFAULT;
         else { f->pos += c; r = (ssize_t)c; }
@@ -447,6 +476,7 @@ int file_readdir(struct file *f, struct ntos_dirent *ents, size_t max)
     if (f->sock || f->pipe || f->aud) return -NTOS_ENOTDIR;
     if (f->vn->type != VN_DIR) return -NTOS_ENOTDIR;
     mutex_lock(&vfs_mx);
+    dir_load(f->vn);
     struct vnode *c = f->vn->child;
     for (uint64_t i = 0; c && i < f->pos; i++) c = c->sibling;
     size_t n = 0;
@@ -667,10 +697,15 @@ static void fill_statfs(const struct volume *d, struct ntos_statfs *o)
     o->total = d->limit;
     o->used = d->used > d->limit ? d->limit : d->used;
     o->free = d->limit - o->used;
-    if (!(d->flags & (NTOS_FS_RESERVED | NTOS_FS_RO))) {     /* on demand: also bounded by free RAM */
+    if (!(d->flags & (NTOS_FS_RESERVED | NTOS_FS_RO | NTOS_FS_DISK))) {     /* on demand: also bounded by free RAM */
         uint64_t fp = pmm_free_pages(), rp = pmm_reserved_pages();
         uint64_t ram = fp > rp ? (fp - rp) * PAGE_SIZE : 0;
         if (o->free > ram) o->free = ram;
+    }
+    if (d->flags & NTOS_FS_DISK) {
+        uint64_t t, fr;
+        diskfs_statfs(d->root->fs, &t, &fr);
+        o->total = t; o->free = fr; o->used = t > fr ? t - fr : 0;
     }
     o->flags = d->flags;
     memcpy(o->name, d->name, sizeof o->name);
@@ -711,7 +746,7 @@ static int valid_drive_name(const char *n)
 
 static int drive_resize(struct volume *d, uint64_t size)
 {
-    if (d->flags & NTOS_FS_RO) return -NTOS_EPERM;
+    if (d->flags & (NTOS_FS_RO | NTOS_FS_DISK)) return -NTOS_EPERM;
     if (size < d->used) return -NTOS_EBUSY;
     if (limits_total() - d->limit + size > drive_budget) return -NTOS_ENOSPC;
     if (d->flags & NTOS_FS_RESERVED) {
@@ -792,6 +827,42 @@ int vfs_ramdrive_destroy(const char *name)
     }
     mutex_unlock(&vfs_mx);
     return r;
+}
+
+/* ---- disk volumes ------------------------------------------------------------------------ */
+struct vnode *vfs_disk_mount(const char *name, void *fs, uint32_t flags)
+{
+    struct vnode *m = 0;
+    mutex_lock(&vfs_mx);
+    int slot = -1;
+    for (int i = VOL_FIRST_USER; i < MAX_VOLS; i++) if (!vols[i].live) { slot = i; break; }
+    if (slot >= 0 && vol_find(name) >= 0) slot = -1;
+    if (slot >= 0 && find_child(root, name, strlen(name)) == 0) {
+        m = node_new(root, name, strlen(name), VN_DIR);
+        if (m) {
+            char path[48] = "/";
+            strncat(path, name, sizeof path - 2);
+            m->fs = fs;
+            m->ro = (flags & NTOS_FS_RO) != 0;
+            charge_vol(m)->used -= NODE_COST;              /* disk nodes are not charged to RAM drives */
+            m->fs = fs;
+            vol_set(slot, name, path, m, 0, flags | NTOS_FS_DISK);
+        }
+    }
+    mutex_unlock(&vfs_mx);
+    return m;
+}
+
+struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl)
+{
+    struct vnode *v = node_new(dir, name, strlen(name), type);
+    if (!v) return 0;
+    vols[v->vol].used -= NODE_COST;
+    v->fs = dir->fs;
+    v->fcl = fcl;
+    v->size = (size_t)size;
+    v->mtime = mtime ? mtime : v->mtime;
+    return v;
 }
 
 void vfs_init(void)

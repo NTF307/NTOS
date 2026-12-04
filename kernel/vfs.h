@@ -25,6 +25,10 @@ struct vnode {
     uint32_t npg, pgcap;
     const uint8_t *rom;
     size_t   size;
+    /* nodes of a disk volume (diskfs.c): lazily filled directories, data read through the FAT code */
+    void    *fs;                       /* NULL = RAM node, else the mounted volume */
+    uint32_t fcl;                      /* first cluster (0 = root directory / empty file) */
+    uint8_t  loaded;                   /* directory contents have been read from disk */
 };
 
 struct file {
@@ -46,6 +50,13 @@ int  vfs_statfs(const char *cwd, const char *path, struct ntos_statfs *out);
 int  vfs_drive_get(int idx, struct ntos_statfs *out);    /* idx-th live drive; -ENOENT past the end */
 int  vfs_ramdrive_create(const char *name, uint64_t size, uint32_t flags);
 int  vfs_ramdrive_destroy(const char *name);
+
+/* disk volumes (kernel/diskfs.c backs them; vfs.c only knows this interface) */
+struct vnode *vfs_disk_mount(const char *name, void *fs, uint32_t flags);    /* /<name>; NULL on failure */
+struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl);
+int  diskfs_load_dir(struct vnode *dir);                                     /* adds the children (vfs_mx held) */
+int  diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n);        /* bytes or -errno (vfs_mx held) */
+void diskfs_statfs(void *fs, uint64_t *total, uint64_t *free_bytes);
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */
 int  vfs_open(const char *cwd, const char *path, int flags, struct file **out);
