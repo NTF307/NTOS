@@ -50,6 +50,10 @@ struct wm *wm_init(const struct wm_backend *be, struct ntos_surface *screen);   
 void wm_shutdown(struct wm *wm);                    /* destroys all windows, frees the wm */
 void wm_set_theme(struct wm *wm, const struct ntos_theme *th);   /* redraws everything */
 void wm_set_work_area(struct wm *wm, const struct ntos_rect *r); /* maximise target (screen minus taskbar) */
+/* The screen surface was replaced by one of another size (live mode change): desktop windows are resized to it
+ * (NTOS_EV_RESIZE), maximised windows to the work area (the full screen until the shell sets a new one), the rest
+ * kept reachable; everything is redrawn. */
+void wm_screen_changed(struct wm *wm);
 
 #define WM_RAW_MOUSE_ABS 1     /* x,y absolute screen position */
 #define WM_RAW_MOUSE_REL 2     /* x,y deltas */

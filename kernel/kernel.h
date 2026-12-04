@@ -125,6 +125,7 @@ int  fb_size(uint32_t *w, uint32_t *h);                 /* 0 if there is no fram
 void fb_fill_rgb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb);
 void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov, uint32_t fg, uint32_t bg);
 void fb_blit(const uint32_t *src, uint32_t stride_px, int32_t x, int32_t y, int32_t w, int32_t h);
+void fb_set_update(void (*fn)(int32_t x, int32_t y, int32_t w, int32_t h));   /* display driver: called after each blit */
 void serial_write(const char *s, size_t n);             /* locked, for console mirroring */
 
 /* ---- gdt/idt/trap -------------------------------------------------------------- */

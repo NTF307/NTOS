@@ -23,10 +23,12 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
 
 ## Display
-- **doing** Native resolution at boot from EDID, `res=WxH` override, 1920x1200 cap keeping the aspect (ntos-f1).
-- **doing** Live mode change: Bochs/QEMU DISPI driver, compositor + wm resize, SYS_DISPLAY_MODES/SET (ntos-f1).
-- **planned** VMware SVGA II driver (live modes, hardware cursor), Settings > Display mode picker saved to
-  `/config/display.conf` and re-applied by the desktop at boot.
+- **done** Native resolution at boot from EDID, `res=WxH` override, 1920x1200 cap keeping the aspect.
+- **done** Live mode change: Bochs/QEMU DISPI driver, compositor + wm resize, SYS_DISPLAY_MODES/SET;
+  Settings > Display mode picker saved to `/config/display.conf`, re-applied by the desktop at boot.
+- **planned** VMware SVGA II driver (live modes, hardware cursor) (ntos-f1, next).
+- **idea** "Keep this resolution?" with a 15 s automatic revert (matters once real-PC drivers can switch modes).
+- **idea** UEFI: OVMF does not publish EDID to loaders, real firmware usually does; check on the owner's PCs.
 - **idea** VMware "fit guest to window" (needs the VMware tools RPC protocol).
 - **idea** UI scaling 1.5x/2x for high-DPI screens.
 - **idea** SIMD (SSE2/AVX2) for compositing, image/video decoding and fonts: 2-4x faster drawing.

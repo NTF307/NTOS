@@ -165,6 +165,21 @@ static int e_master_volume(void *ctx, int set)
     }
     return sys_audio_volume_get(-1);
 }
+static int e_display_modes(void *ctx, struct ntos_display_mode *out, int max)
+{
+    (void)ctx;
+    return (int)sys_call6(SYS_DISPLAY_MODES, (long)out, max, 0, 0, 0, 0);
+}
+static int e_display_set(void *ctx, int w, int h)
+{
+    (void)ctx;
+    int r = (int)sys_call6(SYS_DISPLAY_SET, w, h, 0, 0, 0, 0);
+    if (r < 0) return r;
+    char b[24];
+    snprintf(b, sizeof b, "%dx%d\n", w, h);
+    save_conf("/config/display.conf", b);
+    return 0;
+}
 static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
 
 int ntos_app_main(const struct app_def *def, int argc, char **argv)
@@ -182,6 +197,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.realloc = e_realloc; env.now_ms = e_now; env.sleep_ms = e_sleep;
     env.audio = &audio; env.log = e_log; env.kbd_layout = e_kbd_layout;
     env.net_info = e_net_info; env.net_config = e_net_config; env.master_volume = e_master_volume;
+    env.display_modes = e_display_modes; env.display_set = e_display_set;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;
