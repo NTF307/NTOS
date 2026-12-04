@@ -3,9 +3,15 @@
 /*
  * xHCI (USB 3.x host controller) driver + USB HID boot-protocol keyboard/mouse.
  *
- * Scope (v1): devices attached directly to root-hub ports (no external hubs
- * yet), boot-protocol HID keyboards and mice, including composite receivers
- * with several HID interfaces. Hot-plug and unplug are handled.
+ * Scope: boot-protocol HID keyboards and mice (including composite receivers
+ * with several HID interfaces), on root ports or behind USB 2.0 hubs (up to
+ * 5 tiers; front-panel ports and monitors usually sit behind one). Hub ports
+ * are polled over control transfers like the root ports, so the hub's
+ * interrupt endpoint is configured but never used. A USB 3 hub also exposes a
+ * USB 2 hub on the companion port, which is where HID devices appear; its
+ * SuperSpeed side is left alone. Hot-plug and unplug are handled.
+ * Intel 7/8/9-series chipsets route their USB 2.0 ports to EHCI until the OS
+ * switches them: probe() does that, as there is no EHCI driver.
  *
  * Model: probe() takes the controller from the firmware (USB legacy handoff),
  * resets and starts it. Everything after that runs in one kernel thread per
@@ -85,8 +91,10 @@ struct ring {
 
 /* ---- devices ------------------------------------------------------------------------------- */
 #define MAX_HID_IF  3
-#define MAX_DEVS    16
+#define MAX_DEVS    32
 #define MAX_PORTS   32
+#define MAX_HUB_PORTS 15                          /* a route-string nibble */
+#define MAX_TIER    5
 
 enum { HID_KBD = 1, HID_MOUSE = 2 };
 
@@ -102,7 +110,16 @@ struct hid_if {
 
 struct usbdev {
     int         used;
-    uint8_t     slot, port, speed;
+    uint8_t     slot, port, speed;                /* port: 0-based root port this device hangs off */
+    uint32_t    route;                            /* xHCI route string: hub port per tier, 4 bits each */
+    uint8_t     tier;                             /* 0 = on a root port */
+    uint8_t     tt_slot, tt_port;                 /* LS/FS device behind a HS hub: that hub's slot and port */
+    struct usbdev *parent;                        /* hub this device is plugged into, or 0 */
+    uint8_t     parent_port;                      /* 1-based port on that hub */
+    /* hubs */
+    uint8_t     is_hub, nports, ttt;
+    struct usbdev *child[MAX_HUB_PORTS + 1];      /* indexed by 1-based hub port */
+    uint8_t     child_fail[MAX_HUB_PORTS + 1];
     uint16_t    ep0_maxpkt;
     struct ring ep0;
     void       *outctx;  paddr_t outctx_phys;
@@ -400,12 +417,15 @@ static uint8_t int_interval(uint32_t speed, uint8_t binterval)
 static void slot_ctx_fill(struct xhci *x, struct usbdev *d, uint32_t ctx_entries)
 {
     uint32_t *s = ictx(x, 1);
-    s[0] = ((uint32_t)d->speed << 20) | (ctx_entries << 27);
-    s[1] = (uint32_t)(d->port + 1) << 16;
+    s[0] = (d->route & 0xFFFFF) | ((uint32_t)d->speed << 20) | (d->is_hub ? 1u << 26 : 0) | (ctx_entries << 27);
+    s[1] = ((uint32_t)(d->port + 1) << 16) | (d->is_hub ? (uint32_t)d->nports << 24 : 0);
+    s[2] = (uint32_t)d->tt_slot | ((uint32_t)d->tt_port << 8) | (d->is_hub ? (uint32_t)d->ttt << 16 : 0);
 }
 
 static void dev_free(struct xhci *x, struct usbdev *d)
 {
+    for (int p = 1; p <= MAX_HUB_PORTS; p++)          /* a hub takes everything behind it along */
+        if (d->child[p]) { dev_free(x, d->child[p]); d->child[p] = 0; }
     if (d->slot) {
         command(x, 0, TRB_TYPE(T_DISABLE_SLOT) | ((uint32_t)d->slot << 24), 0);
         x->dcbaa[d->slot] = 0;
@@ -418,16 +438,26 @@ static void dev_free(struct xhci *x, struct usbdev *d)
     memset(d, 0, sizeof *d);
 }
 
-static int enumerate(struct xhci *x, uint32_t port, uint32_t speed)
+static int hub_setup(struct xhci *x, struct usbdev *d, uint8_t config_value, uint16_t total);
+
+/* Enumerates the device on a root port (parent 0) or on port pport of hub parent. Returns it, or 0 on failure. */
+static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t pport, uint32_t port, uint32_t speed)
 {
     struct usbdev *d = 0;
     for (int i = 0; i < MAX_DEVS; i++) if (!x->dev[i].used) { d = &x->dev[i]; break; }
-    if (!d) return -1;
+    if (!d) { kprintf("NTOS: usb: too many devices\n"); return 0; }
     memset(d, 0, sizeof *d);
     d->used = 1;
     d->port = (uint8_t)port;
     d->speed = (uint8_t)speed;
-    x->port_dev[port] = d;
+    if (parent) {
+        d->parent = parent;
+        d->parent_port = (uint8_t)pport;
+        d->tier = (uint8_t)(parent->tier + 1);
+        d->route = parent->route | (pport << (4 * parent->tier));
+        if ((speed == 1 || speed == 2) && parent->speed == 3) { d->tt_slot = parent->slot; d->tt_port = (uint8_t)pport; }
+        else { d->tt_slot = parent->tt_slot; d->tt_port = parent->tt_port; }
+    }
 
     uint32_t slot = 0;
     int cc = command(x, 0, TRB_TYPE(T_ENABLE_SLOT), &slot);
@@ -464,7 +494,6 @@ static int enumerate(struct xhci *x, uint32_t port, uint32_t speed)
     if (control(x, d, 0x80, 6, 0x0100, 0, 18) < 0) goto fail;
     uint8_t dev_class = d->ctrlbuf[4];
     uint16_t vid = (uint16_t)(d->ctrlbuf[8] | d->ctrlbuf[9] << 8), pid = (uint16_t)(d->ctrlbuf[10] | d->ctrlbuf[11] << 8);
-    if (dev_class == 9) { kprintf("NTOS: usb: port %u: hub %04x:%04x (hubs not supported yet)\n", port + 1, vid, pid); goto keep; }
 
     /* configuration descriptor */
     if (control(x, d, 0x80, 6, 0x0200, 0, 9) < 0) goto fail;
@@ -472,6 +501,14 @@ static int enumerate(struct xhci *x, uint32_t port, uint32_t speed)
     if (total > 1024) total = 1024;
     uint8_t config_value = d->ctrlbuf[5];
     if (control(x, d, 0x80, 6, 0x0200, 0, total) < 0) goto fail;
+
+    if (dev_class == 9) {
+        if (speed >= 4) { kprintf("NTOS: usb: port %u: USB 3 hub %04x:%04x, using its USB 2 side\n", port + 1, vid, pid); goto keep; }
+        if (d->tier >= MAX_TIER) { kprintf("NTOS: usb: port %u: hub %04x:%04x too deep (tier %u)\n", port + 1, vid, pid, d->tier); goto keep; }
+        if (hub_setup(x, d, config_value, total) < 0) goto fail;
+        kprintf("NTOS: usb hub ok port=%u tier=%u dev=%04x:%04x ports=%u speed=%u\n", port + 1, d->tier, vid, pid, d->nports, speed);
+        return d;
+    }
 
     /* find boot-protocol HID interfaces and their interrupt IN endpoints */
     uint8_t cur_kind = 0, cur_iface = 0;
@@ -532,17 +569,123 @@ static int enumerate(struct xhci *x, uint32_t port, uint32_t speed)
         control(x, d, 0x21, 0x0B, 0, h->iface, 0);    /* SET_PROTOCOL(boot); failures are tolerated */
         control(x, d, 0x21, 0x0A, 0, h->iface, 0);    /* SET_IDLE(0): report only on change */
         hid_queue(x, d, h);
-        kprintf("NTOS: usb %s ok port=%u dev=%04x:%04x speed=%u\n",
-                h->kind == HID_KBD ? "kbd" : "mouse", port + 1, vid, pid, speed);
+        kprintf("NTOS: usb %s ok port=%u dev=%04x:%04x speed=%u%s\n",
+                h->kind == HID_KBD ? "kbd" : "mouse", port + 1, vid, pid, speed, d->tier ? " (behind a hub)" : "");
     }
-    return 0;
+    return d;
 
 keep:                                             /* addressed but unused: keep the slot so we don't retry */
-    return 0;
+    return d;
 fail:
     dev_free(x, d);
-    x->port_dev[port] = 0;
-    return -1;
+    return 0;
+}
+
+/* ---- hubs (USB 2.0) ------------------------------------------------------------------------ */
+enum { HUB_PORT_CONNECTION = 0, HUB_PORT_RESET = 4, HUB_PORT_POWER = 8, HUB_C_PORT_CONNECTION = 16, HUB_C_PORT_RESET = 20 };
+
+static int hub_feature(struct xhci *x, struct usbdev *h, uint8_t req, uint16_t feature, uint32_t port)
+{
+    return control(x, h, 0x23, req, feature, (uint16_t)port, 0);      /* 1 = CLEAR_FEATURE, 3 = SET_FEATURE */
+}
+
+static int hub_port_status(struct xhci *x, struct usbdev *h, uint32_t port, uint16_t *st, uint16_t *chg)
+{
+    if (control(x, h, 0xA3, 0, 0, (uint16_t)port, 4) < 0) return -1;
+    *st = (uint16_t)(h->ctrlbuf[0] | h->ctrlbuf[1] << 8);
+    *chg = (uint16_t)(h->ctrlbuf[2] | h->ctrlbuf[3] << 8);
+    return 0;
+}
+
+/* After SET_CONFIGURATION: read the hub descriptor, tell the controller the slot is a hub, power the ports. */
+static int hub_setup(struct xhci *x, struct usbdev *d, uint8_t config_value, uint16_t total)
+{
+    uint8_t ep_addr = 0, binterval = 0;
+    uint16_t ep_mps = 0;
+    for (uint32_t off = 0; off + 2 <= total; ) {                     /* the hub's status-change endpoint */
+        uint8_t blen = d->ctrlbuf[off], btype = d->ctrlbuf[off + 1];
+        if (blen < 2 || off + blen > total) break;
+        const uint8_t *b = &d->ctrlbuf[off];
+        if (btype == 5 && blen >= 7 && (b[2] & 0x80) && (b[3] & 3) == 3 && !ep_addr) {
+            ep_addr = b[2]; ep_mps = (uint16_t)((b[4] | b[5] << 8) & 0x7FF); binterval = b[6];
+        }
+        off += blen;
+    }
+    if (control(x, d, 0x00, 9, config_value, 0, 0) < 0) { kprintf("NTOS: usb: port %u: hub set configuration failed\n", d->port + 1); return -1; }
+    if (control(x, d, 0xA0, 6, 0x2900, 0, 9) < 7) { kprintf("NTOS: usb: port %u: no hub descriptor\n", d->port + 1); return -1; }
+    uint8_t n = d->ctrlbuf[2], pwr = d->ctrlbuf[5];
+    uint16_t chars = (uint16_t)(d->ctrlbuf[3] | d->ctrlbuf[4] << 8);
+    d->is_hub = 1;
+    d->nports = n > MAX_HUB_PORTS ? MAX_HUB_PORTS : n;
+    d->ttt = (uint8_t)((chars >> 5) & 3);
+
+    /* Configure Endpoint with the slot context's Hub fields set (Evaluate Context cannot change them) */
+    ictx_clear(x);
+    uint32_t add = 1, max_dci = 1;
+    if (ep_addr && ring_init(&d->hid[0].ring) == 0) {                 /* hid[0].ring holds the unused interrupt ring */
+        uint32_t dci = (ep_addr & 0xF) * 2u + 1u;
+        uint32_t *ep = ictx(x, (int)dci + 1);
+        if (!ep_mps) ep_mps = 1;
+        ep[0] = (uint32_t)int_interval(d->speed, binterval) << 16;
+        ep[1] = (3u << 1) | (7u << 3) | ((uint32_t)ep_mps << 16);
+        ep[2] = (uint32_t)d->hid[0].ring.phys | 1;
+        ep[3] = (uint32_t)(d->hid[0].ring.phys >> 32);
+        ep[4] = ep_mps | ((uint32_t)ep_mps << 16);
+        add |= 1u << dci;
+        max_dci = dci;
+        d->nhid = 1;                                                  /* so dev_free releases the ring; dci 0 = never matched */
+        d->hid[0].dci = 0;
+    }
+    ictx(x, 0)[1] = add;
+    slot_ctx_fill(x, d, max_dci);
+    int cc = command(x, x->inctx_phys, TRB_TYPE(T_CONFIG_EP) | ((uint32_t)d->slot << 24), 0);
+    if (cc != CC_SUCCESS) { kprintf("NTOS: usb: port %u: hub configure endpoint failed (%d)\n", d->port + 1, cc); return -1; }
+
+    for (uint32_t p = 1; p <= d->nports; p++) hub_feature(x, d, 3, HUB_PORT_POWER, p);
+    sleep_ms(pwr * 2u > 100 ? pwr * 2u : 100);                       /* bPwrOn2PwrGood is in 2 ms units */
+    return 0;
+}
+
+static void hub_scan(struct xhci *x, struct usbdev *h)
+{
+    for (uint32_t p = 1; p <= h->nports; p++) {
+        uint16_t st, chg;
+        if (hub_port_status(x, h, p, &st, &chg) < 0) return;          /* hub going away: its parent will notice */
+        if (chg & 1) hub_feature(x, h, 1, HUB_C_PORT_CONNECTION, p);
+        struct usbdev *c = h->child[p];
+        if (!(st & 1)) {
+            if (c) {
+                kprintf("NTOS: usb: port %u: device removed from hub port %u\n", h->port + 1, p);
+                dev_free(x, c);
+                h->child[p] = 0;
+            }
+            h->child_fail[p] = 0;
+            continue;
+        }
+        if (c && !(chg & 1)) {                                         /* bound and not re-plugged */
+            if (c->is_hub) hub_scan(x, c);
+            continue;
+        }
+        if (c) { dev_free(x, c); h->child[p] = 0; }                     /* replugged between two scans */
+        if (h->child_fail[p] >= 3) continue;
+        sleep_ms(100);                                                  /* connect debounce */
+        hub_feature(x, h, 3, HUB_PORT_RESET, p);
+        int done = 0;
+        for (int i = 0; i < 50 && !done; i++) {
+            sleep_ms(10);
+            if (hub_port_status(x, h, p, &st, &chg) == 0 && (chg & (1u << 4))) done = 1;
+        }
+        hub_feature(x, h, 1, HUB_C_PORT_RESET, p);
+        sleep_ms(10);                                                   /* reset recovery */
+        if (!done || hub_port_status(x, h, p, &st, &chg) < 0 || !(st & 2)) {
+            if (++h->child_fail[p] == 3) kprintf("NTOS: usb: hub port %u: reset failed, giving up until re-plugged\n", p);
+            continue;
+        }
+        uint32_t speed = (st & (1u << 9)) ? 2 : (st & (1u << 10)) ? 3 : 1;   /* low / high / full */
+        c = enumerate(x, h, p, h->port, speed);
+        if (c) h->child[p] = c;
+        else if (++h->child_fail[p] == 3) kprintf("NTOS: usb: hub port %u: giving up on this device until it is re-plugged\n", p);
+    }
 }
 
 /* ---- ports --------------------------------------------------------------------------------- */
@@ -577,9 +720,12 @@ static void scan_ports(struct xhci *x)
             v = rd(x->op, OP_PORTSC(p));
             if (!(v & PORT_PED)) continue;        /* retry on the next scan */
         }
-        if (enumerate(x, p, PORT_SPEED(v)) < 0 && ++x->port_fail[p] == 3)
+        x->port_dev[p] = enumerate(x, 0, 0, p, PORT_SPEED(v));
+        if (!x->port_dev[p] && ++x->port_fail[p] == 3)
             kprintf("NTOS: usb: port %u: giving up on this device until it is re-plugged\n", p + 1);
     }
+    for (uint32_t p = 0; p < x->max_ports && p < MAX_PORTS; p++)
+        if (x->port_dev[p] && x->port_dev[p]->is_hub) hub_scan(x, x->port_dev[p]);
 }
 
 static void xhci_thread(void *arg)
@@ -678,9 +824,25 @@ static int xhci_start(struct xhci *x)
     return 0;
 }
 
+/* Intel 7/8/9-series PCHs power up with their USB 2.0 ports routed to EHCI (and SuperSpeed off): hand every
+ * port the firmware allows to xHCI, as Linux does. The masks say which ports may be switched. */
+static void intel_route_ports(struct ntos_pci_dev *pd)
+{
+    static const uint16_t ids[] = { 0x1E31, 0x8C31, 0x9C31, 0x8CB1, 0x9CB1 };
+    if (pd->vendor != 0x8086) return;
+    int match = 0;
+    for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) if (pd->device == ids[i]) match = 1;
+    if (!match) return;
+    uint32_t ss = pci_read32(pd, 0xDC), hs = pci_read32(pd, 0xD4);   /* USB3PRM, USB2PRM */
+    pci_write32(pd, 0xD8, ss);                                          /* USB3_PSSEN */
+    pci_write32(pd, 0xD0, hs);                                          /* XUSB2PR */
+    kprintf("NTOS: usb: intel %04x: USB 2.0 ports routed to xHCI (mask %x), SuperSpeed %x\n", pd->device, hs, ss);
+}
+
 static int xhci_probe(struct ntos_pci_dev *pd)
 {
     if (pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_EINVAL;
+    intel_route_ports(pd);
     struct xhci *x = kzalloc(sizeof *x);
     if (!x) return -NTOS_ENOMEM;
     x->pci = pd;
