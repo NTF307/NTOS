@@ -324,7 +324,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_SYNC: vfs_sync(); return 0;
     case SYS_PERSIST_STATUS: {
         struct ntos_persist_status ps;
-        diskfs_persist_status(&ps);
+        persist_status(&ps);
         return copy_to_user((void *)a0, &ps, sizeof ps) ? -NTOS_EFAULT : 0;
     }
     case SYS_KBD_LAYOUT: {

@@ -66,6 +66,13 @@ int  diskfs_remove(struct vnode *v);
 int  diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name);            /* updates v->fidx/fnl */
 void diskfs_sync(void *fs);
 void diskfs_persist_status(struct ntos_persist_status *out);                              /* SYS_PERSIST_STATUS */
+/* kernel/persist.c: /config is mirrored to /disk/CONFIG (hooks run after the VFS lock is released) */
+void persist_restore(void);                                                              /* boot: /disk/CONFIG -> /config */
+void persist_file_closed(const char *abs);
+void persist_mkdir(const char *abs);
+void persist_removed(const char *abs);
+void persist_renamed(const char *from, const char *to);
+void persist_status(struct ntos_persist_status *out);
 void vfs_sync(void);                                                                     /* flush every disk volume */
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */

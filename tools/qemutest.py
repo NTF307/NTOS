@@ -829,7 +829,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -979,6 +979,27 @@ def main():
                         if "NTOS: disk: /disk = " not in t2:
                             bad.append("the volume after the last power cut does not mount")
                 report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
+        if want("config"):                       # /config written through to the boot medium and restored by the next boot
+            import fatcheck
+            for kind in ("bios-hdd",):
+                cimg = Path(tmp) / "ntos-config.img"
+                with_cmdline(IMG, "disktest=config", cimg)
+                SNAPSHOT = "off"
+                try:
+                    t1, e1 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "config write" in t or "PANIC" in t, a.verbose, "config1")
+                    errs, tree, finfo = fatcheck.check(cimg.read_bytes(), strict=True)          # the image as boot 1 left it
+                    t2, e2 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "config verify" in t or "PANIC" in t, a.verbose, "config2")
+                finally:
+                    SNAPSHOT = "on"
+                disk_ok = (not errs and tree.get("CONFIG/keyboard.conf") == b"fr\n" and tree.get("CONFIG/sub/x.txt") == b"x"
+                           and tree.get("CONFIG/new.txt") == b"renamed" and "CONFIG/old.txt" not in tree and "CONFIG/tmp.txt" not in tree
+                           and not any("claude" in p.lower() for p in tree) and not any(p.endswith(".NEW") for p in tree))
+                ok = "NTOS: config write ok" in t1 and "NTOS: config verify ok" in t2 and disk_ok
+                info = ("boot 1 saved /config (rewrite, subdir, rename, delete; claude.conf excluded); the image holds exactly that "
+                        "(fatcheck clean); boot 2 restored it before init and persist status is OK")
+                if not ok:
+                    info = f"write: {([l for l in t1.splitlines() if 'config' in l] or ['none'])[-1]} | verify: {([l for l in t2.splitlines() if 'config' in l] or ['none'])[-1]} | disk ok={disk_ok} errs={errs[:2]} files={sorted(p for p in tree if p.startswith('CONFIG'))}"
+                report(f"config persist {kind}", ok, info, t1 + t2, e1 + e2)
         if want("shell"):
             shell_img = Path(tmp) / "ntos-console.img"
             with_cmdline(IMG, "console=1", shell_img)

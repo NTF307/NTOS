@@ -42,6 +42,25 @@ uint64_t rtc_unix_time(void);
 static uint64_t now_unix(void) { return boot_unix + time_ms() / 1000; }
 static int disk_new(struct vnode *dir, struct vnode *v, const char *leaf);
 
+static int node_path(const struct vnode *v, char *out, size_t sz)       /* absolute path of a node (vfs_mx held) */
+{
+    const struct vnode *chain[24];
+    int n = 0;
+    for (; v && v->parent; v = v->parent) { if (n == 24) return -NTOS_EINVAL; chain[n++] = v; }
+    size_t l = 0;
+    out[0] = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        size_t nl = strlen(chain[i]->name);
+        if (l + nl + 2 > sz) return -NTOS_EINVAL;
+        out[l++] = '/';
+        memcpy(out + l, chain[i]->name, nl);
+        l += nl;
+        out[l] = 0;
+    }
+    if (!l) { out[0] = '/'; out[1] = 0; }
+    return 0;
+}
+
 /* drive a node is charged to: a mount point counts against the drive it sits in */
 static struct volume *charge_vol(const struct vnode *v)
 {
@@ -287,11 +306,16 @@ void file_unref(struct file *f)
     if (f->aud) { int s = f->aud - 1; kfree(f); audiofile_close(s); return; }
     if (f->pipe) { struct kpipe *k = f->pipe; int w = f->pipe_w; kfree(f); pipe_end_closed(k, w); return; }
     struct vnode *v = f->vn;
+    int wr = (f->flags & NTOS_O_WRITE) != 0;
     kfree(f);
+    char cfg[PATH_MAX];
+    int mirror = 0;
     mutex_lock(&vfs_mx);
+    if (wr && v->type == VN_FILE && !v->unlinked && !v->fs) mirror = node_path(v, cfg, sizeof cfg) == 0 && !strncmp(cfg, "/config/", 8);
     vols[v->vol].open--;
     if (--v->refs == 0 && v->unlinked) node_free(v);
     mutex_unlock(&vfs_mx);
+    if (mirror) persist_file_closed(cfg);                    /* /config is saved to the boot medium as it is written */
 }
 
 int vfs_open(const char *cwd, const char *path, int flags, struct file **out)
@@ -560,6 +584,7 @@ int vfs_mkdir(const char *cwd, const char *path)
         }
     }
     mutex_unlock(&vfs_mx);
+    if (!r) persist_mkdir(abs);
     return r;
 }
 
@@ -582,6 +607,7 @@ int vfs_unlink(const char *cwd, const char *path)
         }
     }
     mutex_unlock(&vfs_mx);
+    if (!r) persist_removed(abs);
     return r;
 }
 
@@ -623,6 +649,7 @@ int vfs_rename(const char *cwd, const char *from, const char *to)
         }
     }
     mutex_unlock(&vfs_mx);
+    if (!r) persist_renamed(a, b);
     return r;
 }
 

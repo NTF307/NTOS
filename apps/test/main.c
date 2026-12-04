@@ -44,8 +44,27 @@ static int has_entry(const char *dir, const char *name)
     return found;
 }
 
+static void test_bootfiles(void)
+{
+    struct ntos_stat st;
+    if (sys_stat("/disk/NTOS.SYS", &st) != 0) return;                           /* booted from a medium the kernel can't see */
+    static const char *const prot[] = { "/disk/NTOS.SYS", "/disk/RAMDISK.IMG", "/disk/EFI/BOOT/BOOTX64.EFI" };
+    for (unsigned i = 0; i < sizeof prot / sizeof prot[0]; i++) {
+        if (sys_stat(prot[i], &st) != 0) continue;
+        CHECK(sys_open(prot[i], NTOS_O_WRITE) < 0);
+        CHECK(sys_open(prot[i], NTOS_O_WRITE | NTOS_O_TRUNC) < 0);
+        CHECK(sys_unlink(prot[i]) < 0);
+        CHECK(sys_rename(prot[i], "/disk/MOVED.BIN") < 0);
+        CHECK(sys_stat(prot[i], &st) == 0);
+    }
+    CHECK(sys_unlink("/disk/EFI") < 0);
+    CHECK(sys_rename("/disk/EFI", "/disk/EFI2") < 0);
+    CHECK(sys_rename("/disk/EFI/BOOT", "/disk/EFI/B2") < 0);
+}
+
 static void test_files(void)
 {
+    test_bootfiles();
     char buf[64];
     struct ntos_stat st;
     CHECK(sys_mkdir("/tmp/ut") == 0);

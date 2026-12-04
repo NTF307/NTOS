@@ -126,10 +126,23 @@ void diskfs_mount_boot(void)
 /* ---- VFS callbacks ---------------------------------------------------------------------- */
 struct load_ctx { struct vnode *dir; };
 
+/* NTOS.SYS, RAMDISK.IMG, EFI/BOOT/BOOTX64.EFI and the directories that lead to it (stage 2 lives in reserved
+ * sectors outside the file system). Only on the boot volume's root tree. */
+static int is_boot_file(const struct vnode *dir, const char *name)
+{
+    if (dir->volroot)
+        return fat_name_eq(name, "NTOS.SYS") || fat_name_eq(name, "RAMDISK.IMG") || fat_name_eq(name, "EFI");
+    if (dir->parent && dir->parent->volroot && fat_name_eq(dir->name, "EFI")) return fat_name_eq(name, "BOOT");
+    if (dir->parent && dir->parent->parent && dir->parent->parent->volroot && fat_name_eq(dir->name, "BOOT") &&
+        fat_name_eq(dir->parent->name, "EFI")) return fat_name_eq(name, "BOOTX64.EFI");
+    return 0;
+}
+
 static int load_cb(void *arg, const struct fat_dirent *e)
 {
     struct load_ctx *c = arg;
-    vfs_disk_add(c->dir, e->name, (e->attr & FAT_ATTR_DIR) ? VN_DIR : VN_FILE, e->size, e->mtime, e->cluster, e->eidx, e->nlfn);
+    struct vnode *n = vfs_disk_add(c->dir, e->name, (e->attr & FAT_ATTR_DIR) ? VN_DIR : VN_FILE, e->size, e->mtime, e->cluster, e->eidx, e->nlfn);
+    if (n && is_boot_file(c->dir, e->name)) n->ro = 1;      /* the VFS then refuses write/unlink/rename: the medium stays bootable */
     return 0;
 }
 
@@ -360,4 +373,58 @@ void diskfs_churn(void)
         if (i % 4 == 3) vfs_unlink(0, "/disk/CHURN/file 2.dat");
         kprintf("NTOS: churn %u\n", i);
     }
+}
+
+static int put_text(const char *path, const char *text)
+{
+    struct file *f;
+    int r = vfs_open(0, path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f);
+    if (r) return r;
+    size_t n = strlen(text);
+    r = file_write(f, text, n, 0) == (ssize_t)n ? 0 : -NTOS_EIO;
+    file_unref(f);                                                           /* the close is what saves /config */
+    return r;
+}
+
+/* disktest=config: through the real VFS paths (so the /config hooks fire), boot 1 saves settings, boot 2 finds them restored */
+static int has_text(const char *path, const char *want)
+{
+    size_t n = 0;
+    uint8_t *b = vfs_read_all(0, path, &n);
+    int ok = b && n == strlen(want) && !memcmp(b, want, n);
+    kfree(b);
+    return ok;
+}
+
+void diskfs_config_test(void)
+{
+    struct ntos_stat st;
+    int bad = 0;
+    if (vfs_stat(0, "/config/marker.txt", &st) == 0) {                         /* boot 2: restored before any process started */
+        bad += !has_text("/config/keyboard.conf", "fr\n");
+        bad += !has_text("/config/sub/x.txt", "x");
+        bad += !has_text("/config/new.txt", "renamed");
+        bad += vfs_stat(0, "/config/old.txt", &st) == 0;
+        bad += vfs_stat(0, "/config/tmp.txt", &st) == 0;
+        bad += vfs_stat(0, "/config/claude.conf", &st) == 0;                  /* excluded: never saved, so never restored */
+        bad += vfs_stat(0, "/disk/CONFIG/claude.conf", &st) == 0;
+        bad += vfs_stat(0, "/disk/CONFIG/keyboard.conf.NEW", &st) == 0;      /* no temp files left behind */
+        struct ntos_persist_status ps;
+        persist_status(&ps);
+        bad += ps.state != NTOS_PERSIST_OK;
+        kprintf(bad ? "NTOS: config verify FAIL (%d)\n" : "NTOS: config verify ok\n", bad);
+        return;
+    }
+    vfs_mkdir(0, "/config");
+    vfs_mkdir(0, "/config/sub");
+    bad += put_text("/config/keyboard.conf", "de\n");
+    bad += put_text("/config/keyboard.conf", "fr\n");                         /* a rewrite replaces the saved copy */
+    bad += put_text("/config/claude.conf", "key=SECRET\n");
+    bad += put_text("/config/sub/x.txt", "x");
+    bad += put_text("/config/tmp.txt", "temporary");
+    bad += vfs_unlink(0, "/config/tmp.txt") != 0;
+    bad += put_text("/config/old.txt", "renamed");
+    bad += vfs_rename(0, "/config/old.txt", "/config/new.txt") != 0;
+    bad += put_text("/config/marker.txt", "m");
+    kprintf(bad ? "NTOS: config write FAIL (%d)\n" : "NTOS: config write ok\n", bad);
 }
