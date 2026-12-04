@@ -26,6 +26,7 @@ USB_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-d
 HUB_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1,id=hub1",
             "-device", "usb-kbd,bus=xhci.0,port=1.1", "-device", "usb-hub,bus=xhci.0,port=1.2,id=hub2",
             "-device", "usb-mouse,bus=xhci.0,port=1.2.1,id=umouse"]
+TABLET_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0,id=utablet"]
 devs = USB_DEVS
 
 _orig_machine_args = qemutest.machine_args
@@ -110,6 +111,27 @@ def main():
                 for line in text.splitlines():
                     if "usb" in line.lower() or "panic" in line.lower():
                         print("      | " + line)
+            passed += ok
+            failed += not ok
+        devs = TABLET_DEVS                                         # absolute pointer through the HID report descriptor (vmmouse off)
+        tab_img = Path(tmp) / "usb-tablet.img"
+        qemutest.with_cmdline(img, "vmmouse=0", tab_img)
+        qdir = Path(qemutest.ROOT) / "build" / "qemu"
+        for kind in ("bios-hdd", "uefi"):
+            label = f"usb-tablet-{kind}"
+            run, _ = qemutest.gui_script(qdir, absolute=True)
+            text, err = qemutest.boot(kind, tab_img, 2, 120, tmp,
+                                      lambda t: "FAIL" in t or "PANIC" in t or 'title="About NTOS"' in t,
+                                      False, label, script=("NTOS: desktop ok", run), cpu="max")
+            time.sleep(2)
+            ok, why = qemutest.check_gui(text, qdir)
+            if ok and not re.search(r"NTOS: usb tablet ok port=\d+ .*\(report descriptor\)", text):
+                ok, why = False, "tablet was not set up from its report descriptor"
+            if ok and "NTOS: usb tablet input seen" not in text:
+                ok, why = False, "no absolute reports arrived"
+            if ok and "vmmouse input seen" in text:
+                ok, why = False, "the pointer came from vmmouse, not the tablet"
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} " + ("start menu opened by clicking at absolute positions: " + why if ok else why))
             passed += ok
             failed += not ok
         devs = USB_DEVS

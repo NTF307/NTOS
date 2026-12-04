@@ -209,6 +209,19 @@ void input_mouse_rel(int dx, int dy, uint8_t buttons_now, uint8_t buttons_prev, 
     spin_unlock(&src_lock);
 }
 
+/* Absolute pointer (USB tablet): x, y are 0..0xFFFF across the screen; buttons and wheel as for input_mouse_rel. */
+void input_mouse_abs(int x16, int y16, uint8_t buttons_now, uint8_t buttons_prev, int wheel)
+{
+    spin_lock(&src_lock);
+    int x = (int)((uint64_t)(unsigned)x16 * (uint64_t)scr_w / 0x10000u);
+    int y = (int)((uint64_t)(unsigned)y16 * (uint64_t)scr_h / 0x10000u);
+    int sa = mouse_accel;
+    mouse_accel = 0;                                              /* a position is not a motion: no acceleration */
+    mouse_report(x - mx, my - y, buttons_now, buttons_prev, -wheel);
+    mouse_accel = sa;
+    spin_unlock(&src_lock);
+}
+
 /* dy and wheel in PS/2 sense: +dy up, +wheel down. buttons: bit0 left, bit1 right, bit2 middle. */
 static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel)
 {

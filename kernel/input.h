@@ -27,6 +27,7 @@ void input_key(uint8_t usage, int down);              /* HID keyboard usage ID (
 /* Relative mouse in USB sense: +dy = down, +wheel = away from user (scroll up).
  * buttons: bit0 left, bit1 right, bit2 middle; pass the previous mask so presses/releases are derived. */
 void input_mouse_rel(int dx, int dy, uint8_t buttons_now, uint8_t buttons_prev, int wheel);
+void input_mouse_abs(int x16, int y16, uint8_t buttons_now, uint8_t buttons_prev, int wheel);   /* 0..0xFFFF across the screen */
 
 /* console.c */
 void console_init(void);
