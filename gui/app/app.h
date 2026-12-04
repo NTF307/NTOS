@@ -67,6 +67,9 @@ struct app_env {
     void (*settings_changed)(void *ctx);                      /* e.g. clock format: shell must redraw */
     const struct app_audio *audio;                            /* optional: NULL = no sound support */
     void (*log)(void *ctx, const char *line);                 /* optional: serial/debug log line (test markers) */
+    /* optional: keyboard layout. set: a layout id ("de") or NULL; cur (>= 16 bytes) gets the active id or NULL. 0 or -errno.
+     * Setting one switches it live and remembers it (/config/keyboard.conf). */
+    int (*kbd_layout)(void *ctx, const char *set, char *cur, size_t n);
 };
 
 /* menu bar / popup menu items */

@@ -32,6 +32,20 @@ static int run(const char *path)
     return status;
 }
 
+/* /config/keyboard.conf (one layout id, written by Settings): applied before anything reads the keyboard */
+static void keyboard_conf(void)
+{
+    char b[NTOS_KBD_LAYOUT_MAX + 4];
+    int fd = sys_open("/config/keyboard.conf", NTOS_O_READ);
+    if (fd < 0) return;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    if (n <= 0) return;
+    b[n] = 0;
+    for (long i = 0; i < n; i++) if (b[i] == '\n' || b[i] == '\r' || b[i] == ' ') { b[i] = 0; break; }
+    if (sys_kbd_layout(b, 0, 0) < 0) printf("init: unknown keyboard layout '%s' in /config/keyboard.conf\n", b);
+}
+
 /* nettest=<url> on the kernel command line: fetch it once (qemutest's network test) */
 static void nettest(const char *url)
 {
@@ -108,6 +122,7 @@ int main(int argc, char **argv)
         if (!strncmp(argv[i], "--powertest=", 12)) pwt = argv[i];       /* handed to the desktop as is */
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
+    keyboard_conf();
     struct ntos_stat st;
     int have_test = sys_stat("/sys/bin/test", &st) == 0;
     if (gui) {

@@ -81,6 +81,20 @@ def main():
                         print("      qemu: " + err.strip()[:300])
                 passed += ok
                 failed += not ok
+        lay_img = Path(tmp) / "usb-layout.img"                      # layout over USB HID: the same keys as qemutest's keyboard test
+        qemutest.with_cmdline(img, "console=1 layout=de keylog=1", lay_img)
+        keys, want = qemutest.KBD_CASES["de"]
+        for kind in ("bios-hdd", "uefi"):
+            label = f"usb-layout-de-{kind}"
+            text, err = qemutest.boot(kind, lay_img, 2, 90, tmp,
+                                      lambda t: "PANIC" in t or len(re.findall("NTOS: keylog", t)) >= len(want),
+                                      False, label, script=(r"NTOS: usb kbd ok", lambda m: (time.sleep(2.0), qemutest.kbd_script(keys)(m))))
+            ok, why = qemutest.check_kbd(text, "de")
+            if ok and "NTOS: usb kbd input seen" not in text:
+                ok, why = False, "keys did not arrive over USB"
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            passed += ok
+            failed += not ok
     print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
     return 1 if failed else 0
 

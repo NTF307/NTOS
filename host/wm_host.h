@@ -63,6 +63,7 @@ struct hostwm {
     struct app_settings settings;
     struct app_audio audio;
     struct hostaudio au;
+    char kbd[16]; int kbd_sets;                       /* fake keyboard layout: active id, number of successful sets */
     char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;
     struct app *real[HOSTWM_MAX_REAL]; int nreal;
