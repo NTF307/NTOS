@@ -33,6 +33,9 @@ struct br_backend {
     /* Next finished result for the UI, or 0. Called from the UI thread. */
     int  (*poll)(void *ctx, struct br_event *ev);
     void (*log)(void *ctx, const char *msg);
+    /* Small persistent files of the browser (bookmarks): read up to cap bytes (returns the length or < 0), write all of it. May be NULL. */
+    long (*load)(void *ctx, const char *name, char *buf, size_t cap);
+    int  (*save)(void *ctx, const char *name, const char *buf, size_t len);
 };
 
 extern const struct br_backend *br_backend;

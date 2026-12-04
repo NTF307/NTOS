@@ -799,7 +799,9 @@ def check_browserforms(text, mock, shots):
     t = read_ppm(shots["typed"])
     if count_color(t, (0, 0, 0), 60, (0, 0, t[0], t[1] - 60)) < 100:
         return False, "typed page: no dark text on screen"
-    return True, "search field typed + Enter -> GET /html/?q=ntos+kernel; login POST (urlencoded) set a cookie used by /secret; back did not resend; password not in serial"
+    if text.count("NTOS: browser bookmark added") != 2 or text.count("NTOS: browser bookmark removed") != 1:
+        return False, "Ctrl+D x3 should add, remove, add: got %d added, %d removed" % (text.count("NTOS: browser bookmark added"), text.count("NTOS: browser bookmark removed"))
+    return True, "bookmarks add/remove; search field typed + Enter -> GET /html/?q=ntos+kernel; login POST (urlencoded) set a cookie used by /secret; back did not resend; password not in serial"
 
 
 def check_browser(text, mock, shots):
@@ -1654,7 +1656,7 @@ def main():
                     del mock.hits[:]
                     del mock.posts[:]
                     del mock.cookies[:]
-                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin")}
+                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin", "bookmarks")}
                     state = {"done": False}
                     logp = Path(tmp) / f"browserforms-{kind}.log"
 
@@ -1696,6 +1698,11 @@ def main():
                         ready(5)
                         m.cmd("sendkey alt-left", 0.5)                    # back to the POST result: must not be sent again
                         ready(6)
+                        for _ in range(3):                                # Ctrl+D: bookmark added, removed, added again
+                            m.cmd("sendkey ctrl-d", 0.7)
+                        m.cmd("sendkey ctrl-b", 0.5)                      # the list opens
+                        m.screendump(shots["bookmarks"])
+                        m.cmd("sendkey esc", 0.3)
                         time.sleep(1.0)
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,

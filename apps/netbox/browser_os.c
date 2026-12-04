@@ -330,7 +330,44 @@ static int be_poll(void *ctx, struct br_event *ev)
 
 static void be_log(void *ctx, const char *m) { (void)ctx; sys_debug_log(m); }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log };
+static void store_path(char *out, size_t cap, const char *name) { snprintf(out, cap, "/config/%s.txt", name); }
+
+static long be_load(void *ctx, const char *name, char *buf, size_t cap)
+{
+    (void)ctx;
+    char path[64];
+    store_path(path, sizeof path, name);
+    int fd = sys_open(path, NTOS_O_READ);
+    if (fd < 0) return -1;
+    size_t got = 0;
+    for (;;) {
+        long n = sys_read(fd, buf + got, cap - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+        if (got >= cap) break;
+    }
+    sys_close(fd);
+    return (long)got;
+}
+
+static int be_save(void *ctx, const char *name, const char *buf, size_t len)
+{
+    (void)ctx;
+    char path[64];
+    store_path(path, sizeof path, name);
+    int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+    if (fd < 0) return -1;
+    size_t put = 0;
+    while (put < len) {
+        long n = sys_write(fd, buf + put, len - put);
+        if (n <= 0) break;
+        put += (size_t)n;
+    }
+    sys_close(fd);
+    return put == len ? 0 : -1;
+}
+
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save };
 
 int browser_main(int argc, char **argv)
 {

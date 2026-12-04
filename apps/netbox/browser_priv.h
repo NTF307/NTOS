@@ -46,6 +46,7 @@ struct br {
     int find_open, find_count, find_ver;
     char find_text[128];
     char hover_url[URL_MAX];
+    struct bm *bm;                          /* bookmarks, browser_bm.c */
     struct bf *bf;                          /* live state of the page's form controls */
     char home[URL_MAX];                     /* start page (Alt+Home) */
     char warn[160];                         /* a form-submission warning kept in the status line until the next navigation */
@@ -77,6 +78,18 @@ void br_say(struct app *a, const char *text);                    /* status line 
 void bf_new_doc(struct app *a);                                  /* a different page is on screen: forget the field state */
 void bf_layout(struct app *a);                                   /* the layout changed: find the controls again */
 void bf_free(struct app *a);
+/* bookmarks (browser_bm.c) */
+void bm_free(struct app *a);
+void bm_toggle(struct app *a);
+void bm_toggle_page(struct app *a);
+int  bm_open(struct app *a);
+int  bm_has(struct app *a);
+struct ntos_rect bm_button(const struct app *a);
+void bm_paint_button(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
+void bm_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
+int  bm_mouse(struct app *a, const struct ntos_event *e);
+int  bm_key(struct app *a, const struct ntos_event *e);
+
 void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);
 int  bf_mouse(struct app *a, const struct ntos_event *e);        /* 1 = consumed */
 int  bf_key(struct app *a, const struct ntos_event *e);          /* focus is a control, or Tab from the page */
