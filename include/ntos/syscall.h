@@ -113,6 +113,11 @@ enum ntos_syscall {
     SYS_WIN_MINIMIZE  = 0x6B,  /* (int win) */
     SYS_WIN_CLOSE_REQ = 0x6C,  /* (int win): sends NTOS_EV_CLOSE to its owner */
     SYS_WIN_WORK_AREA = 0x6D,  /* (const struct ntos_rect *r): maximise target */
+    SYS_DISPLAY_MODES = 0x6E,  /* (struct ntos_display_mode *out, int max) -> count of modes the display driver can set
+                                  live (largest first), or -ENODEV: firmware framebuffer only (mode fixed at boot) */
+    SYS_DISPLAY_SET   = 0x6F,  /* (uint32 width, uint32 height) -> 0: switches now; every window gets NTOS_EV_RESIZE
+                                  as needed and the desktop window is resized to the new screen.
+                                  -ENODEV: no driver; -EINVAL: not a listed mode; -ENOMEM: no memory for buffers */
 
     /* network: 0x80 (BSD-like, IPv4 first) */
     SYS_SOCKET        = 0x80,  /* (int type: 1=TCP 2=UDP) -> fd */

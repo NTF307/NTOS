@@ -121,6 +121,10 @@ struct ntos_win_info {
 
 #define NTOS_TIMEOUT_INFINITE 0xFFFFFFFFFFFFFFFFull   /* for SYS_WIN_EVENT etc. */
 
+/* SYS_DISPLAY_MODES */
+struct ntos_display_mode { uint16_t width, height; };
+#define NTOS_DISPLAY_MODES_MAX 32
+
 struct ntos_screen_info {
     int32_t width, height;
     int32_t work_x, work_y, work_w, work_h;   /* minus taskbar */

@@ -1277,6 +1277,26 @@ def main():
                         ok = got == want_wh and "desktop ok" in text
                         info = f"{what}: {got[0]}x{got[1]}, desktop up" if ok else f"{what}: wanted {want_wh}, got {got}"
                     report(f"display {kind} {what}", ok, info, text, err)
+                # live switch after boot (bochs DISPI driver): the device mode really changes, the desktop follows
+                VGA = "VGA,edid=off"
+                for kind in ("bios-floppy", "uefi"):
+                    limg = Path(tmp) / "ntos-mode.img"
+                    with_cmdline(IMG, "mode=1280x720", limg)
+                    shot = Path(tmp) / f"mode-{kind}.ppm"
+                    text, err = boot(kind, limg, 1, a.timeout or (180 if kind == "uefi" else 90), tmp,
+                                     lambda t: "desktop: display" in t or "PANIC" in t, a.verbose, f"mode-{kind}",
+                                     script=(r"desktop: display", lambda m, shot=shot: (time.sleep(2.0), m.screendump(str(shot)))))
+                    dims = None
+                    if shot.exists():
+                        hdr = shot.read_bytes()[:32].split()
+                        if len(hdr) >= 3 and hdr[0] == b"P6":
+                            dims = (int(hdr[1]), int(hdr[2]))
+                    ok = ("NTOS: display: 1280x720 (bochs-dispi)" in text and "desktop: display 1280x720 set" in text
+                          and dims == (1280, 720))
+                    report(f"display live mode {kind}", ok,
+                           "booted 1024x768, switched live to 1280x720 (bochs DISPI): device mode 1280x720, desktop resized"
+                           if ok else f"switch failed: screen {dims}, log: {[l for l in text.splitlines() if 'display' in l][-3:]}",
+                           text, err)
             finally:
                 VGA = saved_vga
         if want("netboot"):                      # boot 1 saves /config/network.conf from the shell; boot 2: init applies it at once
