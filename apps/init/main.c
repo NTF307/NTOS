@@ -79,6 +79,47 @@ static void sound_conf(void)
     if (v >= 0 && v <= 100) sys_audio_volume(-1, v);
 }
 
+/* /config/desktop.conf (written by Settings): theme=light|dark and clock=12|24 for every app (/etc/clock24);
+ * accent= and wallpaper= are read by the desktop itself */
+static void desktop_conf(int *dark)
+{
+    char b[NTOS_PREFS_MAX], v[16];
+    if (conf_read("/config/desktop.conf", b, sizeof b) <= 0) return;
+    if (!ntos_pref_get(b, "theme", v, sizeof v)) *dark = !strcmp(v, "dark");
+    if (!ntos_pref_get(b, "clock", v, sizeof v) && (!strcmp(v, "12") || !strcmp(v, "24"))) {
+        int fd = sys_open("/etc/clock24", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+        if (fd >= 0) { sys_write(fd, v, 2); sys_close(fd); }
+    }
+}
+
+/* /config/time.conf: tz=<minutes east of UTC>, rtc=utc|local, ntp=0|1. Internet time is on unless ntp=0; it only
+ * corrects NTOS's clock (never the hardware clock), from a background shell once the network is up */
+static int time_conf(void)
+{
+    char b[NTOS_PREFS_MAX] = "", v[16];
+    conf_read("/config/time.conf", b, sizeof b);
+    struct ntos_time_config tc;
+    memset(&tc, 0, sizeof tc);
+    tc.tz_min = (int16_t)ntos_pref_int(b, "tz", -720, 840, 0);
+    tc.rtc_local = !ntos_pref_get(b, "rtc", v, sizeof v) && !strcmp(v, "local");
+    if (tc.tz_min || tc.rtc_local) sys_time_config(&tc, 0);
+    return ntos_pref_int(b, "ntp", 0, 1, 1);
+}
+
+/* /config/mouse.conf: speed=1..10 accel=0|1 left=0|1 natural=0|1 */
+static void mouse_conf(void)
+{
+    char b[NTOS_PREFS_MAX];
+    if (conf_read("/config/mouse.conf", b, sizeof b) <= 0) return;
+    struct ntos_input_config c;
+    memset(&c, 0, sizeof c);
+    c.speed = (uint8_t)ntos_pref_int(b, "speed", 1, 10, 5);
+    c.accel = (uint8_t)ntos_pref_int(b, "accel", 0, 1, 1);
+    c.left_handed = (uint8_t)ntos_pref_int(b, "left", 0, 1, 0);
+    c.natural_scroll = (uint8_t)ntos_pref_int(b, "natural", 0, 1, 0);
+    sys_input_config(&c, 0);
+}
+
 /* nettest=<url> on the kernel command line: fetch it once (qemutest's network test) */
 static void nettest(const char *url)
 {
@@ -173,6 +214,9 @@ int main(int argc, char **argv)
     keyboard_conf();
     network_conf();
     sound_conf();
+    mouse_conf();
+    desktop_conf(&dark);
+    if (time_conf()) start2("/sys/bin/sh", "-c", "timesync --boot");      /* runs on its own; init does not wait */
     struct ntos_stat st;
     int have_test = sys_stat("/sys/bin/test", &st) == 0;
     if (gui) {

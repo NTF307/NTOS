@@ -4,7 +4,7 @@
  * clipboard over SYS_CLIPBOARD_*, other apps started with SYS_SPAWN (/sys/bin/<id>).
  *
  * Theme: NTOS_WINP_THEME / screen_info.dark (compositor-wide). Clock format: /etc/clock24 ("12" or "24"),
- * read by the desktop. */
+ * read by the desktop. Both are also kept in /config/desktop.conf, which init applies at the next start. */
 #include <ntos.h>
 #include <ntos_wm.h>
 #include <stdio.h>
@@ -69,16 +69,18 @@ static int e_get_dark(void *ctx)
     return (int)si.dark;
 }
 
+static int e_pref_set(void *ctx, const char *file, const char *key, const char *value);
+
 static void e_set_dark(void *ctx, int dark)             /* global: the compositor redraws every window */
 {
-    (void)ctx;
     sys_call6(SYS_WIN_SET, 0, NTOS_WINP_THEME, dark ? 1 : 0, 0, 0, 0);
+    e_pref_set(ctx, "desktop", "theme", dark ? "dark" : "light");
 }
 
 static void e_settings_changed(void *ctx)
 {
-    (void)ctx;
     write_pref("/etc/clock24", settings.clock24 ? "24" : "12");
+    e_pref_set(ctx, "desktop", "clock", settings.clock24 ? "24" : "12");
 }
 
 static int c_set(void *ctx, const char *utf8, size_t n)
@@ -180,6 +182,60 @@ static int e_display_set(void *ctx, int w, int h)
     save_conf("/config/display.conf", b);
     return 0;
 }
+/* /config/<file>.conf key=value files (lib/prefs.c) */
+static int pref_path(const char *file, char *path, size_t n)
+{
+    for (const char *p = file; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9'))) return -NTOS_EINVAL;
+    snprintf(path, n, "/config/%s.conf", file);
+    return 0;
+}
+static int e_pref_get(void *ctx, const char *file, const char *key, char *out, size_t n)
+{
+    (void)ctx;
+    char path[48], b[NTOS_PREFS_MAX];
+    if (pref_path(file, path, sizeof path) || read_pref(path, b, sizeof b) < 0) { if (n) out[0] = 0; return -1; }
+    return ntos_pref_get(b, key, out, n);
+}
+static int e_pref_set(void *ctx, const char *file, const char *key, const char *value)
+{
+    (void)ctx;
+    char path[48], b[NTOS_PREFS_MAX];
+    if (pref_path(file, path, sizeof path)) return -NTOS_EINVAL;
+    if (read_pref(path, b, sizeof b) < 0) b[0] = 0;
+    if (ntos_pref_set(b, sizeof b, key, value)) return -NTOS_ENOSPC;
+    save_conf(path, b);
+    return 0;
+}
+static uint64_t e_utc_now(void *ctx) { (void)ctx; return sys_rtc_time(); }
+static int e_time_config(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get)
+{
+    (void)ctx;
+    return sys_time_config(set, get);
+}
+static int e_time_set(void *ctx, uint64_t utc) { (void)ctx; return sys_rtc_set(utc, NTOS_RTC_HW); }
+static int e_time_sync(void *ctx, int64_t *delta) { (void)ctx; return ntos_time_sync(0, 6000, delta); }
+static int e_input_config(void *ctx, const struct ntos_input_config *set, struct ntos_input_config *get)
+{
+    (void)ctx;
+    return sys_input_config(set, get);
+}
+static int e_persist_status(void *ctx, struct app_persist *out)
+{
+    (void)ctx;
+    struct ntos_persist_status ps;
+    memset(&ps, 0, sizeof ps);
+    int r = sys_persist_status(&ps);
+    if (r < 0) return r;
+    memset(out, 0, sizeof *out);
+    out->state = (int)ps.state;
+    out->pending = (int)ps.pending;
+    out->bytes_free = ps.bytes_free;
+    memcpy(out->dev, ps.dev_name, sizeof out->dev - 1);
+    return 0;
+}
+static int e_sync(void *ctx) { (void)ctx; return sys_sync(); }
+static int e_dev_list(void *ctx, struct ntos_dev_info *out, int max) { (void)ctx; return sys_dev_list(out, max); }
+
 static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
 
 int ntos_app_main(const struct app_def *def, int argc, char **argv)
@@ -198,6 +254,9 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.audio = &audio; env.log = e_log; env.kbd_layout = e_kbd_layout;
     env.net_info = e_net_info; env.net_config = e_net_config; env.master_volume = e_master_volume;
     env.display_modes = e_display_modes; env.display_set = e_display_set;
+    env.pref_get = e_pref_get; env.pref_set = e_pref_set;
+    env.utc_now = e_utc_now; env.time_config = e_time_config; env.time_set = e_time_set; env.time_sync = e_time_sync;
+    env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync; env.dev_list = e_dev_list;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;

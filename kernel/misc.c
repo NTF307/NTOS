@@ -12,8 +12,71 @@
 
 /* ---- RTC ------------------------------------------------------------------------------------------ */
 static uint8_t cmos(uint8_t reg) { outb(0x70, reg); return inb(0x71); }
+static void cmos_w(uint8_t reg, uint8_t v) { outb(0x70, reg); outb(0x71, v); }
+static ntos_spinlock rtc_lock = SPINLOCK_INIT;
+static struct ntos_time_config tcfg;                  /* time zone, hardware clock in local time */
+static int64_t adj;                                   /* seconds added to the hardware clock (internet time) */
 
+static uint64_t rtc_raw(void);
+
+/* UTC, whichever way the hardware clock is kept */
 uint64_t rtc_unix_time(void)
+{
+    uint64_t t = rtc_raw();
+    return (uint64_t)((int64_t)(tcfg.rtc_local ? t - (int64_t)tcfg.tz_min * 60 : t) + adj);
+}
+
+int time_config(const struct ntos_time_config *set, struct ntos_time_config *get)
+{
+    if (set) {
+        if (set->tz_min < -720 || set->tz_min > 840) return -NTOS_EINVAL;
+        tcfg.tz_min = set->tz_min;
+        tcfg.rtc_local = set->rtc_local ? 1 : 0;
+        kprintf("NTOS: time: zone UTC%c%d:%02d, hardware clock in %s\n", tcfg.tz_min < 0 ? '-' : '+',
+                (tcfg.tz_min < 0 ? -tcfg.tz_min : tcfg.tz_min) / 60, (tcfg.tz_min < 0 ? -tcfg.tz_min : tcfg.tz_min) % 60,
+                tcfg.rtc_local ? "local time" : "UTC");
+    }
+    if (get) *get = tcfg;
+    return 0;
+}
+
+/* write the clock (unix seconds, UTC) in the format register B says: BCD or binary, 12 or 24 hour */
+int rtc_set(uint64_t utc, int flags)
+{
+    if (utc < 946684800ull || utc > 4102444800ull) return -NTOS_EINVAL;     /* 2000 .. 2099: what the CMOS can hold */
+    if (!(flags & NTOS_RTC_HW)) {
+        adj = 0;
+        adj = (int64_t)utc - (int64_t)rtc_unix_time();
+        kprintf("NTOS: time: system clock corrected by %d s\n", (int)adj);
+        return 0;
+    }
+    adj = 0;
+    int64_t t = (int64_t)utc + (tcfg.rtc_local ? (int64_t)tcfg.tz_min * 60 : 0);
+    int64_t days = t / 86400, sod = t % 86400;
+    int64_t z = days + 719468, era = z / 146097, doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    int d = (int)(doy - (153 * mp + 2) / 5 + 1), mo = (int)(mp < 10 ? mp + 3 : mp - 9);
+    int year = (int)(yoe + era * 400 + (mo <= 2));
+    int h = (int)(sod / 3600), m = (int)(sod / 60 % 60), s = (int)(sod % 60);
+    spin_lock(&rtc_lock);
+    uint8_t b = cmos(0x0B);
+    int bin = (b & 4) != 0, h24 = (b & 2) != 0;
+    uint8_t hv = (uint8_t)h;
+    int pm = 0;
+    if (!h24) { pm = h >= 12; hv = (uint8_t)(h % 12 ? h % 12 : 12); }
+#define TOBCD(x) ((uint8_t)(bin ? (x) : (((x) / 10) << 4) | ((x) % 10)))
+    cmos_w(0x0B, (uint8_t)(b | 0x80));                               /* SET: stop updates while writing */
+    cmos_w(0x00, TOBCD(s)); cmos_w(0x02, TOBCD(m)); cmos_w(0x04, (uint8_t)(TOBCD(hv) | (pm ? 0x80 : 0)));
+    cmos_w(0x07, TOBCD(d)); cmos_w(0x08, TOBCD(mo)); cmos_w(0x09, TOBCD(year % 100)); cmos_w(0x32, TOBCD(year / 100));
+    cmos_w(0x0B, (uint8_t)(b & 0x7F));
+#undef TOBCD
+    spin_unlock(&rtc_lock);
+    kprintf("NTOS: time: clock set to %d-%02d-%02d %02d:%02d:%02d%s\n", year, mo, d, h, m, s, tcfg.rtc_local ? " (local)" : " UTC");
+    return 0;
+}
+
+static uint64_t rtc_raw(void)
 {
     uint8_t s, m, h, d, mo, y, c, b;
     for (int tries = 0; tries < 1000 && (cmos(0x0A) & 0x80); tries++) udelay(10);

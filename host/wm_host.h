@@ -67,6 +67,12 @@ struct hostwm {
     struct ntos_net_info net; struct ntos_net_config net_saved; int net_sets, net_fail;  /* fake NIC: live state, saved choice */
     int volume, vol_sets, no_sound;                   /* fake master volume (percent); no_sound: -ENODEV */
     int no_display_driver, disp_sets;                 /* fake display driver: modes 1920x1080..800x600; sets resize the screen */
+    char prefs[4][2][512];                             /* fake /config/<file>.conf: [desktop,time,mouse,other][name,text] */
+    uint64_t utc; int64_t sync_delta; int sync_fail, sync_calls, time_sets; uint64_t time_set_val;   /* fake clock */
+    struct ntos_time_config tcfg; int tcfg_sets;
+    struct ntos_input_config icfg; int icfg_sets;
+    struct app_persist persist; int syncs;
+    struct ntos_dev_info devs[8]; int ndevs;
     char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;
     struct app *real[HOSTWM_MAX_REAL]; int nreal;

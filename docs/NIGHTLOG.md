@@ -28,6 +28,9 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 1 | feat/display | EDID native resolution (BIOS+UEFI), live mode switching (Bochs/QEMU display driver), Settings → Display saved to /config/display.conf | qemutest 83/0, usbtest 8/0, vmware 5/0, host 356/0, browser 957/0, fat 44/0 | 968,192 |
 | 2 | (main) a2cf8bf | Fix: after a live mode change the mouse was still limited to the old screen size | display 7/7 (new pointer check; fails without the fix), usbtest 8/0, vmware 5/0 | 968,192 |
 | 3 | feat/usbhid (ntos-e1) | USB HID report descriptor parser: NKRO keyboards, gaming mice, absolute tablets, media keys | qemutest 82/1 then audio rerun 8/0 (flake, see below), usbtest 10/0, vmware 5/0, host 357/0 (hid 27) | 965,120 |
+| 4 | (main) b20b18f | Volume/mute keys work everywhere (USB + PS/2 laptop keys), 5-button PS/2 mice, media key codes + back/forward buttons in include/ntos | mediakeys 1/1 (new), usbtest 10/0, keyboard/gui 7/0 | 964,608 |
+| 5 | (main) 846ec1f | **VMware SVGA II display driver**: resolution changes live in VMware and QEMU `-vga vmware` | display 9/9 (incl. 2 new vmware-svga cases), vmwaretest 6/6 (new real-VMware live switch) | 963,584 |
+| 6 | feat/persist (ntos-51) | Background saving for slow disks, **USB stick boot + storage**, `log=disk`, **NVMe**, **CD-ROM** (ISO9660 at /cdrom) | qemutest 112/0, usbtest 14/0, vmware 6/0, host 357/0, browser 957/0, fat 44/0, ntlz 76/0, iso 8/0 | 954,880 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -35,7 +38,58 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 3. **Storage drivers for ntos-51 are virtio-blk and SD card next.** Both are testable in QEMU (no real PC needed) and match `docs/design/drivers.md` phase 1. virtio-blk is what most VMs/clouds use; SD covers laptops' card readers.
 4. **Audio "3-stream mix" failure counted as a flake.** It failed once under full-suite host load (one component 11924 of ~16000 wanted) and passed 8/8 on an immediate rerun. Logged in IDEAS as a test to harden, not a blocker.
 5. **The mouse fix went straight to main.** It is my own bug from the display work, small, and has a test that fails without it.
+6. **Volume keys are handled in the kernel, not in an app.** They must work in every app and even with no app focused,
+   like on other systems; the kernel already owns the mixer, so it is 15 lines. They are still passed on as key
+   events so a future music player can react too.
+7. **The VMware display driver sends an UPDATE command after every screen copy.** With SVGA enabled VMware only
+   redraws what it is told about; the compositor already knows the changed rectangle, so this costs nothing extra.
+   The driver does nothing until a resolution change is asked for, so boots look exactly as before.
+8. **Internet time is on by default, but it never writes the PC's hardware clock.** A PC that dual-boots Windows
+   keeps local time in the hardware clock; writing UTC there would shift Windows' clock by hours. So internet time
+   only corrects NTOS's own clock (a kernel offset), and only "Set date and time..." (an explicit user action)
+   writes the hardware clock. Without network it silently does nothing.
+9. **Time zones are fixed UTC offsets, no automatic daylight saving.** Real DST rules need a time zone database
+   (tens of KB); a list of 34 offsets with city names covers the world and costs ~1 KB. Noted in IDEAS.
+10. **Settings now survive a restart.** Theme and clock format used to be written to /etc, which is in RAM, so they
+    were lost on every boot. They now also go to /config/desktop.conf (saved to the boot disk); init applies it.
+    New settings files use one small shared key=value format (`lib/prefs.c`) instead of one ad-hoc format each.
+11. **Devices page lists PCI class + vendor, not exact model names.** The full PCI ID database is ~1.5 MB; a
+    table of 45 common vendors plus the class names is ~2 KB and still tells you "Intel Ethernet controller,
+    driver e1000" or "MediaTek Network controller (Wi-Fi?), no driver". The raw ids are shown too, and "Save list
+    to a file" writes DEVICES.TXT to the boot disk, so the owner can run NTOS on a real PC and bring the list back
+    (this replaces the "send me your Device Manager list" step).
+12. **Settings work is merged in two steps.** Date & time, Mouse, Devices, Sound test and save status are done and
+    tested, so they go to main first; accent colours + wallpaper (which touch the in-kernel window manager and every
+    app's theme lookup) follow as a separate change, so a problem there cannot hold back the rest.
+
+## Settings (ntos-f1, feat/settings2)
+What the Settings app has now (pages in order):
+| Page | What you can do | Saved in |
+|---|---|---|
+| Appearance | light / dark (accent colours + wallpaper: in progress) | /config/desktop.conf |
+| Date & time | 12/24 h clock, time zone, "PC clock keeps local time", internet time on/off, Sync now, Set date and time | desktop.conf, time.conf |
+| Keyboard | 9 layouts | keyboard.conf |
+| Mouse (new) | pointer speed 1-10, acceleration, left-handed, natural scrolling | mouse.conf |
+| Network | DHCP / manual address | network.conf |
+| Sound | master volume, Play test sound (new) | sound.conf |
+| Display | live resolution (QEMU, VMware) | display.conf |
+| Storage | RAM drives; where settings are saved, Save now (new) | - |
+| Devices (new) | hardware list with drivers, Save list to a file | - |
+| About | version, credits | - |
+
+Under the hood: new syscalls SYS_TIME_CONFIG, SYS_RTC_SET, SYS_INPUT_CONFIG, SYS_DEV_LIST; shell commands `date`
+(with `date set`), `timesync`, `mouse`, `devices`; libraries lib/prefs.c, lib/sntp.c, lib/devnames.c (all
+host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, test-sound checks), qemutest `sysconf`
+(mouse config, hardware clock set + read back, device list, boot-time internet time). Cost so far: ~14 KB of floppy.
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)
-- see the sections below as they fill in.
+- Browser completion list (doing, ntos-e1); mouse back/forward for history (planned).
+- VMware SVGA (done); its hardware cursor (idea).
+- Storage: blk unregister, panic log flush, AHCI ATAPI, virtio-blk, SD, write-behind everywhere (doing, ntos-51);
+  UAS/LUNs/4K, El Torito/Joliet, FAT12 cluster loss (ideas).
+- Input: HID parser, volume keys, Mouse settings (done); shared USB core (doing); play/pause consumer, AC Pan,
+  touch, double-click speed (ideas).
+- New Settings section: date & time, persistence of settings, devices page, sound test (done); accent + wallpaper
+  (doing); DST rules, USB devices in the list, lock screen (ideas).
+- Audio test "3-stream mix" is flaky under heavy host load: make it tolerant (idea).

@@ -10,6 +10,7 @@
 
 #include "kernel.h"
 #include <ntos/gfx.h>
+#include <ntos/syscall.h>
 
 /* Keyboard layout (kernel/keymap.c): "us" (default), "uk", "de", "fr", "es", "it", "se", "no", "dk". Live; takes effect on the
  * next key press, for PS/2 and USB alike. layout=<name> on the kernel command line sets the boot default. */
@@ -21,6 +22,7 @@ void input_post(const struct ntos_event *ev);          /* any context */
 void input_set_notify(void (*fn)(void));               /* called after every posted event (compositor wake-up) */
 int  input_get(struct ntos_event *ev, int wait);       /* 1 = got one; wait != 0 blocks (thread context) */
 void input_set_screen(int w, int h);
+int input_config(const struct ntos_input_config *set, struct ntos_input_config *get);   /* SYS_INPUT_CONFIG */
 
 /* Input sources other than PS/2 (USB HID). Thread or IRQ context. */
 void input_key(uint8_t usage, int down);              /* HID keyboard usage ID (page 0x07) */
