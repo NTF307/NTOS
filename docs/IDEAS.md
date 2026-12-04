@@ -14,7 +14,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** 1.1: `file://`, session cookies, debounced resize re-layout, position:relative (block), anchors.
 - **done** 1.2: SameSite cookies, @media re-evaluated on resize, inline position:relative.
 - **doing** 2.0 forms (ntos-e1, in review): inputs, textarea, checkbox/radio/select, GET/POST, DuckDuckGo HTML
-  as start page.
+  as start page. Known limits: no file inputs, no JS validation, select shows 8 rows, multipart only unit-tested.
+- **doing** Browser completion (ntos-e1, overnight): CSS layout gaps (flexbox basics, inline-block, floats/clear,
+  positioning, auto-margin centering, overflow, tables), history UI, bookmarks, find in page, downloads, error pages.
+- **planned** Mouse back/forward buttons and Alt+Left/Right for history (NTOS_BTN_BACK/FORWARD exist now).
 - **planned** JavaScript size test: QuickJS-ng (MIT) built freestanding, report size + RAM; then decide main
   floppy vs add-on. Expect simple scripts only; big sites (Google, YouTube, Gmail) will still not work.
 - **idea** More CSS: grid, better floats, @media range syntax and height queries.
@@ -26,7 +29,9 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** Native resolution at boot from EDID, `res=WxH` override, 1920x1200 cap keeping the aspect.
 - **done** Live mode change: Bochs/QEMU DISPI driver, compositor + wm resize, SYS_DISPLAY_MODES/SET;
   Settings > Display mode picker saved to `/config/display.conf`, re-applied by the desktop at boot.
-- **planned** VMware SVGA II driver (live modes, hardware cursor) (ntos-f1, next).
+- **done** VMware SVGA II driver: live modes in VMware and QEMU `-vga vmware`, FIFO UPDATE per blit (tested in
+  real VMware Workstation and QEMU, BIOS + UEFI).
+- **idea** VMware SVGA hardware cursor (smoother pointer, no software cursor redraws).
 - **idea** "Keep this resolution?" with a 15 s automatic revert (matters once real-PC drivers can switch modes).
 - **idea** UEFI: OVMF does not publish EDID to loaders, real firmware usually does; check on the owner's PCs.
 - **idea** VMware "fit guest to window" (needs the VMware tools RPC protocol).
@@ -50,7 +55,13 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 
 ## Storage and persistence
 - **done** /disk + /config write-through (ATA, AHCI, floppy), Claude API key saved with /config.
-- **doing** Write-behind for slow media, USB mass storage, `log=disk` boot log, then NVMe, ATAPI CD (ntos-51).
+- **done** Write-behind for slow media (`persist-async`), USB mass storage (boot from a stick), `log=disk`,
+  NVMe, ATAPI CD-ROM + ISO9660 at /cdrom (ntos-51). Settings > Storage shows where settings are saved + Save now.
+- **doing** (ntos-51) blk unregister on USB unplug, flush the log in the panic handler, AHCI ATAPI (CD on SATA),
+  then virtio-blk, SD card readers, write-behind on every medium.
+- **idea** USB storage: UAS, LUNs other than 0, 4K sectors. NVMe: more namespaces, 4K-native, interrupts.
+- **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
+- **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
 - **idea** Save /home and RAM drives to disk, not only /config.
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
@@ -61,8 +72,16 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 
 ## Input
 - **done** Bigger input queues (typed paste from VMware).
-- **planned** USB HID report parser (ntos-e1).
+- **done** USB HID report parser (ntos-e1): NKRO keyboards, gaming mice, absolute tablets, media keys.
+- **done** Volume/mute keys work everywhere (USB and PS/2 laptop keys); 5-button PS/2 mice; NTOS_KEY_* media codes
+  and NTOS_BTN_BACK/FORWARD in include/ntos.
+- **done** Settings > Mouse: speed, acceleration, left-handed, natural scrolling (/config/mouse.conf, `mouse` command).
+- **doing** Shared USB core (`usb_dev` layer, ntos-e1): HID first, USB storage moves onto it; then USB audio.
+- **idea** Play/pause/next/previous keys have no consumer yet (a music player would use them).
+- **idea** Horizontal wheel (AC Pan), touchscreens/digitizers, multi-touch. Per-key repeat state for several keys.
+- **idea** Double-click speed setting (the wm's DOUBLE_CLICK_MS).
 - **idea** Check VMware typed paste again with the bigger queues (owner to test).
+- **idea** Audio test "3-stream mix" failed once under heavy host load (11924 of ~16000): make it more tolerant.
 
 ## Apps
 Candidates discussed (sizes are compressed estimates):
@@ -79,6 +98,19 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
 - **idea** Package-free app installer from /disk, ~5 KB.
 
+## Settings
+- **done** Date & time: time zone (34 UTC offsets), PC clock in local time (Windows dual-boot), internet time
+  (SNTP, pool.ntp.org, on by default; only corrects NTOS's own clock), set the hardware clock, live seconds.
+- **done** Every setting survives a restart: theme and clock format in /config/desktop.conf (they used to live in
+  RAM-only /etc), plus time.conf and mouse.conf, applied by init.
+- **done** Devices page: PCI devices with their driver (or "No driver"), disks; "Save list to a file" writes
+  /disk/DEVICES.TXT so a real PC's hardware list can be brought back. Shell: `devices`.
+- **done** Sound: Play test sound. Storage: where settings are saved, Save now.
+- **doing** Appearance: accent colours and wallpaper choice (ntos-f1).
+- **idea** Daylight saving rules per region (needs a small tz table; for now pick the offset in use).
+- **idea** USB devices in the Devices page (after the shared USB core).
+- **idea** Users/password lock screen; default apps; notifications settings.
+
 ## System / power
 - **idea** ACPI interpreter: power button, battery, AC, lid; then sleep (S3).
 - **idea** CPU frequency and temperatures.
@@ -86,5 +118,6 @@ Candidates discussed (sizes are compressed estimates):
 ## Owner to test on real hardware
 - Front-panel USB mouse with hub support (if it fails: board/CPU model).
 - VMware typed paste with the bigger input queues.
-- Device Manager list (network, sound, storage, touchpad, display) to choose phase 2 drivers.
+- Device Manager list (network, sound, storage, touchpad, display) to choose phase 2 drivers. Easier now: boot
+  NTOS on the PC, Settings > Devices > "Save list to a file" puts DEVICES.TXT on the boot floppy/stick.
 - AMD GPU model for AMD-Driver.
