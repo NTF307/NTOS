@@ -1817,8 +1817,8 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 8 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
-          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "video") && !strcmp(shell_apps[6].id, "about") && !strcmp(shell_apps[7].id, "power"));
+    CHECK(shell_app_count == 9 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "claude-gui") && !strcmp(shell_apps[6].id, "video") && !strcmp(shell_apps[7].id, "about") && !strcmp(shell_apps[8].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -1826,7 +1826,7 @@ static void test_start_menu(void)
         CHECK(H.sh.menu != 0);
         struct wm_win_info mi;
         wm_window_info(H.wm, H.sh.menu, &mi);
-        hostwm_click(&H, mi.rect.x + 18 + 80, mi.rect.y + 18 + NTOS_MENU_PAD + i * NTOS_MENU_ITEM_H + 12);
+        hostwm_click(&H, mi.rect.x + 18 + 80, mi.rect.y + 18 + NTOS_MENU_PAD + (i + 1) * NTOS_MENU_ITEM_H + 12);      /* Browser is entry 0 */
         hostwm_settle(&H);
         CHECK(H.sh.menu == 0 && H.launched == i + 1 && !strcmp(H.last_launch, ids[i]) && H.nreal == i + 1);
         CHECK(hostwm_find_app(&H, ids[i]) != NULL);

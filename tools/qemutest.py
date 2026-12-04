@@ -636,6 +636,7 @@ class MockWeb:
                 h.wfile.write(body)
         self.srv = socketserver.ThreadingTCPServer(("0.0.0.0", 0), Handler)
         self.srv.daemon_threads = True
+        self.srv.handle_error = lambda *a: None                  # QEMU drops keep-alive connections when it exits
         self.port = self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
