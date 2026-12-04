@@ -35,6 +35,8 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
   lets it be built and tested on Windows under `host/`.
 - GUI colors live only in `gui/theme.h`. After any visual change, grep for hex
   color literals outside the theme module and fix any found.
+  Exempt: web-content defaults in the browser engine (UA stylesheet in browser/style.c, CSS named
+  colours in browser/css.c). Browser chrome still uses theme colours only.
 - Third-party code: permissive licenses only (MIT/BSD/ISC/zlib/public domain;
   font files may also be SIL OFL).
   Vendor it under `third_party/<name>/` with its LICENSE file, and note it in
