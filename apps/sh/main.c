@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ntos/version.h>
 
 #define MAXW 24
 
@@ -142,7 +143,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -202,6 +203,7 @@ static int exec_line(char *line)
     const char *c = argv[0];
     if (!c) rc = 0;
     else if (!strcmp(c, "help")) rc = help();
+    else if (!strcmp(c, "ver")) { puts("NTOS " NTOS_VERSION); rc = 0; }
     else if (!strcmp(c, "ls")) rc = cmd_ls(argc, argv);
     else if (!strcmp(c, "cat")) rc = cmd_cat(argc, argv);
     else if (!strcmp(c, "echo")) rc = cmd_echo(argc, argv);
