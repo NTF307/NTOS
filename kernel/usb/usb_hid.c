@@ -58,7 +58,7 @@ static void mouse_report_usb(struct hid_if *h, const uint8_t *r, uint32_t len)
     static int seen;
     if (!seen && (r[0] || r[1] || r[2])) { seen = 1; kprintf("NTOS: usb mouse input seen\n"); }
     int wheel = len >= 4 ? (int8_t)r[3] : 0;
-    input_mouse_rel((int8_t)r[1], (int8_t)r[2], r[0] & 7, h->prev[0] & 7, wheel);
+    input_mouse_rel((int8_t)r[1], (int8_t)r[2], r[0] & 0x1F, h->prev[0] & 0x1F, wheel);
     h->prev[0] = r[0];
 }
 
@@ -78,7 +78,7 @@ static void hs_rel(void *c, int dx, int dy, uint8_t b, uint8_t p, int wheel)
     static int seen;
     (void)c;
     if (!seen && (dx || dy || b)) { seen = 1; kprintf("NTOS: usb mouse input seen\n"); }
-    input_mouse_rel(dx, dy, b & 7, p & 7, wheel);
+    input_mouse_rel(dx, dy, b & 0x1F, p & 0x1F, wheel);
 }
 
 static void hs_abs(void *c, int px, int py, uint8_t b, uint8_t p, int wheel)
@@ -86,7 +86,7 @@ static void hs_abs(void *c, int px, int py, uint8_t b, uint8_t p, int wheel)
     static int seen;
     (void)c;
     if (!seen) { seen = 1; kprintf("NTOS: usb tablet input seen\n"); }
-    input_mouse_abs(px, py, b & 7, p & 7, wheel);
+    input_mouse_abs(px, py, b & 0x1F, p & 0x1F, wheel);
 }
 
 /* ---- transfers ----------------------------------------------------------------------------------------------------- */

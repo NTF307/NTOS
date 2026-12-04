@@ -136,6 +136,9 @@ struct xhci {
     volatile uint32_t cmd_done_cc, cmd_done_slot;
     struct usbdev dev[MAX_DEVS];
     struct usb_hc hc;
+    volatile uint32_t scans;                      /* completed port scans (usb_probing) */
+    ntos_spinlock evlock;                         /* the event ring: the xhci thread and storage I/O both poll it */
+    struct mutex cmd_mx;                          /* one command ring user at a time */
     struct usbdev *port_dev[MAX_PORTS];
     uint8_t     port_fail[MAX_PORTS];             /* failed enumerations since connect */
 };
@@ -216,7 +219,7 @@ static struct usbdev *dev_by_slot(struct xhci *x, uint32_t slot)
     return 0;
 }
 
-static void process_events(struct xhci *x)
+static void process_events_locked(struct xhci *x)
 {
     int any = 0;
     for (;;) {
@@ -258,7 +261,14 @@ static void process_events(struct xhci *x)
     }
 }
 
-static int command(struct xhci *x, uint64_t param, uint32_t control, uint32_t *slot_out)
+static void process_events(struct xhci *x)
+{
+    spin_lock(&x->evlock);
+    process_events_locked(x);
+    spin_unlock(&x->evlock);
+}
+
+static int command_locked(struct xhci *x, uint64_t param, uint32_t control, uint32_t *slot_out)
 {
     x->cmd_done_ptr = 0;
     paddr_t p = ring_push(&x->cmd, param, 0, control);
@@ -273,6 +283,14 @@ static int command(struct xhci *x, uint64_t param, uint32_t control, uint32_t *s
     }
     kprintf("NTOS: usb: command type %u timed out\n", (control >> 10) & 0x3F);
     return -1;
+}
+
+static int command(struct xhci *x, uint64_t param, uint32_t control, uint32_t *slot_out)
+{
+    mutex_lock(&x->cmd_mx);
+    int r = command_locked(x, param, control, slot_out);
+    mutex_unlock(&x->cmd_mx);
+    return r;
 }
 
 /* ---- endpoint recovery after a STALL ------------------------------------------------------- */
@@ -366,7 +384,7 @@ static int xhci_commit(struct usb_dev *u)
         ep[1] = (3u << 1) | (etype << 3) | ((uint32_t)p->ep.burst << 8) | ((uint32_t)p->ep.maxpkt << 16);
         ep[2] = (uint32_t)d->pring[i].phys | 1;
         ep[3] = (uint32_t)(d->pring[i].phys >> 32);
-        ep[4] = p->ep.maxpkt | (esit << 16);
+        ep[4] = intr ? (p->ep.maxpkt | (esit << 16)) : 1024;
     }
     if (!any) return 0;
     ictx(x, 0)[1] = add;
@@ -392,7 +410,10 @@ static void xhci_reset_pipe(struct usb_pipe *p)
     reset_endpoint(p->dev->hc->priv, d, p->dci, &d->pring[p - p->dev->pipe]);
 }
 
+static void xhci_poll(struct usb_hc *hc) { process_events(hc->priv); }
+
 static const struct usb_hc_ops xhci_ops = {
+    .poll = xhci_poll,
     .control = xhci_control, .pipe_open = xhci_pipe_open, .commit = xhci_commit,
     .submit = xhci_submit, .reset_pipe = xhci_reset_pipe, .isoch = 0,
 };
@@ -429,6 +450,8 @@ static void slot_ctx_fill(struct xhci *x, struct usbdev *d, uint32_t ctx_entries
 
 static void dev_free(struct xhci *x, struct usbdev *d)
 {
+    d->u.gone = 1;                                    /* storage I/O and control calls from other threads fail at once ... */
+    while (__atomic_load_n(&d->u.busy, __ATOMIC_SEQ_CST)) sleep_ms(1);     /* ... and we wait until they have left */
     for (int p = 1; p <= MAX_HUB_PORTS; p++)          /* a hub takes everything behind it along */
         if (d->child[p]) { dev_free(x, d->child[p]); d->child[p] = 0; }
     if (d->slot) {
@@ -687,6 +710,16 @@ static void scan_ports(struct xhci *x)
         if (x->port_dev[p] && x->port_dev[p]->is_hub) hub_scan(x, x->port_dev[p]);
 }
 
+static struct xhci *xhci_list[4];
+static int nxhci;
+
+/* 1 while a controller is still looking at its ports for the first time (a stick may be about to show up as a block device) */
+int usb_probing(void)
+{
+    for (int i = 0; i < nxhci; i++) if (xhci_list[i]->scans < 3) return 1;
+    return 0;
+}
+
 static void xhci_thread(void *arg)
 {
     struct xhci *x = arg;
@@ -695,7 +728,7 @@ static void xhci_thread(void *arg)
     for (;;) {
         process_events(x);
         uint64_t now = time_ms();
-        if (now >= next_scan) { scan_ports(x); next_scan = now + 250; }
+        if (now >= next_scan) { scan_ports(x); next_scan = now + 250; if (x->scans < 3) x->scans++; }
         usb_hid_poll();
         sleep_ms(2);
     }
@@ -824,6 +857,7 @@ static int xhci_probe(struct ntos_pci_dev *pd)
     pd->driver_data = x;
     kprintf("NTOS: usb xhci ok %02x:%02x.%u ports=%u slots=%u ctx=%u\n",
             pd->bus, pd->slot, pd->func, x->max_ports, x->max_slots, x->ctx_size);
+    if (nxhci < 4) xhci_list[nxhci++] = x;
     thread_create("xhci", xhci_thread, x);
     return 0;
 }

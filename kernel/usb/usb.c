@@ -20,18 +20,30 @@ void usb_core_init(void)
     if (done) return;
     done = 1;
     usb_hid_register();
+    usb_msc_register();
 }
 
 /* ---- wrappers ------------------------------------------------------------------------------------------------------ */
 int usb_control(struct usb_dev *d, uint8_t rtype, uint8_t req, uint16_t value, uint16_t index, void *data, uint16_t len)
 {
-    return d->hc->ops->control(d, rtype, req, value, index, data, len);
+    __atomic_fetch_add(&d->busy, 1, __ATOMIC_SEQ_CST);
+    int r = d->gone ? USB_EIO : d->hc->ops->control(d, rtype, req, value, index, data, len);
+    __atomic_fetch_sub(&d->busy, 1, __ATOMIC_SEQ_CST);
+    return r;
+}
+
+static void sync_done(struct usb_pipe *p, int status, uint32_t len)
+{
+    p->sync_status = status;
+    p->sync_len = len;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    p->sync_done = 1;
 }
 
 struct usb_pipe *usb_pipe_open(struct usb_dev *d, const struct usb_ep *ep, void (*done)(struct usb_pipe *, int, uint32_t), void *ctx)
 {
     struct usb_pipe *p = d->hc->ops->pipe_open(d, ep);
-    if (p) { p->done = done; p->ctx = ctx; }
+    if (p) { p->done = done ? done : sync_done; p->ctx = ctx; }
     return p;
 }
 
@@ -42,6 +54,38 @@ int usb_submit(struct usb_pipe *p, paddr_t phys, uint32_t len)
 }
 
 void usb_pipe_reset(struct usb_pipe *p) { p->dev->hc->ops->reset_pipe(p); }
+
+static int bulk_wait(struct usb_pipe *p, paddr_t phys, uint32_t len, uint32_t *actual, uint32_t timeout_ms)
+{
+    struct usb_dev *d = p->dev;
+    if (d->gone) return -2;
+    p->sync_done = 0;
+    if (usb_submit(p, phys, len) < 0) return -1;
+    uint64_t t0 = time_ms();
+    for (;;) {
+        d->hc->ops->poll(d->hc);
+        if (p->sync_done) break;
+        if (d->gone) return -2;
+        uint64_t dt = time_ms() - t0;
+        if (dt > timeout_ms) { kprintf("NTOS: usb: transfer timed out\n"); return -1; }
+        if (dt < 3) udelay(30); else sleep_ms(1);
+    }
+    if (p->sync_status == USB_OK) { if (actual) *actual = p->sync_len; return 0; }
+    if (p->sync_status == USB_ESTALL) {
+        usb_pipe_reset(p);
+        usb_control(d, 0x02, 1, 0, p->ep.addr, 0, 0);                 /* CLEAR_FEATURE(ENDPOINT_HALT) */
+        return -3;
+    }
+    return -1;
+}
+
+int usb_bulk(struct usb_pipe *p, paddr_t phys, uint32_t len, uint32_t *actual, uint32_t timeout_ms)
+{
+    __atomic_fetch_add(&p->dev->busy, 1, __ATOMIC_SEQ_CST);
+    int r = bulk_wait(p, phys, len, actual, timeout_ms);
+    __atomic_fetch_sub(&p->dev->busy, 1, __ATOMIC_SEQ_CST);
+    return r;
+}
 
 /* ---- descriptor helpers -------------------------------------------------------------------------------------------- */
 int usb_find_ep(const struct usb_iface *ifc, int dir_in, int type, int n, struct usb_ep *out)
@@ -57,6 +101,7 @@ int usb_find_ep(const struct usb_iface *ifc, int dir_in, int type, int n, struct
                 out->type = (uint8_t)t;
                 out->interval = b[6];
                 out->burst = (uint8_t)((((b[4] | b[5] << 8) >> 11) & 3));
+                if (off + blen + 6 <= ifc->len && b[blen + 1] == 0x30) out->burst = b[blen + 2] & 0x0F;   /* SuperSpeed companion */
                 out->maxpkt = (uint16_t)((b[4] | b[5] << 8) & 0x7FF);
                 return 0;
             }

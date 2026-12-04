@@ -47,8 +47,12 @@ struct usb_pipe {
     void   (*done)(struct usb_pipe *p, int status, uint32_t len);     /* status: USB_OK / USB_ESTALL / USB_EIO; len = bytes transferred */
     void    *ctx;
     uint32_t reqlen;              /* length of the transfer in flight */
+    volatile uint32_t sync_len;   /* usb_bulk(): result of the transfer */
+    volatile int sync_status;
+    volatile int sync_done;
 };
 
+struct usb_hc;
 struct usb_hc_ops {
     /* control transfer on endpoint 0; data is copied to/from the caller's buffer (len <= 2040); returns bytes or < 0 */
     int (*control)(struct usb_dev *d, uint8_t rtype, uint8_t req, uint16_t value, uint16_t index, void *data, uint16_t len);
@@ -60,6 +64,8 @@ struct usb_hc_ops {
     int (*submit)(struct usb_pipe *p, paddr_t phys, uint32_t len);
     /* clear a halted endpoint */
     void (*reset_pipe)(struct usb_pipe *p);
+    /* process pending controller events (completions run from here); any thread may call it */
+    void (*poll)(struct usb_hc *hc);
     /* isochronous transfers: NULL until a controller implements them (needed by USB audio) */
     int (*isoch)(struct usb_pipe *p, paddr_t phys, uint32_t len);
 };
@@ -80,6 +86,8 @@ struct usb_dev {
     struct usb_pipe pipe[USB_MAX_PIPES];
     struct { const struct usb_driver *drv; void *priv; } bind[USB_MAX_BINDS];
     int nbind;
+    volatile int gone;            /* set by the controller before it tears the device down: waits fail at once */
+    volatile int busy;            /* synchronous calls (usb_control, usb_bulk) in flight: the controller waits for 0 */
 };
 
 #define USB_M_CLASS  1
@@ -102,6 +110,9 @@ struct usb_driver {
 int  usb_control(struct usb_dev *d, uint8_t rtype, uint8_t req, uint16_t value, uint16_t index, void *data, uint16_t len);
 struct usb_pipe *usb_pipe_open(struct usb_dev *d, const struct usb_ep *ep, void (*done)(struct usb_pipe *, int, uint32_t), void *ctx);
 int  usb_submit(struct usb_pipe *p, paddr_t phys, uint32_t len);
+/* Synchronous bulk transfer from any thread (open the pipe with done = NULL). 0 = ok (*actual bytes), -1 error or timeout,
+ * -2 device gone, -3 stalled (endpoint reset and halt cleared). */
+int  usb_bulk(struct usb_pipe *p, paddr_t phys, uint32_t len, uint32_t *actual, uint32_t timeout_ms);
 void usb_pipe_reset(struct usb_pipe *p);
 /* nth endpoint of the interface matching direction (1 in, 0 out, -1 any) and type (0 = any); 0 on success */
 int  usb_find_ep(const struct usb_iface *ifc, int dir_in, int type, int n, struct usb_ep *out);
@@ -115,6 +126,8 @@ int  usb_bind(struct usb_dev *d);             /* after SET_CONFIGURATION: probe,
 void usb_unbind(struct usb_dev *d);           /* before the device goes away: disconnect every bound driver */
 
 /* HID class driver */
+void usb_msc_register(void);                  /* mass storage (Bulk-Only Transport + SCSI) -> block devices "usb0".. */
+int  usb_probing(void);                       /* 1 while the controllers are still doing their first port scans */
 void usb_hid_register(void);
 void usb_hid_poll(void);                      /* key repeat; call every few ms from the controller thread */
 
