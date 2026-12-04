@@ -1078,7 +1078,7 @@ def main():
             with_cmdline(IMG, "disktest=1", disk_img)
             exp = {"/disk/NTOS.SYS": ROOT / "build" / "NTOS.SYS.ntlz", "/disk/ramdisk.img": ROOT / "build" / "RAMDISK.IMG.ntlz",
                    "/disk/EFI/BOOT/BOOTX64.EFI": ROOT / "build" / "BOOTX64.EFI"}
-            for kind in DISK_KINDS:
+            for kind in DISK_KINDS + ("bios-floppy",):
                 text, err = boot(kind, disk_img, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp,
                                  lambda t: "FAIL" in t or "PANIC" in t or "NTOS: disktest ok" in t,
                                  a.verbose, f"disk-{kind}")
@@ -1093,14 +1093,16 @@ def main():
                 report(f"disk {kind}", ok, info, text, err)
         if want("persist"):                      # data written by one boot is there after the next one (disk image NOT in snapshot mode)
             global SNAPSHOT
-            for kind in DISK_KINDS:
+            for kind in DISK_KINDS + ("bios-floppy",):
                 for variant, mode in (("synced", "persist"), ("unsynced", "persist-nosync")):
+                    if kind == "bios-floppy" and variant == "unsynced":
+                        continue                                           # writes take minutes on the floppy; one variant is enough there
                     pimg = Path(tmp) / f"ntos-persist-{variant}.img"
                     with_cmdline(IMG, "disktest=" + mode, pimg)
                     SNAPSHOT = "off"
                     try:
-                        t1, e1 = boot(kind, pimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist write" in t or "PANIC" in t, a.verbose, f"persist1-{variant}")
-                        t2, e2 = boot(kind, pimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist verify" in t or "PANIC" in t, a.verbose, f"persist2-{variant}")
+                        t1, e1 = boot(kind, pimg, 2, a.timeout or (900 if kind == "bios-floppy" else 180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist write" in t or "PANIC" in t, a.verbose, f"persist1-{variant}", stall=300 if kind == "bios-floppy" else None)
+                        t2, e2 = boot(kind, pimg, 2, a.timeout or (900 if kind == "bios-floppy" else 180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist verify" in t or "PANIC" in t, a.verbose, f"persist2-{variant}", stall=300 if kind == "bios-floppy" else None)
                     finally:
                         SNAPSHOT = "on"
                     ok = "NTOS: persist write ok" in t1 and "NTOS: persist verify ok" in t2
@@ -1139,7 +1141,7 @@ def main():
                 report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
         if want("config"):                       # /config written through to the boot medium and restored by the next boot
             import fatcheck
-            for kind in DISK_KINDS:
+            for kind in DISK_KINDS + ("bios-floppy",):                      # the floppy: FDC driver, one revolution per sector write
                 cimg = Path(tmp) / f"ntos-config-{kind}.img"
                 with_cmdline(IMG, "disktest=config", cimg)
                 SNAPSHOT = "off"
@@ -1427,7 +1429,7 @@ def main():
                 time.sleep(2.0)
                 for k in ("down", "down", "right", "right"):             # Appearance > Date & time > Keyboard; US > UK > German
                     m.cmd("sendkey " + k, 0.4)
-                time.sleep(0.5)
+                time.sleep(0.5 if kind == "uefi" else 10)                # on the floppy each layout change is saved to /config first (about 2 s each)
                 for k in ("y", "z", "bracket_left", "alt_r-q"):          # now typed on a German keyboard
                     m.cmd("sendkey " + k, 0.3)
             text, err = boot(kind, kgi, 2, a.timeout or 150, tmp,

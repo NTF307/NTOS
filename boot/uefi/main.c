@@ -10,6 +10,7 @@
 static const EFI_GUID GOP_GUID   = { 0x9042a9de, 0x23dc, 0x4a38, { 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a } };
 static const EFI_GUID IMG_GUID   = { 0x5B1B31A1, 0x9562, 0x11d2, { 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 static const EFI_GUID SFS_GUID   = { 0x964E5B22, 0x6459, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
+static const EFI_GUID BIO_GUID   = { 0x964E5B21, 0x6459, 0x11D2, { 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } };
 static const EFI_GUID FINFO_GUID = { 0x09576e92, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
 static const EFI_GUID ACPI2_GUID = { 0x8868e871, 0xe4f1, 0x11d3, { 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81 } };
 static const EFI_GUID ACPI1_GUID = { 0xeb9d2d30, 0x2d88, 0x11d3, { 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } };
@@ -145,6 +146,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         || fs->OpenVolume(fs, &root)) {
         say(u"NTOS: cannot open boot volume\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR;
     }
+    /* identity of the boot volume (BPB serial + label) so the kernel can find the same volume as a block device */
+    uint32_t vol_serial = 0; char vol_label[11] = { 0 }; uint8_t part = 0xFE;
+    {
+        EFI_BLOCK_IO *bio;
+        static uint8_t sec[4096] __attribute__((aligned(16)));
+        if (BS->HandleProtocol(li->DeviceHandle, &BIO_GUID, (void **)&bio) == 0 && bio->Media && bio->Media->BlockSize >= 512
+            && bio->Media->BlockSize <= sizeof sec && bio->ReadBlocks(bio, bio->Media->MediaId, 0, bio->Media->BlockSize, sec) == 0) {
+            part = bio->Media->LogicalPartition ? 0xFE : 0xFF;
+            if (sec[38] == 0x29) { memcpy(&vol_serial, sec + 39, 4); memcpy(vol_label, sec + 43, 11); }              /* FAT12/16 */
+            else if (sec[66] == 0x29) { memcpy(&vol_serial, sec + 67, 4); memcpy(vol_label, sec + 71, 11); }         /* FAT32 */
+        }
+    }
     void *kfile = 0, *rd = 0; uint64_t ksize = 0, rdsize = 0;
     if (read_file(root, u"NTOS.SYS", &kfile, &ksize)) { say(u"NTOS: cannot read NTOS.SYS\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR; }
     if (read_file(root, u"RAMDISK.IMG", &rd, &rdsize)) { rd = 0; rdsize = 0; }
@@ -225,6 +238,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bi->magic = NTOS_BOOTINFO_MAGIC;
     bi->version = NTOS_BOOTINFO_VERSION;
     bi->boot_source = NTOS_BOOT_UEFI;
+    bi->boot_media = NTOS_BOOTMEDIA_UEFI;
+    bi->boot_part = part;
+    bi->vol_serial = vol_serial;
+    memcpy(bi->vol_label, vol_label, 11);
     bi->kernel_phys_base = kphys;
     bi->kernel_phys_size = k.span;
     bi->mmap_addr = (uint64_t)(uintptr_t)mm;

@@ -7,7 +7,10 @@
  *   3. directory sectors,  with a device barrier between the phases. Creating/extending therefore
  *   never leaves a directory entry pointing at a cluster the FAT still calls free; deleting marks the
  *   directory entry first and frees the chain in a second commit, so a crash leaks clusters (harmless,
- *   a lost chain) instead of cross-linking them. A cache slot evicted early keeps this order. */
+ *   a lost chain) instead of cross-linking them. A cache slot evicted early keeps this order.
+ *   Inside the FAT phase a sector is written only after every dirty FAT sector holding a cluster it links to
+ *   (flush_fat), and FAT12 clusters whose 12-bit entry straddles two sectors are never allocated (alloc_cluster):
+ *   no write order makes a torn entry harmless. Bursts of whole clusters go to the device as one run. */
 #include "fat.h"
 #include <string.h>
 
@@ -30,22 +33,104 @@ static int write_sector(struct fat_vol *v, uint32_t rel, const uint8_t *p, int m
 
 static void barrier(struct fat_vol *v) { if (v->io.flush) v->io.flush(v->io.ctx); }
 
+/* FAT sectors are written so that no sector ever reaches the disk before the sector holding a cluster it links to:
+ * a chain link c -> n must not be durable while n's own entry (which says "in use") is still the old "free" on disk.
+ * Cache slot order knows nothing about that, so before writing a FAT sector we write first every dirty FAT sector
+ * that contains a cluster this one points to (only a cycle of such dependencies, i.e. a chain that hops back and
+ * forth between two FAT sectors, is written in slot order). */
+static unsigned fat_deps(struct fat_vol *v, unsigned i, unsigned *dep)
+{
+    uint32_t sec = (uint32_t)(v->ctag[i] - 1 - v->base) - v->reserved;       /* index of this sector inside the FAT */
+    const uint8_t *p = v->cdata + (size_t)i * 512;
+    uint32_t lo, hi, step;                                                   /* clusters whose entry starts in this sector */
+    unsigned nd = 0;
+    if (v->type == 12) { lo = (sec * 512 * 2 + 2) / 3; hi = ((sec + 1) * 512 * 2 + 2) / 3; step = 1; if (lo) lo--; }
+    else if (v->type == 16) { lo = sec * 256; hi = lo + 256; step = 1; }
+    else { lo = sec * 128; hi = lo + 128; step = 1; }
+    for (uint32_t c = lo; c < hi; c += step) {
+        uint32_t val;
+        if (v->type == 12) {
+            uint32_t off = c + c / 2;
+            int32_t b0 = -1, b1 = -1;
+            for (int k = 0; k < 2; k++) {
+                int64_t ro = (int64_t)off + k - (int64_t)sec * 512;          /* byte offset relative to this sector */
+                int32_t val8 = -1;
+                if (ro >= 0 && ro < 512) val8 = p[ro];
+                else {                                                       /* neighbouring FAT sector, if it is cached */
+                    int64_t ns = (int64_t)sec + (ro < 0 ? -1 : 1);
+                    if (ns >= 0 && ns < (int64_t)v->fat_sectors) {
+                        uint64_t lba = v->base + v->reserved + (uint64_t)ns;
+                        unsigned j = (unsigned)(lba % FAT_CACHE_SECTORS);
+                        if (v->ctag[j] == lba + 1) val8 = v->cdata[(size_t)j * 512 + (uint32_t)(ro < 0 ? ro + 512 : ro - 512)];
+                    }
+                }
+                if (k) b1 = val8; else b0 = val8;
+            }
+            if (b0 < 0 || b1 < 0) continue;
+            uint32_t e = (uint32_t)b0 | (uint32_t)b1 << 8;
+            val = (c & 1) ? e >> 4 : e & 0xFFF;
+        } else {
+            uint32_t in = v->type == 16 ? (c - lo) * 2 : (c - lo) * 4;
+            val = v->type == 16 ? le16(p + in) : le32(p + in) & 0x0FFFFFFF;
+        }
+        if (val < 2 || val >= v->nclusters + 2) continue;
+        uint32_t off = v->type == 12 ? val + val / 2 : v->type == 16 ? val * 2 : val * 4;
+        uint32_t ts_last = v->type == 12 ? (off + 1) / 512 : off / 512;
+        for (uint32_t ts = off / 512; ts <= ts_last; ts++) {                                 /* a FAT12 entry can straddle two sectors */
+            if (ts == sec) continue;
+            uint64_t lba = v->base + v->reserved + ts;
+            unsigned j = (unsigned)(lba % FAT_CACHE_SECTORS);
+            if (v->ctag[j] != lba + 1 || v->cdirty[j] != K_FAT + 1) continue;
+            unsigned k = 0;
+            while (k < nd && dep[k] != j) k++;
+            if (k == nd && nd < FAT_CACHE_SECTORS) dep[nd++] = j;
+        }
+    }
+    return nd;
+}
+
+static int fat_flush_slot(struct fat_vol *v, unsigned i, uint32_t *seen, int copy2)
+{
+    unsigned dep[FAT_CACHE_SECTORS];
+    int r = 0, e;
+    *seen |= 1u << i;
+    unsigned nd = fat_deps(v, i, dep);
+    for (unsigned k = 0; k < nd; k++)
+        if (!(*seen & (1u << dep[k]))) { e = fat_flush_slot(v, dep[k], seen, copy2); if (e) r = e; }
+    uint32_t rel = (uint32_t)(v->ctag[i] - 1 - v->base);
+    if (copy2) e = v->io.write(v->io.ctx, v->base + rel + v->fat_sectors, 1, v->cdata + (size_t)i * 512) ? FAT_EIO : 0;
+    else e = write_sector(v, rel, v->cdata + (size_t)i * 512, 0);
+    return e ? e : r;
+}
+
+static int flush_fat(struct fat_vol *v)
+{
+    int r = 0;
+    for (int copy2 = 0; copy2 < (v->nfats == 2 ? 2 : 1); copy2++) {   /* copy 2 only after all of copy 1 */
+        uint32_t seen = 0;
+        for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) {
+            if (v->cdirty[i] != K_FAT + 1 || (seen & (1u << i))) continue;
+            int e = fat_flush_slot(v, i, &seen, copy2);
+            if (e) {
+                r = e;
+                if (!copy2) for (unsigned j = 0; j < FAT_CACHE_SECTORS; j++) if ((seen & (1u << j)) && v->cdirty[j] == K_FAT + 1) { v->cdirty[j] = 0; v->ctag[j] = 0; }
+            }
+        }
+    }
+    for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) if (v->cdirty[i] == K_FAT + 1) v->cdirty[i] = 0;
+    return r;
+}
+
 static int flush_kind(struct fat_vol *v, int kind)
 {
-    int r = 0, any = 0;
-    for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) {            /* copy 1 (or everything for data/dir) */
+    if (kind == K_FAT) return flush_fat(v);
+    int r = 0;
+    for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) {
         if (v->cdirty[i] != kind + 1) continue;
         uint32_t rel = (uint32_t)(v->ctag[i] - 1 - v->base);
         int e = write_sector(v, rel, v->cdata + (size_t)i * 512, 0);
         if (e) { r = e; v->cdirty[i] = 0; v->ctag[i] = 0; continue; }
-        any = 1;
     }
-    if (kind == K_FAT && v->nfats == 2 && any)                    /* copy 2 only after all of copy 1 */
-        for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) {
-            if (v->cdirty[i] != kind + 1) continue;
-            uint32_t rel = (uint32_t)(v->ctag[i] - 1 - v->base);
-            if (v->io.write(v->io.ctx, v->base + rel + v->fat_sectors, 1, v->cdata + (size_t)i * 512)) r = FAT_EIO;
-        }
     for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) if (v->cdirty[i] == kind + 1) v->cdirty[i] = 0;
     return r;
 }
@@ -66,8 +151,9 @@ static void evict(struct fat_vol *v, unsigned i)
     if (k < 0) return;
     if (k >= K_FAT) flush_kind(v, K_DATA);
     if (k >= K_DIR) flush_kind(v, K_FAT);
+    if (k == K_FAT) flush_fat(v);                                 /* ordered, together with everything it depends on */
     if (v->cdirty[i]) {
-        write_sector(v, (uint32_t)(v->ctag[i] - 1 - v->base), v->cdata + (size_t)i * 512, k == K_FAT);
+        write_sector(v, (uint32_t)(v->ctag[i] - 1 - v->base), v->cdata + (size_t)i * 512, 0);
         v->cdirty[i] = 0;
     }
 }
@@ -203,6 +289,16 @@ int fat_read(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t off, voi
         size_t chunk = csz - co;
         if (chunk > n - done) chunk = n - done;
         uint32_t csec = clus_sector(v, (uint32_t)c);
+        if (co == 0 && chunk == csz) {                   /* whole clusters: read a run of adjacent ones with one device call */
+            uint32_t run = 1;
+            size_t rem = n - done - csz;
+            while (rem >= csz && run * csz < 65536) {
+                int32_t nx = fat_next(v, (uint32_t)c + run - 1);
+                if (nx != c + (int32_t)run) break;       /* also stops on errors/EOC: the normal path reports them */
+                run++; rem -= csz;
+            }
+            if (run > 1) chunk = (size_t)run * csz;
+        }
         size_t k = 0;
         while (k < chunk) {
             uint32_t cur = co + (uint32_t)k, so = cur % 512;
@@ -224,6 +320,7 @@ int fat_read(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t off, voi
             k += m;
         }
         done += chunk;
+        if (chunk > csz) { uint32_t extra = (uint32_t)(chunk / csz) - 1; c += (int32_t)extra; idx += extra; }
         if (done < n) {
             int32_t nx = fat_next(v, (uint32_t)c);
             if (nx < 0) return nx;
@@ -556,6 +653,8 @@ static int alloc_cluster(struct fat_vol *v, uint32_t after, uint32_t *out)
         uint32_t e = fat_raw(v, c);
         if (e == RAW_ERR) return FAT_EIO;
         if (e) continue;
+        if (v->type == 12 && (c + c / 2) % 512 == 511) continue;   /* its 12-bit entry straddles two FAT sectors: one cut between the two writes
+                                                                      leaves a torn value (an arbitrary cluster), so we never create such entries */
         int r = fat_put(v, c, eoc(v));
         if (r) return r;
         if (v->free_clusters != 0xFFFFFFFFu && v->free_clusters) v->free_clusters--;
@@ -869,6 +968,29 @@ static int span(struct fat_vol *v, struct fat_ref *w, uint64_t pos, const uint8_
         uint64_t chunk = csz - co;
         if (chunk > n - *written) chunk = n - *written;
         uint32_t csec = clus_sector(v, c);
+        if (src && co == 0 && chunk == csz) {            /* whole clusters: one device write for a run of adjacent ones (a floppy has 1 sector per cluster) */
+            uint32_t run = 1, last = c, nextc = 0;
+            uint64_t rem = n - *written - csz;
+            while (rem >= csz && run * csz < 65536) {
+                int32_t nx = fat_next(v, last);
+                if (nx < 0) return nx;
+                if (nx == 0) {
+                    uint32_t nc;
+                    int r = alloc_cluster(v, last, &nc);
+                    if (r) return r;
+                    if ((r = fat_put(v, last, nc))) return r;
+                    nx = (int32_t)nc;
+                }
+                if ((uint32_t)nx != last + 1) { nextc = (uint32_t)nx; break; }
+                last = (uint32_t)nx; run++; rem -= csz;
+            }
+            int r = write_data(v, csec, run * v->spc, src + *written);
+            if (r) return r;
+            *written += (uint64_t)run * csz;
+            c = nextc ? nextc : last;                    /* nextc: already allocated, it is the cluster after the run */
+            ci += run - 1 + (nextc ? 1 : 0);
+            continue;
+        }
         uint32_t k = 0;
         while (k < chunk) {
             uint32_t cur = co + k, so = cur % 512, m = 512 - so;
