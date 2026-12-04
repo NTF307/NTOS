@@ -563,8 +563,8 @@ static int msc_attach(struct xhci *x, struct usbdev *d, struct msc_if *m, uint32
     return blk_register(&m->blk);
 }
 
-/* On unplug (dev_free): stop new I/O, wait for the one in flight, free the DMA memory. The block device structure stays
- * registered (the registry never forgets); its read/write/flush stay valid and fail at once because m->gone is set. */
+/* On unplug (dev_free): stop new I/O, wait for the one in flight, free the DMA memory. The block device is unregistered; a mounted
+ * volume keeps pointing at the structure (pinned: never reused), and its read/write/flush fail at once because m->gone is set. */
 static void msc_detach(struct msc_if *m)
 {
     m->gone = 1;
@@ -574,8 +574,11 @@ static void msc_detach(struct msc_if *m)
     if (m->buf) dma_free(m->buf, 65536);
     m->in.t = m->out.t = 0; m->buf = 0; m->d = 0;
     mutex_unlock(&m->mx);
-    if (m->blk.name[0]) kprintf("NTOS: usb storage: %s removed\n", m->blk.name);
-    else m->used = 0;                              /* never registered: the slot can be reused */
+    if (m->blk.name[0]) {
+        blk_unregister(&m->blk);
+        kprintf("NTOS: usb storage: %s removed\n", m->blk.name);
+    }
+    if (!m->blk.pinned) m->used = 0;               /* no mounted volume points at it: the slot (and its name) can be reused */
 }
 
 static struct msc_if *msc_alloc(struct xhci *x, struct usbdev *d)

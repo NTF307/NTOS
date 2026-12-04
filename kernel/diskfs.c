@@ -121,12 +121,14 @@ static int mount_pass(int match_only, int from)
 {
     for (int i = from; i < blk_count(); i++) {
         struct blkdev *dev = blk_get(i);
+        if (!dev || blk_pin(dev)) continue;
         struct diskvol *dv = scan_device(dev);
-        if (!dv) continue;
-        if (match_only && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); continue; }
+        if (!dv) { blk_unpin(dev); continue; }
+        if (match_only && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); blk_unpin(dev); continue; }
         if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
             fat_unmount(&dv->fat);
             kfree(dv);
+            blk_unpin(dev);
             return 1;
         }
         boot_vol = dv;
@@ -544,7 +546,7 @@ static void usbio_thread(void *arg)
     for (int w = 0; w < 100 && !dev; w++) {                                     /* enumeration runs in the background */
         for (int i = 0; i < blk_count(); i++) {
             struct blkdev *b = blk_get(i);
-            if (b->name[0] == 'u' && b->name[1] == 's' && b->name[2] == 'b' && (!boot_vol || boot_vol->dev != b)) dev = b;
+            if (b && b->name[0] == 'u' && b->name[1] == 's' && b->name[2] == 'b' && (!boot_vol || boot_vol->dev != b)) dev = b;
         }
         if (!dev) sleep_ms(100);
     }
@@ -578,7 +580,7 @@ void diskfs_mount_cdrom(void)
 {
     for (int i = 0; i < blk_count(); i++) {
         struct blkdev *dev = blk_get(i);
-        if (dev->name[0] != 'c' || dev->name[1] != 'd') continue;
+        if (!dev || dev->name[0] != 'c' || dev->name[1] != 'd') continue;
         struct diskvol *dv = kzalloc(sizeof *dv);
         if (!dv) return;
         dv->mx = (struct mutex)MUTEX_INIT;
@@ -586,9 +588,10 @@ void diskfs_mount_cdrom(void)
         struct iso_io io = { dev, io_read, io_alloc, io_free };
         int r = iso_mount(&dv->isov, &io, 0, dev->nsect);
         if (r) { kprintf("NTOS: disk: %s is not an ISO 9660 volume (%d)\n", dev->name, r); kfree(dv); continue; }
+        if (blk_pin(dev)) { kfree(dv); continue; }
         dv->dev = dev;
         struct vnode *root = vfs_disk_mount("cdrom", dv, NTOS_FS_RO);
-        if (!root) { kfree(dv); return; }
+        if (!root) { blk_unpin(dev); kfree(dv); return; }
         root->fcl = dv->isov.root_extent;                    /* the root directory's extent and length */
         root->size = dv->isov.root_size;
         kprintf("NTOS: disk: /cdrom = %s ISO9660 label='%s' %u MiB\n", dev->name, dv->isov.label, dv->isov.blocks / 512);

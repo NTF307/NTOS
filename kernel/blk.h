@@ -12,6 +12,7 @@ struct blkdev {
     uint64_t nsect;                     /* 512-byte sectors */
     uint8_t  ro;                        /* write protected / no write support */
     uint8_t  removable;
+    uint8_t  pinned;                    /* a mounted volume points at this structure: the driver must not reuse it (blk_pin) */
     uint8_t  slow;                      /* about a second per write (floppy): /config is saved by a background thread */
     void    *drv;                       /* driver private */
     int  (*read)(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);          /* 0 = ok, <0 = error */
@@ -21,8 +22,12 @@ struct blkdev {
 
 #define BLK_MAX 8
 
-/* registry (kernel/blk.c). The device structure must stay alive forever. */
-int  blk_register(struct blkdev *d);
+/* registry (kernel/blk.c). The device structure must stay alive while it is registered or pinned.
+ * blk_get(i) may return 0 (a slot freed by blk_unregister): skip it. blk_count() is the highest slot in use + 1. */
+int  blk_register(struct blkdev *d);            /* fills the first free slot */
+void blk_unregister(struct blkdev *d);          /* hot-unplug: the slot can be reused; I/O on d must already fail fast */
+int  blk_pin(struct blkdev *d);                 /* 0 = ok; -1 = already unregistered. A pinned structure is never reused by its driver */
+void blk_unpin(struct blkdev *d);
 int  blk_count(void);
 struct blkdev *blk_get(int i);
 /* checked, serialised access (one global mutex: PIO controllers share channels) */

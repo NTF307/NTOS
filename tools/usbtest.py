@@ -73,12 +73,16 @@ def check_hub(text):
     return ok, why
 
 
+SCRATCH = ""                                   # the scratch stick image (set by main)
+
+
 def storage_check(text):
     need = [
         (r"NTOS: usb storage ok port=\d+", "stick enumerated"),
         (r"NTOS: usbio ok usb\d+ \d+ sectors written and verified", "pattern written and verified"),
         (r"NTOS: usbio ended after \d+ reads", "I/O stopped cleanly when the stick vanished"),
         (r"NTOS: usb storage: usb\d+ removed", "unplug seen by the driver"),
+        (r"(?s)NTOS: usb storage: (usb\d+) removed.*NTOS: blk: \1 \d+ sectors", "stick plugged in again under the freed name"),
         (r"(?m)^alive-after-unplug\s*$", "shell still alive afterwards"),
     ]
     missing = [what for rx, what in need if not re.search(rx, text)]
@@ -91,6 +95,9 @@ def storage_script(m):
     time.sleep(1.0)
     m.cmd("device_del ustick", 1.0)               # hot-unplug while the I/O thread is reading
     time.sleep(3.0)
+    m.cmd(f"drive_add 0 if=none,id=scratch2,format=raw,file={SCRATCH},snapshot=on", 0.5)       # the unplugged device took its drive with it
+    m.cmd("device_add usb-storage,bus=xhci.0,drive=scratch2,id=ustick2", 1.0)      # plug it in again: the blk slot and name are reused
+    time.sleep(4.0)
     m.type("echo alive-after-unplug\n")
 
 
@@ -178,6 +185,8 @@ def main():
         # ---- USB mass storage ----
         scratch = Path(tmp) / "scratch.img"
         scratch.write_bytes(bytes(8 * 1024 * 1024))
+        global SCRATCH
+        SCRATCH = str(scratch)
         devs = ["-device", "qemu-xhci,id=xhci", "-drive", f"if=none,id=scratch,format=raw,file={scratch},snapshot=on",
                 "-device", "usb-storage,bus=xhci.0,drive=scratch,id=ustick"]
         io_img = Path(tmp) / "usb-io.img"
