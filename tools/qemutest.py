@@ -1280,12 +1280,13 @@ def main():
                         info = f"{what}: {got[0]}x{got[1]}, desktop up" if ok else f"{what}: wanted {want_wh}, got {got}"
                     report(f"display {kind} {what}", ok, info, text, err)
                 # live switch after boot (bochs DISPI driver): the device mode really changes, the desktop follows
-                VGA = "VGA,edid=off"
-                for kind in ("bios-floppy", "uefi"):
+                for kind, vga, dname in (("bios-floppy", "VGA,edid=off", "bochs-dispi"), ("uefi", "VGA,edid=off", "bochs-dispi"),
+                                         ("bios-floppy", "vmware-svga", "vmware-svga"), ("uefi", "vmware-svga", "vmware-svga")):
+                    VGA = vga
                     limg = Path(tmp) / "ntos-mode.img"
                     with_cmdline(IMG, "mode=1280x720", limg)
-                    shot = Path(tmp) / f"mode-{kind}.ppm"
-                    shot2 = Path(tmp) / f"mode-{kind}-ptr.ppm"
+                    shot = Path(tmp) / f"mode-{kind}-{dname}.ppm"
+                    shot2 = Path(tmp) / f"mode-{kind}-{dname}-ptr.ppm"
 
                     def live(m, shot=shot, shot2=shot2):
                         time.sleep(2.0)
@@ -1294,8 +1295,10 @@ def main():
                         m.move(2000, 2000)                         # must reach the new bottom-right corner, past 1024x768
                         time.sleep(1.0)
                         m.screendump(str(shot2))
+                        if a.verbose:
+                            shutil.copy(shot2, Path("build") / shot2.name)
                     text, err = boot(kind, limg, 1, a.timeout or (180 if kind == "uefi" else 90), tmp,
-                                     lambda t: "desktop: display" in t or "PANIC" in t, a.verbose, f"mode-{kind}",
+                                     lambda t: "desktop: display" in t or "PANIC" in t, a.verbose, f"mode-{kind}-{dname}",
                                      script=(r"desktop: display", live))
                     ptr = False                                    # the cursor moved into the area only the new mode has
                     if shot.exists() and shot2.exists():
@@ -1310,10 +1313,10 @@ def main():
                         hdr = shot.read_bytes()[:32].split()
                         if len(hdr) >= 3 and hdr[0] == b"P6":
                             dims = (int(hdr[1]), int(hdr[2]))
-                    ok = ("NTOS: display: 1280x720 (bochs-dispi)" in text and "desktop: display 1280x720 set" in text
+                    ok = (f"NTOS: display: 1280x720 ({dname})" in text and "desktop: display 1280x720 set" in text
                           and dims == (1280, 720) and ptr)
-                    report(f"display live mode {kind}", ok,
-                           "booted 1024x768, switched live to 1280x720 (bochs DISPI): device mode 1280x720, desktop resized, "
+                    report(f"display live mode {kind} {dname}", ok,
+                           f"booted 1024x768, switched live to 1280x720 ({dname}): device mode 1280x720, desktop resized, "
                            "pointer reaches the new corner"
                            if ok else f"switch failed: screen {dims}, pointer in new area {ptr}, log: {[l for l in text.splitlines() if 'display' in l][-3:]}",
                            text, err)
