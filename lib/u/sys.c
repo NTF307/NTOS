@@ -118,6 +118,11 @@ int  sys_audio_volume(int fd, int percent) { return (int)S2(SYS_AUDIO_VOLUME, fd
 int  sys_audio_status(int fd, struct ntos_audio_status *st) { return (int)S2(SYS_AUDIO_STATUS, fd, st); }
 int  sys_audio_volume_get(int fd) { return (int)S2(SYS_AUDIO_VOLUME, fd, NTOS_AUDIO_VOLUME_GET); }
 int  sys_net_config(const struct ntos_net_config *c) { return (int)S1(SYS_NET_CONFIG, c); }
+int  sys_time_config(const struct ntos_time_config *set, struct ntos_time_config *get) { return (int)S2(SYS_TIME_CONFIG, set, get); }
+int  sys_rtc_set(uint64_t utc, int flags) { return (int)S2(SYS_RTC_SET, utc, flags); }
+int  sys_input_config(const struct ntos_input_config *set, struct ntos_input_config *get) { return (int)S2(SYS_INPUT_CONFIG, set, get); }
+int  sys_sync(void) { return (int)S0(SYS_SYNC); }
+int  sys_persist_status(struct ntos_persist_status *st) { return (int)S1(SYS_PERSIST_STATUS, st); }
 
 /* ---- threads and locks -------------------------------------------------------------------------------- */
 struct tstart { void (*fn)(void *); void *arg; };

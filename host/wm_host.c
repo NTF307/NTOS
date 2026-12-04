@@ -5,6 +5,7 @@
 #include <string.h>
 #include "wm_host.h"
 #include "../gui/widgets.h"
+#include "../lib/include/prefs.h"
 
 #define CANARY 2779096485u
 #define MAX_PATH_HOST 520
@@ -88,6 +89,15 @@ static int env_net_config(void *ctx, const struct ntos_net_config *set, struct n
 static int env_master_volume(void *ctx, int set);
 static int env_display_modes(void *ctx, struct ntos_display_mode *out, int max);
 static int env_display_set(void *ctx, int w, int h);
+static int env_pref_get(void *ctx, const char *file, const char *key, char *out, size_t n);
+static int env_pref_set(void *ctx, const char *file, const char *key, const char *value);
+static uint64_t env_utc_now(void *ctx);
+static int env_time_config(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get);
+static int env_time_set(void *ctx, uint64_t utc);
+static int env_time_sync(void *ctx, int64_t *delta);
+static int env_input_config(void *ctx, const struct ntos_input_config *set, struct ntos_input_config *get);
+static int env_persist_status(void *ctx, struct app_persist *out);
+static int env_sync(void *ctx);
 static uint64_t env_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
 static void env_sleep(void *ctx, int ms) { (void)ctx; host_sleep_ms(ms); }
 
@@ -166,6 +176,12 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.audio = &h->audio; h->env.log = env_log; h->env.kbd_layout = env_kbd;
     h->env.net_info = env_net_info; h->env.net_config = env_net_config; h->env.master_volume = env_master_volume;
     h->env.display_modes = env_display_modes; h->env.display_set = env_display_set;
+    h->env.pref_get = env_pref_get; h->env.pref_set = env_pref_set;
+    h->env.utc_now = env_utc_now; h->env.time_config = env_time_config; h->env.time_set = env_time_set; h->env.time_sync = env_time_sync;
+    h->env.input_config = env_input_config; h->env.persist_status = env_persist_status; h->env.sync = env_sync;
+    h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
+    h->icfg.speed = 5; h->icfg.accel = 1;
+    h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
         struct shell_env env = { h, env_launch, env_time, env_now, env_power };
@@ -546,6 +562,51 @@ static int env_display_modes(void *ctx, struct ntos_display_mode *out, int max)
     return n;
 }
 /* the screen buffer has HOSTWM_GUARD rows of canary around it and a fixed stride: a smaller mode reuses it in place */
+static char *pref_text(struct hostwm *h, const char *file)
+{
+    for (int i = 0; i < 4; i++) if (!strcmp(h->prefs[i][0], file)) return h->prefs[i][1];
+    for (int i = 0; i < 4; i++) if (!h->prefs[i][0][0]) { snprintf(h->prefs[i][0], sizeof h->prefs[i][0], "%s", file); h->prefs[i][1][0] = 0; return h->prefs[i][1]; }
+    return NULL;
+}
+static int env_pref_get(void *ctx, const char *file, const char *key, char *out, size_t n)
+{
+    char *t = pref_text(ctx, file);
+    if (!t) { if (n) out[0] = 0; return -1; }
+    return ntos_pref_get(t, key, out, n);
+}
+static int env_pref_set(void *ctx, const char *file, const char *key, const char *value)
+{
+    char *t = pref_text(ctx, file);
+    return t && !ntos_pref_set(t, 512, key, value) ? 0 : -NTOS_ENOSPC;
+}
+static uint64_t env_utc_now(void *ctx) { return ((struct hostwm *)ctx)->utc; }
+static int env_time_config(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get)
+{
+    struct hostwm *h = ctx;
+    if (set) { if (set->tz_min < -720 || set->tz_min > 840) return -NTOS_EINVAL; h->tcfg = *set; h->tcfg_sets++; }
+    if (get) *get = h->tcfg;
+    return 0;
+}
+static int env_time_set(void *ctx, uint64_t utc) { struct hostwm *h = ctx; h->time_sets++; h->time_set_val = utc; h->utc = utc; return 0; }
+static int env_time_sync(void *ctx, int64_t *delta)
+{
+    struct hostwm *h = ctx;
+    h->sync_calls++;
+    if (h->sync_fail) return -NTOS_ETIMEDOUT;
+    h->utc += (uint64_t)h->sync_delta;
+    *delta = h->sync_delta;
+    return 0;
+}
+static int env_input_config(void *ctx, const struct ntos_input_config *set, struct ntos_input_config *get)
+{
+    struct hostwm *h = ctx;
+    if (set) { if (set->speed < 1 || set->speed > 10) return -NTOS_EINVAL; h->icfg = *set; h->icfg_sets++; }
+    if (get) *get = h->icfg;
+    return 0;
+}
+static int env_persist_status(void *ctx, struct app_persist *out) { *out = ((struct hostwm *)ctx)->persist; return 0; }
+static int env_sync(void *ctx) { struct hostwm *h = ctx; h->syncs++; h->persist.pending = 0; return 0; }
+
 static int env_display_set(void *ctx, int w, int hh)
 {
     struct hostwm *h = ctx;

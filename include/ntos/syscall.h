@@ -21,6 +21,7 @@
 
 #include <ntos/types.h>
 #include <ntos/netcfg.h>    /* struct ntos_net_info, ntos_net_config */
+#include <ntos/sysconf.h>   /* struct ntos_time_config, ntos_input_config */
 
 #define NTOS_USER_BASE  0x0000000000400000ull
 #define NTOS_USER_TOP   0x00007FFFFFFFF000ull
@@ -95,6 +96,14 @@ enum ntos_syscall {
     SYS_DEBUG_LOG     = 0x42,  /* (const char *s, size_t n) -> serial/kernel log */
     SYS_SYSINFO       = 0x43,  /* (struct ntos_sysinfo *) */
     SYS_RANDOM        = 0x44,  /* (void *buf, size_t n): RDRAND/RDSEED + entropy pool */
+    SYS_TIME_CONFIG   = 0x45,  /* (const struct ntos_time_config *set or NULL, struct ntos_time_config *get or NULL) -> 0.
+                                  Time zone and how the hardware clock is kept. Not saved: Settings keeps /config/time.conf */
+    SYS_RTC_SET       = 0x46,  /* (uint64 unix seconds UTC, int flags) -> 0: corrects the system clock. With
+                                  NTOS_RTC_HW also writes the PC's hardware clock (in UTC or local time, as configured);
+                                  without it only NTOS's own clock is adjusted, until restart (internet time does this,
+                                  so another OS sharing the hardware clock is never disturbed). SYS_RTC_TIME is UTC */
+    SYS_INPUT_CONFIG  = 0x47,  /* (const struct ntos_input_config *set or NULL, struct ntos_input_config *get or NULL)
+                                  -> 0: pointer speed, acceleration, left-handed buttons, scroll direction */
 
     /* GUI: 0x60 (see gfx.h) */
     SYS_WIN_CREATE    = 0x60,  /* (const struct ntos_win_desc *) -> window id */

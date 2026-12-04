@@ -80,16 +80,100 @@ static int cmd_cpus(void)
     return 0;
 }
 
-static int cmd_date(void)
+static void date_out(uint64_t t, const char *zone)
 {
-    uint64_t t = sys_rtc_time(), d = t / 86400, s = t % 86400;
+    uint64_t d = t / 86400, s = t % 86400;
     int64_t z = (int64_t)d + 719468, era = z / 146097, doe = z - era * 146097;
     int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, y = yoe + era * 400;
     int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     int64_t day = doy - (153 * mp + 2) / 5 + 1, mon = mp < 10 ? mp + 3 : mp - 9;
     if (mon <= 2) y++;
-    printf("%04lld-%02lld-%02lld %02llu:%02llu:%02llu UTC\n", (long long)y, (long long)mon, (long long)day,
-           (unsigned long long)(s / 3600), (unsigned long long)(s / 60 % 60), (unsigned long long)(s % 60));
+    printf("%04lld-%02lld-%02lld %02llu:%02llu:%02llu %s\n", (long long)y, (long long)mon, (long long)day,
+           (unsigned long long)(s / 3600), (unsigned long long)(s / 60 % 60), (unsigned long long)(s % 60), zone);
+}
+
+/* "YYYY-MM-DD HH:MM[:SS]" (local time) -> unix seconds UTC; -1 if malformed */
+static int64_t date_parse(const char *s, int tz_min)
+{
+    int v[6] = { 0, 0, 0, 0, 0, 0 }, k = 0;
+    for (const char *p = s; *p && k < 6; ) {
+        if (*p < '0' || *p > '9') { p++; continue; }
+        while (*p >= '0' && *p <= '9') v[k] = v[k] * 10 + (*p++ - '0');
+        k++;
+    }
+    if (k < 5 || v[0] < 2000 || v[0] > 2099 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 59) return -1;
+    int64_t y = v[0] - (v[1] <= 2), era = y / 400, yoe = y - era * 400;
+    int64_t doy = (153 * (v[1] + (v[1] > 2 ? -3 : 9)) + 2) / 5 + v[2] - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (era * 146097 + doe - 719468) * 86400 + v[3] * 3600 + v[4] * 60 + v[5] - (int64_t)tz_min * 60;
+}
+
+/* date [-u] | date set "YYYY-MM-DD HH:MM[:SS]" (local time; writes the PC's hardware clock) */
+static int cmd_date(int argc, char **argv)
+{
+    struct ntos_time_config tc;
+    memset(&tc, 0, sizeof tc);
+    sys_time_config(0, &tc);
+    if (argc >= 3 && !strcmp(argv[1], "set")) {
+        char line[64] = "";
+        for (int i = 2; i < argc; i++) { strncat(line, argv[i], sizeof line - strlen(line) - 2); strcat(line, " "); }
+        int64_t t = date_parse(line, tc.tz_min);
+        if (t < 0) { puts("usage: date set YYYY-MM-DD HH:MM[:SS]   (local time, 2000..2099)"); return 1; }
+        int r = sys_rtc_set((uint64_t)t, NTOS_RTC_HW);
+        if (r < 0) { printf("date: could not set the clock (%d)\n", r); return 1; }
+    }
+    uint64_t t = sys_rtc_time();
+    if (argc > 1 && !strcmp(argv[1], "-u")) { date_out(t, "UTC"); return 0; }
+    char zone[16];
+    int a = tc.tz_min < 0 ? -tc.tz_min : tc.tz_min;
+    if (!tc.tz_min) snprintf(zone, sizeof zone, "UTC");
+    else snprintf(zone, sizeof zone, "UTC%c%02d:%02d", tc.tz_min < 0 ? '-' : '+', a / 60, a % 60);
+    date_out((uint64_t)((int64_t)t + (int64_t)tc.tz_min * 60), zone);
+    return 0;
+}
+
+/* timesync [--boot] [server]: SNTP, corrects NTOS's clock (not the hardware clock). --boot waits for the network */
+static int cmd_timesync(int argc, char **argv)
+{
+    const char *server = 0;
+    int boot = 0;
+    for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--boot")) boot = 1; else server = argv[i]; }
+    if (boot) {                                            /* up to 60 s for DHCP / the link */
+        struct ntos_net_info ni;
+        for (int i = 0; i < 120; i++) {
+            memset(&ni, 0, sizeof ni);
+            if (sys_net_info(&ni) == 0 && ni.configured) break;
+            sys_sleep_ms(500);
+        }
+        if (!ni.configured) { sys_debug_log("NTOS: timesync: no network, skipped"); return 1; }
+    }
+    int64_t delta = 0;
+    int r = ntos_time_sync(server, 6000, &delta);
+    char msg[96];
+    if (r < 0) snprintf(msg, sizeof msg, "NTOS: timesync: failed (%d)", r);
+    else snprintf(msg, sizeof msg, "NTOS: timesync: ok, clock moved %lld s", (long long)delta);
+    sys_debug_log(msg);
+    puts(msg + 6);
+    return r < 0;
+}
+
+static int onoff(const char *s) { return !strcmp(s, "on") || !strcmp(s, "1") || !strcmp(s, "yes"); }
+
+/* mouse [speed 1-10] [accel on|off] [left on|off] [natural on|off]: live, not saved (Settings > Mouse saves) */
+static int cmd_mouse(int argc, char **argv)
+{
+    struct ntos_input_config c;
+    memset(&c, 0, sizeof c);
+    sys_input_config(0, &c);
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "speed")) c.speed = (uint8_t)atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "accel")) c.accel = (uint8_t)onoff(argv[i + 1]);
+        else if (!strcmp(argv[i], "left")) c.left_handed = (uint8_t)onoff(argv[i + 1]);
+        else if (!strcmp(argv[i], "natural")) c.natural_scroll = (uint8_t)onoff(argv[i + 1]);
+        else { puts("usage: mouse [speed 1-10] [accel on|off] [left on|off] [natural on|off]"); return 1; }
+    }
+    if (argc > 1 && sys_input_config(&c, 0) < 0) { puts("mouse: speed must be 1..10"); return 1; }
+    printf("mouse: speed %d, acceleration %s, %s-handed, %s scrolling\n", c.speed, c.accel ? "on" : "off",
+           c.left_handed ? "left" : "right", c.natural_scroll ? "natural" : "normal");
     return 0;
 }
 
@@ -143,7 +227,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -216,7 +300,9 @@ static int exec_line(char *line)
     else if (!strcmp(c, "ifconfig") || !strcmp(c, "net")) rc = argc > 1 ? cmd_netset(argc, argv) : cmd_net();
     else if (!strcmp(c, "uptime")) rc = cmd_uptime();
     else if (!strcmp(c, "cpus")) rc = cmd_cpus();
-    else if (!strcmp(c, "date")) rc = cmd_date();
+    else if (!strcmp(c, "date")) rc = cmd_date(argc, argv);
+    else if (!strcmp(c, "timesync")) rc = cmd_timesync(argc, argv);
+    else if (!strcmp(c, "mouse")) rc = cmd_mouse(argc, argv);
     else if (!strcmp(c, "clear")) out("\f");
     else if (!strcmp(c, "exit")) exit(argc > 1 ? atoi(argv[1]) : 0);
     else rc = run_program(argc, argv);

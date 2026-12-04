@@ -9,6 +9,8 @@
 #include <string.h>
 #include "wm_host.h"
 #include "../lib/include/netconf.h"
+#include "../lib/include/prefs.h"
+#include "../lib/include/sntp.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
@@ -534,6 +536,24 @@ static void fresh(const struct ntos_theme *th)
     hostwm_populate(&H, g_testdata);
     if (g_extra) hostfs_import(&H.fs, g_extra, "/pictures");
     hostwm_settle(&H);
+}
+
+/* NTOS_SHOTS=1: write the host screen to build/host/shot-<name>.ppm for a visual check */
+static void shot(const char *name)
+{
+    if (!getenv("NTOS_SHOTS")) return;
+    char path[128];
+    snprintf(path, sizeof path, "build/host/shot-%s.ppm", name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", H.screen.width, H.screen.height);
+    for (int y = 0; y < H.screen.height; y++)
+        for (int x = 0; x < H.screen.width; x++) {
+            uint32_t c = H.screen.pixels[y * H.screen.stride + x];
+            unsigned char px[3] = { (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c };
+            fwrite(px, 1, 3, f);
+        }
+    fclose(f);
 }
 
 static void finish(void)
@@ -1182,11 +1202,11 @@ static void test_settings(void)
     hostwm_app_click(&H, a, 60, 12 + 38 + 19, NTOS_BTN_LEFT);                          /* "Date & time" */
     hostwm_settle(&H);
     CHECK(H.sh.clock24 == 1);
-    hostwm_press(&H, 0x50, 0);                                                        /* Left = 12-hour */
+    hostwm_app_click(&H, a, 184 + 20 + 130 + 60, a->content.y + 20 + 70 + 16, NTOS_BTN_LEFT);   /* 12-hour */
     hostwm_settle(&H);
     CHECK(H.sh.clock24 == 0 && H.settings.clock24 == 0);
     CHECK(hostwm_verify_full(&H) == 0);
-    hostwm_press(&H, 0x4F, 0);                                                        /* Right = 24-hour */
+    hostwm_app_click(&H, a, 184 + 20 + 130 + 128 + 60, a->content.y + 20 + 70 + 16, NTOS_BTN_LEFT);   /* 24-hour */
     hostwm_settle(&H);
     CHECK(H.sh.clock24 == 1);
     /* keyboard layout page: click a row, then Left/Right cycle; the app asks the OS (here: the fake) and the page repaints */
@@ -1208,14 +1228,14 @@ static void test_settings(void)
     hostwm_settle(&H);
     CHECK(!strcmp(H.kbd, "us"));
     /* every page paints without trouble */
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 9; i++) {
         hostwm_app_click(&H, a, 60, 12 + i * 38 + 19, NTOS_BTN_LEFT);
         hostwm_settle(&H);
         CHECK(hostwm_verify_full(&H) == 0);
     }
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
-    for (int i = 0; i < 8; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
+    for (int i = 0; i < 9; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
     CHECK(hostwm_verify_full(&H) == 0);
     finish();
 }
@@ -1259,6 +1279,129 @@ static void test_settings_display(void)
     hostwm_app_click(&H, a, 204 + 60, a->content.y + 20 + 74 + 16, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(H.disp_sets == 0 && H.screen.width == 1024);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
+/* lib/prefs.c: key=value settings files */
+static void test_prefs(void)
+{
+    char t[128] = "# NTOS\ntheme = dark\nclock=24\n";
+    char v[16];
+    CHECK(ntos_pref_get(t, "theme", v, sizeof v) == 0 && !strcmp(v, "dark"));
+    CHECK(ntos_pref_get(t, "clock", v, sizeof v) == 0 && !strcmp(v, "24"));
+    CHECK(ntos_pref_get(t, "them", v, sizeof v) == -1 && ntos_pref_get(t, "NTOS", v, sizeof v) == -1);
+    CHECK(ntos_pref_set(t, sizeof t, "theme", "light") == 0 && ntos_pref_get(t, "theme", v, sizeof v) == 0 && !strcmp(v, "light"));
+    CHECK(ntos_pref_set(t, sizeof t, "tz", "-300") == 0 && ntos_pref_int(t, "tz", -720, 840, 0) == -300);
+    CHECK(ntos_pref_int(t, "clock", 0, 10, 7) == 7 && ntos_pref_int(t, "nope", 0, 10, 3) == 3);
+    CHECK(ntos_pref_set_int(t, sizeof t, "clock", 12) == 0 && ntos_pref_int(t, "clock", 0, 99, 0) == 12);
+    CHECK(strstr(t, "# NTOS\n") == t);                                                /* comments stay */
+    char small[16] = "a=1\n";
+    CHECK(ntos_pref_set(small, sizeof small, "longer_key", "value") == -1 && !strcmp(small, "a=1\n"));
+    char nonl[32] = "a=1";
+    CHECK(ntos_pref_set(nonl, sizeof nonl, "b", "2") == 0 && !strcmp(nonl, "a=1\nb=2\n"));
+}
+
+/* lib/sntp.c: request / reply */
+static void test_sntp(void)
+{
+    uint8_t q[NTOS_SNTP_LEN], r[NTOS_SNTP_LEN];
+    ntos_sntp_request(q, 0x1122334455667788ull);
+    CHECK(q[0] == 0x23 && q[40] == 0x11 && q[47] == 0x88);
+    memset(r, 0, sizeof r);
+    r[0] = 0x24; r[1] = 2;                                                            /* v4 server, stratum 2 */
+    memcpy(r + 24, q + 40, 8);                                                        /* originate = our cookie */
+    uint64_t ntp = 2208988800ull + 1796418060ull;
+    r[40] = (uint8_t)(ntp >> 24); r[41] = (uint8_t)(ntp >> 16); r[42] = (uint8_t)(ntp >> 8); r[43] = (uint8_t)ntp; r[44] = 0x80;
+    uint64_t t = 0;
+    CHECK(ntos_sntp_parse(r, sizeof r, 0x1122334455667788ull, &t) == 0 && t == 1796418061ull);   /* .5 rounds up */
+    CHECK(ntos_sntp_parse(r, sizeof r, 0x1122334455667789ull, &t) == -1);              /* not our request */
+    CHECK(ntos_sntp_parse(r, 40, 0x1122334455667788ull, &t) == -1);
+    r[1] = 0; CHECK(ntos_sntp_parse(r, sizeof r, 0x1122334455667788ull, &t) == -1);  /* kiss-o'-death */
+    r[1] = 2; r[0] = 0xE4; CHECK(ntos_sntp_parse(r, sizeof r, 0x1122334455667788ull, &t) == -1);   /* not synchronised */
+    r[0] = 0x23; CHECK(ntos_sntp_parse(r, sizeof r, 0x1122334455667788ull, &t) == -1);   /* a client packet */
+}
+
+/* Settings > Date & time, Mouse, Storage "Save now": zone, clock mode, internet time, setting the clock */
+static void test_settings_time_mouse(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Date & time");
+    hostwm_settle(&H);
+    CHECK(a != NULL);
+    CHECK(hostwm_verify_full(&H) == 0);
+    int mx = 184 + 20, my = a->content.y + 20;
+    hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 36 + 16, my + 118 + 16, NTOS_BTN_LEFT);   /* zone > : UTC+01:00 */
+    hostwm_settle(&H);
+    char v[16];
+    CHECK(H.tcfg.tz_min == 60 && H.tcfg_sets == 1);
+    CHECK(H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "60"));
+    hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);         /* < twice: UTC-01:00 */
+    hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.tcfg.tz_min == -60 && H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "-60"));
+    hostwm_app_click(&H, a, mx + 8, my + 170 + 12, NTOS_BTN_LEFT);                       /* hardware clock in local time */
+    hostwm_settle(&H);
+    CHECK(H.tcfg.rtc_local == 1 && H.env.pref_get(&H, "time", "rtc", v, sizeof v) == 0 && !strcmp(v, "local"));
+    hostwm_app_click(&H, a, mx + 8, my + 204 + 12, NTOS_BTN_LEFT);                       /* internet time off */
+    hostwm_settle(&H);
+    CHECK(H.env.pref_get(&H, "time", "ntp", v, sizeof v) == 0 && !strcmp(v, "0"));
+    H.sync_delta = 42;
+    hostwm_app_click(&H, a, mx + 40, my + 250 + 16, NTOS_BTN_LEFT);                      /* Sync now: runs from tick */
+    CHECK(H.sync_calls == 0);
+    hostwm_settle(&H); hostwm_settle(&H);
+    CHECK(H.sync_calls == 1 && H.utc == 1796418060ull + 42);
+    CHECK(hostwm_verify_full(&H) == 0);
+    H.sync_fail = 1;
+    hostwm_app_click(&H, a, mx + 40, my + 250 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H); hostwm_settle(&H);
+    CHECK(H.sync_calls == 2 && a->nov == 0);                                          /* failure: a line, no dialog */
+    hostwm_app_click(&H, a, mx + 182 + 40, my + 250 + 16, NTOS_BTN_LEFT);                /* Set date and time... */
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_PROMPT);
+    for (int i = 0; i < 20; i++) hostwm_press(&H, 0x2A, 0);                          /* clear the field */
+    hostwm_type(&H, "2027-01-02 03:04\n"); hostwm_settle(&H);
+    CHECK(a->nov == 0 && H.time_sets == 1 && H.time_set_val == 1798862640ull);   /* 03:04 at UTC-1 = 04:04 UTC */
+    hostwm_app_click(&H, a, mx + 182 + 40, my + 250 + 16, NTOS_BTN_LEFT);
+    for (int i = 0; i < 20; i++) hostwm_press(&H, 0x2A, 0);
+    hostwm_type(&H, "1999-01-01 00:00\n"); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG && H.time_sets == 1);                 /* out of range: a message */
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    hostwm_app_click(&H, a, mx + 130 + 60, my + 70 + 16, NTOS_BTN_LEFT);                  /* 12-hour */
+    hostwm_settle(&H);
+    CHECK(H.settings.clock24 == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    shot("settings-time");
+    /* Mouse */
+    hostwm_app_click(&H, a, 60, 12 + 3 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);                                     /* Right: speed 6 */
+    CHECK(H.icfg.speed == 6 && H.env.pref_get(&H, "mouse", "speed", v, sizeof v) == 0 && !strcmp(v, "6"));
+    hostwm_app_click(&H, a, mx + 320, my + 112 + 12, NTOS_BTN_LEFT);                     /* end of the track: 10 */
+    hostwm_settle(&H);
+    CHECK(H.icfg.speed == 10);
+    hostwm_app_click(&H, a, mx + 8, my + 176 + 34 + 12, NTOS_BTN_LEFT);                  /* left-handed */
+    hostwm_app_click(&H, a, mx + 8, my + 176 + 68 + 12, NTOS_BTN_LEFT);                  /* natural scrolling */
+    hostwm_app_click(&H, a, mx + 8, my + 176 + 12, NTOS_BTN_LEFT);                       /* acceleration off */
+    hostwm_settle(&H);
+    CHECK(H.icfg.left_handed == 1 && H.icfg.natural_scroll == 1 && H.icfg.accel == 0);
+    CHECK(H.env.pref_get(&H, "mouse", "left", v, sizeof v) == 0 && !strcmp(v, "1"));
+    CHECK(H.env.pref_get(&H, "mouse", "accel", v, sizeof v) == 0 && !strcmp(v, "0"));
+    CHECK(hostwm_verify_full(&H) == 0);
+    shot("settings-mouse");
+    /* Storage: where settings go, Save now */
+    H.persist.pending = 2;
+    hostwm_app_click(&H, a, 60, 12 + 7 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    int sw = a->content.w - 184 - 40;
+    if (sw > 560) sw = 560;
+    hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.syncs == 1 && H.persist.pending == 0);
+    shot("settings-storage");
+    hostwm_set_theme(&H, &ntos_theme_dark);
+    hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
     finish();
 }
@@ -1350,7 +1493,7 @@ static void test_settings_net_sound(void)
     CHECK(H.net_sets == 1 && H.net_saved.mode == NTOS_NET_STATIC && H.net_saved.ip_be == 0x0200A8C0u);
     /* Sound */
     H.volume = 40;
-    hostwm_app_click(&H, a, 60, 12 + 4 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 5 * 38 + 19, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
     hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);                                     /* Right: +5 */
@@ -1363,8 +1506,8 @@ static void test_settings_net_sound(void)
     CHECK(hostwm_verify_full(&H) == 0);
     H.no_sound = 1;                                                                   /* no device: a note, keys do nothing */
     int sets = H.vol_sets;
-    hostwm_app_click(&H, a, 60, 12 + 3 * 38 + 19, NTOS_BTN_LEFT);
     hostwm_app_click(&H, a, 60, 12 + 4 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 5 * 38 + 19, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);
     CHECK(H.vol_sets == sets);
@@ -2530,6 +2673,9 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_settings();
     test_netconf();
     test_settings_display();
+    test_prefs();
+    test_sntp();
+    test_settings_time_mouse();
     test_settings_net_sound();
     test_storage();
     test_claude_gui();

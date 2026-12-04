@@ -15,6 +15,7 @@
 #define NTOS_GUI_APP_APP_H
 
 #include <ntos/netcfg.h>
+#include <ntos/sysconf.h>
 #include "../wm/wm_client.h"
 #include "../widgets.h"
 #include "fs.h"
@@ -54,6 +55,7 @@
 struct app;
 
 struct app_settings { int clock24; };
+struct app_persist { int state, pending; uint64_t bytes_free; char dev[16]; };
 
 struct app_env {
     void *ctx;
@@ -83,6 +85,23 @@ struct app_env {
      * resolution can only be chosen at boot. display_set switches now and remembers it (/config/display.conf). */
     int (*display_modes)(void *ctx, struct ntos_display_mode *out, int max);
     int (*display_set)(void *ctx, int w, int h);
+    /* optional: key=value settings files /config/<file>.conf ("desktop", "time", "mouse"). pref_get: 0 = found.
+     * pref_set writes the file at once (and so to the boot disk). */
+    int (*pref_get)(void *ctx, const char *file, const char *key, char *out, size_t n);
+    int (*pref_set)(void *ctx, const char *file, const char *key, const char *value);
+    /* optional: time. utc_now: unix seconds, UTC. time_config: get and/or apply the zone and hardware clock mode (not
+     * saved: use pref_set). time_set: sets the PC's hardware clock. time_sync: internet time (SNTP); corrects only
+     * NTOS's clock, *delta = seconds it moved. All 0 or -errno. */
+    uint64_t (*utc_now)(void *ctx);
+    int (*time_config)(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get);
+    int (*time_set)(void *ctx, uint64_t utc);
+    int (*time_sync)(void *ctx, int64_t *delta);
+    /* optional: mouse (applied now, not saved: use pref_set) */
+    int (*input_config)(void *ctx, const struct ntos_input_config *set, struct ntos_input_config *get);
+    /* optional: is /config saved to a disk (state: 0 RAM only, 1 saved, 2 read-only, 3 error), changes still queued,
+     * the device name; sync writes everything out now */
+    int (*persist_status)(void *ctx, struct app_persist *out);
+    int (*sync)(void *ctx);
 };
 
 /* menu bar / popup menu items */

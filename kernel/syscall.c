@@ -317,6 +317,23 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
 
     case SYS_TIME_MS: return (int64_t)time_ms();
     case SYS_RTC_TIME: return (int64_t)rtc_unix_time();
+    case SYS_TIME_CONFIG: {
+        struct ntos_time_config in, out;
+        if (a0 && copy_from_user(&in, (const void *)a0, sizeof in)) return -NTOS_EFAULT;
+        int r = time_config(a0 ? &in : 0, &out);
+        if (r < 0) return r;
+        if (a1 && copy_to_user((void *)a1, &out, sizeof out)) return -NTOS_EFAULT;
+        return 0;
+    }
+    case SYS_RTC_SET: return rtc_set(a0, (int)a1);
+    case SYS_INPUT_CONFIG: {
+        struct ntos_input_config in, out;
+        if (a0 && copy_from_user(&in, (const void *)a0, sizeof in)) return -NTOS_EFAULT;
+        int r = input_config(a0 ? &in : 0, &out);
+        if (r < 0) return r;
+        if (a1 && copy_to_user((void *)a1, &out, sizeof out)) return -NTOS_EFAULT;
+        return 0;
+    }
     case SYS_DEBUG_LOG: return sys_debug_log(a0, a1);
     case SYS_SYSINFO: return sys_sysinfo(a0);
     case SYS_RANDOM: return sys_random(a0, a1);
