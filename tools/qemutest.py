@@ -713,6 +713,14 @@ class MockWeb:
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
                     return
+                if h.path == "/blob.bin":                       # not displayable: the error page offers Save to /disk
+                    body = b"NTOSBLOB" * 375
+                    h.send_response(200)
+                    h.send_header("Content-Type", "application/octet-stream")
+                    h.send_header("Content-Length", str(len(body)))
+                    h.end_headers()
+                    h.wfile.write(body)
+                    return
                 if h.path == "/secret":
                     ok = "login=tok123" in h.headers.get("Cookie", "")
                     h.reply(b"<html><body><h1>" + (b"Secret page for alice" if ok else b"Not logged in") + b"</h1></body></html>")
@@ -792,8 +800,13 @@ def check_browserforms(text, mock, shots):
         return False, "/secret got cookies %r, expected the login cookie" % sec
     if "s3cret" in text:
         return False, "the password appeared in the serial output"
-    if "NTOS: browser error" in text:
-        return False, "browser reported an error: " + re.search(r"^NTOS: browser error.*$", text, re.M).group(0)
+    errs = re.findall(r"^NTOS: browser error (.*)$", text, re.M)
+    if len(errs) != 1 or "cannot display" not in errs[0]:
+        return False, "expected exactly one browser error (the octet-stream), got %r" % errs
+    if text.count("NTOS: browser download saved") != 1 or text.count("NTOS: browser download failed"):
+        return False, "download of /blob.bin: saved %d, failed %d" % (text.count("NTOS: browser download saved"), text.count("NTOS: browser download failed"))
+    if mock.hits.count("/blob.bin") != 2:
+        return False, "/blob.bin should be requested twice (view attempt, then Save), got %d" % mock.hits.count("/blob.bin")
     if text.count("NTOS: browser form post") != 1 or text.count("NTOS: browser form get") != 1:
         return False, "expected one form get and one form post log line"
     t = read_ppm(shots["typed"])
@@ -1656,7 +1669,7 @@ def main():
                     del mock.hits[:]
                     del mock.posts[:]
                     del mock.cookies[:]
-                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin", "bookmarks")}
+                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin", "bookmarks", "errpage")}
                     state = {"done": False}
                     logp = Path(tmp) / f"browserforms-{kind}.log"
 
@@ -1665,6 +1678,15 @@ def main():
                         while time.time() < end:
                             if len(re.findall(r"^NTOS: browser page ready$", logp.read_text(errors="replace"), re.M)) >= n:
                                 time.sleep(1.0)
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def waitlog(pat, n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M)) >= n:
+                                time.sleep(0.5)
                                 return True
                             time.sleep(0.25)
                         return False
@@ -1703,6 +1725,13 @@ def main():
                         m.cmd("sendkey ctrl-b", 0.5)                      # the list opens
                         m.screendump(shots["bookmarks"])
                         m.cmd("sendkey esc", 0.3)
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/blob.bin")
+                        m.cmd("sendkey ret", 0.5)
+                        waitlog("NTOS: browser error", 1)
+                        m.screendump(shots["errpage"])
+                        m.cmd("sendkey ctrl-s", 0.5)                      # Save to /disk
+                        waitlog("NTOS: browser download", 1)
                         time.sleep(1.0)
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,

@@ -21,7 +21,7 @@
 #define RECV_TIMEOUT_MS 30000
 #define QMAX 8
 
-enum { J_NONE = 0, J_NAV, J_RELAYOUT };
+enum { J_NONE = 0, J_NAV, J_RELAYOUT, J_DOWNLOAD };
 
 #define POST_MAX 16384
 struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen; int post; size_t blen; char ctype[128]; char body[POST_MAX]; };
@@ -219,6 +219,62 @@ static void w_publish(void *user, struct b_page *pg, struct b_layout *lay, int f
     qpush(&ev);
 }
 
+/* ---- downloads: fetch the address as a file into /disk (falls back to /config), name taken from the URL ------------------- */
+#define DL_MAX (16u << 20)
+
+static void dl_name(const char *url, char *out, size_t cap)
+{
+    const char *e = url;
+    while (*e && *e != '?' && *e != '#') e++;
+    const char *s = e;
+    while (s > url && s[-1] != '/') s--;
+    size_t n = 0;
+    for (; s < e && n + 1 < cap && n < 40; s++) out[n++] = ((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '.' || *s == '-' || *s == '_') ? *s : '_';
+    out[n] = 0;
+    if (!n || out[0] == '.') snprintf(out, cap, "download.bin");
+}
+
+static void dl_report(const char *fmt, const char *a1, unsigned long n)
+{
+    struct br_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = BRE_DOWNLOAD;
+    snprintf(ev.err, sizeof ev.err, fmt, a1, n);
+    qpush(&ev);
+}
+
+static void do_download(const char *url)
+{
+    struct ntos_stat st;
+    const char *dir = sys_stat("/disk", &st) == 0 ? "/disk" : sys_stat("/config", &st) == 0 ? "/config" : 0;
+    if (!dir) { dl_report("Not saved: no /disk to save to%s", "", 0); return; }
+    struct b_resp r;
+    memset(&r, 0, sizeof r);
+    cancel_flag = 0;
+    if (w_get(0, url, DL_MAX, &r) < 0) { dl_report("Not saved: %s", r.err[0] ? r.err : "download failed", 0); return; }
+    if (r.status < 200 || r.status >= 300) { free(r.data); dl_report("Not saved: the server answered %s %lu", "", (unsigned long)r.status); return; }
+    char name[48], path[96];
+    dl_name(url, name, sizeof name);
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    for (int i = 1; i < 100 && sys_stat(path, &st) == 0; i++) snprintf(path, sizeof path, "%s/%d-%s", dir, i, name);
+    int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+    size_t put = 0;
+    if (fd >= 0) {
+        while (put < r.len) {
+            long n = sys_write(fd, r.data + put, r.len - put);
+            if (n <= 0) break;
+            put += (size_t)n;
+        }
+        sys_close(fd);
+    }
+    size_t total = r.len;
+    free(r.data);
+    if (fd < 0 || put != total) { dl_report("Not saved: cannot write %s%s", path, 0); return; }
+    char shown[96];
+    snprintf(shown, sizeof shown, "%s", path);
+    dl_report("Saved %s (%lu bytes)", shown, (unsigned long)total);
+}
+
 static void worker(void *arg)
 {
     (void)arg;
@@ -245,6 +301,7 @@ static void worker(void *arg)
             if (cur_page) b_page_relayout(&ld, cur_page);
             continue;
         }
+        if (j.kind == J_DOWNLOAD) { do_download(j.url); continue; }
         cancel_flag = 0;
         run_gen = j.gen;
         if (cur_page) { b_page_unref(cur_page); cur_page = 0; }
@@ -367,7 +424,17 @@ static int be_save(void *ctx, const char *name, const char *buf, size_t len)
     return put == len ? 0 : -1;
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save };
+static void be_download(void *ctx, const char *url)
+{
+    (void)ctx;
+    static struct job j;
+    memset(&j, 0, sizeof j);
+    j.kind = J_DOWNLOAD;
+    snprintf(j.url, sizeof j.url, "%s", url);
+    post(&j);
+}
+
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download };
 
 int browser_main(int argc, char **argv)
 {

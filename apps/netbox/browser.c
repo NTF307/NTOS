@@ -216,6 +216,12 @@ static void take_event(struct app *a, struct br_event *ev)
 {
     struct br *b = B(a);
     const struct b_mem *m = br_backend->mem;
+    if (ev->kind == BRE_DOWNLOAD) {
+        snprintf(b->status, sizeof b->status, "%s", ev->err);
+        log_msg(ev->err[0] == 'S' ? "NTOS: browser download saved" : "NTOS: browser download failed");
+        app_invalidate(a);
+        return;
+    }
     if (ev->gen != b->gen) {                                        /* stale: release what it carries */
         if (ev->lay) { b_layout_free(ev->lay); m->free(m->ctx, ev->lay); }
         if (ev->pg) b_page_unref(ev->pg);
@@ -224,7 +230,7 @@ static void take_event(struct app *a, struct br_event *ev)
     if (ev->kind == BRE_ERROR) {
         b->loading = 0;
         if (!b->pg) { b->have_err = 1; snprintf(b->err, sizeof b->err, "%s", ev->err); }
-        snprintf(b->status, sizeof b->status, "Failed: %s", ev->err);
+        snprintf(b->status, sizeof b->status, "Failed: %s%s", ev->err, br_backend->download && strstr(ev->err, "cannot display") ? " - Ctrl+S saves it to /disk" : "");
         char msg[200];
         snprintf(msg, sizeof msg, "NTOS: browser error %s", ev->err);
         log_msg(msg);
@@ -349,6 +355,23 @@ static const char *err_hint(const char *e)
     return "Press F5 or choose Try again.";
 }
 
+/* The error page's two buttons: Try again, and Save to /disk (fetches the address as a file, for what the browser cannot show). */
+static struct ntos_rect err_btn(const struct ntos_rect *pr, int i)
+{
+    int w = 140, gap = 12, x0 = pr->x + (pr->w - (2 * w + gap)) / 2;
+    return ntos_rect_make(x0 + i * (w + gap), pr->y + pr->h / 2 + 44, w, NTOS_CTRL_H);
+}
+
+static int can_save(const struct br *b) { return br_backend->download && (!strncmp(b->want, "http://", 7) || !strncmp(b->want, "https://", 8)); }
+
+static void save_download(struct app *a)
+{
+    struct br *b = B(a);
+    if (!can_save(b)) { br_say(a, "Nothing to save here"); return; }
+    br_backend->download(br_backend->ctx, b->want);
+    br_say(a, "Saving to /disk...");
+}
+
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
 {
     struct br *b = B(a);
@@ -409,8 +432,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
             centered(gc, &pr, -26, fui, b->url, th->text_dim);
             centered(gc, &pr, -4, fui, b->err, th->danger);
             centered(gc, &pr, 20, fui, err_hint(b->err), th->text_dim);
-            struct ntos_rect tr = ntos_rect_make(pr.x + (pr.w - 140) / 2, pr.y + pr.h / 2 + 44, 140, NTOS_CTRL_H);
+            struct ntos_rect tr = err_btn(&pr, 0), sv = err_btn(&pr, 1);
             app_button(a, gc, th, &tr, "Try again", NTOS_UI_DEFAULT);
+            app_button(a, gc, th, &sv, "Save to /disk", can_save(b) ? 0 : NTOS_UI_DISABLED);
         } else if (b->loading) {
             centered(gc, &pr, -8, fui, "Loading...", th->text_dim);
         } else {
@@ -568,8 +592,9 @@ static int event(struct app *a, const struct ntos_event *e)
         }
         if (b->have_err && !b->lay) {
             struct ntos_rect pr = r_page(a, b);
-            struct ntos_rect tr = ntos_rect_make(pr.x + (pr.w - 140) / 2, pr.y + pr.h / 2 + 28, 140, NTOS_CTRL_H);
+            struct ntos_rect tr = err_btn(&pr, 0), sv = err_btn(&pr, 1);
             if (ntos_rect_contains(&tr, e->x, e->y) && b->want[0]) { start_nav(a, b->want, 0, -1); return 1; }
+            if (ntos_rect_contains(&sv, e->x, e->y) && can_save(b)) { save_download(a); return 1; }
         }
     }
     if ((e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_UP) && (b->focus == F_ADDR || b->focus == F_FIND) && !b->selecting) {
@@ -598,6 +623,7 @@ static int event(struct app *a, const struct ntos_event *e)
     int ch = (int)e->codepoint;
     /* global shortcuts */
     if (bm_key(a, e)) return 1;
+    if (ctrl && (ch == 's' || ch == 'S' || e->key == 0x16)) { save_download(a); return 1; }                                             /* Ctrl+S */
     if (ctrl && (ch == 'd' || ch == 'D' || e->key == 0x07)) { bm_toggle_page(a); return 1; }                                          /* Ctrl+D */
     if (ctrl && (ch == 'b' || ch == 'B' || e->key == 0x05)) { bm_toggle(a); return 1; }                                                                  /* Ctrl+B */
     if (ctrl && (e->key == 0x0F || ch == 'l' || ch == 'L')) { b->focus = F_ADDR; te_select_all(&b->addr); app_invalidate(a); return 1; }   /* Ctrl+L */

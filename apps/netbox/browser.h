@@ -10,7 +10,7 @@
 #include "../../browser/page.h"
 #include "../../browser/paint.h"
 
-enum { BRE_PAGE = 1, BRE_ERROR };
+enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked */
 
 struct br_event {
     int kind;
@@ -36,6 +36,8 @@ struct br_backend {
     /* Small persistent files of the browser (bookmarks): read up to cap bytes (returns the length or < 0), write all of it. May be NULL. */
     long (*load)(void *ctx, const char *name, char *buf, size_t cap);
     int  (*save)(void *ctx, const char *name, const char *buf, size_t len);
+    /* Fetch url and store the body as a file in /disk (or /config). The outcome comes back as BRE_DOWNLOAD. May be NULL. */
+    void (*download)(void *ctx, const char *url);
 };
 
 extern const struct br_backend *br_backend;
