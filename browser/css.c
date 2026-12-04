@@ -188,7 +188,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "letter-spacing", P_LETTER_SPACING }, { "list-style-type", P_LIST_STYLE_TYPE }, { "list-style-position", P_LIST_STYLE_POSITION },
     { "flex-direction", P_FLEX_DIRECTION }, { "flex-wrap", P_FLEX_WRAP }, { "justify-content", P_JUSTIFY_CONTENT }, { "align-items", P_ALIGN_ITEMS },
     { "align-self", P_ALIGN_SELF }, { "flex-grow", P_FLEX_GROW }, { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
-    { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER },
+    { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
     { "caption-side", P_CAPTION_SIDE }, { "cursor", P_CURSOR }, { "opacity", P_OPACITY }, { "top", P_TOP }, { "right", P_RIGHT },
     { "bottom", P_BOTTOM }, { "left", P_LEFT }, { "z-index", P_Z_INDEX }, { "direction", P_DIRECTION },
@@ -648,6 +648,32 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     case P_BORDER_SPACING:
         if (parse_length_value(&p, ve, &v, 0, 0)) emit(c, prop, v);
         return;
+    case P_GRID_COLS:
+        memset(&v, 0, sizeof v);
+        v.kind = V_STR;
+        v.str = b_strndup(c->a, vs, (size_t)(ve - vs));
+        emit(c, prop, v);
+        return;
+    case P_GRID_COLUMN: {                                                  /* "span N", "a / span N", "a / b" (b < 0: to the end): the span only */
+        long span = 1, first = 0, nums = 0;
+        int seen_span = 0, slash = 0;
+        for (;;) {
+            tok_next(&p, ve, &t);
+            if (t.kind == T_END) break;
+            if (t.kind == T_IDENT && t.n == 4 && b_strneq_ci(t.s, "span", 4)) { seen_span = 1; continue; }
+            if (t.kind == T_SLASH) { slash = 1; continue; }
+            if (t.kind == T_NUM && !t.has_unit) {
+                long n = t.num / 1000;
+                if (seen_span) { span = n; seen_span = 0; }
+                else if (!slash) { first = n; nums = 1; }
+                else if (nums) span = n < 0 ? 1000 : n - first;
+            }
+        }
+        if (span < 1) span = 1;
+        memset(&v, 0, sizeof v); v.kind = V_NUM; v.n = (int32_t)(span * V_FP);
+        emit(c, prop, v);
+        return;
+    }
     case P_BACKGROUND_IMAGE: {
         tok_next(&p, ve, &t);
         if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {

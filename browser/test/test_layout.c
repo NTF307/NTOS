@@ -373,7 +373,7 @@ void test_layout(void)
         static const char *props[] = { "float:left", "float:right", "display:flex", "display:inline-block", "width:30px", "width:50%", "margin:0 auto",
             "margin:-5px", "padding:7px", "clear:both", "height:20px", "display:table-cell", "flex-wrap:wrap", "flex:1", "overflow:hidden",
             "border:3px solid", "max-width:40px", "min-width:90px", "text-align:center", "white-space:nowrap", "display:table", "display:none",
-            "position:absolute", "position:relative", "position:fixed", "left:5px", "top:3px", "right:0", "bottom:10%", "z-index:-1", "flex-direction:column", "justify-content:space-around", "vertical-align:middle", "line-height:3", "font-size:30px" };
+            "display:grid", "grid-template-columns:1fr 2fr", "grid-template-columns:repeat(auto-fill,minmax(40px,1fr))", "grid-column:span 2", "gap:5px", "position:absolute", "position:relative", "position:fixed", "left:5px", "top:3px", "right:0", "bottom:10%", "z-index:-1", "flex-direction:column", "justify-content:space-around", "vertical-align:middle", "line-height:3", "font-size:30px" };
         unsigned seed = 12345;
 #define RND() rnd(&seed)
         for (int iter = 0; iter < 300; iter++) {
@@ -395,6 +395,16 @@ void test_layout(void)
             CHECK(L->root && sane(L->root, 0));
         }
     }
+    /* ---- grid: columns from grid-template-columns, gap, spans ---- */
+    L = run("<div style='display:grid;grid-template-columns:100px 1fr 1fr;gap:10px;width:430px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
+    a = find(L->root, "a"); b = find(L->root, "b");
+    CHECK(a->x == 0 && a->w == 100 && b->x == 110 && b->w == 155);
+    CHECK(find(L->root, "c")->x == 275 && find(L->root, "d")->x == 0 && find(L->root, "d")->y > a->y);        /* the fourth wraps to row 2 */
+    L = run("<div style='display:grid;grid-template-columns:repeat(3,1fr);width:300px'><div id=a style='grid-column:span 2'>1</div><div id=b>2</div></div>", "", 800);
+    CHECK(find(L->root, "a")->w == 200 && find(L->root, "b")->x == 200 && find(L->root, "b")->y == find(L->root, "a")->y);
+    L = run("<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:0;width:350px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
+    CHECK(find(L->root, "a")->w == 116 && find(L->root, "d")->y > find(L->root, "a")->y);                     /* 3 columns of 350/3 */
+    CHECK(sane(L->root, 0));
     /* ---- colspan: the spanning cell gets the width of the columns it spans, its text does not wrap ---- */
     L = run("<table><tr><td>a</td><td>b</td></tr><tr><td id=w colspan=2>wide text here</td></tr></table>", "", 800);
     b = find(L->root, "w");

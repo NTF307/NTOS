@@ -234,6 +234,8 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
     case P_ORDER: s->order = v->n / V_FP; break;
     case P_Z_INDEX: s->z_index = v->n / V_FP; break;
+    case P_GRID_COLS: s->grid_cols = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_COLUMN: s->grid_span = v->n / V_FP; break;
     case P_LIST_STYLE_POSITION: s->list_inside = v->kw == K_inside; break;
     case P_TABLE_LAYOUT: s->table_fixed = v->kw == K_fixed; break;
     default: break;

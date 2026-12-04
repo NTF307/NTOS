@@ -1254,7 +1254,7 @@ static void table_intr(struct ctx *c, const struct b_node *n, int *mn, int *mx)
 /* ---- flex: shared item collection -------------------------------------------------------------------------------- */
 struct fitem {
     const struct b_node *n; const struct b_node *text; const struct b_style *s;
-    int ml, mr, mt, mb, ph, pv, base, mn, mx, fin, grow, shrink, order, aml, amr;
+    int ml, mr, mt, mb, ph, pv, base, mn, mx, fin, grow, shrink, order, aml, amr, gcol, span;
     struct b_box *box;
 };
 
@@ -1338,7 +1338,7 @@ static void intr_content(struct ctx *c, const struct b_node *n, const struct b_s
     c->depth++;
     scratch_begin(c);
     if (s->display == K_table || s->display == K_inline_table) table_intr(c, n, mn, mx);
-    else if (s->display == K_flex || s->display == K_inline_flex) flex_intr(c, n, s, mn, mx);
+    else if (s->display == K_flex || s->display == K_inline_flex || s->display == K_grid) flex_intr(c, n, s, mn, mx);
     else {
         struct ist st = { c, 0, 0, 0, 0 };
         const char *ct = n->type == B_NODE_ELEMENT ? ctl_text(c, n) : 0;
@@ -1474,6 +1474,112 @@ static int ai_of(const struct b_style *container, const struct b_style *item)
     return container->align_items;
 }
 
+/* ---- grid (columns only): display:grid lays its items out as rows of grid-template-columns tracks ------------------ */
+#define MAXTRACKS 24
+struct gtr { int fr, w, min; };                          /* fr > 0: flexible (x1000); else fixed width w */
+
+static const char *gt_skip(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ',') p++; return p; }
+
+/* one number with optional fraction (x1000) and a unit; returns the end or 0 */
+static const char *gt_num(const char *p, long *num, char *unit)
+{
+    int neg = 0;
+    long v = 0, frac = 0, div = 1;
+    if (*p == '-') { neg = 1; p++; }
+    if (!(*p >= '0' && *p <= '9') && *p != '.') return 0;
+    while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+    if (*p == '.') { p++; while (*p >= '0' && *p <= '9') { if (div < 1000) { frac = frac * 10 + (*p - '0'); div *= 10; } p++; } }
+    *num = (v * 1000 + (frac * 1000) / div) * (neg ? -1 : 1);
+    int k = 0;
+    while (((*p >= 'a' && *p <= 'z') || *p == '%') && k < 6) unit[k++] = *p++;
+    unit[k] = 0;
+    return p;
+}
+
+static int gt_len(long num, const char *unit, const struct b_style *s, int cw)
+{
+    if (!strcmp(unit, "%")) return (int)((int64_t)cw * num / 100000);
+    if (!strcmp(unit, "em") || !strcmp(unit, "rem")) return (int)((int64_t)px(s->font_px) * num / 1000);
+    return (int)(num / 1000);
+}
+
+static const char *gt_close(const char *p)               /* p just after '(' : the matching ')' */
+{
+    int d = 1;
+    while (*p && d) { if (*p == '(') d++; else if (*p == ')') d--; if (d) p++; }
+    return p;
+}
+
+static int gt_list(const char *p, const char *end, const struct b_style *s, int cw, int gap, struct gtr *t, int n, int depth)
+{
+    while (n < MAXTRACKS) {
+        p = gt_skip(p);
+        if (p >= end || !*p) break;
+        long num; char unit[8];
+        struct gtr g = { 0, 0, 0 };
+        if (!strncmp(p, "repeat(", 7) && depth < 2) {
+            const char *a = p + 7, *e = gt_close(a);
+            a = gt_skip(a);
+            int cnt = 1, autofit = 0;
+            if (!strncmp(a, "auto-fill", 9) || !strncmp(a, "auto-fit", 8)) { autofit = 1; while (*a && *a != ',') a++; }
+            else { const char *q = gt_num(a, &num, unit); if (q) { cnt = (int)(num / 1000); a = q; } while (*a && *a != ',') a++; }
+            if (*a == ',') a++;
+            struct gtr in[MAXTRACKS];
+            int ni = gt_list(a, e, s, cw, gap, in, 0, depth + 1);
+            if (autofit) {
+                int mw = 0;
+                for (int i = 0; i < ni; i++) mw += imax(in[i].min, in[i].fr ? 0 : in[i].w);
+                int per = mw + gap * ni;
+                cnt = per > 0 ? imax(1, (cw + gap) / per) : 1;
+            }
+            for (int r = 0; r < cnt && n < MAXTRACKS; r++) for (int i = 0; i < ni && n < MAXTRACKS; i++) t[n++] = in[i];
+            p = *e ? e + 1 : e;
+            continue;
+        }
+        if (!strncmp(p, "minmax(", 7)) {
+            const char *a = p + 7, *e = gt_close(a);
+            long n1, n2; char u1[8], u2[8];
+            const char *q = gt_num(gt_skip(a), &n1, u1);
+            if (q) g.min = gt_len(n1, u1, s, cw);
+            while (*a && *a != ',' && a < e) a++;
+            if (*a == ',') a++;
+            q = gt_num(gt_skip(a), &n2, u2);
+            if (q && !strcmp(u2, "fr")) g.fr = (int)n2;
+            else if (q) g.w = imax(g.min, gt_len(n2, u2, s, cw));
+            else g.fr = 1000;                              /* auto, max-content, ... */
+            t[n++] = g;
+            p = *e ? e + 1 : e;
+            continue;
+        }
+        const char *q = gt_num(p, &num, unit);
+        if (q) {
+            if (!strcmp(unit, "fr")) g.fr = (int)num; else g.w = gt_len(num, unit, s, cw);
+            p = q;
+        } else {                                           /* auto, min-content, fit-content(...), a line name */
+            if (*p == '[') { while (*p && *p != ']') p++; if (*p) p++; continue; }
+            g.fr = 1000;
+            while (*p && *p != ' ' && *p != '(') p++;
+            if (*p == '(') p = gt_close(p + 1) + (*gt_close(p + 1) ? 1 : 0);
+        }
+        t[n++] = g;
+    }
+    return n;
+}
+
+/* Column widths for the container: fixed tracks first, the rest shared by fr weight (never below a minmax minimum). */
+static int grid_columns(const struct b_style *s, int cw, int gap, int *out)
+{
+    struct gtr t[MAXTRACKS];
+    int n = s->grid_cols ? gt_list(s->grid_cols, s->grid_cols + strlen(s->grid_cols), s, cw, gap, t, 0, 0) : 0;
+    if (n == 0) { t[0].fr = 1000; t[0].w = t[0].min = 0; n = 1; }
+    int fixed = 0, frs = 0;
+    for (int i = 0; i < n; i++) { if (t[i].fr) frs += t[i].fr; else fixed += t[i].w; }
+    int rem = cw - gap * (n - 1) - fixed;
+    if (rem < 0) rem = 0;
+    for (int i = 0; i < n; i++) out[i] = t[i].fr ? imax(t[i].min, (int)((int64_t)rem * t[i].fr / (frs ? frs : 1))) : t[i].w;
+    return n;
+}
+
 static void flex_fill(struct flow *f, const struct b_node *n)
 {
     struct ctx *c = f->c;
@@ -1483,8 +1589,11 @@ static void flex_fill(struct flow *f, const struct b_node *n)
         if (ch->type == B_NODE_ELEMENT && ch->style && NSTY(ch)->display != K_none && out_of_flow(NSTY(ch))) abs_register(f, ch, NSTY(ch));
     int cnt = flex_collect(c->a, n, &it);
     if (!cnt) return;
-    int row = s->flex_dir == K_row || s->flex_dir == K_row_reverse;
-    int rev = s->flex_dir == K_row_reverse || s->flex_dir == K_column_reverse;
+    int grid = s->display == K_grid;
+    int row = grid || s->flex_dir == K_row || s->flex_dir == K_row_reverse;
+    int rev = !grid && (s->flex_dir == K_row_reverse || s->flex_dir == K_column_reverse);
+    int gcw[MAXTRACKS], ncols = 0;
+    if (grid) ncols = grid_columns(s, f->cw, px(s->column_gap), gcw);
     if (rev) for (int i = 0, j = cnt - 1; i < j; i++, j--) { struct fitem t = it[i]; it[i] = it[j]; it[j] = t; }
     int gm = px(row ? s->column_gap : s->row_gap), gc = px(row ? s->row_gap : s->column_gap);
     int just = s->justify;
@@ -1510,13 +1619,28 @@ static void flex_fill(struct flow *f, const struct b_node *n)
             q->base = bb; q->mn = mn + q->ph; q->mx = mx + q->ph;
             q->fin = bb;
         }
+        if (grid) {                                        /* every item takes its cell: columns by auto placement, spans from grid-column */
+            int col = 0;
+            for (int i = 0; i < cnt; i++) {
+                struct fitem *q = &it[i];
+                int sp = q->s->grid_span > 1 ? q->s->grid_span : 1;
+                if (sp > ncols) sp = ncols;
+                if (col + sp > ncols) col = 0;
+                q->gcol = col; q->span = sp;
+                int w = gm * (sp - 1);
+                for (int k = col; k < col + sp; k++) w += gcw[k];
+                q->base = q->fin = imax(0, w - q->ml - q->mr);
+                q->mn = q->mx = q->fin; q->grow = q->shrink = 0;
+                col = (col + sp) % ncols;
+            }
+        }
         /* split into lines */
         int i = 0, y = 0;
         while (i < cnt) {
             int j = i, sum = 0;
             while (j < cnt) {
                 int outer = it[j].base + it[j].ml + it[j].mr;
-                if (s->flex_wrap != K_nowrap && j > i && sum + gm + outer > f->cw) break;
+                if (grid ? (j > i && it[j].gcol == 0) : (s->flex_wrap != K_nowrap && j > i && sum + gm + outer > f->cw)) break;
                 sum += (j > i ? gm : 0) + outer;
                 j++;
             }
@@ -1615,7 +1739,7 @@ static struct b_box *layout_box(struct ctx *c, struct flow *pf, const struct b_n
     struct b_box *b = newbox(c, BK_BLOCK);
     b->node = n; b->style = s;
     int d = s->display;
-    int is_table = d == K_table || d == K_inline_table, is_flex = d == K_flex || d == K_inline_flex;
+    int is_table = d == K_table || d == K_inline_table, is_flex = d == K_flex || d == K_inline_flex || d == K_grid;
     if (is_table) b->flags |= BF_TABLE;
     if (is_flex) b->flags |= BF_FLEX;
     if (cbw < 0) cbw = 0;

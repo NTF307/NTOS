@@ -75,6 +75,7 @@ enum {
     P_ROW_GAP, P_COLUMN_GAP, P_ORDER,
     P_BORDER_COLLAPSE, P_BORDER_SPACING, P_TABLE_LAYOUT, P_CAPTION_SIDE,
     P_CURSOR, P_OPACITY, P_TOP, P_RIGHT, P_BOTTOM, P_LEFT, P_Z_INDEX, P_DIRECTION,
+    P_GRID_COLS, P_GRID_COLUMN,                         /* grid-template-columns (kept as text), grid-column (the span only) */
     P_COUNT
 };
 
@@ -154,6 +155,8 @@ struct b_style {
     int32_t order;
     int32_t z_index;                                    /* integer; 0 when auto */
     const char *bg_image;
+    const char *grid_cols;                              /* grid-template-columns, parsed at layout against the container width */
+    int32_t grid_span;                                  /* grid-column: span N (0 = 1) */
 };
 /* margin/padding/border index order: 0 top, 1 right, 2 bottom, 3 left */
 
