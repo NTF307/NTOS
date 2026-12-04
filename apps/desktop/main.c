@@ -6,6 +6,7 @@
 #include <ntos_wm.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "../../gui/shell/shell.h"
 
 static struct shell shell;
@@ -70,13 +71,39 @@ static int power(void *ctx, int action)
     return sys_power(action);
 }
 
+/* the saved display mode (/config/display.conf "WxH", written by Settings) or --mode=WxH: switched to once the shell
+ * is up, if a display driver can change modes live (SYS_DISPLAY_SET); the wall gets NTOS_EV_RESIZE and follows */
+static void display_conf(const char *arg)
+{
+    char b[24];
+    const char *s = arg;
+    if (!s) {
+        int fd = sys_open("/config/display.conf", NTOS_O_READ);
+        if (fd < 0) return;
+        long n = sys_read(fd, b, sizeof b - 1);
+        sys_close(fd);
+        if (n <= 0) return;
+        b[n] = 0;
+        s = b;
+    }
+    char *x = 0;
+    long w = strtol(s, &x, 10), h = (x && (*x == 'x' || *x == 'X')) ? strtol(x + 1, 0, 10) : 0;
+    if (w < 320 || h < 200) return;
+    long r = sys_call6(SYS_DISPLAY_SET, w, h, 0, 0, 0, 0);
+    char msg[80];
+    snprintf(msg, sizeof msg, "NTOS: desktop: display %ldx%ld %s (%ld)", w, h, r == 0 ? "set" : "not set", r);
+    sys_debug_log(msg);
+}
+
 int main(int argc, char **argv)
 {
     int dark = 0, powertest = -1;
+    const char *mode_arg = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dark")) dark = 1;
         if (!strcmp(argv[i], "--powertest=off")) powertest = NTOS_POWER_OFF;           /* qemutest / vmwaretest: shut down by the normal path */
         if (!strcmp(argv[i], "--powertest=restart")) powertest = NTOS_POWER_RESTART;
+        if (!strncmp(argv[i], "--mode=", 7)) mode_arg = argv[i] + 7;
     }
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
@@ -91,6 +118,7 @@ int main(int argc, char **argv)
     char msg[64];
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
+    display_conf(mode_arg);
     uint64_t t0 = sys_time_ms();
     for (;;) {
         if (powertest >= 0 && sys_time_ms() - t0 > 2500) {               /* a moment after the desktop is up */

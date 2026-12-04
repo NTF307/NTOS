@@ -553,7 +553,7 @@ void diskfs_configq_test(void)
     }
     struct ntos_persist_status ps;
     persist_status(&ps);
-    kprintf(bad ? "NTOS: configq write FAIL (%d)\n" : "NTOS: configq write ok pending=%u\n", bad ? bad : (int)ps.reserved);
+    kprintf(bad ? "NTOS: configq write FAIL (%d)\n" : "NTOS: configq write ok pending=%u\n", bad ? bad : (int)ps.pending);
 }
 
 /* disktest=usbio: a scratch USB stick (any "usbN" that is not /disk): write + verify a pattern, then keep reading until it

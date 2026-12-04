@@ -1220,6 +1220,49 @@ static void test_settings(void)
     finish();
 }
 
+/* Settings > Display: live mode list from the (fake) driver; picking one resizes the screen, the desktop follows */
+static void test_settings_display(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Display");
+    hostwm_settle(&H);
+    CHECK(a != NULL && H.screen.width == 1024);
+    CHECK(hostwm_verify_full(&H) == 0);
+    int mx = 184 + 20, my = a->content.y + 20, cw = 210;
+    #define DM(i) (mx + ((i) % 2) * (cw + NTOS_SPACE_S) + 60), (my + 74 + ((i) / 2) * 36 + 16)
+    hostwm_app_click(&H, a, DM(3), NTOS_BTN_LEFT);                                   /* 1280 x 720 */
+    hostwm_settle(&H);
+    CHECK(H.disp_sets == 1 && H.screen.width == 1280 && H.screen.height == 720);
+    CHECK(H.sh.w == 1280 && H.sh.h == 720);                                           /* the shell moved its taskbar */
+    struct ntos_screen_info si;
+    wm_screen_info(H.wm, &si);
+    CHECK(si.work_w == 1280 && si.work_h == 720 - NTOS_TASKBAR_H);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+    my = a->content.y + 20;
+    hostwm_app_click(&H, a, DM(0), NTOS_BTN_LEFT);                                   /* 1920 x 1080: bigger */
+    hostwm_settle(&H);
+    CHECK(H.disp_sets == 2 && H.screen.width == 1920 && H.sh.w == 1920);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+    my = a->content.y + 20;
+    hostwm_app_click(&H, a, DM(5), NTOS_BTN_LEFT);                                   /* 800 x 600: the window must stay on screen */
+    hostwm_settle(&H);
+    CHECK(H.screen.width == 800 && H.screen.height == 600);
+    struct wm_win_info wi;
+    CHECK(wm_window_info(H.wm, a->win, &wi) == 0 && wi.rect.x >= 0 && wi.rect.y >= 0 && wi.rect.x + wi.rect.w <= 800 && wi.rect.y + wi.rect.h <= 600);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+    #undef DM
+    hostwm_shutdown(&H);
+    fresh(&ntos_theme_dark);                                                          /* no driver: a note, nothing to click */
+    H.no_display_driver = 1;
+    a = hostwm_launch_app(&H, "settings", "Display");
+    hostwm_settle(&H);
+    hostwm_app_click(&H, a, 204 + 60, a->content.y + 20 + 74 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.disp_sets == 0 && H.screen.width == 1024);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
 /* lib/netconf.c: the /config/network.conf text form */
 static void test_netconf(void)
 {
@@ -2486,6 +2529,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_files();
     test_settings();
     test_netconf();
+    test_settings_display();
     test_settings_net_sound();
     test_storage();
     test_claude_gui();

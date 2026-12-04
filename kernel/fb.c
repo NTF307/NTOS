@@ -40,14 +40,22 @@ static const uint8_t *glyph(char c)
 
 int fb_ready(void) { return fbv != 0; }
 
+static size_t fb_mapped;
+static void (*fb_update)(int32_t x, int32_t y, int32_t w, int32_t h);
+
 void fb_init(const struct ntos_framebuffer *f)
 {
+    if (fbv && fb_mapped) mmio_unmap(fbv, fb_mapped);      /* a live mode change maps the new layout */
     fb = *f;
     fbv = 0;
+    fb_mapped = 0;
     if (!fb.phys_addr || !fb.width || !fb.height) return;
     if (fb.bpp != 32 && fb.bpp != 24 && fb.bpp != 16) return;
-    fbv = mmio_map_wc(fb.phys_addr, (size_t)fb.pitch * fb.height);
+    fb_mapped = (size_t)fb.pitch * fb.height;
+    fbv = mmio_map_wc(fb.phys_addr, fb_mapped);
 }
+
+void fb_set_update(void (*fn)(int32_t x, int32_t y, int32_t w, int32_t h)) { fb_update = fn; }
 
 static uint32_t pack(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -167,6 +175,16 @@ void fb_blit(const uint32_t *src, uint32_t stride_px, int32_t x, int32_t y, int3
     uint32_t bytes = fb.bpp / 8;
     int fast = fb.bpp == 32 && fb.red_pos == 16 && fb.green_pos == 8 && fb.blue_pos == 0 && fb.red_size == 8 &&
                fb.green_size == 8 && fb.blue_size == 8;
+    if (fb_update) {                                       /* after the copy: the device reads it then */
+        for (int32_t j = 0; j < h; j++) {
+            const uint32_t *sp = src + (size_t)j * stride_px;
+            uint8_t *dp = fbv + (uint64_t)(y + j) * fb.pitch + (uint64_t)x * bytes;
+            if (fast) memcpy(dp, sp, (size_t)w * 4);
+            else for (int32_t i = 0; i < w; i++) put_px(dp + i * bytes, pack((uint8_t)(sp[i] >> 16), (uint8_t)(sp[i] >> 8), (uint8_t)sp[i]));
+        }
+        fb_update(x, y, w, h);
+        return;
+    }
     for (int32_t j = 0; j < h; j++) {
         const uint32_t *sp = src + (size_t)j * stride_px;
         uint8_t *dp = fbv + (uint64_t)(y + j) * fb.pitch + (uint64_t)x * bytes;

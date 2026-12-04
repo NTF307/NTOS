@@ -86,6 +86,8 @@ static int env_kbd(void *ctx, const char *set, char *cur, size_t n);
 static int env_net_info(void *ctx, struct ntos_net_info *ni);
 static int env_net_config(void *ctx, const struct ntos_net_config *set, struct ntos_net_config *get);
 static int env_master_volume(void *ctx, int set);
+static int env_display_modes(void *ctx, struct ntos_display_mode *out, int max);
+static int env_display_set(void *ctx, int w, int h);
 static uint64_t env_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
 static void env_sleep(void *ctx, int ms) { (void)ctx; host_sleep_ms(ms); }
 
@@ -140,8 +142,9 @@ static int env_power(void *ctx, int action)
 int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, int with_shell)
 {
     memset(h, 0, sizeof *h);
-    int stride = w + 5;
-    size_t rows = (size_t)hh + 2 * HOSTWM_GUARD, n = (size_t)stride * rows;
+    h->screen_cap_w = w > 1920 ? w : 1920; h->screen_cap_h = hh > 1080 ? hh : 1080;
+    int stride = h->screen_cap_w + 5;
+    size_t rows = (size_t)h->screen_cap_h + 2 * HOSTWM_GUARD, n = (size_t)stride * rows;
     h->screen_mem = malloc(n * 4);
     for (size_t i = 0; i < n; i++) h->screen_mem[i] = CANARY;
     h->screen.pixels = h->screen_mem + (size_t)HOSTWM_GUARD * stride;
@@ -162,6 +165,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->audio = (struct app_audio){ h, fa_open, fa_status, fa_write, fa_close, fa_volume };
     h->env.audio = &h->audio; h->env.log = env_log; h->env.kbd_layout = env_kbd;
     h->env.net_info = env_net_info; h->env.net_config = env_net_config; h->env.master_volume = env_master_volume;
+    h->env.display_modes = env_display_modes; h->env.display_set = env_display_set;
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
         struct shell_env env = { h, env_launch, env_time, env_now, env_power };
@@ -183,7 +187,7 @@ void hostwm_shutdown(struct hostwm *h)
 int hostwm_guards_ok(struct hostwm *h)
 {
     int stride = h->screen.stride;
-    size_t rows = (size_t)h->screen.height + 2 * HOSTWM_GUARD;
+    size_t rows = (size_t)h->screen_cap_h + 2 * HOSTWM_GUARD;
     for (size_t y = 0; y < rows; y++)
         for (int x = 0; x < stride; x++) {
             bool inside = y >= HOSTWM_GUARD && y < HOSTWM_GUARD + (size_t)h->screen.height && x < h->screen.width;
@@ -528,6 +532,33 @@ static int env_master_volume(void *ctx, int set)
     if (h->no_sound) return -NTOS_ENODEV;
     if (set >= 0) { h->volume = set > 100 ? 100 : set; h->vol_sets++; }
     return h->volume;
+}
+
+static const uint16_t fake_modes[][2] = { { 1920, 1080 }, { 1600, 900 }, { 1280, 1024 }, { 1280, 720 }, { 1024, 768 }, { 800, 600 } };
+static int env_display_modes(void *ctx, struct ntos_display_mode *out, int max)
+{
+    struct hostwm *h = ctx;
+    if (h->no_display_driver) return -NTOS_ENODEV;
+    int n = 0;
+    for (unsigned i = 0; i < sizeof fake_modes / sizeof fake_modes[0] && n < max; i++) {
+        out[n].width = fake_modes[i][0]; out[n].height = fake_modes[i][1]; n++;
+    }
+    return n;
+}
+/* the screen buffer has HOSTWM_GUARD rows of canary around it and a fixed stride: a smaller mode reuses it in place */
+static int env_display_set(void *ctx, int w, int hh)
+{
+    struct hostwm *h = ctx;
+    if (h->no_display_driver) return -NTOS_ENODEV;
+    if (w > h->screen_cap_w || hh > h->screen_cap_h) return -NTOS_EINVAL;
+    h->screen.width = w; h->screen.height = hh;
+    size_t rows = (size_t)h->screen_cap_h + 2 * HOSTWM_GUARD;
+    for (size_t y = 0; y < rows; y++)                      /* everything outside the new mode is guard again */
+        for (int x = 0; x < h->screen.stride; x++)
+            if (!(y >= HOSTWM_GUARD && y < HOSTWM_GUARD + (size_t)hh && x < w)) h->screen_mem[y * h->screen.stride + x] = CANARY;
+    wm_screen_changed(h->wm);
+    h->disp_sets++;
+    return 0;
 }
 
 static void env_log(void *ctx, const char *line)

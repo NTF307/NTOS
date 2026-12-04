@@ -64,6 +64,8 @@ def build_kernel():
         objs.append(cc(s, OBJ / "kernel" / (s.relative_to(kdir).as_posix().replace("/", "_") + ".o"), ELF_TARGET, kflags))
     for s in sorted((ROOT / "net").glob("*.c")) + sorted((ROOT / "drivers" / "net").glob("*.c")):          # TCP/IP stack + NIC drivers
         objs.append(cc(s, OBJ / "kernel" / (s.parent.name + "_" + s.stem + ".o"), ELF_TARGET, kflags + ["-I", str(ROOT / "net")]))
+    for s in sorted((ROOT / "drivers" / "display").glob("*.c")):                                            # live mode-set (Bochs, VMware SVGA)
+        objs.append(cc(s, OBJ / "kernel" / ("display_" + s.stem + ".o"), ELF_TARGET, kflags))
     for s in sorted((ROOT / "drivers" / "audio").glob("*.c")):                                              # sound drivers (HDA, AC'97)
         objs.append(cc(s, OBJ / "kernel" / ("audio_" + s.stem + ".o"), ELF_TARGET, kflags))
     for s in sorted((ROOT / "fs" / "fat").glob("*.c")) + sorted((ROOT / "fs" / "iso9660").glob("*.c")) + sorted((ROOT / "drivers" / "storage").glob("*.c")):    # FAT + block drivers

@@ -90,6 +90,18 @@ enum ntos_event_type {
 #define NTOS_BTN_LEFT   1
 #define NTOS_BTN_RIGHT  2
 #define NTOS_BTN_MIDDLE 3
+#define NTOS_BTN_BACK   4      /* side buttons ("browser back / forward") */
+#define NTOS_BTN_FORWARD 5
+
+/* Media keys arrive as ordinary key events (ntos_event.key). Volume uses the keyboard-page usages; the transport
+ * keys (from the USB consumer page, PS/2 E0 codes) use otherwise-unused codes of the keyboard page. */
+#define NTOS_KEY_MUTE      0x7F
+#define NTOS_KEY_VOLUP     0x80
+#define NTOS_KEY_VOLDOWN   0x81
+#define NTOS_KEY_PLAYPAUSE 0xE8
+#define NTOS_KEY_STOP      0xE9
+#define NTOS_KEY_PREV      0xEA
+#define NTOS_KEY_NEXT      0xEB
 
 struct ntos_event {
     uint32_t type;         /* enum ntos_event_type */
@@ -120,6 +132,10 @@ struct ntos_win_info {
 };
 
 #define NTOS_TIMEOUT_INFINITE 0xFFFFFFFFFFFFFFFFull   /* for SYS_WIN_EVENT etc. */
+
+/* SYS_DISPLAY_MODES */
+struct ntos_display_mode { uint16_t width, height; };
+#define NTOS_DISPLAY_MODES_MAX 32
 
 struct ntos_screen_info {
     int32_t width, height;

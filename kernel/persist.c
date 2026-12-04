@@ -368,6 +368,6 @@ void persist_status(struct ntos_persist_status *out)
     diskfs_persist_status(out);
     if (out->state == NTOS_PERSIST_OK && last_err) out->state = NTOS_PERSIST_ERROR;
     spin_lock(&qwq.lock);
-    out->reserved = qlen + (unsigned)busy;                   /* changes still to be written; 0 = everything is saved */
+    out->pending = qlen + (unsigned)busy;                   /* changes still to be written; 0 = everything is saved */
     spin_unlock(&qwq.lock);
 }

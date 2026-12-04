@@ -22,6 +22,7 @@
  * (500 ms delay, 30/s), matching what PS/2 hardware does.
  */
 #include "../kernel.h"
+#include "hid.h"
 #include "../input.h"
 #include "../blk.h"
 
@@ -97,7 +98,7 @@ struct ring {
 #define MAX_HUB_PORTS 15                          /* a route-string nibble */
 #define MAX_TIER    5
 
-enum { HID_KBD = 1, HID_MOUSE = 2 };
+enum { HID_KBD = 1, HID_MOUSE = 2, HID_GEN = 3 };    /* HID_GEN: no boot protocol, only the report descriptor says what it is */
 
 struct hid_if {
     uint8_t     kind, iface, dci, ep_addr;
@@ -107,6 +108,10 @@ struct hid_if {
     paddr_t     buf_phys;
     uint8_t     prev[8];
     uint8_t     errors;
+    uint8_t     use_desc;                         /* 1 = reports are decoded with the parsed report descriptor (kernel/usb/hid.c) */
+    uint16_t    rlen;                             /* report descriptor length from the HID descriptor */
+    struct hid_desc desc;
+    struct hid_state hs;
 };
 
 struct msc_if;
@@ -640,11 +645,41 @@ static void mouse_report_usb(struct hid_if *h, const uint8_t *r, uint32_t len)
     h->prev[0] = r[0];
 }
 
+/* sinks for hid_report(): same input entry points as the boot-protocol paths */
+static void hs_key(void *c, uint8_t u, int down)
+{
+    struct xhci *x = c;
+    static int seen;
+    if (!seen && down) { seen = 1; kprintf("NTOS: usb kbd input seen\n"); }
+    input_key(u, down);
+    if (down && u >= 4 && u < 0xE0) { x->rep_usage = u; x->rep_next = time_ms() + 500; }
+    else if (!down && x->rep_usage == u) x->rep_usage = 0;
+}
+
+static void hs_rel(void *c, int dx, int dy, uint8_t b, uint8_t p, int wheel)
+{
+    static int seen;
+    (void)c;
+    if (!seen && (dx || dy || b)) { seen = 1; kprintf("NTOS: usb mouse input seen\n"); }
+    input_mouse_rel(dx, dy, b & 7, p & 7, wheel);
+}
+
+static void hs_abs(void *c, int px, int py, uint8_t b, uint8_t p, int wheel)
+{
+    static int seen;
+    (void)c;
+    if (!seen) { seen = 1; kprintf("NTOS: usb tablet input seen\n"); }
+    input_mouse_abs(px, py, b & 7, p & 7, wheel);
+}
+
 static void hid_transfer_done(struct xhci *x, struct usbdev *d, struct hid_if *h, uint32_t cc, uint32_t len)
 {
     if (cc == CC_SUCCESS || cc == CC_SHORT) {
         h->errors = 0;
-        if (h->kind == HID_KBD) kbd_report(x, h, h->buf, len);
+        if (h->use_desc) {
+            struct hid_sink sink = { x, hs_key, hs_rel, hs_abs };
+            hid_report(&h->desc, &h->hs, h->buf, len, &sink);
+        } else if (h->kind == HID_KBD) kbd_report(x, h, h->buf, len);
         else mouse_report_usb(h, h->buf, len);
     } else {
         if (++h->errors > 20) { kprintf("NTOS: usb: port %u: HID endpoint keeps failing (cc %u), giving up\n", d->port + 1, cc); return; }
@@ -832,18 +867,23 @@ static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t 
     }
 
     /* find boot-protocol HID interfaces and their interrupt IN endpoints */
-    uint8_t cur_kind = 0, cur_iface = 0;
+    uint8_t cur_kind = 0, cur_iface = 0, cur_hid = 0;
+    uint16_t cur_rlen = 0;
     for (uint32_t off = 0; off + 2 <= total && d->nhid < MAX_HID_IF; ) {
         uint8_t blen = d->ctrlbuf[off], btype = d->ctrlbuf[off + 1];
         if (blen < 2 || off + blen > total) break;
         const uint8_t *b = &d->ctrlbuf[off];
         if (btype == 4 && blen >= 9) {
-            cur_kind = 0;
+            cur_kind = 0; cur_rlen = 0;
             cur_iface = b[2];
-            if (b[5] == 3 && b[6] == 1 && (b[7] == 1 || b[7] == 2)) cur_kind = b[7] == 1 ? HID_KBD : HID_MOUSE;
-        } else if (btype == 5 && blen >= 7 && cur_kind && (b[2] & 0x80) && (b[3] & 3) == 3) {
+            cur_hid = b[5] == 3 && b[3] == 0;                 /* HID interface, alternate setting 0 */
+            if (cur_hid && b[6] == 1 && (b[7] == 1 || b[7] == 2)) cur_kind = b[7] == 1 ? HID_KBD : HID_MOUSE;
+        } else if (btype == 0x21 && blen >= 9 && cur_hid) {
+            if (b[6] == 0x22) cur_rlen = (uint16_t)(b[7] | b[8] << 8);
+        } else if (btype == 5 && blen >= 7 && cur_hid && (b[2] & 0x80) && (b[3] & 3) == 3) {
             struct hid_if *h = &d->hid[d->nhid++];
-            h->kind = cur_kind;
+            h->kind = cur_kind ? cur_kind : HID_GEN;
+            h->rlen = cur_rlen;
             h->iface = cur_iface;
             h->ep_addr = b[2];
             h->dci = (uint8_t)((b[2] & 0xF) * 2 + 1);
@@ -856,19 +896,34 @@ static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t 
             /* remember interval/burst in the input context build below */
             h->prev[7] = int_interval(speed, b[6]);
             h->prev[6] = (uint8_t)burst;
-            cur_kind = 0;                         /* first interrupt IN endpoint of the interface */
+            cur_kind = 0; cur_hid = 0;            /* first interrupt IN endpoint of the interface */
         }
         off += blen;
     }
-    if (!d->nhid) { kprintf("NTOS: usb: port %u: device %04x:%04x class %02x, no boot HID interface (ignored)\n", port + 1, vid, pid, dev_class); goto keep; }
+    if (!d->nhid) { kprintf("NTOS: usb: port %u: device %04x:%04x class %02x, no HID interface (ignored)\n", port + 1, vid, pid, dev_class); goto keep; }
 
     if (control(x, d, 0x00, 9, config_value, 0, 0) < 0) { kprintf("NTOS: usb: port %u: set configuration failed\n", port + 1); goto fail; }
+
+    /* Report descriptors: a parsed one wins (tablets, media keys, any report layout); boot protocol is the fallback */
+    for (int i = 0; i < d->nhid; i++) {
+        struct hid_if *h = &d->hid[i];
+        int ok = 0;
+        if (h->rlen >= 4 && h->rlen <= 2040 && control(x, d, 0x81, 6, 0x2200, h->iface, h->rlen) >= 0 && hid_parse(d->ctrlbuf, h->rlen, &h->desc) == 0) ok = 1;
+        if (ok) {
+            h->use_desc = 1;
+            control(x, d, 0x21, 0x0B, 1, h->iface, 0);    /* SET_PROTOCOL(report): firmware may have left the device in boot protocol */
+        } else if (h->kind == HID_GEN) {
+            kprintf("NTOS: usb: port %u: device %04x:%04x interface %u: HID report descriptor not usable (ignored)\n", port + 1, vid, pid, h->iface);
+            h->dci = 0;                                   /* never matches an endpoint */
+        }
+    }
 
     /* Configure Endpoint: all HID interrupt endpoints at once */
     ictx_clear(x);
     uint32_t add = 1, max_dci = 1;
     for (int i = 0; i < d->nhid; i++) {
         struct hid_if *h = &d->hid[i];
+        if (!h->dci) continue;
         add |= 1u << h->dci;
         if (h->dci > max_dci) max_dci = h->dci;
         uint32_t *ep = ictx(x, h->dci + 1);
@@ -880,6 +935,7 @@ static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t 
         ep[4] = h->maxpkt | (esit << 16);
         h->prev[6] = h->prev[7] = 0;
     }
+    if (max_dci == 1) { kprintf("NTOS: usb: port %u: device %04x:%04x: no usable HID interface (ignored)\n", port + 1, vid, pid); goto keep; }
     ictx(x, 0)[1] = add;
     slot_ctx_fill(x, d, max_dci);
     cc = command(x, x->inctx_phys, TRB_TYPE(T_CONFIG_EP) | ((uint32_t)slot << 24), 0);
@@ -887,11 +943,14 @@ static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t 
 
     for (int i = 0; i < d->nhid; i++) {
         struct hid_if *h = &d->hid[i];
-        control(x, d, 0x21, 0x0B, 0, h->iface, 0);    /* SET_PROTOCOL(boot); failures are tolerated */
+        if (!h->dci) continue;
+        if (!h->use_desc) control(x, d, 0x21, 0x0B, 0, h->iface, 0);    /* SET_PROTOCOL(boot); failures are tolerated */
         control(x, d, 0x21, 0x0A, 0, h->iface, 0);    /* SET_IDLE(0): report only on change */
         hid_queue(x, d, h);
-        kprintf("NTOS: usb %s ok port=%u dev=%04x:%04x speed=%u%s\n",
-                h->kind == HID_KBD ? "kbd" : "mouse", port + 1, vid, pid, speed, d->tier ? " (behind a hub)" : "");
+        const char *name = h->kind == HID_KBD ? "kbd" : "mouse";
+        if (h->use_desc) name = h->desc.abs ? "tablet" : (h->desc.pointer && !h->desc.keys) ? "mouse" : (h->desc.keys && !h->desc.pointer) ? "kbd" : "hid";
+        kprintf("NTOS: usb %s ok port=%u dev=%04x:%04x speed=%u%s%s\n",
+                name, port + 1, vid, pid, speed, h->use_desc ? " (report descriptor)" : "", d->tier ? " (behind a hub)" : "");
     }
     return d;
 
