@@ -31,6 +31,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 4 | (main) b20b18f | Volume/mute keys work everywhere (USB + PS/2 laptop keys), 5-button PS/2 mice, media key codes + back/forward buttons in include/ntos | mediakeys 1/1 (new), usbtest 10/0, keyboard/gui 7/0 | 964,608 |
 | 5 | (main) 846ec1f | **VMware SVGA II display driver**: resolution changes live in VMware and QEMU `-vga vmware` | display 9/9 (incl. 2 new vmware-svga cases), vmwaretest 6/6 (new real-VMware live switch) | 963,584 |
 | 6 | feat/persist (ntos-51) | Background saving for slow disks, **USB stick boot + storage**, `log=disk`, **NVMe**, **CD-ROM** (ISO9660 at /cdrom) | qemutest 112/0, usbtest 14/0, vmware 6/0, host 357/0, browser 957/0, fat 44/0, ntlz 76/0, iso 8/0 | 954,880 |
+| 7 | feat/settings2 (ntos-f1) | **Settings**: Date & time (time zones, internet time, set clock), Mouse page, Devices page, sound test, save status; all settings survive restarts | qemutest 113/0, usbtest 14/0, vmware 6/0, host 357/0 (apps 1040), browser 957/0, fat 44/0, ntlz 76/0, iso 8/0 | 940,032 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -61,6 +62,19 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 12. **Settings work is merged in two steps.** Date & time, Mouse, Devices, Sound test and save status are done and
     tested, so they go to main first; accent colours + wallpaper (which touch the in-kernel window manager and every
     app's theme lookup) follow as a separate change, so a problem there cannot hold back the rest.
+13. **Accent colours change only the accent; the brand stays red.** Logo, wordmark, splash and the red "danger"
+    colour (delete/shut down) keep the brand colours, so NTOS still looks like NTOS and warnings still look like
+    warnings. In dark mode the desktop gradient takes a hint of the accent so a blue theme is not on a red desktop.
+14. **Wallpapers are drawn, not pictures.** Four styles drawn from the theme colours cost ~1 KB and follow light/dark
+    and the accent automatically; picture wallpapers (20-60 KB each) are an idea for the add-on disk.
+15. **One "theme code" carries dark + accent + wallpaper.** The compositor already broadcast light/dark to every
+    window; packing accent and wallpaper into the same value (and the spare screen_info field) made them live
+    everywhere with no new syscall and old programs keep working (bit 0 is still light/dark).
+16. **igb driver uses advanced descriptors.** QEMU's igb model only handles those, and they are the native format of
+    real I210/I211 chips too. The link state is read from the STATUS register on every interrupt because in MSI-X
+    mode the chip does not latch the link-change cause where the e1000 does.
+17. **mkfloppy learned long file names** (VFAT) so boot tests can put files like /config/desktop.conf on a test image;
+    only test images use it, the real floppy layout is unchanged.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -82,6 +96,14 @@ Under the hood: new syscalls SYS_TIME_CONFIG, SYS_RTC_SET, SYS_INPUT_CONFIG, SYS
 host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, test-sound checks), qemutest `sysconf`
 (mouse config, hardware clock set + read back, device list, boot-time internet time). Cost so far: ~14 KB of floppy.
 
+## In progress / waiting for review
+| Branch | What | Status |
+|---|---|---|
+| feat/accent (ntos-f1) | Accent colours (7) + wallpaper styles (4) in Settings > Appearance; **Intel igb NIC driver** (82576/I350/I210/I211); mkfloppy long names | host apps 1048/0, qemutest theme + gui + nic igb (PIIX, Q35) pass; full suite before merge. Floppy free 936,960 |
+| feat/usbcore (ntos-e1) | Shared USB core; USB storage is now a normal class driver on it | full suite running |
+| feat/browser4 (ntos-e1) | Browser forms (inputs, select, POST, DuckDuckGo start page) | next review |
+| feat/browser5 (ntos-e1) | absolute/fixed positioning, z-index, inline boxes; next: history, bookmarks, find, downloads, error pages | in progress |
+
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)
 - Browser completion list (doing, ntos-e1); mouse back/forward for history (planned).
@@ -93,3 +115,5 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 - New Settings section: date & time, persistence of settings, devices page, sound test (done); accent + wallpaper
   (doing); DST rules, USB devices in the list, lock screen (ideas).
 - Audio test "3-stream mix" is flaky under heavy host load: make it tolerant (idea).
+- Accent colours + wallpaper styles (done), picture wallpapers (idea), igb driver (done), USB interrupt-driven
+  completion (idea), multi-LUN card readers (idea), host page renderer for the browser (idea).

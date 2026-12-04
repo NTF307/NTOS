@@ -23,6 +23,7 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **idea** More CSS: grid, better floats, @media range syntax and height queries.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **idea** File inputs in forms; select popup with more than 8 rows.
+- **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
 
 ## Display
@@ -52,6 +53,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 
 ## Drivers
 Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable, phase 2 real PC).
+- **done** Intel igb NIC (82576 / I350 / I210 / I211; I210/I211 are common on desktop boards). Tested on QEMU `igb`
+  (PIIX + Q35); real I210/I211 untested.
 
 ## Storage and persistence
 - **done** /disk + /config write-through (ATA, AHCI, floppy), Claude API key saved with /config.
@@ -59,7 +62,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   NVMe, ATAPI CD-ROM + ISO9660 at /cdrom (ntos-51). Settings > Storage shows where settings are saved + Save now.
 - **doing** (ntos-51) blk unregister on USB unplug, flush the log in the panic handler, AHCI ATAPI (CD on SATA),
   then virtio-blk, SD card readers, write-behind on every medium.
-- **idea** USB storage: UAS, LUNs other than 0, 4K sectors. NVMe: more namespaces, 4K-native, interrupts.
+- **idea** USB storage: UAS, multi-LUN card readers, 4K sectors. NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
 - **idea** Save /home and RAM drives to disk, not only /config.
@@ -76,7 +79,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** Volume/mute keys work everywhere (USB and PS/2 laptop keys); 5-button PS/2 mice; NTOS_KEY_* media codes
   and NTOS_BTN_BACK/FORWARD in include/ntos.
 - **done** Settings > Mouse: speed, acceleration, left-handed, natural scrolling (/config/mouse.conf, `mouse` command).
-- **doing** Shared USB core (`usb_dev` layer, ntos-e1): HID first, USB storage moves onto it; then USB audio.
+- **doing** Shared USB core (`usb_dev` layer, ntos-e1, in review): HID and USB storage on it; then USB audio.
+- **idea** USB core: interrupt-driven transfer completion instead of polling in usb_bulk, once xHCI has MSI.
 - **idea** Play/pause/next/previous keys have no consumer yet (a music player would use them).
 - **idea** Horizontal wheel (AC Pan), touchscreens/digitizers, multi-touch. Per-key repeat state for several keys.
 - **idea** Double-click speed setting (the wm's DOUBLE_CLICK_MS).
@@ -94,7 +98,7 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** MPEG-1 video, ~30-40 KB (was on hold).
 - **idea** PDF viewer (text + images), ~60-100 KB.
 - **idea** Games: minesweeper, solitaire, snake, falling blocks, ~5-15 KB each.
-- **idea** Desktop wallpapers, ~20-60 KB.
+- **idea** Picture wallpapers (a JPEG/PNG from the disk, or a few bundled on the add-on disk, ~20-60 KB each).
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
 - **idea** Package-free app installer from /disk, ~5 KB.
 
@@ -106,7 +110,8 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Devices page: PCI devices with their driver (or "No driver"), disks; "Save list to a file" writes
   /disk/DEVICES.TXT so a real PC's hardware list can be brought back. Shell: `devices`.
 - **done** Sound: Play test sound. Storage: where settings are saved, Save now.
-- **doing** Appearance: accent colours and wallpaper choice (ntos-f1).
+- **done** Appearance: 7 accent colours and 4 drawn wallpaper styles (Shapes, Gradient, Plain, Fox), live in every
+  window, saved in desktop.conf (ntos-f1).
 - **idea** Daylight saving rules per region (needs a small tz table; for now pick the offset in use).
 - **idea** USB devices in the Devices page (after the shared USB core).
 - **idea** Users/password lock screen; default apps; notifications settings.
