@@ -22,12 +22,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qemutest  # noqa: E402
 
 USB_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0,id=umouse"]
+# keyboard behind one hub, mouse behind two (tier 2: exercises the route string), like a front panel / monitor hub
+HUB_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1,id=hub1",
+            "-device", "usb-kbd,bus=xhci.0,port=1.1", "-device", "usb-hub,bus=xhci.0,port=1.2,id=hub2",
+            "-device", "usb-mouse,bus=xhci.0,port=1.2.1,id=umouse"]
+devs = USB_DEVS
 
 _orig_machine_args = qemutest.machine_args
 
 
 def machine_args_usb(*a, **kw):
-    return _orig_machine_args(*a, **kw) + USB_DEVS
+    return _orig_machine_args(*a, **kw) + devs
 
 
 def script(m):
@@ -55,7 +60,19 @@ def check(text):
     return (not missing), ("ok" if not missing else "missing: " + ", ".join(missing))
 
 
+def check_hub(text):
+    ok, why = check(text.replace("device removed from hub port", "device removed"))
+    extra = [(r"NTOS: usb hub ok port=\d+ tier=0 ", "first hub"), (r"NTOS: usb hub ok port=\d+ tier=1 ", "nested hub"),
+             (r"NTOS: usb kbd ok .*behind a hub", "keyboard behind the hub"), (r"NTOS: usb mouse ok .*behind a hub", "mouse behind two hubs"),
+             (r"device removed from hub port", "hot-unplug behind a hub")]
+    miss = [w for rx, w in extra if not re.search(rx, text)]
+    if miss:
+        ok, why = False, ("" if why == "ok" else why + "; ") + "missing: " + ", ".join(miss)
+    return ok, why
+
+
 def main():
+    global devs
     qemutest.machine_args = machine_args_usb
     img = qemutest.IMG
     if not Path(img).exists():
@@ -81,6 +98,21 @@ def main():
                         print("      qemu: " + err.strip()[:300])
                 passed += ok
                 failed += not ok
+        devs = HUB_DEVS
+        for kind in ("bios-hdd", "uefi"):
+            label = f"usb-hub-{kind}"
+            text, err = qemutest.boot(kind, shell_img, 2, 60, tmp,
+                                      lambda t: "usb-ntos-ok" in t and "device removed" in t,
+                                      False, label, script=(r"NTOS: usb mouse ok", script))
+            ok, why = check_hub(text)
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            if not ok:
+                for line in text.splitlines():
+                    if "usb" in line.lower() or "panic" in line.lower():
+                        print("      | " + line)
+            passed += ok
+            failed += not ok
+        devs = USB_DEVS
         lay_img = Path(tmp) / "usb-layout.img"                      # layout over USB HID: the same keys as qemutest's keyboard test
         qemutest.with_cmdline(img, "console=1 layout=de keylog=1", lay_img)
         keys, want = qemutest.KBD_CASES["de"]
