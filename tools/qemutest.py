@@ -1050,7 +1050,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1519,6 +1519,22 @@ def main():
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"audio {card} {kind} {what}", ok, info, text, err)
+        if want("mediakeys"):                                   # volume keys work globally; PS/2 5-button mouse found
+            wav = Path(tmp) / "cap-media.wav"
+
+            def keys(m):
+                time.sleep(1.0)
+                for k in ("volumedown", "volumedown", "audiomute", "audiomute", "volumeup"):
+                    m.cmd("sendkey " + k, 0.4)
+                time.sleep(1.0)
+            text, err = boot("bios-floppy", IMG, 1, a.timeout or 90, tmp,
+                             lambda t: "PANIC" in t or t.count("NTOS: audio: volume") >= 5, a.verbose, "mediakeys",
+                             extra=audio_args("intel-hda", wav), script=(r"NTOS: desktop ok", keys))
+            vols = re.findall(r"NTOS: audio: volume (\d+)%", text)
+            ok = vols == ["95", "90", "0", "90", "95"] and "5-button" in text
+            report("mediakeys bios-floppy", ok,
+                   "Volume -/-/Mute/Mute/+ gave 95 90 0 90 95 %; PS/2 IntelliMouse Explorer (back/forward buttons) detected"
+                   if ok else f"volumes {vols}, 5-button mouse {'5-button' in text}", text, err)
         if want("tls"):
             if not internet_up():
                 print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")
