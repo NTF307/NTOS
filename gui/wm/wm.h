@@ -25,7 +25,7 @@
 #include "../theme.h"
 
 #define WM_MAX_WINDOWS 64
-#define WM_EVENT_QUEUE 64
+#define WM_EVENT_QUEUE 256
 
 /* ---- what the embedder provides ---- */
 struct wm_backend {
