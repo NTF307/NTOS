@@ -45,6 +45,7 @@ import json
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1429,16 +1430,25 @@ def main():
         if want("theme"):                        # Settings > Appearance saved in /config/desktop.conf: applied at boot
             th_img = Path(tmp) / "ntos-theme.img"
             # time.conf as saved before summer time existed (no dst=): Paris gets the EU rule
-            with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=3\n",
-                                           "CONFIG/time.conf": b"tz=60\nntp=0\n"})
+            # picture wallpaper: /etc/wallpaper.bin is RAM, so the desktop has imgview make it again from picture=
+            bw, bh = 64, 32
+            bmp = bytearray(b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + bw * bh * 3, 0, 0, 54, 40, bw, bh, 1, 24, 0,
+                                                bw * bh * 3, 0, 0, 0, 0))
+            for y in range(bh):
+                bmp += bytes((0, 0, 255)) * (bw // 2) + bytes((255, 0, 0)) * (bw // 2)
+            with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=4\npicture=/config/wall.bmp\n",
+                                           "CONFIG/time.conf": b"tz=60\nntp=0\n", "CONFIG/wall.bmp": bytes(bmp)})
             text, err = boot("bios-floppy", th_img, 2, a.timeout or 120, tmp,
-                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: theme" in t, a.verbose, "theme")
-            ok = ("NTOS: desktop: theme dark accent=teal wallpaper=Fox" in text
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: picture wallpaper" in t, a.verbose, "theme")
+            ok = ("NTOS: desktop: theme dark accent=teal wallpaper=Picture" in text
+                  and "NTOS: wallpaper /config/wall.bmp: ok" in text and "NTOS: desktop: picture wallpaper 64x32" in text
                   and "NTOS: time: zone UTC+1:00, summer time EU, hardware clock in UTC" in text)
             line = re.search(r"NTOS: desktop: theme.*", text)
             zone = re.search(r"NTOS: time: zone.*", text)
-            report("desktop.conf + time.conf at boot (theme, accent, wallpaper, summer time)", ok,
-                   f"{line.group(0) if line else 'no theme line'} | {zone.group(0) if zone else 'no zone line'}", text, err)
+            pic = re.search(r"NTOS: (desktop: picture wallpaper|wallpaper /config).*", text)
+            report("desktop.conf + time.conf at boot (theme, accent, picture wallpaper, summer time)", ok,
+                   f"{line.group(0) if line else 'no theme line'} | {pic.group(0) if pic else 'no picture line'} | "
+                   f"{zone.group(0) if zone else 'no zone line'}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),

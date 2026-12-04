@@ -16,6 +16,7 @@ gui/app/app.c
 gui/app/textedit.c
 gui/app/fs.c
 gui/app/filetype.c
+gui/app/wallpaper.c
 gui/app/fs_ntos.c
 gui/app/ntos_app.c
 lib/u/wmclient.c

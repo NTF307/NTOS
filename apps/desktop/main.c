@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../../gui/shell/shell.h"
+#include "../../gui/app/wallpaper.h"
 
 static struct shell shell;
 
@@ -49,8 +50,44 @@ static uint32_t theme_conf(int dark)
         if (!ntos_pref_get(b, "accent", v, sizeof v))
             for (int i = 0; i < NTOS_ACCENT_COUNT; i++) if (!strcmp(v, ntos_accent_names[i])) accent = i;
         wall = ntos_pref_int(b, "wallpaper", 0, NTOS_WALL_COUNT - 1, 0);
+        struct ntos_stat st;
+        static char pic[256];
+        if (wall == NTOS_WALL_PICTURE && sys_stat(NTOS_WALLPAPER_FILE, &st) != 0 && !ntos_pref_get(b, "picture", pic, sizeof pic)) {
+            const char *argv[4] = { "/sys/bin/imgview", "--wallpaper", pic, 0 };   /* /etc is RAM: make it again from the picture */
+            sys_spawn(argv[0], argv);
+        }
     }
     return NTOS_THEME_CODE(dark, accent, wall);
+}
+
+/* NTOS_WALL_PICTURE: /etc/wallpaper.bin (gui/app/wallpaper.h), made by Settings / Image Viewer / `imgview --wallpaper`.
+ * Only the 16-byte header is read on each poll; the pixels when its serial changes. */
+static uint32_t *wall_px; static int wall_w, wall_h; static uint32_t wall_serial;
+static const uint32_t *wall_image(void *ctx, int *w, int *h, uint32_t *serial)
+{
+    (void)ctx;
+    struct ntos_wall_hdr hd;
+    int fd = sys_open(NTOS_WALLPAPER_FILE, NTOS_O_READ);
+    if (fd < 0) { *serial = 0; return 0; }
+    if (sys_read(fd, &hd, sizeof hd) != (long)sizeof hd || hd.magic != NTOS_WALLPAPER_MAGIC || !hd.width || !hd.height ||
+        hd.width > 8192 || hd.height > 8192) { sys_close(fd); *serial = 0; return 0; }
+    if (hd.serial != wall_serial) {
+        size_t n = (size_t)hd.width * hd.height * 4;
+        uint32_t *p = realloc(wall_px, n);
+        size_t got = 0;
+        if (p) {
+            wall_px = p;
+            for (long r; got < n && (r = sys_read(fd, (char *)p + got, n - got)) > 0; ) got += (size_t)r;
+        }
+        if (got != n) { sys_close(fd); *serial = wall_serial; wall_w = wall_h = 0; return 0; }   /* still being written: next poll */
+        wall_w = (int)hd.width; wall_h = (int)hd.height; wall_serial = hd.serial;
+        char msg[80];
+        snprintf(msg, sizeof msg, "NTOS: desktop: picture wallpaper %dx%d", wall_w, wall_h);
+        sys_debug_log(msg);
+    }
+    sys_close(fd);
+    *w = wall_w; *h = wall_h; *serial = wall_serial;
+    return wall_w ? wall_px : 0;
 }
 
 /* /etc/clock24 ("12" or "24") is written by Settings; the shell shows the clock accordingly */
@@ -129,7 +166,7 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image };
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;

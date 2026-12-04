@@ -38,6 +38,26 @@ static void clear(struct ntos_surface *surf)
 static void present(struct shell *s, int id) { s->wm.present(s->wm.ctx, id, NULL, 0); }
 
 /* ------------------------------------------------------------------ wallpaper */
+/* scale w x h pixels to cover the surface, centred (nearest neighbour: the picture was already shrunk to about
+ * the screen size by gui/app/wallpaper.c, so this is a crop or a small stretch) */
+static void cover(const uint32_t *src, int w, int h, struct ntos_surface *d)
+{
+    int64_t sx = (int64_t)d->width * 65536 / w, sy = (int64_t)d->height * 65536 / h, sc = sx > sy ? sx : sy;
+    if (sc < 1) sc = 1;
+    int64_t step = ((int64_t)65536 * 65536) / sc;
+    int64_t ox = ((int64_t)w * 65536 - step * d->width) / 2, oy = ((int64_t)h * 65536 - step * d->height) / 2;
+    for (int y = 0; y < d->height; y++) {
+        int64_t fy = (oy + step * y) >> 16;
+        const uint32_t *row = src + (size_t)(fy < 0 ? 0 : fy >= h ? h - 1 : fy) * w;
+        uint32_t *o = d->pixels + (size_t)y * d->stride;
+        int64_t fx = ox;
+        for (int x = 0; x < d->width; x++, fx += step) {
+            int64_t ix = fx >> 16;
+            o[x] = row[ix < 0 ? 0 : ix >= w ? w - 1 : ix];
+        }
+    }
+}
+
 static void draw_wallpaper(struct shell *s)
 {
     struct ntos_surface surf; struct ntos_gc gc;
@@ -46,6 +66,12 @@ static void draw_wallpaper(struct shell *s)
     int w = surf.width, h = surf.height;
     struct ntos_rect all = ntos_rect_make(0, 0, w, h);
     int u = w < h ? w : h;                   /* sizes relative to the screen */
+    if (s->wall_style == NTOS_WALL_PICTURE && s->env.wall_image) {
+        int pw = 0, ph = 0; uint32_t serial = 0;
+        const uint32_t *px = s->env.wall_image(s->env.ctx, &pw, &ph, &serial);
+        s->wall_serial = serial;
+        if (px && pw > 0 && ph > 0) { cover(px, pw, ph, &surf); present(s, s->wall); return; }
+    }
     if (s->wall_style == NTOS_WALL_SOLID) { ntos_fill_rect(&gc, &all, th->desktop_bottom); present(s, s->wall); return; }
     ntos_gradient_v(&gc, &all, th->desktop_top, th->desktop_bottom);
     if (s->wall_style == NTOS_WALL_GRADIENT) { present(s, s->wall); return; }
@@ -593,6 +619,11 @@ void shell_poll(struct shell *s)
         const struct ntos_theme *th = ntos_theme_for_code(code);
         int wall = (int)NTOS_THEME_WALL(code) < NTOS_WALL_COUNT ? (int)NTOS_THEME_WALL(code) : 0;
         if (th != s->th || wall != s->wall_style) { s->wall_style = wall; shell_set_theme(s, th); }
+    }
+    if (s->wall_style == NTOS_WALL_PICTURE && s->env.wall_image) {     /* a new picture was chosen */
+        int pw, ph; uint32_t serial = 0;
+        s->env.wall_image(s->env.ctx, &pw, &ph, &serial);
+        if (serial != s->wall_serial) draw_wallpaper(s);
     }
     bool changed = false;
     if (s->env.get_time) {

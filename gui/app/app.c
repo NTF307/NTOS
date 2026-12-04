@@ -3,6 +3,7 @@
 #include <string.h>
 #include "app.h"
 #include "../icons.h"
+#include "wallpaper.h"
 
 #define MENU_ITEM_H 28
 #define MENU_SEP_H  9
@@ -25,6 +26,22 @@ uint32_t app_theme_code(const struct app *a)
 void app_set_theme_code(struct app *a, uint32_t code)
 {
     if (a->env->wm.set_theme) a->env->wm.set_theme(a->env->wm.ctx, code & NTOS_THEME_MASK);
+}
+
+int app_set_wallpaper(struct app *a, const char *path)
+{
+    struct ntos_screen_info si;
+    memset(&si, 0, sizeof si);
+    if (a->env->wm.screen_info) a->env->wm.screen_info(a->env->wm.ctx, &si);
+    if (si.width < 1 || si.height < 1) { si.width = 1024; si.height = 768; }
+    uint32_t serial = (uint32_t)(a->env->now_ms ? a->env->now_ms(a->env->ctx) : a->now) | 1u;
+    int r = wallpaper_make(a->env->fs, a->env->realloc, a->env->ctx, path, si.width, si.height, serial);
+    if (r < 0) return r;
+    if (a->env->pref_set) a->env->pref_set(a->env->ctx, "desktop", "picture", path);
+    uint32_t c = app_theme_code(a);
+    app_set_theme_code(a, NTOS_THEME_CODE(NTOS_THEME_IS_DARK(c), NTOS_THEME_ACCENT(c), NTOS_WALL_PICTURE));
+    app_invalidate(a);
+    return 0;
 }
 
 void app_set_dark(struct app *a, int dark)

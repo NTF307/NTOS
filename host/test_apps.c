@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../gui/app/wallpaper.h"
 #include "wm_host.h"
 #include "../lib/include/netconf.h"
 #include "../lib/include/prefs.h"
@@ -1210,12 +1211,12 @@ static void test_settings(void)
     CHECK(H.sh.th == ntos_theme_get(1, NTOS_ACCENT_BLUE) && H.sh.th->is_dark);
     shot("settings_accent_dark");
     /* wallpaper: "Plain" fills the desktop with one colour; "Shapes" brings back the default */
-    hostwm_app_click(&H, a, m.x + 2 * 112 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, m.x + 2 * 100 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(NTOS_THEME_WALL(wm_theme_code(H.wm)) == NTOS_WALL_SOLID && H.sh.wall_style == NTOS_WALL_SOLID);
     wm_surface(H.wm, H.sh.wall, &s);
     CHECK(s.pixels[10 * s.stride + 10] == H.sh.th->desktop_bottom && s.pixels[300 * s.stride + 900] == H.sh.th->desktop_bottom);
-    hostwm_app_click(&H, a, m.x + 3 * 112 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);   /* Fox */
+    hostwm_app_click(&H, a, m.x + 3 * 100 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);   /* Fox */
     hostwm_settle(&H);
     CHECK(H.sh.wall_style == NTOS_WALL_FOX);
     shot("desktop_fox");
@@ -1268,6 +1269,81 @@ static void test_settings(void)
 }
 
 /* Settings > Display: live mode list from the (fake) driver; picking one resizes the screen, the desktop follows */
+/* picture wallpaper: gui/app/wallpaper.c makes /etc/wallpaper.bin, the shell scales it to cover the screen */
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static void test_wallpaper(void)
+{
+    fresh(&ntos_theme_light);
+    /* a 2048 x 1024 BMP: left half red, right half blue */
+    int bw = 2048, bh = 1024;
+    size_t row = (size_t)bw * 3, n = 54 + row * bh;
+    uint8_t *b = calloc(1, n);
+    b[0] = 'B'; b[1] = 'M'; put32(b + 2, (uint32_t)n); put32(b + 10, 54); put32(b + 14, 40);
+    put32(b + 18, (uint32_t)bw); put32(b + 22, (uint32_t)bh); b[26] = 1; b[28] = 24;
+    for (int y = 0; y < bh; y++)
+        for (int x = 0; x < bw; x++) { uint8_t *q = b + 54 + (size_t)y * row + (size_t)x * 3; if (x < bw / 2) q[2] = 0xFF; else q[0] = 0xFF; }
+    CHECK(fs_write_file(&H.fs, "/pictures/big.bmp", b, n) == 0);
+    free(b);
+
+    struct app *a = hostwm_launch_app(&H, "settings", NULL);
+    hostwm_settle(&H);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);
+    /* the Picture tile asks for a file first; cancelling changes nothing */
+    hostwm_app_click(&H, a, m.x + 4 * 100 + 44, m.y + 74 + 128 + 144 + 25, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_FILE && H.sh.wall_style == NTOS_WALL_SHAPES);
+    shot("settings_wallpaper_pick");
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && NTOS_THEME_WALL(wm_theme_code(H.wm)) == NTOS_WALL_SHAPES);
+
+    /* not a picture / missing: an error, the wallpaper stays as it was */
+    struct fs_stat st;
+    CHECK(app_set_wallpaper(a, "/pictures/notanimage.png") < 0 && app_set_wallpaper(a, "/pictures/missing.png") < 0);
+    CHECK(H.fs.stat(H.fs.ctx, NTOS_WALLPAPER_FILE, &st) < 0 && H.sh.wall_style == NTOS_WALL_SHAPES);
+
+    /* the big picture: shrunk to 1536 x 768 (just covers 1024 x 768), the shell crops the middle */
+    CHECK(app_set_wallpaper(a, "/pictures/big.bmp") == 0);
+    hostwm_settle(&H);
+    size_t fn; char *f = slurp_h(NTOS_WALLPAPER_FILE, &fn);
+    struct ntos_wall_hdr hd; memset(&hd, 0, sizeof hd);
+    if (f && fn >= sizeof hd) memcpy(&hd, f, sizeof hd);
+    CHECK(hd.magic == NTOS_WALLPAPER_MAGIC && hd.width == 1536 && hd.height == 768 && fn == sizeof hd + 1536u * 768u * 4u);
+    if (f && fn == sizeof hd + 1536u * 768u * 4u) {
+        const uint32_t *px = (const uint32_t *)(f + sizeof hd);
+        CHECK(px[10] == 0xFFFF0000u && px[1525] == 0xFF0000FFu && px[767 * 1536 + 767] == 0xFFFF0000u);
+    }
+    free(f);
+    CHECK(NTOS_THEME_WALL(wm_theme_code(H.wm)) == NTOS_WALL_PICTURE && H.sh.wall_style == NTOS_WALL_PICTURE);
+    char v[FS_PATH_MAX] = "";
+    CHECK(a->env->pref_get(a->env->ctx, "desktop", "picture", v, sizeof v) == 0 && !strcmp(v, "/pictures/big.bmp"));
+    struct ntos_surface s;
+    wm_surface(H.wm, H.sh.wall, &s);
+    CHECK(s.pixels[10 * s.stride + 10] == 0xFFFF0000u && s.pixels[10 * s.stride + 1010] == 0xFF0000FFu);
+    CHECK(s.pixels[700 * s.stride + 500] == 0xFFFF0000u && s.pixels[700 * s.stride + 530] == 0xFF0000FFu);   /* middle of the picture in the middle */
+    uint32_t reads = H.wall_reads;
+    for (int i = 0; i < 5; i++) hostwm_step(&H);
+    CHECK(H.wall_reads == reads);                                     /* unchanged serial: no reload, no redraw */
+    shot("desktop_picture");
+
+    /* a small picture is kept at its size and stretched by the shell; the new serial redraws the desktop */
+    H.now_ms += 1000;
+    CHECK(app_set_wallpaper(a, "/pictures/jpeg_64x48_420.jpg") == 0);
+    hostwm_settle(&H);
+    CHECK(H.wall_reads == reads + 1 && H.wall_w == 64 && H.wall_h == 48);
+    wm_surface(H.wm, H.sh.wall, &s);
+    CHECK(s.pixels[10 * s.stride + 10] != 0xFFFF0000u);
+    CHECK(hostwm_verify_full(&H) == 0);
+
+    /* the file going away: the shell falls back to the gradient instead of an old or broken picture */
+    CHECK(H.fs.unlink(H.fs.ctx, NTOS_WALLPAPER_FILE) == 0);
+    hostwm_mouse(&H, 5, 5); hostwm_settle(&H);
+    /* back to Shapes from the tile */
+    hostwm_app_click(&H, a, m.x + 44, m.y + 74 + 128 + 144 + 25, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.sh.wall_style == NTOS_WALL_SHAPES);
+    finish();
+}
+
 static void test_settings_display(void)
 {
     fresh(&ntos_theme_light);
@@ -2773,6 +2849,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_imgview();
     test_files();
     test_settings();
+    test_wallpaper();
     test_netconf();
     test_settings_display();
     test_prefs();

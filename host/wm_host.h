@@ -77,6 +77,7 @@ struct hostwm {
     char *clip_buf; size_t clip_len;
     struct app *real[HOSTWM_MAX_REAL]; int nreal;
     size_t mem_live;                                  /* bytes allocated through the apps' allocator */
+    uint32_t *wall_px; int wall_w, wall_h; uint32_t wall_serial, wall_reads;   /* shell picture wallpaper (/etc/wallpaper.bin) */
 };
 
 /* w,h: screen size. th: initial theme. with_shell: create wallpaper + taskbar. */

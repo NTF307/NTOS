@@ -24,7 +24,7 @@ static const struct { const char *id, *label; } KB[] = {
 };
 #define NKB ((int)(sizeof KB / sizeof KB[0]))
 #define KB_ROW 36
-enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_NET_FIELD /* + field index */ };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_NET_FIELD /* + field index */ };
 
 #define SIDE_W 184
 #define SIDE_ROW 38
@@ -126,7 +126,7 @@ static struct ntos_rect accent_rect(struct app *a, int i)
 static struct ntos_rect wall_rect(struct app *a, int i)
 {
     struct ntos_rect m = main_rect(a);
-    return ntos_rect_make(m.x + i * 112, m.y + 74 + CARD_H + 144, 100, 56);
+    return ntos_rect_make(m.x + i * 100, m.y + 74 + CARD_H + 144, 88, 50);
 }
 
 static void set_theme_part(struct app *a, int accent, int wall)    /* -1 = keep */
@@ -155,6 +155,13 @@ static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const 
         struct ntos_rect g = ntos_rect_make(r->x + r->w / 2 - lh, r->y + r->h / 2 - lh, lh * 2, lh * 2);
         ntos_round_rect(gc, &g, g.w / 2, ntos_scale_alpha(th->accent_soft, 110), 0);
         ntos_logo_draw(gc, th, th->is_dark ? NTOS_LOGO_DARK : NTOS_LOGO_LIGHT, r->x + r->w / 2 - lw / 2, r->y + r->h / 2 - lh / 2, lh);
+    } else if (style == NTOS_WALL_PICTURE) {                     /* a little landscape: sun and two hills */
+        struct ntos_rect sun = ntos_rect_make(r->x + r->w * 68 / 100, r->y + r->h / 6, r->h / 4, r->h / 4);
+        struct ntos_rect h1 = ntos_rect_make(r->x - r->w / 4, r->y + r->h * 55 / 100, r->w * 3 / 4, r->h);
+        struct ntos_rect h2 = ntos_rect_make(r->x + r->w * 35 / 100, r->y + r->h * 62 / 100, r->w * 4 / 5, r->h);
+        ntos_round_rect(gc, &sun, sun.w / 2, th->accent_soft, 0);
+        ntos_round_rect(gc, &h1, h1.h / 2, ntos_scale_alpha(th->accent, 140), 0);
+        ntos_round_rect(gc, &h2, h2.h / 2, th->accent, 0);
     }
     struct ntos_rect bar = ntos_rect_make(r->x, r->y + r->h - 7, r->w, 7);
     ntos_fill_rect(gc, &bar, th->taskbar);
@@ -1119,6 +1126,15 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
                             : fs->drive_create(fs->ctx, s->pname, mb << 20, s->reserve);
         refresh_drives(a);
         if (r < 0) storage_error(a, s->resizing ? "Could not resize the drive." : "Could not create the drive.", r);
+    } else if (id == D_WALL_PICK && result == 1) {
+        int r = app_set_wallpaper(a, text);
+        if (r < 0) {
+            char msg[FS_PATH_MAX + 64];
+            app_copy(msg, sizeof msg, "Could not use \"");
+            app_cat(msg, sizeof msg, text);
+            app_cat(msg, sizeof msg, r == -NTOS_ENOMEM ? "\" as wallpaper: the picture is too big." : "\" as wallpaper: not a PNG, JPEG or BMP picture.");
+            app_msgbox(a, D_WALL_ERR, "Wallpaper", msg, "OK", 0, 0);
+        }
     } else if (id == D_TIME_SET) {
         if (result == 1) time_set_done(a, text);
     } else if (id >= D_NET_FIELD && id < D_NET_FIELD + NF_COUNT) {
@@ -1295,7 +1311,13 @@ static int event(struct app *a, const struct ntos_event *e)
             }
             for (int i = 0; i < NTOS_WALL_COUNT; i++) {
                 struct ntos_rect r = wall_rect(a, i);
-                if (ntos_rect_contains(&r, e->x, e->y)) { set_theme_part(a, -1, i); return 1; }
+                if (!ntos_rect_contains(&r, e->x, e->y)) continue;
+                if (i == NTOS_WALL_PICTURE) {                    /* choose a picture; the style changes once it is made */
+                    char cur[FS_PATH_MAX], dir[FS_PATH_MAX] = "/";
+                    if (a->env->pref_get && !a->env->pref_get(a->env->ctx, "desktop", "picture", cur, sizeof cur)) fs_dirname(cur, dir, sizeof dir);
+                    app_file_dialog(a, D_WALL_PICK, 0, "Choose a picture", dir, "", "png,jpg,jpeg,bmp");
+                } else set_theme_part(a, -1, i);
+                return 1;
             }
         }
         if (s->page == P_KEYBOARD)

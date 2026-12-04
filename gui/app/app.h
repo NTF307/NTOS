@@ -181,6 +181,9 @@ int app_is_dark(const struct app *a);                 /* system theme (0 if the 
 void app_set_dark(struct app *a, int dark);
 uint32_t app_theme_code(const struct app *a);        /* NTOS_THEME_CODE: dark, accent, wallpaper */
 void app_set_theme_code(struct app *a, uint32_t code);  /* global: every window redraws; Settings saves it */
+/* Make the picture at path the desktop wallpaper (gui/app/wallpaper.h), remember it (desktop.conf picture=) and switch
+ * the wallpaper style to NTOS_WALL_PICTURE. 0 or -NTOS_E* (then nothing changed). */
+int  app_set_wallpaper(struct app *a, const char *path);
 void app_invalidate(struct app *a);
 void app_quit(struct app *a);
 void app_set_title(struct app *a, const char *doc, int dirty);       /* "*doc - Name" or just "Name" */

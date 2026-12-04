@@ -96,13 +96,14 @@ class Builder:
         self.data = {}                 # cluster -> 512 bytes
 
     def add_file(self, path, data):
-        """Directory names must be 8.3; a file name that is not gets a VFAT long name and a NAME~N.EXT alias."""
+        """Directory names must be 8.3; a file name that is not (or is not all upper case) gets a VFAT long name and a
+        NAME~N.EXT alias."""
         parts = path.strip("/").split("/")
         d = self.root
         for p in parts[:-1]:
             d = d.sub.setdefault(short_name(p), Dir(0))
         long = None
-        if is_short(parts[-1]):
+        if is_short(parts[-1]) and parts[-1] == parts[-1].upper():     # lower case kept by a long name
             name11 = short_name(parts[-1])
         else:
             long = parts[-1]

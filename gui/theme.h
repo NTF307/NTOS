@@ -92,7 +92,7 @@ const struct ntos_theme *ntos_theme_get(int dark, int accent);     /* out-of-ran
 const struct ntos_theme *ntos_theme_for_code(uint32_t code);       /* NTOS_THEME_CODE value */
 
 /* Desktop wallpaper styles (NTOS_THEME_WALL; drawn by gui/shell from the theme colours). */
-enum { NTOS_WALL_SHAPES, NTOS_WALL_GRADIENT, NTOS_WALL_SOLID, NTOS_WALL_FOX, NTOS_WALL_COUNT };
+enum { NTOS_WALL_SHAPES, NTOS_WALL_GRADIENT, NTOS_WALL_SOLID, NTOS_WALL_FOX, NTOS_WALL_PICTURE, NTOS_WALL_COUNT };   /* PICTURE: /etc/wallpaper.bin (gui/app/wallpaper.h) */
 extern const char *const ntos_wall_names[NTOS_WALL_COUNT];          /* "Shapes", "Gradient", ... (UI labels) */
 
 #ifdef NTOS_THEME_IMPL
@@ -169,7 +169,7 @@ static const struct ntos_theme k_variants[2][NTOS_ACCENT_COUNT - 1] = {
       { DARK_BASE, D_TEAL }, { DARK_BASE, D_GRAPHITE } },
 };
 const char *const ntos_accent_names[NTOS_ACCENT_COUNT] = { "red", "blue", "green", "purple", "orange", "teal", "graphite" };
-const char *const ntos_wall_names[NTOS_WALL_COUNT] = { "Shapes", "Gradient", "Plain", "Fox" };
+const char *const ntos_wall_names[NTOS_WALL_COUNT] = { "Shapes", "Gradient", "Plain", "Fox", "Picture" };
 
 const struct ntos_theme *ntos_theme_get(int dark, int accent)
 {

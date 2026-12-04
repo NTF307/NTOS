@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ntos_app.h"
+#include "wallpaper.h"
 
 static struct app_fs fs;
 static struct app_clip clip;
@@ -267,6 +268,18 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.utc_now = e_utc_now; env.time_config = e_time_config; env.time_set = e_time_set; env.time_sync = e_time_sync;
     env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync; env.dev_list = e_dev_list;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
+    if (argc > 2 && !strcmp(argv[1], "--wallpaper")) {          /* headless: the desktop runs this at boot (wallpaper.h) */
+        struct ntos_screen_info si;
+        memset(&si, 0, sizeof si);
+        sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
+        int w = wallpaper_make(&fs, e_realloc, 0, argv[2], si.width > 0 ? si.width : 1024, si.height > 0 ? si.height : 768,
+                               (uint32_t)sys_time_ms() | 1u);
+        char line[FS_PATH_MAX + 48];
+        if (w < 0) snprintf(line, sizeof line, "NTOS: wallpaper %s: failed (%d)", argv[2], w);
+        else snprintf(line, sizeof line, "NTOS: wallpaper %s: ok", argv[2]);
+        sys_debug_log(line);
+        return w < 0 ? 1 : 0;
+    }
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;
 }
