@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Settings: light / dark theme (live across all windows), 12 h / 24 h clock, keyboard layout, wired network
- * (DHCP or a manual address, applied at once and saved), master volume, RAM drives, About. */
+ * (DHCP or a manual address, applied at once and saved), master volume, display resolution (live when a driver
+ * allows it, saved), RAM drives, About. */
 #include <string.h>
 #include "../../lib/include/netconf.h"
 #include "../../gui/app/apps.h"
@@ -34,6 +35,9 @@ struct st {
     char nmsg[80];
     /* sound: master volume percent, or -errno; dragging the slider */
     int vol, vol_drag;
+    /* display: modes the driver can switch to live (count, or -errno), a result line */
+    struct ntos_display_mode dm[NTOS_DISPLAY_MODES_MAX]; int ndm;
+    char dmsg[80];
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -353,6 +357,71 @@ static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_the
     circle(gc, kx, r.y + r.h / 2, 9, th->accent, th->bg);
 }
 
+/* ---- Display ---- */
+#define DROW 36
+static void disp_load(struct app *a)
+{
+    struct st *s = ST(a);
+    s->ndm = a->env->display_modes ? a->env->display_modes(a->env->ctx, s->dm, NTOS_DISPLAY_MODES_MAX) : -NTOS_ENODEV;
+}
+
+static struct ntos_rect dm_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    int cw = (m.w - NTOS_SPACE_S) / 2;
+    if (cw > 210) cw = 210;
+    return ntos_rect_make(m.x + (i % 2) * (cw + NTOS_SPACE_S), m.y + 74 + (i / 2) * DROW, cw, DROW - 4);
+}
+
+static void paint_display(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY);
+    struct ntos_screen_info si;
+    a->env->wm.screen_info(a->env->wm.ctx, &si);
+    char buf[48];
+    buf[0] = 0;
+    app_cat(buf, sizeof buf, "Resolution:  ");
+    app_cat_u(buf, sizeof buf, (uint64_t)si.width); app_cat(buf, sizeof buf, " x "); app_cat_u(buf, sizeof buf, (uint64_t)si.height);
+    heading(gc, th, m, "Display", buf);
+    if (s->ndm <= 0) {
+        note(gc, th, m->x, m->y + 74, m->w > 460 ? 460 : m->w,
+             "This display can only change resolution at start-up. NTOS picks the monitor's own resolution; to choose "
+             "another one, add res=1280x720 (for example) to CMDLINE.TXT on the boot disk.");
+        return;
+    }
+    for (int i = 0; i < s->ndm; i++) {
+        struct ntos_rect r = dm_rect(a, i);
+        int sel = s->dm[i].width == si.width && s->dm[i].height == si.height;
+        ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, sel ? th->accent_soft : app_hot(a, &r) ? th->surface_alt : th->surface, th->border);
+        circle(gc, r.x + 18, r.y + r.h / 2, 7, sel ? th->accent : th->bg, sel ? 0 : th->border);
+        if (sel) circle(gc, r.x + 18, r.y + r.h / 2, 3, th->accent_text, 0);
+        char t[24] = "";
+        app_cat_u(t, sizeof t, s->dm[i].width); app_cat(t, sizeof t, " x "); app_cat_u(t, sizeof t, s->dm[i].height);
+        ntos_font_draw(gc, f, r.x + 36, r.y + (r.h - ntos_font_height(f)) / 2, t, -1, th->text);
+    }
+    if (s->dmsg[0]) {
+        struct ntos_rect last = dm_rect(a, s->ndm - 1);
+        ntos_font_draw(gc, f, m->x, last.y + DROW + 8, s->dmsg, -1, th->text_dim);
+    }
+}
+
+static void disp_pick(struct app *a, int i)
+{
+    struct st *s = ST(a);
+    if (i < 0 || i >= s->ndm || !a->env->display_set) return;
+    int r = a->env->display_set(a->env->ctx, s->dm[i].width, s->dm[i].height);
+    if (r < 0) {
+        char msg[APP_RESULT_TEXT];
+        app_copy(msg, sizeof msg, "The resolution was not changed.\n");
+        app_cat(msg, sizeof msg, app_err_text(r));
+        app_msgbox(a, D_ERR, "Display", msg, "OK", 0, 0);
+        return;
+    }
+    app_copy(s->dmsg, sizeof s->dmsg, "Saved: NTOS starts with this resolution next time.");
+    app_invalidate(a);
+}
+
 /* ---- Storage ---- */
 #define SROW 46
 static void refresh_drives(struct app *a)
@@ -561,18 +630,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     case P_SOUND:
         paint_sound(a, gc, th, &m);
         break;
-    case P_DISPLAY: {
-        heading(gc, th, &m, "Display", NULL);
-        struct ntos_screen_info si;
-        a->env->wm.screen_info(a->env->wm.ctx, &si);
-        char buf[48];
-        buf[0] = 0;
-        app_cat(buf, sizeof buf, "Resolution:  ");
-        app_cat_u(buf, sizeof buf, si.width); app_cat(buf, sizeof buf, " x "); app_cat_u(buf, sizeof buf, si.height);
-        ntos_font_draw(gc, f, m.x, m.y + 44, buf, -1, th->text);
-        note(gc, th, m.x, m.y + 84, m.w > 460 ? 460 : m.w, "Changing the resolution and scaling is not supported yet.");
+    case P_DISPLAY:
+        paint_display(a, gc, th, &m);
         break;
-    }
     case P_STORAGE:
         paint_storage(a, gc, th, &m);
         break;
@@ -589,6 +649,7 @@ static void page_enter(struct app *a, int page)
     s->page = page;
     if (page == P_STORAGE) refresh_drives(a);
     if (page == P_NETWORK) net_load(a);
+    if (page == P_DISPLAY) disp_load(a);
     if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
     app_invalidate(a);
 }
@@ -613,6 +674,8 @@ static int event(struct app *a, const struct ntos_event *e)
             struct ntos_rect ar = napply_rect(a);
             if (ntos_rect_contains(&ar, e->x, e->y)) { net_apply(a); return 1; }
         }
+        if (s->page == P_DISPLAY)
+            for (int i = 0; i < s->ndm; i++) { struct ntos_rect r = dm_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { disp_pick(a, i); return 1; } }
         if (s->page == P_SOUND && s->vol >= 0) {
             struct ntos_rect r = ntos_rect_inset(vol_rect(a), -6);
             if (ntos_rect_contains(&r, e->x, e->y)) { s->vol_drag = 1; vol_at(a, e->x); return 1; }
