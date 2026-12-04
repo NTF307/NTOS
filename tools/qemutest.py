@@ -624,11 +624,12 @@ class MockWeb:
         import socketserver
         import threading
         self.hits = []
+        self.cookies = []                               # (path, Cookie header) of every request
         pages = {
             "/index.html": ("text/html", b"<!doctype html><html><head><title>Text page</title></head><body>"
                             b"<h1>NTOS browser test</h1><p>The quick brown fox jumps over the lazy dog. This paragraph is long enough to wrap "
                             b"onto a second line inside the window, and it has <b>bold</b> and <i>italic</i> words.</p>"
-                            b"<ul><li>first item</li><li>second item</li></ul><p><a href=\"/img.html\">Go to the image page</a></p></body></html>", None),
+                            b"<ul><li>first item</li><li>second item</li></ul><p><a href=\"/img.html\">Go to the image page</a></p><p><a href=\"file:///sys/etc/version\">Local file (blocked from web pages)</a></p></body></html>", None),
             "/img.html": ("text/html", b"<html><head><title>Image page</title></head><body><h2>Images</h2><p>A 96x64 magenta PNG:</p>"
                           b"<img src=\"/pic.png\" width=96 height=64><p>End of page.</p></body></html>", None),
             "/pic.png": ("image/png", self.png(96, 64, self.MAGENTA), None),
@@ -650,6 +651,7 @@ class MockWeb:
 
             def do_GET(h):
                 mock.hits.append(h.path)
+                mock.cookies.append((h.path, h.headers.get("Cookie", "")))
                 if h.path not in pages:
                     h.send_response(404)
                     h.send_header("Content-Length", "0")
@@ -661,6 +663,10 @@ class MockWeb:
                 h.send_response(200)
                 h.send_header("Content-Type", ctype)
                 h.send_header("Content-Length", str(len(body)))
+                if h.path == "/index.html":
+                    h.send_header("Set-Cookie", "sid=abc123; Path=/; HttpOnly")
+                    h.send_header("Set-Cookie", "gone=1; Path=/; Max-Age=0")
+                    h.send_header("Set-Cookie", "sec=1; Path=/; Secure")      # ignored: set over plain http
                 if enc:
                     h.send_header("Content-Encoding", enc)
                 h.end_headers()
@@ -690,10 +696,10 @@ def count_color(img, want, tol=6, box=None):
     return n
 
 
-def find_color(img, want, tol=24, min_run=8):
-    """First (x, y) of a horizontal run of >= min_run pixels near `want` (an underline), scanning above the taskbar."""
+def find_color(img, want, tol=24, min_run=8, below=-1):
+    """First (x, y) of a horizontal run of >= min_run pixels near `want` (an underline), scanning above the taskbar and below row `below`."""
     w, h, px = img
-    for y in range(0, h - 60):
+    for y in range(below + 1, h - 60):
         run = 0
         for x in range(w):
             o = (y * w + x) * 3
@@ -707,8 +713,20 @@ def find_color(img, want, tol=24, min_run=8):
 
 
 def check_browser(text, mock, shots):
-    if len(re.findall(r"^NTOS: browser page ready$", text, re.M)) != 4:
-        return False, "expected 4 'NTOS: browser page ready' lines (text, image, back, css), got %d" % len(re.findall(r"^NTOS: browser page ready$", text, re.M))
+    nready = len(re.findall(r"^NTOS: browser page ready$", text, re.M))
+    if nready != 6:
+        return False, "expected 6 'NTOS: browser page ready' lines (text, image, back, css, resize, file), got %d" % nready
+    if len(re.findall(r"^NTOS: browser navigate$", text, re.M)) != 5:
+        return False, "expected 5 navigations (the blocked file link must not navigate)"
+    if text.count("NTOS: browser blocked file link") != 1:
+        return False, "the web page's file: link was not blocked"
+    ck = dict()
+    for path, c in mock.cookies:
+        ck.setdefault(path, []).append(c)
+    if ck.get("/index.html", [""])[0] != "":
+        return False, "first request already carried a cookie"
+    if ck.get("/img.html", [None])[0] != "sid=abc123" or ck.get("/pic.png", [None])[0] != "sid=abc123" or ck.get("/css.html", [None])[0] != "sid=abc123":
+        return False, "cookie not sent back as exactly 'sid=abc123': %r" % ck
     if "NTOS: browser error" in text:
         return False, "browser reported an error: " + re.search(r"^NTOS: browser error.*$", text, re.M).group(0)
     for path in ("/index.html", "/img.html", "/pic.png", "/css.html", "/style.css"):
@@ -729,6 +747,14 @@ def check_browser(text, mock, shots):
         return False, "image page: %d magenta pixels, expected about %d" % (mg, 96 * 64)
     info.append(f"image {mg}px")
     c = read_ppm(shots["css"])
+    purple_before = count_color(c, (170, 0, 136), 3, (0, 0, c[0], c[1] - 60))
+    rs = read_ppm(shots["resized"])
+    purple_after = count_color(rs, (170, 0, 136), 3, (0, 0, rs[0], rs[1] - 60))
+    if purple_after < purple_before * 1.05:
+        return False, "after maximizing, the flex items did not get wider (%d -> %d px)" % (purple_before, purple_after)
+    fl = read_ppm(shots["file"])
+    if count_color(fl, (0, 0, 0), 60, (0, 0, fl[0], fl[1] - 60)) < 50:
+        return False, "file:// page shows no text"
     box = (0, 0, c[0], c[1] - 60)
     for name, col, lo in (("orange box", (255, 136, 0), 120 * 60 * 0.9), ("green box", (0, 170, 68), 120 * 60 * 0.9), ("blue box", (34, 85, 221), 112 * 52 * 0.9),
                           ("flex items (below the floats)", (170, 0, 136), 30000), ("body bg", (253, 246, 227), 20000), ("table cells", (204, 221, 255), 400)):
@@ -736,7 +762,7 @@ def check_browser(text, mock, shots):
         if n < lo:
             return False, "css page: %s has %d pixels, expected >= %d" % (name, n, lo)
     info.append("css boxes/flex/table/bg ok")
-    return True, "click, back (alt-left), address bar, gzip, png: " + ", ".join(info)
+    return True, "click, back, address bar, gzip, png, cookie round trip, file:// (web->file blocked), maximize relayout: " + ", ".join(info)
 
 
 def check_video(text, wav):
@@ -1332,7 +1358,8 @@ def main():
                 with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/index.html", bimg)
                 for kind in ("bios-floppy", "uefi"):
                     del mock.hits[:]
-                    shots = {k: ROOT / "build" / "qemu" / f"browser-{k}-{kind}.ppm" for k in ("text", "images", "css")}
+                    del mock.cookies[:]
+                    shots = {k: ROOT / "build" / "qemu" / f"browser-{k}-{kind}.ppm" for k in ("text", "text2", "images", "css", "resized", "file")}
                     shots["images"] = shots["images"]
                     state = {"done": False}
                     logp = Path(tmp) / f"browser-{kind}.log"
@@ -1358,11 +1385,28 @@ def main():
                         m.screendump(shots["images"])
                         m.cmd("sendkey alt-left", 0.5)                    # back to the text page
                         ready(3)
+                        m.screendump(shots["text2"])
+                        pos2 = find_color(read_ppm(shots["text2"]), (0, 0, 238), below=pos[1] + 2) if pos else None
+                        if pos2:
+                            m.move_abs(*pos2)                             # a web page's link to a local file: refused
+                            time.sleep(0.5)
+                            m.click()
+                            time.sleep(1.5)
                         m.cmd("sendkey ctrl-l", 0.3)
                         m.type(f"http://10.0.2.2:{mock.port}/css.html")
                         m.cmd("sendkey ret", 0.5)
                         ready(4)
                         m.screendump(shots["css"])
+                        m.move_abs(893, 49)                               # maximize: the page is laid out again at the new width
+                        time.sleep(0.5)
+                        m.click()
+                        ready(5)
+                        m.screendump(shots["resized"])
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type("file:///sys/etc/version")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(6)
+                        m.screendump(shots["file"])
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
                                      lambda t: "FAIL" in t or "PANIC" in t or state["done"],

@@ -23,7 +23,7 @@ struct item {
     const char *text; uint32_t len;
     const struct b_style *st;
     const struct ntos_font *font;
-    const struct b_node *link;
+    const struct b_node *link, *tn;
     uint32_t bg;
     struct b_box *box;
 };
@@ -40,6 +40,7 @@ struct ctx {
     struct item *items; int nitems, cap;
     struct b_box sink;
     int mk_n, mk_valid;                                 /* list marker handed from place_block to layout_box */
+    const struct b_node *cur_tn;                        /* text node being added (see struct b_box tn) */
 };
 
 struct flow {
@@ -420,7 +421,7 @@ static void put_text(struct flow *f, struct line *ln, int idx, int p, int q, int
         const struct b_style *st = it->st;
         int lh = style_lh(st, it->font), fh = it->font->ascent + it->font->descent;
         fr->flags = BF_INLINE; fr->style = st; fr->text = it->text + p; fr->len = (uint32_t)(q - p); fr->font = it->font;
-        fr->color = st->color; fr->bg = it->bg; fr->link = it->link;
+        fr->color = st->color; fr->bg = it->bg; fr->link = it->link; fr->tn = it->tn;
         fr->deco = st->text_decoration == K_underline || st->text_decoration == K_line_through ? (uint8_t)st->text_decoration : 0;
         fr->x = ln->cur + ln->pend; fr->w = wq; fr->h = lh;
         fr->base = (int16_t)(((lh - fh) >> 1) + it->font->ascent);
@@ -590,7 +591,7 @@ static void add_text(struct flow *f, const char *text, size_t len, const struct 
         if (q > p) {
             struct item *it = item_add(c, IT_RUN);
             if (!it) return;
-            it->text = t + p; it->len = (uint32_t)(q - p); it->st = st; it->font = fnt; it->link = link; it->bg = bg;
+            it->text = t + p; it->len = (uint32_t)(q - p); it->st = st; it->font = fnt; it->link = link; it->bg = bg; it->tn = c->cur_tn;
             it->preserve = (uint8_t)keep;
             it->nobreak = (uint8_t)(keep ? (st->white_space == K_pre) : (st->white_space == K_nowrap));
         }
@@ -608,7 +609,7 @@ static void walk(struct flow *f, const struct b_node *parent, const struct b_nod
 static void walk_one(struct flow *f, const struct b_node *ch, const struct b_style *pst, const struct b_node *link, uint32_t bg)
 {
     struct ctx *c = f->c;
-    if (ch->type == B_NODE_TEXT) { add_text(f, ch->text, ch->len, pst, link, bg); return; }
+    if (ch->type == B_NODE_TEXT) { c->cur_tn = ch; add_text(f, ch->text, ch->len, pst, link, bg); c->cur_tn = 0; return; }
     if (ch->type != B_NODE_ELEMENT) return;
     const struct b_style *s = ch->style;
     if (!s || s->display == K_none) return;
@@ -826,6 +827,11 @@ static void place_block(struct flow *f, const struct b_node *n, const struct b_s
         f->pend_mb = mb;
     }
     b->x = L + nz(b->mar[3]);
+    if (s->position == K_relative) {                                /* shifts the box and its contents, not the flow */
+        int l = rl(&s->off[3], f->cw), r = rl(&s->off[1], f->cw), t = rl(&s->off[0], f->cw), bt = rl(&s->off[2], f->cw);
+        b->x += l != AUTO ? l : -nz(r);
+        b->y += t != AUTO ? t : -nz(bt);
+    }
     if (s->display == K_list_item && b->kind == BK_BLOCK) { b->flags |= BF_LISTITEM; add_marker(f, b, num); }
     append(c, f->box, b);
 }
