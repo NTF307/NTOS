@@ -5,6 +5,7 @@
 #include "css.h"
 #include <string.h>
 
+/* Web-content defaults (page colours), not GUI chrome: exempt from the theme.h colour rule. */
 static const char ua_css[] =
     "html,body,address,article,aside,blockquote,center,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,header,hgroup,"
     "main,menu,nav,ol,p,section,summary,ul,h1,h2,h3,h4,h5,h6,hr,pre,xmp,legend,optgroup,noscript,frameset,frame{display:block}"

@@ -19,6 +19,7 @@ static int kw_lookup(const char *s, size_t n)
 }
 
 /* ---- colours ----------------------------------------------------------------------------------------------- */
+/* CSS named colours: web-content values, not GUI chrome, exempt from the theme.h colour rule. */
 static const struct { const char *n; uint32_t c; } named[] = {
     { "black", 0x000000 }, { "silver", 0xC0C0C0 }, { "gray", 0x808080 }, { "grey", 0x808080 }, { "white", 0xFFFFFF }, { "maroon", 0x800000 },
     { "red", 0xFF0000 }, { "purple", 0x800080 }, { "fuchsia", 0xFF00FF }, { "magenta", 0xFF00FF }, { "green", 0x008000 }, { "lime", 0x00FF00 },

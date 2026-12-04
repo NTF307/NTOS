@@ -12,15 +12,19 @@ void test_html(void);
 void test_css(void);
 void test_layout(void);
 void test_paint(void);
+void test_encoding(void);
+const char *bt_fixdir;
 extern int bt_verbose;
 
 int main(int argc, char **argv)
 {
+    if (argc > 2 && strcmp(argv[2], "-v")) bt_fixdir = argv[2];
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "-v")) { bt_verbose = 1; setvbuf(stdout, 0, _IONBF, 0); }
     test_html();
     test_css();
     test_layout();
     test_paint();
+    test_encoding();
     printf("browser tests: %d checks, %d failures\n", bt_checks, bt_fails);
     return bt_fails ? 1 : 0;
 }

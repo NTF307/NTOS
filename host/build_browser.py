@@ -6,14 +6,46 @@
     python host/build_browser.py             build + run (ASan/UBSan when available)
     python host/build_browser.py --no-run    build only
 """
+import gzip
+import random
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_net as bn  # noqa: E402
 
 ROOT = bn.ROOT
+
+
+def make_fixtures(d):
+    """Python-encoded gzip/zlib/raw-deflate files for the encoding tests (deterministic)."""
+    d.mkdir(parents=True, exist_ok=True)
+    rnd = random.Random(7)
+    words = ["alpha", "beta", "gamma", "<div>", "</div>", "hello", "world", "NTOS", "\n", "  "]
+    payloads = {
+        "empty": b"",
+        "hello": b"hello, world",
+        "text": " ".join(rnd.choice(words) for _ in range(30000)).encode(),
+        "rand": bytes(rnd.getrandbits(8) for _ in range(70000)),
+        "zeros": bytes(300000),
+    }
+    for name, data in payloads.items():
+        (d / (name + ".raw")).write_bytes(data)
+        for lvl in (0, 1, 6, 9):
+            (d / f"{name}.l{lvl}.gz").write_bytes(gzip.compress(data, lvl, mtime=0))
+            (d / f"{name}.l{lvl}.zz").write_bytes(zlib.compress(data, lvl))
+            c = zlib.compressobj(lvl, zlib.DEFLATED, -15)
+            (d / f"{name}.l{lvl}.df").write_bytes(c.compress(data) + c.flush())
+        # gzip with every optional header field (FEXTRA, FNAME, FCOMMENT, FHCRC)
+        c = zlib.compressobj(6, zlib.DEFLATED, -15)
+        body = c.compress(data) + c.flush()
+        hdr = b"\x1f\x8b\x08" + bytes([4 | 8 | 16 | 2]) + struct.pack("<IBB", 0, 0, 3)
+        hdr += struct.pack("<H", 5) + b"extra" + b"name.txt\0" + b"a comment\0"
+        hdr += struct.pack("<H", zlib.crc32(hdr) & 0xFFFF)
+        (d / (name + ".full.gz")).write_bytes(hdr + body + struct.pack("<II", zlib.crc32(data), len(data) & 0xFFFFFFFF))
 
 
 def main():
@@ -28,7 +60,9 @@ def main():
     if "--no-run" in sys.argv:
         return 0
     env = bn.asan_env() if san and "address" in " ".join(san) else None
-    return subprocess.run([str(exe), str(bdir / "test"), *[a for a in sys.argv[1:] if a == "-v"]], env=env).returncode
+    fix = bn.OUT / "bfix"
+    make_fixtures(fix)
+    return subprocess.run([str(exe), str(bdir / "test"), str(fix), *[a for a in sys.argv[1:] if a == "-v"]], env=env).returncode
 
 
 if __name__ == "__main__":
