@@ -1,0 +1,242 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+#include "btest.h"
+#include "../page.h"
+#include "../encoding.h"
+
+extern const char *bt_fixdir;
+
+/* ---- an in-memory web site ---- */
+struct site_ent { const char *url, *ctype, *enc, *loc; int status; const uint8_t *body; size_t len; };
+static struct site_ent site[24];
+static int nsite;
+static int calls, cancel_after;
+static char fetched[32][160];
+static int nfetched;
+
+static void add(const char *url, int status, const char *ctype, const char *enc, const char *loc, const void *body, size_t len)
+{
+    struct site_ent e = { url, ctype, enc, loc, status, body, len };
+    site[nsite++] = e;
+}
+static void adds(const char *url, int status, const char *ctype, const char *body) { add(url, status, ctype, 0, 0, body, strlen(body)); }
+
+static int s_get(void *ctx, const char *url, size_t max, struct b_resp *r)
+{
+    (void)ctx; (void)max;
+    calls++;
+    if (nfetched < 32) snprintf(fetched[nfetched++], sizeof fetched[0], "%s", url);
+    for (int i = 0; i < nsite; i++) {
+        if (strcmp(site[i].url, url)) continue;
+        if (!site[i].ctype) { snprintf(r->err, sizeof r->err, "connection refused"); return -1; }
+        r->status = site[i].status;
+        snprintf(r->ctype, sizeof r->ctype, "%s", site[i].ctype);
+        if (site[i].enc) snprintf(r->encoding, sizeof r->encoding, "%s", site[i].enc);
+        if (site[i].loc) snprintf(r->location, sizeof r->location, "%s", site[i].loc);
+        r->data = malloc(site[i].len + 1);
+        memcpy(r->data, site[i].body, site[i].len);
+        r->data[site[i].len] = 0;
+        r->len = site[i].len;
+        return 0;
+    }
+    r->status = 404;
+    snprintf(r->ctype, sizeof r->ctype, "text/html");
+    r->data = malloc(16);
+    strcpy((char *)r->data, "<p>not found");
+    r->len = strlen((char *)r->data);
+    return 0;
+}
+static int s_cancelled(void *ctx) { (void)ctx; return cancel_after && calls >= cancel_after; }
+static uint64_t clock_ms;
+static uint64_t s_now(void *ctx) { (void)ctx; return clock_ms += 400; }
+static const struct b_fetcher fetcher = { 0, s_get, s_cancelled, s_now };
+
+/* ---- publish sink ---- */
+static int npub, last_final, first_final;
+static int imgs_at_pub[16];
+static struct b_layout *last_lay;
+static void pub(void *u, struct b_page *pg, struct b_layout *lay, int final)
+{
+    (void)u;
+    if (npub < 16) imgs_at_pub[npub] = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
+    if (!npub) first_final = final;
+    npub++; last_final = final;
+    if (last_lay) { b_layout_free(last_lay); free(last_lay); }
+    last_lay = lay;
+}
+
+static const struct b_box *find_img(const struct b_box *b, const char *id)
+{
+    if (b->kind == BK_IMG && b->node) { const char *v = b_attr(b->node, "id"); if (v && !strcmp(v, id)) return b; }
+    for (const struct b_box *c = b->first; c; c = c->next) { const struct b_box *r = find_img(c, id); if (r) return r; }
+    return 0;
+}
+
+static uint8_t *slurp(const char *name, size_t *n)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", bt_fixdir, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) { *n = 0; return 0; }
+    fseek(f, 0, SEEK_END);
+    long l = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc((size_t)l + 1);
+    *n = fread(b, 1, (size_t)l, f);
+    fclose(f);
+    return b;
+}
+
+/* gzip with one stored block */
+static uint8_t *gz_stored(const char *s, size_t *n)
+{
+    size_t l = strlen(s);
+    uint8_t *o = malloc(l + 32);
+    size_t k = 0;
+    static const uint8_t h[10] = { 0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3 };
+    memcpy(o, h, 10); k = 10;
+    o[k++] = 1; o[k++] = (uint8_t)l; o[k++] = (uint8_t)(l >> 8); o[k++] = (uint8_t)~l; o[k++] = (uint8_t)(~l >> 8);
+    memcpy(o + k, s, l); k += l;
+    uint32_t c = b_crc32(0, (const uint8_t *)s, l);
+    for (int i = 0; i < 4; i++) o[k++] = (uint8_t)(c >> (8 * i));
+    for (int i = 0; i < 4; i++) o[k++] = (uint8_t)(l >> (8 * i));
+    *n = k;
+    return o;
+}
+
+static struct b_load mkload(void)
+{
+    struct b_load ld;
+    memset(&ld, 0, sizeof ld);
+    ld.mem = &bt_mem; ld.fetch = &fetcher; ld.viewport_w = 400; ld.viewport_h = 300; ld.publish = pub;
+    return ld;
+}
+
+static void reset(void)
+{
+    nsite = 0; calls = 0; cancel_after = 0; nfetched = 0; npub = 0; last_final = 0; first_final = 0; clock_ms = 0;
+    if (last_lay) { b_layout_free(last_lay); free(last_lay); last_lay = 0; }
+}
+
+void test_page(void)
+{
+    size_t pn, gn;
+    uint8_t *png = slurp("tiny.png", &pn);
+    CHECK(png != 0);
+    if (!png) return;
+    struct b_load ld = mkload();
+    struct b_page *pg;
+
+    /* a full page: gzip HTML, base href, two stylesheets (one missing), images (one duplicated, one broken), redirect */
+    reset();
+    uint8_t *gz = gz_stored("<html><head><title> Test  Page </title><base href=\"/dir/\">"
+                            "<link rel=stylesheet href=s.css><link rel=stylesheet href=gone.css></head>"
+                            "<body><h1 id=top>Hi</h1><p>text <a href=x>link</a></p>"
+                            "<img id=a src=pic.png><img id=b src=pic.png><img id=c src=broken.png alt=oops><img id=d src=pic.png width=40></body></html>", &gn);
+    add("http://t/old", 301, "text/html", 0, "/dir/", "", 0);
+    add("http://t/dir/", 200, "text/html; charset=utf-8", "gzip", 0, gz, gn);
+    adds("http://t/dir/s.css", 200, "text/css", "h1{color:rgb(255,0,0);margin:0} img{display:block}");
+    add("http://t/dir/pic.png", 200, "image/png", 0, 0, png, pn);
+    adds("http://t/dir/broken.png", 200, "image/png", "not an image");
+    pg = b_page_load(&ld, "http://t/old");
+    CHECK(pg != 0);
+    if (pg) {
+        CHECK_STR(pg->url, "http://t/dir/");
+        CHECK_STR(pg->title, "Test  Page");
+        CHECK(pg->status == 200 && pg->doc->base_href != 0);
+        CHECK(pg->nimg == 3 && pg->nimg_wanted == 4);                  /* broken.png failed, pic.png shared */
+        CHECK(pg->imgs[0].w == 2 && pg->imgs[0].h == 2 && pg->imgs[0].px && pg->imgs[0].px[0] == 0xFFC81E1Eu);
+        CHECK(pg->imgs[1].shared && pg->imgs[1].px == pg->imgs[0].px);
+        int pic_fetches = 0;
+        for (int i = 0; i < nfetched; i++) if (strstr(fetched[i], "pic.png")) pic_fetches++;
+        CHECK(pic_fetches == 1);                                        /* same URL fetched once */
+        CHECK(npub >= 2 && !first_final && last_final);
+        CHECK(imgs_at_pub[0] == 0 && imgs_at_pub[npub - 1] == 3);
+        CHECK(last_lay && last_lay->root);
+        if (last_lay) {
+            const struct b_box *a = find_img(last_lay->root, "a"), *d = find_img(last_lay->root, "d");
+            CHECK(a && a->w == 2 && a->h == 2);
+            CHECK(d && d->w == 40 && d->h == 40);
+            CHECK(!find_img(last_lay->root, "c"));                     /* failed image: alt text instead of a box */
+            int y;
+            CHECK(b_layout_anchor_y(last_lay, "top", &y) && y >= 0 && !b_layout_anchor_y(last_lay, "nope", &y));
+        }
+        const struct b_pimg *pi = b_page_image(pg, pg->imgs[2].node);
+        CHECK(pi == &pg->imgs[2]);
+        int pub_before = npub;
+        ld.viewport_w = 200;
+        CHECK(b_page_relayout(&ld, pg) == 0 && npub == pub_before + 1 && last_final && last_lay->viewport_w == 200);
+        b_page_unref(pg);
+    }
+
+    /* 404 still displays; transport failure, unsupported type and bad URL fail with a message */
+    reset();
+    ld = mkload();
+    pg = b_page_load(&ld, "http://t/missing");
+    CHECK(pg && pg->status == 404 && last_final);
+    b_page_unref(pg);
+    add("http://t/down", 0, 0, 0, 0, "", 0);
+    pg = b_page_load(&ld, "http://t/down");
+    CHECK(!pg && !strcmp(ld.err, "connection refused"));
+    adds("http://t/pdf", 200, "application/pdf", "%PDF");
+    pg = b_page_load(&ld, "http://t/pdf");
+    CHECK(!pg && strstr(ld.err, "application/pdf"));
+    pg = b_page_load(&ld, "ftp://t/x");
+    CHECK(!pg && strstr(ld.err, "scheme"));
+    add("http://t/loop", 302, "text/html", 0, "/loop", "", 0);
+    pg = b_page_load(&ld, "http://t/loop");
+    CHECK(!pg && strstr(ld.err, "redirects"));
+    add("http://t/badgz", 200, "text/html", "gzip", 0, "garbagegarbagegarbage", 21);
+    pg = b_page_load(&ld, "http://t/badgz");
+    CHECK(!pg && strstr(ld.err, "compressed"));
+
+    /* plain text and direct images become documents */
+    reset();
+    ld = mkload();
+    adds("http://t/a.txt", 200, "text/plain; charset=utf-8", "a < b & c\nline2");
+    pg = b_page_load(&ld, "http://t/a.txt");
+    CHECK(pg != 0);
+    if (pg) {
+        char buf[64];
+        b_text_content(pg->doc->body, buf, sizeof buf);
+        CHECK(!strncmp(buf, "a < b & c", 9));
+        b_page_unref(pg);
+    }
+    add("http://t/pic", 200, "image/png", 0, 0, png, pn);
+    pg = b_page_load(&ld, "http://t/pic");
+    CHECK(pg && pg->nimg == 1 && last_lay && find_img(last_lay->root, "") == 0);
+    b_page_unref(pg);
+
+    /* deflate-encoded document, deflate = zlib wrapped */
+    {
+        size_t zn;
+        uint8_t *zz = slurp("hello.l6.zz", &zn);
+        reset();
+        ld = mkload();
+        add("http://t/z", 200, "text/plain", "deflate", 0, zz, zn);
+        pg = b_page_load(&ld, "http://t/z");
+        char buf[64];
+        CHECK(pg != 0);
+        if (pg) { b_text_content(pg->doc->body, buf, sizeof buf); CHECK_STR(buf, "hello, world"); b_page_unref(pg); }
+        free(zz);
+    }
+
+    /* cancellation stops the load without a page, and nothing leaks (ASan checks the frees) */
+    reset();
+    ld = mkload();
+    add("http://t/", 200, "text/html", 0, 0, "<img src=a.png><img src=b.png><img src=c.png>", 45);
+    add("http://t/a.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/b.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/c.png", 200, "image/png", 0, 0, png, pn);
+    cancel_after = 3;
+    pg = b_page_load(&ld, "http://t/");
+    CHECK(!pg && !strcmp(ld.err, "cancelled"));
+    cancel_after = 0; calls = 0; npub = 0; nfetched = 0;
+    pg = b_page_load(&ld, "http://t/");
+    CHECK(pg && pg->nimg == 3 && last_final);
+    b_page_unref(pg);
+
+    if (last_lay) { b_layout_free(last_lay); free(last_lay); last_lay = 0; }
+    free(png);
+    free(gz);
+}

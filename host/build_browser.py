@@ -32,6 +32,11 @@ def make_fixtures(d):
         "rand": bytes(rnd.getrandbits(8) for _ in range(70000)),
         "zeros": bytes(300000),
     }
+    def chunk(t, b):
+        return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xFFFFFFFF)
+    rows = b"".join(b"\x00" + bytes([200, 30, 30, 255]) * 2 + b"" for _ in range(2))   # 2x2 RGBA, filter 0
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    (d / "tiny.png").write_bytes(png)
     for name, data in payloads.items():
         (d / (name + ".raw")).write_bytes(data)
         for lvl in (0, 1, 6, 9):

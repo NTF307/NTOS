@@ -1,0 +1,320 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+#include "page.h"
+#include "encoding.h"
+#include "url.h"
+#include "../gui/image/image.h"
+#include <stdio.h>
+#include <string.h>
+
+#define MAX_HTML (4u << 20)
+#define MAX_CSS (512u << 10)
+#define MAX_IMG_BYTES (4u << 20)
+#define MAX_IMG_PIXELS (3u << 20)
+#define MAX_IMG_TOTAL (40u << 20)
+#define MAX_HOPS 8
+
+void b_page_ref(struct b_page *pg) { __atomic_add_fetch(&pg->refs, 1, __ATOMIC_ACQ_REL); }
+
+void b_page_unref(struct b_page *pg)
+{
+    if (!pg || __atomic_sub_fetch(&pg->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+    const struct b_mem *m = pg->mem;
+    for (int i = 0; i < pg->nimg; i++) if (pg->imgs[i].px && !pg->imgs[i].shared) m->free(m->ctx, pg->imgs[i].px);
+    for (int i = 0; i < B_MAX_SHEETS; i++) if (pg->sheets[i]) m->free(m->ctx, pg->sheets[i]);
+    if (pg->doc) b_doc_free(pg->doc);
+    m->free(m->ctx, pg);
+}
+
+const struct b_pimg *b_page_image(const struct b_page *pg, const struct b_node *img)
+{
+    int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (pg->imgs[i].node == img) return &pg->imgs[i];
+    return 0;
+}
+
+struct limg { const struct b_page *pg; };
+static int env_image_size(void *user, const struct b_node *n, int *w, int *h)
+{
+    const struct b_pimg *p = b_page_image(((struct limg *)user)->pg, n);
+    if (!p) return 0;
+    *w = p->w; *h = p->h;
+    return 1;
+}
+
+static void resp_free(const struct b_mem *m, struct b_resp *r)
+{
+    if (r->data) m->free(m->ctx, r->data);
+    r->data = 0; r->len = 0;
+}
+
+/* GET with redirects and content decoding. final_url receives the URL of the last response. Returns 0 (any HTTP status in
+ * r->status), or a negative value with a message in err. */
+static int fetch_follow(struct b_load *ld, const char *url, size_t max, struct b_resp *r, char *final_url, char *err, size_t errcap)
+{
+    const struct b_fetcher *f = ld->fetch;
+    char cur[B_URL_MAX];
+    if (strlen(url) >= sizeof cur) { strcpy(err, "URL too long"); return -1; }
+    strcpy(cur, url);
+    for (int hop = 0; hop <= MAX_HOPS; hop++) {
+        if (f->cancelled && f->cancelled(f->ctx)) { strcpy(err, "cancelled"); return -2; }
+        memset(r, 0, sizeof *r);
+        b_url_strip_fragment(cur);
+        if (!b_url_is_http(cur)) { strcpy(err, "unsupported URL scheme"); return -1; }
+        if (f->get(f->ctx, cur, max, r) < 0) {
+            size_t n = strlen(r->err);
+            if (n >= errcap) n = errcap - 1;
+            memcpy(err, r->err, n); err[n] = 0;
+            if (!n) strcpy(err, "connection failed");
+            resp_free(ld->mem, r);
+            return -1;
+        }
+        if ((r->status == 301 || r->status == 302 || r->status == 303 || r->status == 307 || r->status == 308) && r->location[0]) {
+            char next[B_URL_MAX];
+            int ok = b_url_resolve(cur, r->location, next, sizeof next) == 0;
+            resp_free(ld->mem, r);
+            if (!ok) { strcpy(err, "bad redirect"); return -1; }
+            strcpy(cur, next);
+            continue;
+        }
+        int enc = b_encoding_parse(r->encoding);
+        if (enc == B_ENC_GZIP || enc == B_ENC_DEFLATE) {
+            uint8_t *out; size_t on;
+            int rc = b_decode_body(ld->mem, r->data ? r->data : (const uint8_t *)"", r->len, enc, max * 8, &out, &on);
+            resp_free(ld->mem, r);
+            if (rc != B_ENC_OK) { strcpy(err, rc == B_ENC_TOO_BIG ? "response too large" : "bad compressed data"); return -1; }
+            r->data = out; r->len = on;
+        }
+        strcpy(final_url, cur);
+        return 0;
+    }
+    strcpy(err, "too many redirects");
+    return -1;
+}
+
+static char *build(const struct b_mem *m, const char *a, const char *esc_text, size_t esc_len, const char *b, size_t *outn)
+{
+    size_t cap = strlen(a) + esc_len * 5 + strlen(b) + 1, k = 0;
+    char *o = m->alloc(m->ctx, cap);
+    if (!o) return 0;
+    size_t al = strlen(a);
+    memcpy(o, a, al); k = al;
+    for (size_t i = 0; i < esc_len; i++) {
+        char c = esc_text[i];
+        const char *rep = c == '<' ? "&lt;" : c == '>' ? "&gt;" : c == '&' ? "&amp;" : c == '"' ? "&quot;" : 0;
+        if (rep) { size_t l = strlen(rep); memcpy(o + k, rep, l); k += l; } else o[k++] = c;
+    }
+    size_t bl = strlen(b);
+    memcpy(o + k, b, bl); k += bl;
+    o[k] = 0;
+    *outn = k;
+    return o;
+}
+
+static int starts_ci(const char *s, const char *p) { return b_strneq_ci(s, p, strlen(p)); }
+static int has_ci(const char *s, const char *needle)
+{
+    size_t n = strlen(needle);
+    for (; *s; s++) if (b_strneq_ci(s, needle, n)) return 1;
+    return 0;
+}
+
+static struct b_layout *make_layout(struct b_load *ld, struct b_page *pg, int *err)
+{
+    struct b_layout *L = ld->mem->alloc(ld->mem->ctx, sizeof *L);
+    *err = 0;
+    if (!L) { *err = 1; return 0; }
+    struct limg li = { pg };
+    struct b_layout_env env = { env_image_size, &li };
+    int rc = b_layout_document(L, ld->mem, &pg->st, ld->viewport_w, ld->viewport_h, &env, 24u << 20);
+    if (rc < 0 && !L->root) { b_layout_free(L); ld->mem->free(ld->mem->ctx, L); *err = 1; return 0; }
+    return L;
+}
+
+int b_page_relayout(struct b_load *ld, struct b_page *pg)
+{
+    int err;
+    struct b_layout *L = make_layout(ld, pg, &err);
+    if (!L) return -1;
+    ld->publish(ld->user, pg, L, 1);
+    return 0;
+}
+
+static uint32_t fnv(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h;
+}
+
+static void collect_imgs(const struct b_node *root, const struct b_node **out, int *n, int max)
+{
+    const struct b_node *c = root;
+    while (c && *n < max) {
+        if (c->type == B_NODE_ELEMENT && c->tag == B_T_img) { const char *s = b_attr(c, "src"); if (s && *s) out[(*n)++] = c; }
+        if (c->first) { c = c->first; continue; }
+        while (c && !c->next) c = c->parent;
+        if (!c) break;
+        c = c->next;
+    }
+}
+
+static int load_image(struct b_load *ld, struct b_page *pg, const char *url, struct b_pimg *out)
+{
+    struct b_resp r;
+    char fin[B_URL_MAX], err[96];
+    if (fetch_follow(ld, url, MAX_IMG_BYTES, &r, fin, err, sizeof err) < 0) return -1;
+    int rc = -1;
+    struct ntos_image_info info;
+    if (r.status == 200 && r.data && ntos_image_info(r.data, r.len, &info) == 0 && info.width > 0 && info.height > 0 &&
+        (uint64_t)info.width * (uint64_t)info.height <= MAX_IMG_PIXELS && pg->img_bytes + (size_t)info.width * (size_t)info.height * 4 <= MAX_IMG_TOTAL) {
+        size_t pxb = (size_t)info.width * (size_t)info.height * 4;
+        uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
+        void *work = ld->mem->alloc(ld->mem->ctx, info.work_size ? info.work_size : 1);
+        if (px && work && ntos_image_decode(r.data, r.len, px, info.width, work, info.work_size) == 0) {
+            out->px = px; out->w = info.width; out->h = info.height;
+            pg->img_bytes += pxb;
+            rc = 0;
+        } else if (px) ld->mem->free(ld->mem->ctx, px);
+        if (work) ld->mem->free(ld->mem->ctx, work);
+    }
+    resp_free(ld->mem, &r);
+    return rc;
+}
+
+struct b_page *b_page_load(struct b_load *ld, const char *url)
+{
+    const struct b_mem *m = ld->mem;
+    struct b_resp r;
+    char fin[B_URL_MAX];
+    ld->err[0] = 0;
+    if (fetch_follow(ld, url, MAX_HTML, &r, fin, ld->err, sizeof ld->err) < 0) return 0;
+    struct b_page *pg = m->alloc(m->ctx, sizeof *pg);
+    if (!pg) { resp_free(m, &r); strcpy(ld->err, "out of memory"); return 0; }
+    memset(pg, 0, sizeof *pg);
+    pg->refs = 1; pg->mem = m; pg->status = r.status;
+    strcpy(pg->url, fin);
+
+    /* what kind of document is it */
+    const uint8_t *body = r.data ? r.data : (const uint8_t *)"";
+    size_t blen = r.len;
+    char *synth = 0;
+    char charset[32] = "";
+    const char *cs = strstr(r.ctype, "charset=");
+    if (cs) { cs += 8; size_t k = 0; while (cs[k] && cs[k] != ';' && cs[k] != ' ' && k < sizeof charset - 1) { charset[k] = cs[k]; k++; } charset[k] = 0; }
+    int html = has_ci(r.ctype, "html") || has_ci(r.ctype, "xml") || !r.ctype[0];
+    if (!html && starts_ci(r.ctype, "image/")) {
+        size_t n;
+        char *s = build(m, "<html><body style=\"margin:0\"><img src=\"", fin, strlen(fin), "\"></body></html>", &n);
+        if (s) { synth = s; body = (const uint8_t *)s; blen = n; html = 1; }
+    } else if (!html && (starts_ci(r.ctype, "text/") || has_ci(r.ctype, "json") || has_ci(r.ctype, "javascript"))) {
+        size_t n;
+        char *s = build(m, "<html><body><pre>", (const char *)body, blen, "</pre></body></html>", &n);
+        if (s) { synth = s; body = (const uint8_t *)s; blen = n; html = 1; charset[0] = 0; }
+    }
+    if (!html) {
+        snprintf(ld->err, sizeof ld->err, "cannot display content of type %s", r.ctype);
+        resp_free(m, &r); b_page_unref(pg);
+        return 0;
+    }
+    pg->doc = b_html_parse(m, body, blen, charset[0] ? charset : 0, 16u << 20);
+    if (synth) m->free(m->ctx, synth);
+    resp_free(m, &r);
+    if (!pg->doc) { strcpy(ld->err, "out of memory"); b_page_unref(pg); return 0; }
+    snprintf(pg->title, sizeof pg->title, "%s", pg->doc->title ? pg->doc->title : "");
+
+    /* base for relative references */
+    char base[B_URL_MAX];
+    strcpy(base, pg->url);
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(pg->url, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+
+    /* stylesheets */
+    const char *hrefs[B_MAX_SHEETS];
+    int nl = b_style_links(pg->doc, hrefs, B_MAX_SHEETS);
+    const char *ext[B_MAX_SHEETS];
+    size_t extn[B_MAX_SHEETS];
+    memset(ext, 0, sizeof ext);
+    for (int i = 0; i < nl; i++) {
+        char u[B_URL_MAX], f2[B_URL_MAX], e[96];
+        struct b_resp cr;
+        if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) { strcpy(ld->err, "cancelled"); b_page_unref(pg); return 0; }
+        if (b_url_resolve(base, hrefs[i], u, sizeof u) != 0) continue;
+        if (fetch_follow(ld, u, MAX_CSS, &cr, f2, e, sizeof e) < 0) continue;
+        if (cr.status == 200 && cr.data) { pg->sheets[i] = (char *)cr.data; pg->sheet_len[i] = cr.len; ext[i] = pg->sheets[i]; extn[i] = cr.len; }
+        else resp_free(m, &cr);
+    }
+    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, nl);
+
+    /* images wanted */
+    const struct b_node *imgs[B_MAX_IMG];
+    int ni = 0;
+    collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG);
+    pg->nimg_wanted = ni;
+
+    int err;
+    struct b_layout *L = make_layout(ld, pg, &err);
+    if (!L) { strcpy(ld->err, "out of memory"); b_page_unref(pg); return 0; }
+    b_page_ref(pg);
+    ld->publish(ld->user, pg, L, ni == 0);
+    b_page_unref(pg);
+
+    uint64_t last = ld->fetch->now_ms ? ld->fetch->now_ms(ld->fetch->ctx) : 0;
+    int dirty = 0;
+    uint32_t seen[B_MAX_IMG];
+    for (int i = 0; i < ni; i++) {
+        if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
+        const char *src = b_attr(imgs[i], "src");
+        char u[B_URL_MAX];
+        seen[i] = 0;
+        if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !b_url_is_http(u)) continue;
+        b_url_strip_fragment(u);
+        seen[i] = fnv(u);
+        struct b_pimg pi;
+        memset(&pi, 0, sizeof pi);
+        pi.node = imgs[i];
+        int dup = -1;
+        for (int k = 0; k < pg->nimg; k++) if (seen[k] == seen[i] && pg->imgs[k].px) { dup = k; break; }
+        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
+        else if (load_image(ld, pg, u, &pi) < 0) continue;
+        pg->imgs[pg->nimg] = pi;
+        seen[pg->nimg] = seen[i];
+        __atomic_store_n(&pg->nimg, pg->nimg + 1, __ATOMIC_RELEASE);
+        dirty = 1;
+        int lastimg = i == ni - 1;
+        uint64_t now = ld->fetch->now_ms ? ld->fetch->now_ms(ld->fetch->ctx) : 0;
+        if (!lastimg && ld->fetch->now_ms && now - last < 300) continue;
+        last = now;
+        L = make_layout(ld, pg, &err);
+        if (L) { b_page_ref(pg); ld->publish(ld->user, pg, L, lastimg); b_page_unref(pg); dirty = 0; }
+    }
+    if (dirty || ni) {                                      /* final layout (also covers failed last images) */
+        L = make_layout(ld, pg, &err);
+        if (L) { b_page_ref(pg); ld->publish(ld->user, pg, L, 1); b_page_unref(pg); }
+    }
+    if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) { strcpy(ld->err, "cancelled"); b_page_unref(pg); return 0; }
+    return pg;
+}
+
+/* ---- anchors ----------------------------------------------------------------------------------------------- */
+static const struct b_box *anchor_rec(const struct b_box *b, const char *name, int ox, int oy, int depth, int *y)
+{
+    int ay = oy + b->y;
+    if (b->node && b->kind == BK_BLOCK) {
+        const char *id = b_attr(b->node, "id");
+        if (id && !strcmp(id, name)) { *y = ay; return b; }
+    }
+    if (depth > 100) return 0;
+    int cy = ay + b->bor[0] + b->pad[0];
+    if (b->kind == BK_LINE) cy = ay;
+    for (const struct b_box *c = b->first; c; c = c->next) { const struct b_box *r = anchor_rec(c, name, 0, cy, depth + 1, y); if (r) return r; }
+    return 0;
+}
+
+int b_layout_anchor_y(const struct b_layout *L, const char *name, int *page_y)
+{
+    if (!L->root || !name || !*name) return 0;
+    int y = 0;
+    if (!anchor_rec(L->root, name, 0, 0, 0, &y)) return 0;
+    *page_y = y;
+    return 1;
+}

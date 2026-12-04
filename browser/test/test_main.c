@@ -13,6 +13,8 @@ void test_css(void);
 void test_layout(void);
 void test_paint(void);
 void test_encoding(void);
+void test_url(void);
+void test_page(void);
 const char *bt_fixdir;
 extern int bt_verbose;
 
@@ -25,6 +27,8 @@ int main(int argc, char **argv)
     test_layout();
     test_paint();
     test_encoding();
+    test_url();
+    test_page();
     printf("browser tests: %d checks, %d failures\n", bt_checks, bt_fails);
     return bt_fails ? 1 : 0;
 }
