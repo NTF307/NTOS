@@ -5,7 +5,6 @@
 
 #define PDEPTH 100
 
-static int px_of(int32_t v) { return v >= 0 ? (v + 32) / V_FP : -((-v + 32) / V_FP); }
 static int imax(int a, int b) { return a > b ? a : b; }
 static int imin(int a, int b) { return a < b ? a : b; }
 #define OPAQUE_WHITE (NTOS_M_ALPHA | NTOS_M_RGB)
