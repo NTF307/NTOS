@@ -82,20 +82,33 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     is checked in QEMU.
 19. **feat/persist goes back for a rebase** instead of me resolving it: its USB stick replug change touched the old MSC
     code in xhci.c, which the USB core just moved to usb_msc.c. The storage author knows exactly what moved.
+20. **Summer time uses four built-in rules (EU, US, AU, NZ) instead of a tz database.** These four rules cover
+    almost every user in those regions and cost about 1 KB. A full database is ~400 KB and belongs on an add-on disk.
+    Each time zone in Settings has its rule. An old time.conf without `dst=` gets the obvious rule for its offset
+    (UTC+1/+2 → EU, US offsets → US, ...), so nobody's clock moves by an hour after updating.
+21. **USB devices are listed by the USB core itself.** It keeps a small registry (bind adds, unbind removes) instead
+    of each class driver reporting. That way devices with no driver also show up as "No driver", same as PCI.
+22. **Picture wallpapers are made once, by the apps, not by the desktop.** Settings / Image Viewer decode the picture
+    and shrink it to just cover the screen, then write raw pixels to /etc/wallpaper.bin (RAM). The desktop only reads
+    that file, so it needs no image decoders (it stays small) and a broken picture can never crash it. /etc is
+    lost at restart, so desktop.conf remembers the picture's path. At boot the desktop runs `imgview --wallpaper` to
+    make the file again. If the picture is gone, the desktop shows the gradient.
+23. **mkfloppy keeps lower-case names** by giving them a VFAT long name. A plain 8.3 entry showed up as WALL.BMP,
+    and NTOS file names are case-sensitive.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
 | Page | What you can do | Saved in |
 |---|---|---|
-| Appearance | light / dark (accent colours + wallpaper: in progress) | /config/desktop.conf |
-| Date & time | 12/24 h clock, time zone, "PC clock keeps local time", internet time on/off, Sync now, Set date and time | desktop.conf, time.conf |
+| Appearance | light / dark, 7 accent colours, wallpaper: Shapes / Gradient / Plain / Fox / your own picture | /config/desktop.conf |
+| Date & time | 12/24 h clock, time zone with summer time (EU/US/AU/NZ), "PC clock keeps local time", internet time on/off, Sync now, Set date and time | desktop.conf, time.conf |
 | Keyboard | 9 layouts | keyboard.conf |
 | Mouse (new) | pointer speed 1-10, acceleration, left-handed, natural scrolling | mouse.conf |
 | Network | DHCP / manual address | network.conf |
 | Sound | master volume, Play test sound (new) | sound.conf |
 | Display | live resolution (QEMU, VMware) | display.conf |
 | Storage | RAM drives; where settings are saved, Save now (new) | - |
-| Devices (new) | hardware list with drivers, Save list to a file | - |
+| Devices (new) | PCI + USB devices (vendor, kind, speed) with drivers, disks; Save list to a file | - |
 | About | version, credits | - |
 
 Under the hood: new syscalls SYS_TIME_CONFIG, SYS_RTC_SET, SYS_INPUT_CONFIG, SYS_DEV_LIST; shell commands `date`
@@ -106,10 +119,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/accent (ntos-f1) | Accent colours (7) + wallpaper styles (4) in Settings > Appearance; **Intel igb NIC driver** (82576/I350/I210/I211); **vmxnet3 driver**; mkfloppy long names | host apps 1048/0; qemutest theme, gui, nic igb + vmxnet3 (PIIX, Q35) pass; vmwaretest vmxnet3-uefi pass. Floppy free 935,424 |
-| feat/browser4 (ntos-e1) | Browser forms (inputs, select, POST, DuckDuckGo start page) | full suite running |
-| feat/browser5 (ntos-e1) | grid, calc(), positioning, bookmarks, back/forward buttons, downloads, error pages (host browser 1032/0, qemutest 114/0) | review after browser4 |
-| feat/persist (ntos-51) | virtio-blk, SD cards, AHCI CD, panic dump to disk, USB stick replug, write-behind everywhere (qemutest 136/0 on its tree) | rebasing onto the USB core |
+| feat/accent (ntos-f1) | Accent colours (7) + wallpaper styles; **picture wallpaper**; **summer time**; **USB devices list**; **Intel igb NIC driver** (82576/I350/I210/I211); **vmxnet3 driver**; mkfloppy long names | full suite on the first part: qemutest 120/0 (rest running); host apps 1087/0 with picture wallpaper; qemutest theme (picture regenerated at boot) pass. Floppy free 919,552 |
+| feat/browser5 (ntos-e1) | grid, calc(), positioning, bookmarks, back/forward buttons, downloads, error pages (host browser 1032/0, qemutest 114/0) | waiting for its merge of main |
+| feat/persist (ntos-51) | virtio-blk, SD cards, AHCI CD, panic dump to disk, USB stick replug, write-behind everywhere | merged with main as 3612fc8 (qemutest 136/0, usbtest 14/0, host 357/0): review after accent |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

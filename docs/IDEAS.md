@@ -110,7 +110,8 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** MPEG-1 video, ~30-40 KB (was on hold).
 - **idea** PDF viewer (text + images), ~60-100 KB.
 - **idea** Games: minesweeper, solitaire, snake, falling blocks, ~5-15 KB each.
-- **idea** Picture wallpapers (a JPEG/PNG from the disk, or a few bundled on the add-on disk, ~20-60 KB each).
+- **done** Picture wallpapers: any PNG/JPEG/BMP from Settings or Image Viewer (ntos-f1). Bundled pictures on the
+  add-on disk: **idea**.
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
 - **idea** Package-free app installer from /disk, ~5 KB.
 
@@ -124,8 +125,13 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Sound: Play test sound. Storage: where settings are saved, Save now.
 - **done** Appearance: 7 accent colours and 4 drawn wallpaper styles (Shapes, Gradient, Plain, Fox), live in every
   window, saved in desktop.conf (ntos-f1).
-- **idea** Daylight saving rules per region (needs a small tz table; for now pick the offset in use).
-- **idea** USB devices in the Devices page (after the shared USB core).
+- **done** Summer time: EU, US, Australia (south-east) and New Zealand rules; each time zone has its rule; an old
+  time.conf is given a rule (ntos-f1).
+- **idea** Full tz database (historic rules, more regions) on the add-on disk.
+- **done** USB devices in the Devices page and `devices`: port, vendor:product, vendor name, kind, speed, driver.
+- **done** Picture wallpaper: Settings > Appearance "Picture" tile and Image Viewer "File > Set as wallpaper";
+  the picture is remembered (desktop.conf picture=) and made again at boot.
+- **idea** Picture tile in Settings showing the chosen picture instead of a drawn landscape.
 - **idea** Users/password lock screen; default apps; notifications settings.
 
 ## System / power
