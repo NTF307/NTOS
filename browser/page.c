@@ -259,7 +259,7 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
     b_page_unref(pg);
 
     uint64_t last = ld->fetch->now_ms ? ld->fetch->now_ms(ld->fetch->ctx) : 0;
-    int dirty = 0;
+    int dirty = 0, final_sent = 0;
     uint32_t seen[B_MAX_IMG];
     for (int i = 0; i < ni; i++) {
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
@@ -285,9 +285,9 @@ struct b_page *b_page_load(struct b_load *ld, const char *url)
         if (!lastimg && ld->fetch->now_ms && now - last < 300) continue;
         last = now;
         L = make_layout(ld, pg, &err);
-        if (L) { b_page_ref(pg); ld->publish(ld->user, pg, L, lastimg); b_page_unref(pg); dirty = 0; }
+        if (L) { b_page_ref(pg); ld->publish(ld->user, pg, L, lastimg); b_page_unref(pg); dirty = 0; if (lastimg) final_sent = 1; }
     }
-    if (dirty || ni) {                                      /* final layout (also covers failed last images) */
+    if (!final_sent && (dirty || ni)) {                     /* final layout (also covers failed last images) */
         L = make_layout(ld, pg, &err);
         if (L) { b_page_ref(pg); ld->publish(ld->user, pg, L, 1); b_page_unref(pg); }
     }

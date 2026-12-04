@@ -808,7 +808,12 @@ static void place_block(struct flow *f, const struct b_node *n, const struct b_s
     else b = layout_box(c, f, n, s, R - L, f->defh, AUTO, 0, L + ml_est, y_est, 0);
     c->mk_valid = 0;
     int mt = nz(b->mar[0]), mb = nz(b->mar[2]);
-    if (b->h == 0 && b->kind == BK_BLOCK && !(s->display == K_list_item)) {
+    if (b->h == 0 && b->kind == BK_BLOCK && !(s->display == K_list_item) && cl > f->y) {      /* an empty clearing block still clears */
+        if (f->top_open) { f->esc_mt = mcoll(f->esc_mt, mt); f->top_open = 0; }
+        f->y = cl;
+        f->pend_mb = 0;
+        b->y = f->y;
+    } else if (b->h == 0 && b->kind == BK_BLOCK && !(s->display == K_list_item)) {
         if (f->top_open) f->esc_mt = mcoll(f->esc_mt, mcoll(mt, mb));
         else f->pend_mb = mcoll(f->pend_mb, mcoll(mt, mb));
         b->y = f->y;

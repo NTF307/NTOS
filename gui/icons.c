@@ -131,6 +131,16 @@ void ntos_icon_draw(struct ntos_gc *gc, const struct ntos_theme *th, int icon, i
         circle(&c, 36, 45, 5, th->accent); circle(&c, 50, 45, 5, th->accent); circle(&c, 64, 45, 5, th->accent);
         break;
     }
+    case NTOS_ICON_APP_BROWSER:                    /* globe: disc, two meridians and two parallels */
+        tile(&c);
+        circle(&c, 50, 50, 31, cream);
+        circle(&c, 50, 50, 28, th->accent);
+        circle(&c, 50, 50, 17, cream);  circle(&c, 50, 50, 14, th->accent);
+        rrect(&c, 47, 20, 6, 60, 3, cream);
+        rrect(&c, 20, 47, 60, 6, 3, cream);
+        rrect(&c, 26, 33, 48, 4, 2, cream);
+        rrect(&c, 26, 63, 48, 4, 2, cream);
+        break;
     case NTOS_ICON_APP_VIDEO: {
         static const int16_t PL[] = { 40, 36, 40, 66, 66, 51 };
         tile(&c);
@@ -194,6 +204,7 @@ int ntos_icon_for_app_id(const char *id)
     if (!strcmp(id, "settings")) return NTOS_ICON_APP_SETTINGS;
     if (!strcmp(id, "about")) return NTOS_ICON_APP_ABOUT;
     if (!strcmp(id, "claude-gui")) return NTOS_ICON_APP_CLAUDE;
+    if (!strcmp(id, "browser")) return NTOS_ICON_APP_BROWSER;
     if (!strcmp(id, "video")) return NTOS_ICON_APP_VIDEO;
     if (!strcmp(id, "power")) return NTOS_ICON_POWER;
     return NTOS_ICON_APP_GENERIC;
@@ -214,6 +225,7 @@ int ntos_icon_for_title(const char *t)
     if (ends_with(t, "Files")) return NTOS_ICON_APP_FILES;
     if (ends_with(t, "Settings")) return NTOS_ICON_APP_SETTINGS;
     if (ends_with(t, "About NTOS")) return NTOS_ICON_APP_ABOUT;
+    if (ends_with(t, "Browser")) return NTOS_ICON_APP_BROWSER;
     if (!strcmp(t, "Claude")) return NTOS_ICON_APP_CLAUDE;
     return NTOS_ICON_APP_GENERIC;
 }

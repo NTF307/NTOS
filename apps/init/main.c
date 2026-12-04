@@ -65,6 +65,14 @@ static void claudegui(const char *base)
     if (pid < 0) printf("init: cannot start claude-gui (%d)\n", pid);
 }
 
+/* browsertest=<url>: open the browser on a page; does not wait (qemutest clicks in it) */
+static void browsertest(const char *url)
+{
+    const char *argv[3] = { "/sys/bin/browser", url, 0 };
+    int pid = sys_spawn(argv[0], argv);
+    if (pid < 0) printf("init: cannot start browser (%d)\n", pid);
+}
+
 /* playtest=<hz>: play a 1.5 s tone through the mixer (qemutest records it with -audiodev wav) */
 static void playtest(const char *hz)
 {
@@ -111,7 +119,7 @@ static void claudetest(const char *base)
 int main(int argc, char **argv)
 {
     int gui = 0, dark = 0;
-    const char *nt = 0, *ct = 0, *pt = 0, *cgu = 0, *pwt = 0;
+    const char *nt = 0, *ct = 0, *pt = 0, *cgu = 0, *pwt = 0, *brt = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gui")) gui = 1;
         if (!strcmp(argv[i], "--dark")) dark = 1;
@@ -119,6 +127,7 @@ int main(int argc, char **argv)
         if (!strncmp(argv[i], "--claudetest=", 13)) ct = argv[i] + 13;
         if (!strncmp(argv[i], "--playtest=", 11)) pt = argv[i] + 11;
         if (!strncmp(argv[i], "--claudegui=", 12)) cgu = argv[i] + 12;
+        if (!strncmp(argv[i], "--browsertest=", 14)) brt = argv[i] + 14;
         if (!strncmp(argv[i], "--powertest=", 12)) pwt = argv[i];       /* handed to the desktop as is */
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
@@ -131,6 +140,7 @@ int main(int argc, char **argv)
         if (nt) nettest(nt);
         if (ct) claudetest(ct);
         if (cgu) claudegui(cgu);
+        if (brt) browsertest(brt);
         if (pt) playtest(pt);
         for (;;) {
             int status = 0;
