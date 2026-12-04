@@ -167,6 +167,7 @@ int main(int argc, char **argv)
         if (!strncmp(argv[i], "--claudegui=", 12)) cgu = argv[i] + 12;
         if (!strncmp(argv[i], "--browsertest=", 14)) brt = argv[i] + 14;
         if (!strncmp(argv[i], "--powertest=", 12)) pwt = argv[i];       /* handed to the desktop as is */
+        if (!strncmp(argv[i], "--mode=", 7) && !pwt) pwt = argv[i];       /* mode=WxH: the desktop switches to it (qemutest) */
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
     keyboard_conf();

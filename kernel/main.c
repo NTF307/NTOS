@@ -90,9 +90,14 @@ static void kmain(void)
     kprintf(vfs_sys_files() > 0 ? "NTOS: vfs ok files=%d\n" : "NTOS: vfs FAIL files=%d\n", vfs_sys_files());
     blk_init();
     diskfs_mount_boot();
+    diskfs_mount_cdrom();
     persist_restore();                                         /* /config comes back before the first process starts */
+    logdisk_start();                                           /* log=disk: boot log to /disk/LOG.TXT */
     const char *dt = cmdline_get("disktest");
-    if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();
+    if (dt && !strncmp(dt, "usbio", 5)) diskfs_usbio_start();
+    else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
+    else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
+    else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();
     else if (dt && !strncmp(dt, "churn", 5)) diskfs_churn();
     else if (dt && !strncmp(dt, "persist", 7)) diskfs_persist_test(strcmp(dt, "persist-nosync") != 0);
     else if (cmdline_has("disktest")) diskfs_selftest();

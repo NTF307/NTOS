@@ -12,6 +12,7 @@
 #include "proc.h"
 #include "input.h"
 #include "../gui/wm/wm.h"
+#include "display.h"
 #include "../gui/splash.h"
 
 #define MAX_KWIN 128
@@ -269,6 +270,9 @@ static int ensure_wm(void)                              /* mutex held */
     return 0;
 }
 
+static int display_set(uint32_t w, uint32_t h);
+static int64_t display_modes(uint64_t uout, int max);
+
 /* ---- system calls ---------------------------------------------------------------------------------------------- */
 static int owns(struct proc *p, int id, struct kwin **out)
 {
@@ -503,6 +507,8 @@ int64_t gfx_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint6
         return copy_to_user((void *)a0, &si, sizeof si) ? -NTOS_EFAULT : 0;
     }
     case SYS_CLIPBOARD_SET: case SYS_CLIPBOARD_GET: return clipboard(nr, a0, a1);
+    case SYS_DISPLAY_MODES: return display_modes(a0, (int)a1);
+    case SYS_DISPLAY_SET: return display_set((uint32_t)a0, (uint32_t)a1);
     case SYS_WIN_LIST: case SYS_WIN_ACTIVATE: case SYS_WIN_MINIMIZE: case SYS_WIN_CLOSE_REQ: case SYS_WIN_WORK_AREA:
         return priv_calls(p, nr, a0, a1);
     }
@@ -517,6 +523,52 @@ void gfx_proc_exit(struct proc *p)
         if (kw[i].id && kw[i].owner == p) destroy_locked(&kw[i]);
     mutex_unlock(&wm_mx);
     comp_kick();
+}
+
+/* ---- live display mode change (display.h drivers) ------------------------------------------------------------ */
+static int display_set(uint32_t w, uint32_t h)
+{
+    const struct display_drv *d = display_get();
+    if (!d) return -NTOS_ENODEV;
+    struct ntos_display_mode m[NTOS_DISPLAY_MODES_MAX];
+    int n = d->modes(m, NTOS_DISPLAY_MODES_MAX), ok = 0;
+    for (int i = 0; i < n; i++) if (m[i].width == w && m[i].height == h) ok = 1;
+    if (!ok) return -NTOS_EINVAL;
+    mutex_lock(&wm_mx);
+    if (w == (uint32_t)screen.width && h == (uint32_t)screen.height) { mutex_unlock(&wm_mx); return 0; }
+    size_t pages = ((size_t)w * h * 4 + PAGE_SIZE - 1) / PAGE_SIZE;
+    paddr_t p = pmm_alloc_contig(pages, 1, 0);                     /* the new back buffer first: no half switch */
+    if (!p) { mutex_unlock(&wm_mx); return -NTOS_ENOMEM; }
+    struct ntos_framebuffer nf;
+    int r = d->set(w, h, &nf);
+    if (r < 0) { pmm_free(p, pages); mutex_unlock(&wm_mx); return r; }
+    fb_init(&nf);
+    fb_set_update(d->update);
+    size_t old_pages = ((size_t)screen.width * screen.height * 4 + PAGE_SIZE - 1) / PAGE_SIZE;
+    paddr_t old = V2P(screen.pixels);
+    memset(P2V(p), 0, pages * PAGE_SIZE);
+    screen.pixels = P2V(p);
+    screen.width = (int32_t)w; screen.height = (int32_t)h; screen.stride = (int32_t)w;
+    pmm_free(old, old_pages);
+    input_set_screen((int)w, (int)h);
+    if (wm) wm_screen_changed(wm);
+    else { struct ntos_rect all = { 0, 0, (int32_t)w, (int32_t)h }; present_rect(&all); }
+    mutex_unlock(&wm_mx);
+    kprintf("NTOS: display: %ux%u (%s)\n", w, h, d->name);
+    comp_kick();
+    return 0;
+}
+
+static int64_t display_modes(uint64_t uout, int max)
+{
+    const struct display_drv *d = display_get();
+    if (!d) return -NTOS_ENODEV;
+    struct ntos_display_mode m[NTOS_DISPLAY_MODES_MAX];
+    if (max > NTOS_DISPLAY_MODES_MAX) max = NTOS_DISPLAY_MODES_MAX;
+    if (max < 0) return -NTOS_EINVAL;
+    int n = d->modes(m, max);
+    if (n > 0 && copy_to_user((void *)uout, m, (size_t)n * sizeof m[0])) return -NTOS_EFAULT;
+    return n;
 }
 
 /* the boot stages drive the splash progress bar (overrides the weak default in main.c) */

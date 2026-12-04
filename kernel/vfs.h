@@ -73,6 +73,9 @@ void persist_mkdir(const char *abs);
 void persist_removed(const char *abs);
 void persist_renamed(const char *from, const char *to);
 void persist_status(struct ntos_persist_status *out);
+void logdisk_start(void);                                                                 /* log=disk: the boot log is also written to /disk/LOG.TXT */
+void persist_flush(void);                                                                 /* wait until queued /config saves are on the medium */
+int  diskfs_boot_slow(void);                                                              /* the boot medium is slow (floppy): /config is saved by a thread */
 void vfs_sync(void);                                                                     /* flush every disk volume */
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */
@@ -114,6 +117,7 @@ void netfile_close(int sock);
 void audiofile_close(int slot);
 ssize_t audiofile_write(struct file *f, const void *buf, size_t n, int user);
 int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2);
+void audio_media_key(uint8_t usage);   /* keyboard Mute / Volume Up / Volume Down (HID usages 0x7F..0x81): master volume */
 struct proc;
 int64_t net_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 void net_start(void);

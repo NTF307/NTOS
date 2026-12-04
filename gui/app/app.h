@@ -79,6 +79,10 @@ struct app_env {
     /* optional: master volume. set 0..100 applies it and remembers it (/config/sound.conf); set < 0 only reads.
      * Returns the percent, or -errno (-NTOS_ENODEV: no sound device). */
     int (*master_volume)(void *ctx, int set);
+    /* optional: live display modes. display_modes fills out (largest first) -> count, or -NTOS_ENODEV when the
+     * resolution can only be chosen at boot. display_set switches now and remembers it (/config/display.conf). */
+    int (*display_modes)(void *ctx, struct ntos_display_mode *out, int max);
+    int (*display_set)(void *ctx, int w, int h);
 };
 
 /* menu bar / popup menu items */

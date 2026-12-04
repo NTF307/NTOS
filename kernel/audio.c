@@ -223,3 +223,18 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
 }
 
 int audio_present(void) { return adev != 0; }
+
+/* Volume keys on any keyboard work everywhere, like on other systems: steps of 5 %, Mute toggles back to the
+ * level it had. Not saved; Settings > Sound is where the start-up level is chosen. */
+void audio_media_key(uint8_t usage)
+{
+    static uint32_t before_mute;
+    if (!adev) return;
+    spin_lock(&amx);
+    if (usage == 0x7F) { if (master) { before_mute = master; master = 0; } else master = before_mute ? before_mute : 50; }
+    else if (usage == 0x80) master = master + 5 > 100 ? 100 : master + 5;
+    else if (usage == 0x81) master = master < 5 ? 0 : master - 5;
+    uint32_t v = master;
+    spin_unlock(&amx);
+    kprintf("NTOS: audio: volume %u%%\n", v);
+}

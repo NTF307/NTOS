@@ -493,6 +493,22 @@ static void bar_event(struct shell *s, const struct ntos_event *e)
     }
 }
 
+/* the screen changed size: the wm already resized the desktop window; follow with the taskbar and work area */
+static void screen_resized(struct shell *s)
+{
+    struct ntos_screen_info si;
+    s->wm.screen_info(s->wm.ctx, &si);
+    if (si.width == s->w && si.height == s->h) return;
+    s->w = si.width; s->h = si.height;
+    s->wm.set(s->wm.ctx, s->bar, NTOS_WINP_SIZE, (uint64_t)(uint32_t)s->w | (uint64_t)NTOS_TASKBAR_H << 32);
+    s->wm.set(s->wm.ctx, s->bar, NTOS_WINP_POS, (uint64_t)(uint32_t)(s->h - NTOS_TASKBAR_H) << 32);
+    struct ntos_rect work = ntos_rect_make(0, 0, s->w, s->h - NTOS_TASKBAR_H);
+    s->wm.set_work_area(s->wm.ctx, &work);
+    if (s->menu) close_menu(s);
+    draw_wallpaper(s);
+    draw_taskbar(s);
+}
+
 /* ------------------------------------------------------------------ public */
 int shell_init(struct shell *s, const struct ntos_wm_client *wm, const struct shell_env *env,
                const struct ntos_theme *th)
@@ -559,7 +575,8 @@ void shell_poll(struct shell *s)
     while (s->menu && s->wm.next_event(s->wm.ctx, s->menu, &e)) menu_event(s, &e);
     while (s->about && s->wm.next_event(s->wm.ctx, s->about, &e)) about_event(s, &e);
     while (s->power_win && s->wm.next_event(s->wm.ctx, s->power_win, &e)) power_event(s, &e);
-    while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e)) { /* desktop click: nothing to do */ }
+    while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e))
+        if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
 
     if (s->wm.get_dark) {                                 /* system theme changed (Settings) */
         int dark = s->wm.get_dark(s->wm.ctx);

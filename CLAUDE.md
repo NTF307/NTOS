@@ -14,6 +14,10 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
   the coordinator with the branch name, what works, test output (pass/fail counts),
   and anything left undone. Don't merge into main yourself.
 
+## Feature notes
+- Every feature discussed with the owner (or proposed in a report) goes into `docs/IDEAS.md` with its status
+  (done / doing / planned / idea / no). Workers send additions to the coordinator, who keeps the file.
+
 ## Toolchain (native Windows, no WSL)
 - clang/lld (LLVM 23), NASM 3, QEMU 11, Python 3.12. Paths are discovered by
   `tools/toolchain.py` — import it instead of hardcoding paths.
@@ -41,6 +45,10 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
   font files may also be SIL OFL).
   Vendor it under `third_party/<name>/` with its LICENSE file, and note it in
   `docs/THIRD_PARTY.md`.
+- Exception, decided by the owner: redistributable binary firmware (e.g. AMD GPU microcode) may ship
+  ONLY on a separate add-on disk (first one: "AMD-Driver"), never on the main NTOS floppy and never
+  committed to this repo. A build script downloads it from linux-firmware at a pinned commit, checks
+  SHA-256 hashes, and packs it with its license text. The NTOS driver code that loads it is ours (GPL).
 - License: GPL-3.0-or-later with the attribution terms in `NOTICE`. Every
   source file we write (C, headers, asm, Python) starts with these two lines,
   in that language's comment syntax:

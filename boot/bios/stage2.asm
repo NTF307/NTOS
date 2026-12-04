@@ -41,6 +41,7 @@ E820_ADDR    equ 0x24000
 VBEC_SEG     equ 0x2500
 VBEM_SEG     equ 0x2520
 VBEM_ADDR    equ 0x25200
+EDID_SEG     equ 0x2540                  ; 0x25400: EDID block (128 B)
 KERNEL_STAGE equ 0x1000000
 RAMDISK_STAGE equ 0x1200000
 CMDLINE_STAGE equ 0x1400000
@@ -535,9 +536,45 @@ copy_up:                                        ; bounce buffer -> [cur_dst], ru
         ret
 
 ; --------------------------------------------------------------------------
-; VBE: prefer 1024x768x32, then 800x600x32, then the same sizes at 24 bpp.
+; VBE mode choice. Target (exact match wins): res=WxH from CMDLINE.TXT, else the monitor's preferred
+; mode from EDID (VBE/DDC 4F15h). Otherwise the largest mode within a limit: res=, or the EDID mode capped at
+; 1920x1200 (software compositing), or 1024x768 with no EDID; the monitor's aspect ratio first, then the largest.
+; 32 bpp beats 24 bpp. Direct colour + LFB only.
 vbe_setup:
-        mov byte [best_rank], 0xFF
+        mov dword [best_score], 0xFFFFFFFF
+        mov dword [want_w], 0                   ; want_w, want_h (words): the monitor's / res= size, for the aspect
+        mov dword [ex_w], 0                     ; ex_w, ex_h: the exact mode to take if offered
+        mov word [lim_w], 1024
+        mov word [lim_h], 768
+        call parse_res
+        cmp word [want_w], 0
+        jne .haveres
+        call read_edid
+        cmp word [want_w], 0
+        je .limits_done
+        mov ax, [want_w]                        ; EDID: limit = min(native, 1920x1200); exact only within it
+        mov bx, [want_h]
+        mov [ex_w], ax
+        mov [ex_h], bx
+        cmp ax, 1920
+        jbe .lw
+        mov ax, 1920
+        mov word [ex_w], 0
+.lw:    mov [lim_w], ax
+        cmp bx, 1200
+        jbe .lh
+        mov bx, 1200
+        mov word [ex_w], 0
+.lh:    mov [lim_h], bx
+        jmp .limits_done
+.haveres:
+        mov ax, [want_w]
+        mov [lim_w], ax
+        mov [ex_w], ax
+        mov ax, [want_h]
+        mov [lim_h], ax
+        mov [ex_h], ax
+.limits_done:
         mov ax, VBEC_SEG
         mov es, ax
         xor di, di
@@ -572,33 +609,57 @@ vbe_setup:
         jne .scan
         cmp byte [es:27], 6                     ; direct colour
         jne .scan
-        mov ax, [es:18]
-        mov dx, [es:20]
-        mov bl, [es:25]
-        xor bh, bh
-        cmp ax, 1024
-        jne .t800
-        cmp dx, 768
+        xor ebx, ebx                            ; ebx = 1 if 24 bpp
+        cmp byte [es:25], 32
+        je .bppok
+        cmp byte [es:25], 24
         jne .scan
-        jmp .bpp
-.t800:  cmp ax, 800
-        jne .scan
-        cmp dx, 600
-        jne .scan
-        mov bh, 1
-.bpp:   cmp bl, 32
-        je .rk
-        cmp bl, 24
-        jne .scan
-        add bh, 2
-.rk:    cmp bh, [best_rank]
+        inc ebx
+.bppok: mov ax, [es:18]                         ; width
+        mov dx, [es:20]                         ; height
+        cmp ax, [ex_w]
+        jne .notexact
+        cmp dx, [ex_h]
+        jne .notexact
+        mov eax, ebx                            ; exact: score 0 / 1
+        jmp .rk
+.notexact:
+        cmp ax, 640
+        jb .scan
+        cmp ax, [lim_w]
+        ja .scan
+        cmp dx, [lim_h]
+        ja .scan
+        movzx eax, ax
+        movzx edx, dx
+        push eax
+        push edx
+        imul eax, edx                           ; area
+        neg eax
+        add eax, 0x10000000
+        shl eax, 1
+        add eax, ebx                            ; (2^28 - area) * 2 + bpp24
+        mov ebp, eax
+        pop edx                                 ; h
+        pop eax                                 ; w
+        cmp word [want_w], 0
+        je .aspok
+        movzx ecx, word [want_h]
+        imul eax, ecx                           ; w * want_h
+        movzx ecx, word [want_w]
+        imul edx, ecx                           ; h * want_w
+        cmp eax, edx
+        je .aspok
+        add ebp, 0x40000000                     ; other aspect ratio than the monitor: only if nothing matches
+.aspok: mov eax, ebp
+.rk:    cmp eax, [best_score]
         jae .scan
-        mov [best_rank], bh
+        mov [best_score], eax
         mov ax, [cur_mode]
         mov [best_mode], ax
         jmp .scan
 .scanned:
-        cmp byte [best_rank], 0xFF
+        cmp dword [best_score], 0xFFFFFFFF
         je .none
         mov ax, VBEM_SEG
         mov es, ax
@@ -629,6 +690,110 @@ vbe_setup:
 .none:  xor ax, ax
         mov es, ax
         mov dword [PARAMS + P_VBE_OK], 0
+        ret
+
+; --------------------------------------------------------------------------
+; res=WxH anywhere in CMDLINE.TXT (at the start or after a space) -> want_w/want_h. Reads it through FS (unreal).
+parse_res:
+        mov ecx, [PARAMS + P_CSIZE]
+        cmp dword [PARAMS + P_CADDR], 0
+        je .done
+        mov esi, CMDLINE_STAGE
+        lea edi, [esi + ecx]                    ; end
+.find:  lea eax, [esi + 4]
+        cmp eax, edi
+        ja .done
+        cmp dword [fs:esi], 0x3D736572          ; "res="
+        jne .next
+        cmp esi, CMDLINE_STAGE
+        je .hit
+        cmp byte [fs:esi - 1], ' '
+        je .hit
+.next:  inc esi
+        jmp .find
+.hit:   add esi, 4
+        call .num
+        jc .done
+        mov bx, ax
+        cmp esi, edi
+        jae .done
+        mov al, [fs:esi]
+        or al, 0x20
+        cmp al, 'x'
+        jne .done
+        inc esi
+        call .num
+        jc .done
+        cmp bx, 320                             ; sane: 320x200 .. 8192x8192
+        jb .done
+        cmp ax, 200
+        jb .done
+        mov [want_w], bx
+        mov [want_h], ax
+.done:  ret
+.num:   xor eax, eax                            ; decimal at fs:esi -> ax, CF if none or > 8192
+        xor edx, edx
+.d:     cmp esi, edi
+        jae .de
+        movzx edx, byte [fs:esi]
+        sub dl, '0'
+        cmp dl, 9
+        ja .de
+        imul eax, 10
+        add eax, edx
+        cmp eax, 8192
+        ja .bad
+        inc esi
+        jmp .d
+.de:    test eax, eax
+        jz .bad
+        clc
+        ret
+.bad:   stc
+        ret
+
+; --------------------------------------------------------------------------
+; EDID block 0 via VBE/DDC (4F15h) -> want_w/want_h from the first detailed timing (the preferred mode).
+read_edid:
+        mov ax, 0x4F15                          ; capabilities first: some BIOSes lack DDC
+        xor bx, bx
+        xor cx, cx
+        xor di, di
+        push es
+        mov dx, EDID_SEG
+        mov es, dx
+        int 0x10
+        cmp ax, 0x004F
+        jne .out
+        mov ax, 0x4F15
+        mov bl, 1                               ; read EDID
+        xor cx, cx
+        xor dx, dx
+        xor di, di
+        int 0x10
+        cmp ax, 0x004F
+        jne .out
+        cmp dword [es:0], 0xFFFFFF00            ; header 00 FF FF FF FF FF FF 00
+        jne .out
+        cmp dword [es:4], 0x00FFFFFF
+        jne .out
+        cmp word [es:54], 0                     ; pixel clock 0: not a timing descriptor
+        je .out
+        movzx ax, byte [es:58]
+        and al, 0xF0
+        shl ax, 4
+        mov al, [es:56]                         ; width = byte 56 | (byte 58 & 0xF0) << 4
+        movzx dx, byte [es:61]
+        and dl, 0xF0
+        shl dx, 4
+        mov dl, [es:59]                         ; height = byte 59 | (byte 61 & 0xF0) << 4
+        cmp ax, 640
+        jb .out
+        cmp dx, 400
+        jb .out
+        mov [want_w], ax
+        mov [want_h], dx
+.out:   pop es
         ret
 
 ; --------------------------------------------------------------------------
@@ -741,8 +906,15 @@ run_len:    dw 0
 run_secs:   dw 0
 next_c:     dw 0
 cur_mode:   dw 0
+want_w:     dw 0
+want_h:     dw 0
+ex_w:       dw 0
+ex_h:       dw 0
+lim_w:      dw 0
+lim_h:      dw 0
 best_mode:  dw 0
 rs_lba:     dd 0
+best_score: dd 0
 data_lba:   dd 0
 cur_dst:    dd 0
 

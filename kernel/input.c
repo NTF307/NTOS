@@ -84,18 +84,30 @@ static const uint8_t set2_e0[0x80] = {
     [0x11] = 0xE6, [0x14] = 0xE4, [0x1F] = 0xE3, [0x27] = 0xE7, [0x4A] = 0x54, [0x5A] = 0x58, [0x69] = 0x4D,
     [0x6B] = 0x50, [0x6C] = 0x4A, [0x70] = 0x49, [0x71] = 0x4C, [0x72] = 0x51, [0x74] = 0x4F, [0x75] = 0x52,
     [0x7A] = 0x4E, [0x7D] = 0x4B,
+    /* multimedia keys (laptops, media keyboards): mute, volume, transport (NTOS_KEY_* in include/ntos/gfx.h) */
+    [0x23] = 0x7F, [0x32] = 0x80, [0x21] = 0x81, [0x34] = 0xE8, [0x3B] = 0xE9, [0x15] = 0xEA, [0x4D] = 0xEB,
 };
 
 static uint16_t kmods;
 static int caps;
 static int sc_e0, sc_break, sc_skip;
 static int scr_w = 1024, scr_h = 768;
+static int mx, my;                                    /* pointer position (also used by the mouse code below) */
 
-void input_set_screen(int w, int h) { scr_w = w; scr_h = h; }
+/* a live display mode change: the pointer range follows, and the pointer stays on screen */
+void input_set_screen(int w, int h)
+{
+    spin_lock(&src_lock);
+    scr_w = w; scr_h = h;
+    if (mx >= w) mx = w - 1;
+    if (my >= h) my = h - 1;
+    spin_unlock(&src_lock);
+}
 
 static void key_event(uint8_t usage, int down)
 {
     uint16_t bit = 0;
+    if (down && usage >= 0x7F && usage <= 0x81) audio_media_key(usage);   /* volume keys: global, still passed on */
     switch (usage) {
     case 0xE0: case 0xE4: bit = NTOS_MOD_CTRL; break;
     case 0xE1: case 0xE5: bit = NTOS_MOD_SHIFT; break;
@@ -155,7 +167,7 @@ static void kbd_byte(uint8_t b)
 }
 
 /* ---- mouse ------------------------------------------------------------------------------------------------ */
-static int mouse_id, mouse_n, mx, my, mouse_accel = 1;
+static int mouse_id, mouse_n, mouse_accel = 1;
 
 /* Pointer acceleration: slow moves stay 1:1 (precision), fast flicks cover distance: d + d*d/16. */
 static int accel(int d)
@@ -172,13 +184,14 @@ static void mouse_byte(uint8_t b)
 {
     if (mouse_n == 0 && !(b & 8)) return;                 /* out of sync */
     mpkt[mouse_n++] = b;
-    if (mouse_n < (mouse_id == 3 ? 4 : 3)) return;
+    if (mouse_n < (mouse_id >= 3 ? 4 : 3)) return;
     mouse_n = 0;
     int dx = mpkt[1], dy = mpkt[2], wheel = 0;
     if (mpkt[0] & 0x10) dx -= 256;
     if (mpkt[0] & 0x20) dy -= 256;
-    if (mouse_id == 3) { wheel = mpkt[3] & 15; if (wheel & 8) wheel -= 16; }
+    if (mouse_id >= 3) { wheel = mpkt[3] & 15; if (wheel & 8) wheel -= 16; }
     uint8_t now = mpkt[0] & 7;
+    if (mouse_id == 4) now |= (uint8_t)((mpkt[3] >> 1) & 0x18);          /* Explorer: buttons 4 (back), 5 (forward) */
     spin_lock(&src_lock);
     mouse_report(dx, dy, now, mbtn, wheel);
     spin_unlock(&src_lock);
@@ -200,7 +213,20 @@ void input_mouse_rel(int dx, int dy, uint8_t buttons_now, uint8_t buttons_prev, 
     spin_unlock(&src_lock);
 }
 
-/* dy and wheel in PS/2 sense: +dy up, +wheel down. buttons: bit0 left, bit1 right, bit2 middle. */
+/* Absolute pointer (USB tablet): x, y are 0..0xFFFF across the screen; buttons and wheel as for input_mouse_rel. */
+void input_mouse_abs(int x16, int y16, uint8_t buttons_now, uint8_t buttons_prev, int wheel)
+{
+    spin_lock(&src_lock);
+    int x = (int)((uint64_t)(unsigned)x16 * (uint64_t)scr_w / 0x10000u);
+    int y = (int)((uint64_t)(unsigned)y16 * (uint64_t)scr_h / 0x10000u);
+    int sa = mouse_accel;
+    mouse_accel = 0;                                              /* a position is not a motion: no acceleration */
+    mouse_report(x - mx, my - y, buttons_now, buttons_prev, -wheel);
+    mouse_accel = sa;
+    spin_unlock(&src_lock);
+}
+
+/* dy and wheel in PS/2 sense: +dy up, +wheel down. buttons: bit0 left, bit1 right, bit2 middle, bit3 back, bit4 forward. */
 static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel)
 {
     if (mouse_accel) { dx = accel(dx); dy = accel(dy); }
@@ -214,9 +240,9 @@ static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel)
     ev.mods = kmods;
     ev.x = mx; ev.y = my;
     if (dx || dy) { ev.type = NTOS_EV_MOUSE_MOVE; input_post(&ev); }
-    uint8_t diff = (uint8_t)((now ^ prev) & 7);
-    static const uint8_t btn_id[3] = { NTOS_BTN_LEFT, NTOS_BTN_RIGHT, NTOS_BTN_MIDDLE };
-    for (int i = 0; i < 3; i++)
+    uint8_t diff = (uint8_t)((now ^ prev) & 0x1F);
+    static const uint8_t btn_id[5] = { NTOS_BTN_LEFT, NTOS_BTN_RIGHT, NTOS_BTN_MIDDLE, NTOS_BTN_BACK, NTOS_BTN_FORWARD };
+    for (int i = 0; i < 5; i++)
         if (diff & (1 << i)) {
             ev.type = (now & (1 << i)) ? NTOS_EV_MOUSE_DOWN : NTOS_EV_MOUSE_UP;
             ev.button = btn_id[i];
@@ -386,7 +412,15 @@ int input_init(void)
             int id = rd(), id2 = rd();
             (void)id2;
             mouse_id = id == 3 ? 3 : 0;
-            if (id == 0 || id == 3) mouse = dev_send(1, 0xF4) == 0;
+            if (id == 3) {                                /* IntelliMouse Explorer: 5 buttons (back, forward) */
+                static const uint8_t magic5[] = { 200, 200, 80 };
+                for (int i = 0; i < 3; i++) { dev_send(1, 0xF3); dev_send(1, magic5[i]); }
+                dev_send(1, 0xF2);
+                int e = rd(), e2 = rd();
+                (void)e2;
+                if (e == 4) mouse_id = 4;
+            }
+            if (id == 0 || id == 3 || mouse_id == 4) mouse = dev_send(1, 0xF4) == 0;
         }
     }
     cfg = (cfg & ~0x40) | 1 | (mouse ? 2 : 0);
@@ -403,6 +437,6 @@ int input_init(void)
     for (int i = 0; i < 16 && (inb(P_CMD) & 1); i++) inb(P_DATA);
     if (!kbd) { kprintf("NTOS: input: no PS/2 keyboard\n"); return -1; }
     kprintf("NTOS: input: PS/2 keyboard (set 2, layout %s)%s\n", input_layout_name(),
-            !mouse ? ", no mouse" : vmmouse ? ", VMware absolute mouse (vmmouse)" : mouse_id == 3 ? ", mouse with wheel" : ", mouse");
+            !mouse ? ", no mouse" : vmmouse ? (mouse_id == 4 ? ", VMware absolute mouse (vmmouse), 5-button" : ", VMware absolute mouse (vmmouse)") : mouse_id == 4 ? ", 5-button mouse with wheel" : mouse_id == 3 ? ", mouse with wheel" : ", mouse");
     return 0;
 }

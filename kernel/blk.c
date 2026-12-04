@@ -5,17 +5,44 @@
 #include "blk.h"
 
 static struct blkdev *devs[BLK_MAX];
-static int ndevs;
+static int ndevs;                                 /* highest used slot + 1 */
 static struct mutex blk_mx = MUTEX_INIT;
+static struct mutex reg_mx = MUTEX_INIT;         /* the registry itself (not held during I/O) */
 
 int blk_register(struct blkdev *d)
 {
-    if (ndevs >= BLK_MAX) return -1;
-    devs[ndevs++] = d;
+    mutex_lock(&reg_mx);
+    int i = 0;
+    while (i < ndevs && devs[i]) i++;
+    if (i >= BLK_MAX) { mutex_unlock(&reg_mx); return -1; }
+    devs[i] = d;
+    if (i == ndevs) ndevs++;
+    mutex_unlock(&reg_mx);
     kprintf("NTOS: blk: %s %llu sectors (%llu MiB)%s\n", d->name, (unsigned long long)d->nsect,
             (unsigned long long)(d->nsect / 2048), d->ro ? " ro" : "");
     return 0;
 }
+void blk_unregister(struct blkdev *d)
+{
+    mutex_lock(&reg_mx);
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i] == d) { devs[i] = 0; break; }
+    while (ndevs && !devs[ndevs - 1]) ndevs--;
+    mutex_unlock(&reg_mx);
+}
+
+int blk_pin(struct blkdev *d)
+{
+    int r = -1;
+    mutex_lock(&reg_mx);
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i] == d) { d->pinned = 1; r = 0; break; }
+    mutex_unlock(&reg_mx);
+    return r;
+}
+
+void blk_unpin(struct blkdev *d) { d->pinned = 0; }
+
 int blk_count(void) { return ndevs; }
 struct blkdev *blk_get(int i) { return i >= 0 && i < ndevs ? devs[i] : 0; }
 
@@ -48,8 +75,20 @@ int blk_flush(struct blkdev *d)
     return r;
 }
 
+void *blk_dma_low(size_t size, paddr_t *phys)
+{
+    size_t pages = (size + 4095) / 4096;
+    paddr_t p = pmm_alloc_contig(pages, 16, 16 * MIB);
+    if (!p) return 0;
+    void *v = P2V(p);
+    memset(v, 0, pages * 4096);
+    *phys = p;
+    return v;
+}
+
 void blk_init(void)
 {
     ata_probe();
+    fdc_probe();
     if (!ndevs) kprintf("NTOS: blk: no block devices\n");
 }

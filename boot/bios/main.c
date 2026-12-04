@@ -163,6 +163,17 @@ void bios_boot_main(struct bios_params *p)
     bi->ramdisk_addr = rsize ? raddr : 0;
     bi->ramdisk_size = rsize;
     bi->boot_drive = (uint8_t)p->drive;
+    {   /* identity of the boot volume: stage1's live BPB at 0x7C00 (FAT12/16 extended BPB: serial at 39, label at 43) */
+        const uint8_t *bpb = (const uint8_t *)0x7C00;
+        bi->boot_media = p->drive < 0x80 ? NTOS_BOOTMEDIA_FLOPPY : NTOS_BOOTMEDIA_BIOSDISK;
+        uint32_t hidden = *(const uint32_t *)(bpb + 28);
+        bi->boot_lba_start = hidden;
+        bi->boot_part = hidden ? 0xFE : 0xFF;                  /* partition slot is not known here; hidden == 0 means no partition table */
+        if (bpb[38] == 0x29) {
+            bi->vol_serial = *(const uint32_t *)(bpb + 39);
+            memcpy(bi->vol_label, bpb + 43, 11);
+        }
+    }
     if (p->cmdline_size) {                         /* CMDLINE.TXT -> NUL-terminated ASCII in BOOTDATA */
         char *dst = (char *)CMDLINE_ADDR;
         const char *src = (const char *)(uintptr_t)p->cmdline_addr;
