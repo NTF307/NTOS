@@ -109,6 +109,17 @@ typedef struct EFI_SIMPLE_FS {
 } EFI_SIMPLE_FS;
 #define EFI_FILE_MODE_READ 1ull
 
+/* ---- block I/O (only to read the boot sector of the volume we came from) ---- */
+typedef struct {
+    uint32_t MediaId; uint8_t RemovableMedia, MediaPresent, LogicalPartition, ReadOnly, WriteCaching;
+    uint8_t Pad[3]; uint32_t BlockSize, IoAlign; uint32_t Pad2; uint64_t LastBlock;
+} EFI_BLOCK_IO_MEDIA;
+typedef struct EFI_BLOCK_IO {
+    uint64_t Revision; EFI_BLOCK_IO_MEDIA *Media; void *Reset;
+    EFI_STATUS (EFIAPI *ReadBlocks)(struct EFI_BLOCK_IO *, uint32_t MediaId, uint64_t Lba, UINTN Size, void *Buf);
+    void *WriteBlocks, *FlushBlocks;
+} EFI_BLOCK_IO;
+
 /* ---- graphics output ---- */
 typedef struct {
     uint32_t Version, HorizontalResolution, VerticalResolution, PixelFormat;

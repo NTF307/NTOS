@@ -124,9 +124,17 @@ def main():
 
         # ---- power loss at every Nth sector write: structural invariants + untouched files intact ----
         base_files = {"KEEP1.TXT": b"keep me" * 100, "dir/keep two.bin": bytes(range(256)) * 12, "Another Long Name.dat": b"z" * 5000}
-        for fat, points in ((12, 120), (16, 40), (32, 25)):
-            base = td / f"c{fat}.img"
-            base.write_bytes(mkfat.make(base_files, fat=fat, seed=3))
+        # 1.44 MB geometry, 1 sector per cluster: chains span several FAT sectors (341 FAT12 entries each), so a chain link and the
+        # cluster it points to can sit in different ones. The filler puts the first free cluster just below a FAT-sector boundary.
+        floppy = [(f"floppy{k}", dict(base_files, **{"FILLER.BIN": bytes(range(251)) * (k * 2)})) for k in (320, 330, 650, 660)]
+        for fat, points, tag in [(12, 120, ""), (16, 40, ""), (32, 25, "")] + [(12, 200, t) for t, _ in floppy]:
+            base = td / f"c{fat}{tag}.img"
+            if tag:
+                base_files_used = dict(floppy)[tag]
+                base.write_bytes(mkfat.make(base_files_used, fat=12, sectors=2880, spc=1, seed=3))
+            else:
+                base.write_bytes(mkfat.make(base_files, fat=fat, seed=3))
+                base_files_used = base_files
             cnt = runw("crash", base, 11 + fat, 60, -1, td / "c.out")
             total = int(cnt.stdout.split("WRITES")[1].split()[0]) if "WRITES" in cnt.stdout else 0
             check(total > 20, f"crash FAT{fat}: count writes", cnt.stdout + cnt.stderr)
@@ -135,16 +143,16 @@ def main():
             for n in pts:
                 res = runw("crash", base, 11 + fat, 60, n, td / "c.out")
                 if res.returncode > 1:
-                    bad += 1; print(f"crash FAT{fat} N={n}: harness error {res.stdout}{res.stderr}")
+                    bad += 1; print(f"crash FAT{fat}{tag} N={n}: harness error {res.stdout}{res.stderr}")
                     continue
                 errs, tree, info = fatcheck.check((td / "c.out").read_bytes(), strict=False)
-                lost = [p for p, d in base_files.items() if tree.get(p) != d]
+                lost = [p for p, d in base_files_used.items() if tree.get(p) != d]
                 if errs or lost:
                     bad += 1
-                    print(f"crash FAT{fat} after {n}/{total} writes: {errs[:3]} damaged: {lost}")
-            check(bad == 0, f"power loss FAT{fat}: {len(pts)} cut points of {total} writes", f"{bad} bad")
+                    print(f"crash FAT{fat}{tag} after {n}/{total} writes: {errs[:3]} damaged: {lost}")
+            check(bad == 0, f"power loss FAT{fat}{tag}: {len(pts)} cut points of {total} writes", f"{bad} bad")
             if bad == 0:
-                print(f"power loss FAT{fat}: {len(pts)} cut points over {total} writes: no cross-links, chains valid, pre-existing files intact")
+                print(f"power loss FAT{fat}{tag}: {len(pts)} cut points over {total} writes: no cross-links, chains valid, pre-existing files intact")
         for i, img in enumerate(images):
             res = run("fuzz", img, 1000 + i, iters)
             check(res.returncode == 0 and "OK fuzz" in res.stdout, f"fuzz {img.name}", res.stdout + res.stderr)
