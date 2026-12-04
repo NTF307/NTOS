@@ -266,7 +266,7 @@ static int ctl_size(const struct b_node *n, const struct b_style *s, int *w, int
     const struct ntos_font *f = b_style_font(s);
     if (n->tag == B_T_input) {
         if (is_checkish(n)) { *w = *h = 13; return 1; }
-        if (is_textual_input(n)) { *w = attr_int(n, "size", 20) * fw(f, "0", 1); *h = AUTO; return 1; }
+        if (is_textual_input(n)) { *w = attr_int(n, "size", 20) * fw(f, "0", 1); *h = style_lh(s, f); return 1; }     /* one line even when empty */
     }
     if (n->tag == B_T_textarea) {
         *w = attr_int(n, "cols", 20) * fw(f, "0", 1);

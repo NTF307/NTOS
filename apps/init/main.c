@@ -68,7 +68,12 @@ static void claudegui(const char *base)
 /* browsertest=<url>: open the browser on a page; does not wait (qemutest clicks in it) */
 static void browsertest(const char *url)
 {
+    char home[220];
     const char *argv[3] = { "/sys/bin/browser", url, 0 };
+    if (!strncmp(url, "home:", 5)) {                 /* browsertest=home:<url>: the start page, no navigation argument */
+        snprintf(home, sizeof home, "--home=%s", url + 5);
+        argv[1] = home;
+    }
     int pid = sys_spawn(argv[0], argv);
     if (pid < 0) printf("init: cannot start browser (%d)\n", pid);
 }

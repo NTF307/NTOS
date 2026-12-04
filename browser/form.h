@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* HTML forms: which controls belong to a form, the entry list a submission sends (HTML "constructing the entry list" in
+ * trimmed form) and the request it becomes: GET with the query replaced, or POST as application/x-www-form-urlencoded or
+ * multipart/form-data (text fields only; <input type=file> sends nothing). The live values (what the user typed, which box
+ * is ticked) belong to the UI and come in through struct b_form_state; with a NULL provider the attributes decide. */
+#ifndef BROWSER_FORM_H
+#define BROWSER_FORM_H
+
+#include "html.h"
+
+#define B_FORM_BODY_MAX 16384
+#define B_FORM_URL_MAX 1024
+
+enum { B_CK_NONE = 0, B_CK_TEXT, B_CK_PASSWORD, B_CK_AREA, B_CK_CHECK, B_CK_RADIO, B_CK_SELECT, B_CK_SUBMIT, B_CK_RESET, B_CK_BUTTON, B_CK_HIDDEN, B_CK_OTHER };
+
+/* The kind of control an element is (B_CK_NONE for anything that is not a form control). Text kinds: text, search, email, url,
+ * tel, number and anything unknown. */
+int b_ctl_kind(const struct b_node *n);
+/* The <form> a control belongs to (nearest ancestor), or NULL. */
+const struct b_node *b_form_owner(const struct b_node *ctl);
+/* 1 if the control (or an enclosing <fieldset>) has the disabled attribute. */
+int b_ctl_disabled(const struct b_node *n);
+
+struct b_form_state {
+    void *user;
+    /* current text of an input/textarea; return 0 to use the attribute/default */
+    int (*text)(void *user, const struct b_node *n, const char **v, size_t *len);
+    /* -1 = no opinion (use the attribute), else 0/1 */
+    int (*checked)(void *user, const struct b_node *n);
+    /* the option the user picked in a <select>, or NULL for the document's own choice */
+    const struct b_node *(*option)(void *user, const struct b_node *select);
+};
+
+/* application/x-www-form-urlencoded escaping of n bytes: space -> '+', newlines -> %0D%0A, unreserved characters stay.
+ * Returns the length written (NUL-terminated), or (size_t)-1 if it does not fit in cap. */
+size_t b_urlencode(const char *s, size_t n, char *out, size_t cap);
+
+/* The body for submitting `form` with `submitter` (a submit button / image, or NULL for Enter in a field). multipart = 0 gives
+ * name=value&..., else a multipart/form-data body with the given boundary (ctype receives "multipart/form-data; boundary=...").
+ * Returns 0, or -1 if the result does not fit in cap. */
+int b_form_body(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, int multipart,
+                uint32_t seed, char *out, size_t cap, size_t *len, char *ctype, size_t ctype_cap);
+
+struct b_formreq {
+    char url[B_FORM_URL_MAX];               /* where to go; for GET the query already carries the form data */
+    int post;
+    char ctype[128];                        /* POST only */
+    char body[B_FORM_BODY_MAX];
+    size_t len;
+};
+
+/* Resolves the action against base_url (the document or <base> URL), picks method and encoding (the submitter's formaction /
+ * formmethod / formenctype win over the form's), and builds the request. Returns 0 or -1 (action unusable, too large). */
+int b_form_request(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, const char *base_url,
+                   uint32_t seed, struct b_formreq *rq);
+
+#endif

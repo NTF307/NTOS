@@ -482,3 +482,27 @@ size_t b_extract_text(const struct b_layout *L, struct b_pos a, struct b_pos b, 
     if (cap) buf[x.n < cap ? x.n : cap - 1] = 0;
     return x.n < cap ? x.n : cap ? cap - 1 : 0;
 }
+
+/* ---- form controls ----------------------------------------------------------------------------------------------- */
+static void ctl_rec(const struct b_box *b, int ox, int oy, int depth, struct b_ctlbox *out, int max, int *n)
+{
+    int ax = ox + b->x, ay = oy + b->y;
+    int cx = b->kind == BK_BLOCK ? ax + b->bor[3] + b->pad[3] : ax, cy = b->kind == BK_BLOCK ? ay + b->bor[0] + b->pad[0] : ay;
+    if (b->kind == BK_BLOCK && b->node && (b->node->tag == B_T_input || b->node->tag == B_T_textarea || b->node->tag == B_T_select || b->node->tag == B_T_button) && *n < max) {
+        struct b_ctlbox *c = &out[(*n)++];
+        c->node = b->node; c->style = b->style;
+        c->x = ax; c->y = ay; c->w = b->w; c->h = b->h;
+        c->cx = cx; c->cy = cy;
+        c->cw = b->w - b->bor[3] - b->pad[3] - b->bor[1] - b->pad[1];
+        c->ch = b->h - b->bor[0] - b->pad[0] - b->bor[2] - b->pad[2];
+    }
+    if (depth >= PDEPTH) return;
+    for (const struct b_box *c = b->first; c; c = c->next) ctl_rec(c, cx, cy, depth + 1, out, max, n);
+}
+
+int b_layout_controls(const struct b_layout *L, struct b_ctlbox *out, int max)
+{
+    int n = 0;
+    if (L && L->root) ctl_rec(L->root, 0, 0, 0, out, max, &n);
+    return n;
+}
