@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Settings: light / dark theme (live across all windows), 12 h / 24 h clock, keyboard layout, wired network
- * (DHCP or a manual address, applied at once and saved), master volume, display resolution (live when a driver
- * allows it, saved), RAM drives, About. */
+/* Settings: light / dark theme (live across all windows), date & time (clock format, time zone, hardware clock
+ * mode, internet time, setting the clock), keyboard layout, mouse (speed, acceleration, left-handed, natural
+ * scrolling), wired network (DHCP or a manual address), master volume, display resolution (live when a driver
+ * allows it), RAM drives and where settings are saved, About. Every change applies at once and is saved in /config. */
 #include <string.h>
 #include "../../lib/include/netconf.h"
+#include "../../lib/include/devnames.h"
 #include "../../gui/app/apps.h"
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
 
-enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_ABOUT, P_COUNT };
-static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Network", "Sound", "Display", "Storage", "About" };
+enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_ABOUT, P_COUNT };
+static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
+                                            "Devices", "About" };
 
 /* layout ids are the kernel's (kernel/keymap.c) */
 static const struct { const char *id, *label; } KB[] = {
@@ -20,7 +23,7 @@ static const struct { const char *id, *label; } KB[] = {
 };
 #define NKB ((int)(sizeof KB / sizeof KB[0]))
 #define KB_ROW 36
-enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_NET_FIELD /* + field index */ };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_NET_FIELD /* + field index */ };
 
 #define SIDE_W 184
 #define SIDE_ROW 38
@@ -33,11 +36,22 @@ struct st {
     /* network: the choice being edited, the live state, a result line */
     struct ntos_net_config ncfg; struct ntos_net_info ni; int ni_ok, net_loaded; uint64_t ni_at;
     char nmsg[80];
-    /* sound: master volume percent, or -errno; dragging the slider */
-    int vol, vol_drag;
+    /* sound: master volume percent, or -errno; dragging the slider; the test chime (stream, frames written) */
+    int vol, vol_drag, tone_h, tone_pos;
     /* display: modes the driver can switch to live (count, or -errno), a result line */
     struct ntos_display_mode dm[NTOS_DISPLAY_MODES_MAX]; int ndm;
     char dmsg[80];
+    /* date & time: zone and clock mode, internet time on/off, a pending sync (runs from tick so "Syncing" shows) */
+    struct ntos_time_config tc; int tc_ok, ntp, sync_pending; uint64_t shown_s;
+    char tmsg[96];
+    /* mouse */
+    struct ntos_input_config ic; int ic_ok, spd_drag;
+    /* storage: where /config is saved */
+    struct app_persist ps; int ps_ok;
+    /* devices: the hardware list, display rows (group headers are rows too), scroll, a result line */
+    struct ntos_dev_info dev[NTOS_DEV_MAX]; int ndev;
+    int16_t drow[NTOS_DEV_MAX + NTOS_DEVGRP_COUNT]; int ndrow, dscroll;
+    char devmsg[96];
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -100,12 +114,6 @@ static struct ntos_rect card_rect(struct app *a, int i)
     return ntos_rect_make(m.x + i * (CARD_W + NTOS_SPACE_L), m.y + 74, CARD_W, CARD_H);
 }
 
-static struct ntos_rect radio_rect(struct app *a, int i)
-{
-    struct ntos_rect m = main_rect(a);
-    return ntos_rect_make(m.x, m.y + 74 + i * 52, m.w > 420 ? 420 : m.w, 44);
-}
-
 static void circle(struct ntos_gc *gc, int cx, int cy, int r, ntos_color fill, ntos_color border)
 {
     struct ntos_rect rc = ntos_rect_make(cx - r, cy - r, 2 * r, 2 * r);
@@ -148,6 +156,310 @@ static void note(struct ntos_gc *gc, const struct ntos_theme *th, int x, int y, 
     }
 }
 
+
+/* ---- Date & time ---- */
+static const struct { int16_t min; const char *label; } TZ[] = {
+    { -720, "UTC-12:00  Baker Island" }, { -660, "UTC-11:00  Pago Pago" }, { -600, "UTC-10:00  Honolulu" },
+    { -540, "UTC-09:00  Anchorage" }, { -480, "UTC-08:00  Los Angeles, Vancouver" }, { -420, "UTC-07:00  Denver, Phoenix" },
+    { -360, "UTC-06:00  Chicago, Mexico City" }, { -300, "UTC-05:00  New York, Toronto" }, { -240, "UTC-04:00  Halifax, Santiago" },
+    { -210, "UTC-03:30  St. John's" }, { -180, "UTC-03:00  S\xC3\xA3o Paulo, Buenos Aires" }, { -120, "UTC-02:00  South Georgia" },
+    { -60, "UTC-01:00  Azores, Cape Verde" }, { 0, "UTC  London, Lisbon, Dublin" }, { 60, "UTC+01:00  Paris, Berlin, Rome" },
+    { 120, "UTC+02:00  Athens, Cairo, Helsinki" }, { 180, "UTC+03:00  Moscow, Istanbul, Riyadh" }, { 210, "UTC+03:30  Tehran" },
+    { 240, "UTC+04:00  Dubai, Baku" }, { 270, "UTC+04:30  Kabul" }, { 300, "UTC+05:00  Karachi, Tashkent" },
+    { 330, "UTC+05:30  Mumbai, New Delhi" }, { 345, "UTC+05:45  Kathmandu" }, { 360, "UTC+06:00  Dhaka, Almaty" },
+    { 390, "UTC+06:30  Yangon" }, { 420, "UTC+07:00  Bangkok, Jakarta, Hanoi" }, { 480, "UTC+08:00  Beijing, Singapore, Perth" },
+    { 540, "UTC+09:00  Tokyo, Seoul" }, { 570, "UTC+09:30  Adelaide, Darwin" }, { 600, "UTC+10:00  Sydney, Brisbane" },
+    { 660, "UTC+11:00  Noum\xC3\xA9" "a, Solomon Islands" }, { 720, "UTC+12:00  Auckland, Fiji" }, { 780, "UTC+13:00  Tonga, Samoa" },
+    { 840, "UTC+14:00  Kiritimati" },
+};
+#define NTZ ((int)(sizeof TZ / sizeof TZ[0]))
+
+static int tz_index(int min)
+{
+    int best = 13;
+    for (int i = 0; i < NTZ; i++) if (TZ[i].min == min) return i;
+    return best;
+}
+
+static void time_load(struct app *a)
+{
+    struct st *s = ST(a);
+    memset(&s->tc, 0, sizeof s->tc);
+    s->tc_ok = a->env->time_config && a->env->time_config(a->env->ctx, 0, &s->tc) == 0;
+    char v[8] = "";
+    s->ntp = !(a->env->pref_get && a->env->pref_get(a->env->ctx, "time", "ntp", v, sizeof v) == 0 && v[0] == '0');
+}
+
+static void time_apply(struct app *a)                     /* zone / clock mode: live and saved */
+{
+    struct st *s = ST(a);
+    if (!s->tc_ok) return;
+    a->env->time_config(a->env->ctx, &s->tc, 0);
+    if (a->env->pref_set) {
+        char b[8];
+        b[0] = 0;
+        int v = s->tc.tz_min;
+        if (v < 0) { app_cat(b, sizeof b, "-"); v = -v; }
+        app_cat_u(b, sizeof b, (uint64_t)v);
+        a->env->pref_set(a->env->ctx, "time", "tz", b);
+        a->env->pref_set(a->env->ctx, "time", "rtc", s->tc.rtc_local ? "local" : "utc");
+    }
+    app_invalidate(a);
+}
+
+static void civil(uint64_t t, int *y, int *mo, int *d, int *wd)
+{
+    int64_t days = (int64_t)(t / 86400), z = days + 719468, era = z / 146097, doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    *d = (int)(doy - (153 * mp + 2) / 5 + 1);
+    *mo = (int)(mp < 10 ? mp + 3 : mp - 9);
+    *y = (int)(yoe + era * 400 + (*mo <= 2));
+    *wd = (int)((days + 4) % 7);
+}
+
+static void two(char *b, size_t n, int v) { if (v < 10) app_cat(b, n, "0"); app_cat_u(b, n, (uint64_t)v); }
+
+/* "Friday 4 December 2026, 21:41:07" in local time */
+static void local_text(struct app *a, char *b, size_t n)
+{
+    static const char *const WD[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char *const MO[12] = { "January", "February", "March", "April", "May", "June", "July", "August",
+                                        "September", "October", "November", "December" };
+    struct st *s = ST(a);
+    uint64_t t = a->env->utc_now(a->env->ctx) + (uint64_t)((int64_t)s->tc.tz_min * 60);
+    int y, mo, d, wd;
+    civil(t, &y, &mo, &d, &wd);
+    int sod = (int)(t % 86400), h = sod / 3600;
+    b[0] = 0;
+    app_cat(b, n, WD[wd]); app_cat(b, n, " "); app_cat_u(b, n, (uint64_t)d); app_cat(b, n, " ");
+    app_cat(b, n, MO[mo - 1]); app_cat(b, n, " "); app_cat_u(b, n, (uint64_t)y); app_cat(b, n, ",  ");
+    if (clock24(a)) two(b, n, h); else app_cat_u(b, n, (uint64_t)(h % 12 ? h % 12 : 12));
+    app_cat(b, n, ":"); two(b, n, sod / 60 % 60); app_cat(b, n, ":"); two(b, n, sod % 60);
+    if (!clock24(a)) app_cat(b, n, h >= 12 ? " PM" : " AM");
+}
+
+static struct ntos_rect tfmt_rect(struct app *a, int i)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x + 130 + i * 128, m.y + 70, 120, 32); }
+static struct ntos_rect tzbox_rect(struct app *a)        { struct ntos_rect m = main_rect(a); int w = m.w - 130 - 2 * 36; if (w > 300) w = 300; return ntos_rect_make(m.x + 130, m.y + 118, w, 32); }
+static struct ntos_rect tzbtn_rect(struct app *a, int i) { struct ntos_rect b = tzbox_rect(a); return ntos_rect_make(b.x + b.w + 4 + i * 36, b.y, 32, 32); }
+static struct ntos_rect tchk_rect(struct app *a, int i)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 170 + i * 34, m.w > 460 ? 460 : m.w, 24); }
+static struct ntos_rect tbtn_rect(struct app *a, int i)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x + i * 182, m.y + 250, i ? 190 : 170, 32); }
+
+static void paint_time(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY);
+    char now[80] = "";
+    if (a->env->utc_now) local_text(a, now, sizeof now);
+    heading(gc, th, m, "Date & time", now[0] ? now : "Clock format shown in the taskbar.");
+    int fy = (32 - ntos_font_height(f)) / 2;
+    struct ntos_rect r0 = tfmt_rect(a, 0);
+    ntos_font_draw(gc, f, m->x, r0.y + fy, "Clock", -1, th->text);
+    static const char *const FMT[2] = { "12-hour", "24-hour" };
+    for (int i = 0; i < 2; i++) {
+        struct ntos_rect r = tfmt_rect(a, i);
+        app_button(a, gc, th, &r, FMT[i], clock24(a) == i ? NTOS_UI_DEFAULT : 0);
+    }
+    if (!s->tc_ok) return;
+    struct ntos_rect zb = tzbox_rect(a);
+    ntos_font_draw(gc, f, m->x, zb.y + fy, "Time zone", -1, th->text);
+    ntos_ui_textfield(gc, th, &zb, TZ[tz_index(s->tc.tz_min)].label, "", -1, app_hot(a, &zb) ? NTOS_UI_HOVER : 0);
+    for (int i = 0; i < 2; i++) { struct ntos_rect r = tzbtn_rect(a, i); app_button(a, gc, th, &r, i ? ">" : "<", 0); }
+    static const char *const CHK[2] = { "The PC's clock keeps local time (as Windows does)", "Set the time automatically from the internet" };
+    for (int i = 0; i < 2; i++) {
+        struct ntos_rect r = tchk_rect(a, i);
+        ntos_ui_checkbox(gc, th, r.x, r.y, CHK[i], (i ? s->ntp : s->tc.rtc_local) ? NTOS_UI_CHECKED : 0);
+    }
+    static const char *const BTN[2] = { "Sync now", "Set date and time..." };
+    for (int i = 0; i < 2; i++) {
+        struct ntos_rect r = tbtn_rect(a, i);
+        app_button(a, gc, th, &r, BTN[i], (i == 0 && (!a->env->time_sync || s->sync_pending)) || (i == 1 && !a->env->time_set) ? NTOS_UI_DISABLED : 0);
+    }
+    const char *msg = s->sync_pending ? "Asking pool.ntp.org for the time..." : s->tmsg;
+    if (msg[0]) ntos_font_draw(gc, f, m->x, m->y + 296, msg, -1, th->text_dim);
+    note(gc, th, m->x, m->y + 330, m->w > 460 ? 460 : m->w,
+         "Daylight saving time is not switched automatically: choose the offset that is in use now. Internet time only "
+         "corrects NTOS's own clock; the PC's hardware clock changes only with Set date and time.");
+}
+
+static void time_zone_step(struct app *a, int d)
+{
+    struct st *s = ST(a);
+    if (!s->tc_ok) return;
+    int i = tz_index(s->tc.tz_min) + d;
+    if (i < 0) i = NTZ - 1;
+    if (i >= NTZ) i = 0;
+    s->tc.tz_min = TZ[i].min;
+    time_apply(a);
+}
+
+static void time_set_prompt(struct app *a)
+{
+    char now[24] = "";
+    struct st *s = ST(a);
+    uint64_t t = a->env->utc_now(a->env->ctx) + (uint64_t)((int64_t)s->tc.tz_min * 60);
+    int y, mo, d, wd;
+    civil(t, &y, &mo, &d, &wd);
+    app_cat_u(now, sizeof now, (uint64_t)y); app_cat(now, sizeof now, "-"); two(now, sizeof now, mo); app_cat(now, sizeof now, "-");
+    two(now, sizeof now, d); app_cat(now, sizeof now, " "); two(now, sizeof now, (int)(t % 86400 / 3600)); app_cat(now, sizeof now, ":");
+    two(now, sizeof now, (int)(t / 60 % 60));
+    app_prompt(a, D_TIME_SET, "Set date and time", "Local date and time (YYYY-MM-DD HH:MM)", now);
+}
+
+/* "YYYY-MM-DD HH:MM[:SS]" local -> unix UTC, or -1 */
+static int64_t time_parse(const char *t, int tz_min)
+{
+    int v[6] = { 0, 0, 0, 0, 0, 0 }, k = 0;
+    for (const char *p = t; *p && k < 6; ) {
+        if (*p < '0' || *p > '9') { p++; continue; }
+        while (*p >= '0' && *p <= '9') { v[k] = v[k] * 10 + (*p++ - '0'); if (v[k] > 10000) return -1; }
+        k++;
+    }
+    if (k < 5 || v[0] < 2000 || v[0] > 2099 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 59) return -1;
+    int64_t y = v[0] - (v[1] <= 2), era = y / 400, yoe = y - era * 400;
+    int64_t doy = (153 * (v[1] + (v[1] > 2 ? -3 : 9)) + 2) / 5 + v[2] - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (era * 146097 + doe - 719468) * 86400 + v[3] * 3600 + v[4] * 60 + v[5] - (int64_t)tz_min * 60;
+}
+
+static void time_set_done(struct app *a, const char *text)
+{
+    struct st *s = ST(a);
+    int64_t t = time_parse(text, s->tc.tz_min);
+    int r = t < 0 ? -NTOS_EINVAL : a->env->time_set(a->env->ctx, (uint64_t)t);
+    if (r < 0) {
+        app_msgbox(a, D_TIME_ERR, "Date & time", t < 0 ? "Type the date and time like 2026-12-04 21:30 (years 2000 to 2099)."
+                                                       : "The clock could not be set.", "OK", 0, 0);
+        return;
+    }
+    app_copy(s->tmsg, sizeof s->tmsg, "The PC's clock was set.");
+}
+
+static void time_sync_now(struct app *a)
+{
+    struct st *s = ST(a);
+    int64_t delta = 0;
+    int r = a->env->time_sync(a->env->ctx, &delta);
+    s->sync_pending = 0;
+    if (r < 0) {
+        app_copy(s->tmsg, sizeof s->tmsg, "Internet time failed: ");
+        app_cat(s->tmsg, sizeof s->tmsg, app_err_text(r));
+    } else {
+        app_copy(s->tmsg, sizeof s->tmsg, "Synchronised with pool.ntp.org");
+        if (delta) {
+            app_cat(s->tmsg, sizeof s->tmsg, delta > 0 ? ": clock moved forward " : ": clock moved back ");
+            app_cat_u(s->tmsg, sizeof s->tmsg, (uint64_t)(delta < 0 ? -delta : delta));
+            app_cat(s->tmsg, sizeof s->tmsg, " s");
+        } else app_cat(s->tmsg, sizeof s->tmsg, ": the clock was right.");
+    }
+    app_invalidate(a);
+}
+
+static int time_click(struct app *a, int x, int y)
+{
+    struct st *s = ST(a);
+    for (int i = 0; i < 2; i++) { struct ntos_rect r = tfmt_rect(a, i); if (ntos_rect_contains(&r, x, y)) { set_clock24(a, i); return 1; } }
+    if (!s->tc_ok) return 0;
+    for (int i = 0; i < 2; i++) { struct ntos_rect r = tzbtn_rect(a, i); if (ntos_rect_contains(&r, x, y)) { time_zone_step(a, i ? 1 : -1); return 1; } }
+    struct ntos_rect zb = tzbox_rect(a);
+    if (ntos_rect_contains(&zb, x, y)) { time_zone_step(a, 1); return 1; }
+    for (int i = 0; i < 2; i++) {
+        struct ntos_rect r = tchk_rect(a, i);
+        if (!ntos_rect_contains(&r, x, y)) continue;
+        if (i == 0) { s->tc.rtc_local = !s->tc.rtc_local; time_apply(a); }
+        else {
+            s->ntp = !s->ntp;
+            if (a->env->pref_set) a->env->pref_set(a->env->ctx, "time", "ntp", s->ntp ? "1" : "0");
+            app_invalidate(a);
+        }
+        return 1;
+    }
+    struct ntos_rect b0 = tbtn_rect(a, 0), b1 = tbtn_rect(a, 1);
+    if (ntos_rect_contains(&b0, x, y) && a->env->time_sync && !s->sync_pending) { s->sync_pending = 1; s->tmsg[0] = 0; app_invalidate(a); return 1; }
+    if (ntos_rect_contains(&b1, x, y) && a->env->time_set) { time_set_prompt(a); return 1; }
+    return 0;
+}
+
+/* ---- Mouse ---- */
+static void mouse_load(struct app *a)
+{
+    struct st *s = ST(a);
+    memset(&s->ic, 0, sizeof s->ic);
+    s->ic_ok = a->env->input_config && a->env->input_config(a->env->ctx, 0, &s->ic) == 0;
+}
+
+static void mouse_apply(struct app *a)
+{
+    struct st *s = ST(a);
+    if (!s->ic_ok) return;
+    a->env->input_config(a->env->ctx, &s->ic, 0);
+    if (a->env->pref_set) {
+        char b[4] = "";
+        app_cat_u(b, sizeof b, s->ic.speed);
+        a->env->pref_set(a->env->ctx, "mouse", "speed", b);
+        a->env->pref_set(a->env->ctx, "mouse", "accel", s->ic.accel ? "1" : "0");
+        a->env->pref_set(a->env->ctx, "mouse", "left", s->ic.left_handed ? "1" : "0");
+        a->env->pref_set(a->env->ctx, "mouse", "natural", s->ic.natural_scroll ? "1" : "0");
+    }
+    app_invalidate(a);
+}
+
+static struct ntos_rect spd_rect(struct app *a)         { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 112, m.w > 320 ? 320 : m.w, 24); }
+static struct ntos_rect mchk_rect(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 176 + i * 34, m.w > 460 ? 460 : m.w, 24); }
+
+static void spd_at(struct app *a, int x)
+{
+    struct st *s = ST(a);
+    struct ntos_rect r = spd_rect(a);
+    int v = 1 + ((x - r.x) * 9 + r.w / 2) / (r.w > 0 ? r.w : 1);
+    if (v < 1) v = 1;
+    if (v > 10) v = 10;
+    if (v != s->ic.speed) { s->ic.speed = (uint8_t)v; mouse_apply(a); }
+}
+
+static void paint_mouse(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cap = ntos_font_get(NTOS_FONT_CAPTION);
+    heading(gc, th, m, "Mouse", s->ic_ok ? "Changes apply at once and are kept for the next start." : NULL);
+    if (!s->ic_ok) { note(gc, th, m->x, m->y + 40, m->w > 460 ? 460 : m->w, "Mouse settings are not available."); return; }
+    struct ntos_rect r = spd_rect(a);
+    char v[8] = "";
+    app_cat_u(v, sizeof v, s->ic.speed);
+    ntos_font_draw(gc, f, m->x, r.y - 28, "Pointer speed", -1, th->text);
+    ntos_font_draw(gc, f, r.x + r.w - ntos_font_width(f, v, -1), r.y - 28, v, -1, th->text_dim);
+    struct ntos_rect tr = ntos_rect_make(r.x, r.y + (r.h - NTOS_PROGRESS_H) / 2, r.w, NTOS_PROGRESS_H);
+    ntos_ui_progress(gc, th, &tr, s->ic.speed - 1, 9);
+    circle(gc, r.x + r.w * (s->ic.speed - 1) / 9, r.y + r.h / 2, 9, th->accent, th->bg);
+    ntos_font_draw(gc, cap, r.x, r.y + r.h + 4, "Slow", -1, th->text_dim);
+    ntos_font_draw(gc, cap, r.x + r.w - ntos_font_width(cap, "Fast", -1), r.y + r.h + 4, "Fast", -1, th->text_dim);
+    static const char *const L[3] = { "Acceleration (quick moves travel further)", "Left-handed (swap the left and right buttons)",
+                                      "Natural scrolling (the page follows the wheel)" };
+    int on[3] = { s->ic.accel, s->ic.left_handed, s->ic.natural_scroll };
+    for (int i = 0; i < 3; i++) {
+        struct ntos_rect c = mchk_rect(a, i);
+        ntos_ui_checkbox(gc, th, c.x, c.y, L[i], on[i] ? NTOS_UI_CHECKED : 0);
+    }
+    note(gc, th, m->x, m->y + 290, m->w > 460 ? 460 : m->w,
+         "Speed and acceleration do not change pointers that report a position, such as VMware's mouse or a tablet.");
+}
+
+static int mouse_click(struct app *a, int x, int y)
+{
+    struct st *s = ST(a);
+    if (!s->ic_ok) return 0;
+    struct ntos_rect r = ntos_rect_inset(spd_rect(a), -6);
+    if (ntos_rect_contains(&r, x, y)) { s->spd_drag = 1; spd_at(a, x); return 1; }
+    for (int i = 0; i < 3; i++) {
+        struct ntos_rect c = mchk_rect(a, i);
+        if (!ntos_rect_contains(&c, x, y)) continue;
+        if (i == 0) s->ic.accel = !s->ic.accel;
+        else if (i == 1) s->ic.left_handed = !s->ic.left_handed;
+        else s->ic.natural_scroll = !s->ic.natural_scroll;
+        mouse_apply(a);
+        return 1;
+    }
+    return 0;
+}
 
 /* ---- Network ---- */
 enum { NF_IP, NF_MASK, NF_GW, NF_DNS, NF_COUNT };
@@ -334,6 +646,63 @@ static void vol_at(struct app *a, int x)
     vol_set(a, ((x - r.x) * 100 + r.w / 2) / (r.w > 0 ? r.w : 1));
 }
 
+/* "Play test sound": two soft notes (C5, G5), 0.6 s, fed from tick() so the window never waits on the mixer */
+#define TONE_RATE 22050
+#define TONE_LEN  (TONE_RATE * 6 / 10)
+static struct ntos_rect tone_rect(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 170, 170, 32); }
+
+static float cosf_small(float x)                          /* |x| < 0.5: a few Taylor terms are plenty */
+{
+    float x2 = x * x;
+    return 1.0f - x2 / 2.0f + x2 * x2 / 24.0f - x2 * x2 * x2 / 720.0f;
+}
+
+static void tone_feed(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_audio *au = a->env->audio;
+    if (s->tone_h < 0 || !au) return;
+    struct app_audio_status st;
+    if (au->status(au->ctx, s->tone_h, &st)) return;
+    if (s->tone_pos >= TONE_LEN) {
+        if (st.played >= st.written) { au->close(au->ctx, s->tone_h); s->tone_h = -1; app_invalidate(a); }
+        return;
+    }
+    int16_t buf[1024];
+    int n = (int)st.room;
+    if (n > 1024) n = 1024;
+    if (n > TONE_LEN - s->tone_pos) n = TONE_LEN - s->tone_pos;
+    if (n <= 0) return;
+    for (int i = 0; i < n; i++) {
+        int p = s->tone_pos + i, half = TONE_LEN / 2, q = p < half ? p : p - half;
+        float w = 2.0f * 3.14159265f * (p < half ? 523.25f : 783.99f) / TONE_RATE;
+        /* sin(w q) from the angle reduced to a small one: sin(t) = cos(t - pi/2), stepped in quarter turns */
+        float t = w * (float)q, turn = 2.0f * 3.14159265f;
+        t -= turn * (float)(int)(t / turn);
+        int quad = (int)(t / (turn / 4));
+        float r = t - (float)quad * (turn / 4) - turn / 8;          /* -pi/4 .. pi/4 */
+        float c = cosf_small(r), sn = r - r * r * r / 6.0f + r * r * r * r * r / 120.0f;
+        const float k = 0.70710678f;                                  /* sin/cos of pi/4 */
+        float v = (quad == 0) ? k * (sn + c) : (quad == 1) ? k * (c - sn) : (quad == 2) ? -k * (sn + c) : -k * (c - sn);
+        float env = q < 400 ? (float)q / 400.0f : 1.0f - (float)(q - 400) / (float)(half - 400);
+        buf[i] = (int16_t)(v * env * 9000.0f);
+    }
+    au->write(au->ctx, s->tone_h, buf, (size_t)n * 2);
+    s->tone_pos += n;
+}
+
+static void tone_play(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_audio *au = a->env->audio;
+    if (!au || s->tone_h >= 0) return;
+    s->tone_h = au->open(au->ctx, TONE_RATE, 1);
+    s->tone_pos = 0;
+    if (s->tone_h < 0) { s->tone_h = -1; return; }
+    tone_feed(a);
+    app_invalidate(a);
+}
+
 static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
 {
     struct st *s = ST(a);
@@ -355,6 +724,9 @@ static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_the
     ntos_ui_progress(gc, th, &tr, s->vol, 100);
     int kx = r.x + r.w * s->vol / 100;
     circle(gc, kx, r.y + r.h / 2, 9, th->accent, th->bg);
+    struct ntos_rect tb = tone_rect(a);
+    app_button(a, gc, th, &tb, s->tone_h >= 0 ? "Playing..." : "Play test sound", a->env->audio ? 0 : NTOS_UI_DISABLED);
+    note(gc, th, m->x, tb.y + tb.h + 16, m->w > 460 ? 460 : m->w, "The volume keys on the keyboard change the master volume too.");
 }
 
 /* ---- Display ---- */
@@ -422,6 +794,111 @@ static void disp_pick(struct app *a, int i)
     app_invalidate(a);
 }
 
+/* ---- Devices ---- */
+#define DVROW 44
+static void dev_load(struct app *a)
+{
+    struct st *s = ST(a);
+    s->ndev = a->env->dev_list ? a->env->dev_list(a->env->ctx, s->dev, NTOS_DEV_MAX) : -NTOS_ENOSYS;
+    s->ndrow = 0;
+    for (int g = 0; g < NTOS_DEVGRP_COUNT && s->ndev > 0; g++) {          /* rows: -1-g = group header, else device index */
+        int first = 1;
+        for (int i = 0; i < s->ndev; i++) {
+            if (ntos_dev_group(&s->dev[i]) != g) continue;
+            if (first) { s->drow[s->ndrow++] = (int16_t)(-1 - g); first = 0; }
+            s->drow[s->ndrow++] = (int16_t)i;
+        }
+    }
+    if (s->dscroll > s->ndrow - 1) s->dscroll = 0;
+}
+
+static int dvis(struct app *a) { struct ntos_rect m = main_rect(a); int r = (m.h - 66 - 50) / DVROW; return r < 1 ? 1 : r; }
+static struct ntos_rect dsave_rect(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + m.h - 34, 170, 32); }
+
+static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cap = ntos_font_get(NTOS_FONT_CAPTION), *bold = ntos_font_get(NTOS_FONT_TITLE);
+    heading(gc, th, m, "Devices", s->ndev > 0 ? "What NTOS found in this computer, and the driver that runs each part." : NULL);
+    if (s->ndev <= 0) { note(gc, th, m->x, m->y + 40, m->w > 460 ? 460 : m->w, "The hardware list is not available."); return; }
+    int w = m->w > 600 ? 600 : m->w, vis = dvis(a);
+    char line[96], b[24];
+    for (int k = 0; k < vis && s->dscroll + k < s->ndrow; k++) {
+        int idx = s->drow[s->dscroll + k], y = m->y + 66 + k * DVROW;
+        if (idx < 0) {
+            ntos_font_draw(gc, bold, m->x, y + DVROW - ntos_font_height(bold) - 6, ntos_dev_group_name(-1 - idx), -1, th->text);
+            continue;
+        }
+        const struct ntos_dev_info *d = &s->dev[idx];
+        struct ntos_rect r = ntos_rect_make(m->x, y, w, DVROW - 4);
+        ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, th->surface, th->border);
+        line[0] = 0;
+        if (d->kind == NTOS_DEV_DISK) {
+            app_cat(line, sizeof line, "Disk ");
+            app_cat(line, sizeof line, d->name);
+            app_cat(line, sizeof line, "  \xC2\xB7  ");
+            fs_format_size(d->size, b, sizeof b); app_cat(line, sizeof line, b);
+        } else {
+            const char *v = ntos_pci_vendor_name(d->vendor);
+            if (v) { app_cat(line, sizeof line, v); app_cat(line, sizeof line, " "); }
+            app_cat(line, sizeof line, ntos_pci_class_name(d->class_code, d->subclass, d->prog_if));
+        }
+        ntos_font_draw(gc, f, r.x + 12, r.y + 5, line, -1, th->text);
+        line[0] = 0;
+        if (d->kind == NTOS_DEV_DISK) {
+            app_cat(line, sizeof line, d->flags & NTOS_DEVF_RO ? "read-only" : "read and write");
+            if (d->flags & NTOS_DEVF_REMOVABLE) app_cat(line, sizeof line, ", removable");
+        } else {
+            static const char HEX[] = "0123456789abcdef";
+            char id[10] = { HEX[d->vendor >> 12], HEX[(d->vendor >> 8) & 15], HEX[(d->vendor >> 4) & 15], HEX[d->vendor & 15], ':',
+                            HEX[d->device >> 12], HEX[(d->device >> 8) & 15], HEX[(d->device >> 4) & 15], HEX[d->device & 15], 0 };
+            app_cat(line, sizeof line, id);
+        }
+        ntos_font_draw(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, th->text_dim);
+        const char *badge = d->kind == NTOS_DEV_DISK ? "storage" : d->driver[0] ? d->driver : "No driver";
+        int bw = ntos_font_width(cap, badge, -1) + 16, ok = d->kind == NTOS_DEV_DISK || d->driver[0];
+        struct ntos_rect bg = ntos_rect_make(r.x + r.w - bw - 10, r.y + (r.h - 22) / 2, bw, 22);
+        ntos_round_rect(gc, &bg, 11, ok ? th->accent_soft : th->surface_alt, ok ? 0 : th->border);
+        ntos_font_draw(gc, cap, bg.x + 8, bg.y + (bg.h - ntos_font_height(cap)) / 2, badge, -1, ok ? th->text : th->text_dim);
+    }
+    if (s->ndrow > vis) {
+        struct ntos_rect sb = ntos_rect_make(m->x + w + 6, m->y + 66, 6, vis * DVROW - 4);
+        ntos_ui_scrollbar(gc, th, &sb, s->dscroll, vis, s->ndrow);
+    }
+    struct ntos_rect sv = dsave_rect(a);
+    app_button(a, gc, th, &sv, "Save list to a file", 0);
+    if (s->devmsg[0]) ntos_font_draw(gc, f, sv.x + sv.w + 14, sv.y + (sv.h - ntos_font_height(f)) / 2, s->devmsg, -1, th->text_dim);
+}
+
+/* /disk/DEVICES.TXT on the boot disk when there is one (to bring the list to another computer), else /home */
+static void dev_save(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_fs *fs = a->env->fs;
+    size_t cap = (size_t)(s->ndev + 8) * 168, len = 0;
+    char *t = app_realloc(a, 0, cap);
+    if (!t) return;
+    t[0] = 0;
+    for (int g = 0; g < NTOS_DEVGRP_COUNT; g++) {
+        int first = 1;
+        for (int i = 0; i < s->ndev; i++) {
+            if (ntos_dev_group(&s->dev[i]) != g) continue;
+            if (first) { app_cat(t, cap, ntos_dev_group_name(g)); app_cat(t, cap, ":\n"); first = 0; }
+            char line[160];
+            ntos_dev_line(&s->dev[i], line, sizeof line);
+            app_cat(t, cap, "  "); app_cat(t, cap, line); app_cat(t, cap, "\n");
+        }
+    }
+    len = strlen(t);
+    struct fs_stat st;
+    const char *path = fs->stat && fs->stat(fs->ctx, "/disk", &st) == 0 ? "/disk/DEVICES.TXT" : "/home/devices.txt";
+    int r = fs_write_file(fs, path, t, len);
+    app_free(a, t);
+    if (r < 0) { app_copy(s->devmsg, sizeof s->devmsg, "Could not save: "); app_cat(s->devmsg, sizeof s->devmsg, fs_error_text(r)); }
+    else { app_copy(s->devmsg, sizeof s->devmsg, "Saved as "); app_cat(s->devmsg, sizeof s->devmsg, path); }
+    app_invalidate(a);
+}
+
 /* ---- Storage ---- */
 #define SROW 46
 static void refresh_drives(struct app *a)
@@ -450,6 +927,17 @@ static struct ntos_rect sreserve_rect(struct app *a)
 {
     struct ntos_rect m = main_rect(a);
     return ntos_rect_make(m.x, m.y + m.h - 40, 220, 28);
+}
+static struct ntos_rect ssave_rect(struct app *a)
+{
+    struct ntos_rect m = main_rect(a);
+    int w = m.w > 560 ? 560 : m.w;
+    return ntos_rect_make(m.x + w - 100, m.y + m.h - 84, 100, 32);
+}
+static void persist_load(struct app *a)
+{
+    struct st *s = ST(a);
+    s->ps_ok = a->env->persist_status && a->env->persist_status(a->env->ctx, &s->ps) == 0;
 }
 static unsigned sbtn_state(struct app *a, int i)
 {
@@ -508,6 +996,17 @@ static void paint_storage(struct app *a, struct ntos_gc *gc, const struct ntos_t
     }
     struct ntos_rect rr = sreserve_rect(a);
     ntos_ui_checkbox(gc, th, rr.x, rr.y, "Reserve RAM now", s->reserve ? NTOS_UI_CHECKED : 0);
+    if (s->ps_ok) {                                       /* where settings and /config files go */
+        line[0] = 0;
+        if (s->ps.state == 1 || s->ps.state == 2) {
+            app_cat(line, sizeof line, "Settings are saved on ");
+            app_cat(line, sizeof line, s->ps.dev);
+            app_cat(line, sizeof line, s->ps.state == 2 ? " (read-only)" : s->ps.pending ? "  \xC2\xB7  saving..." : "  \xC2\xB7  all saved");
+        } else app_cat(line, sizeof line, s->ps.state == 3 ? "Saving settings failed: the boot disk reported an error."
+                                                            : "Settings are kept in RAM only: no boot disk was found.");
+        ntos_font_draw(gc, f, rr.x + 230, rr.y + (rr.h - ntos_font_height(f)) / 2, line, -1, th->text_dim);
+        if (s->ps.state == 1) { struct ntos_rect sb = ssave_rect(a); app_button(a, gc, th, &sb, "Save now", 0); }
+    }
 }
 
 static void storage_error(struct app *a, const char *what, int err)
@@ -557,6 +1056,8 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
                             : fs->drive_create(fs->ctx, s->pname, mb << 20, s->reserve);
         refresh_drives(a);
         if (r < 0) storage_error(a, s->resizing ? "Could not resize the drive." : "Could not create the drive.", r);
+    } else if (id == D_TIME_SET) {
+        if (result == 1) time_set_done(a, text);
     } else if (id >= D_NET_FIELD && id < D_NET_FIELD + NF_COUNT) {
         if (result == 1) net_field_done(a, id - D_NET_FIELD, text);
     } else if (id == D_DEL && result == 0) {
@@ -598,19 +1099,12 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         }
         break;
     }
-    case P_TIME: {
-        heading(gc, th, &m, "Date & time", "Clock format shown in the taskbar.");
-        static const char *const L[2] = { "12-hour clock  (9:41 PM)", "24-hour clock  (21:41)" };
-        for (int i = 0; i < 2; i++) {
-            struct ntos_rect r = radio_rect(a, i);
-            int sel = clock24(a) == i;
-            ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, sel ? th->accent_soft : th->surface, th->border);
-            circle(gc, r.x + 22, r.y + r.h / 2, 8, sel ? th->accent : th->bg, sel ? 0 : th->border);
-            if (sel) circle(gc, r.x + 22, r.y + r.h / 2, 3, th->accent_text, 0);
-            ntos_font_draw(gc, f, r.x + 44, r.y + (r.h - ntos_font_height(f)) / 2, L[i], -1, th->text);
-        }
+    case P_TIME:
+        paint_time(a, gc, th, &m);
         break;
-    }
+    case P_MOUSE:
+        paint_mouse(a, gc, th, &m);
+        break;
     case P_KEYBOARD: {
         heading(gc, th, &m, "Keyboard", "Layout for the built-in and USB keyboards. The change applies at once.");
         int cur = kb_current(a);
@@ -636,6 +1130,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     case P_STORAGE:
         paint_storage(a, gc, th, &m);
         break;
+    case P_DEVICES:
+        paint_devices(a, gc, th, &m);
+        break;
     default:
         ntos_about_paint(gc, th, is_dark(a), m.x, m.y, m.w > 480 ? 480 : m.w);
         break;
@@ -647,7 +1144,10 @@ static void page_enter(struct app *a, int page)
 {
     struct st *s = ST(a);
     s->page = page;
-    if (page == P_STORAGE) refresh_drives(a);
+    if (page == P_STORAGE) { refresh_drives(a); persist_load(a); }
+    if (page == P_TIME) time_load(a);
+    if (page == P_MOUSE) mouse_load(a);
+    if (page == P_DEVICES) dev_load(a);
     if (page == P_NETWORK) net_load(a);
     if (page == P_DISPLAY) disp_load(a);
     if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
@@ -658,13 +1158,22 @@ static void tick(struct app *a, uint64_t now)
 {
     struct st *s = ST(a);
     if (s->page == P_NETWORK && now - s->ni_at >= 1000) net_refresh(a);    /* DHCP lands, lease counts down */
+    if (s->page == P_TIME) {
+        if (s->sync_pending == 1) { s->sync_pending = 2; return; }          /* let "Asking..." reach the screen first */
+        if (s->sync_pending == 2) { time_sync_now(a); return; }
+        uint64_t t = a->env->utc_now ? a->env->utc_now(a->env->ctx) : 0;
+        if (t != s->shown_s) { s->shown_s = t; app_invalidate(a); }         /* the seconds tick */
+    }
+    if (s->page == P_STORAGE && s->ps_ok && s->ps.pending) { persist_load(a); app_invalidate(a); }
+    tone_feed(a);
 }
 
 static int event(struct app *a, const struct ntos_event *e)
 {
     struct st *s = ST(a);
-    if (e->type == NTOS_EV_MOUSE_UP) s->vol_drag = 0;
+    if (e->type == NTOS_EV_MOUSE_UP) s->vol_drag = s->spd_drag = 0;
     if (e->type == NTOS_EV_MOUSE_MOVE && s->vol_drag) { vol_at(a, e->x); return 1; }
+    if (e->type == NTOS_EV_MOUSE_MOVE && s->spd_drag) { spd_at(a, e->x); return 1; }
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
         for (int i = 0; i < P_COUNT; i++) { struct ntos_rect r = side_row(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { page_enter(a, i); return 1; } }
         if (s->page == P_NETWORK && a->env->net_config && s->ni_ok) {
@@ -677,6 +1186,8 @@ static int event(struct app *a, const struct ntos_event *e)
         if (s->page == P_DISPLAY)
             for (int i = 0; i < s->ndm; i++) { struct ntos_rect r = dm_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { disp_pick(a, i); return 1; } }
         if (s->page == P_SOUND && s->vol >= 0) {
+            struct ntos_rect tb = tone_rect(a);
+            if (ntos_rect_contains(&tb, e->x, e->y)) { tone_play(a); return 1; }
             struct ntos_rect r = ntos_rect_inset(vol_rect(a), -6);
             if (ntos_rect_contains(&r, e->x, e->y)) { s->vol_drag = 1; vol_at(a, e->x); return 1; }
         }
@@ -686,13 +1197,27 @@ static int event(struct app *a, const struct ntos_event *e)
             for (int i = 0; i < 3; i++) { struct ntos_rect r = sbtn_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { storage_action(a, i); return 1; } }
             struct ntos_rect rr = sreserve_rect(a);
             if (ntos_rect_contains(&rr, e->x, e->y)) { s->reserve = !s->reserve; return 1; }
+            struct ntos_rect sb = ssave_rect(a);
+            if (s->ps_ok && s->ps.state == 1 && ntos_rect_contains(&sb, e->x, e->y) && a->env->sync) {
+                a->env->sync(a->env->ctx); persist_load(a); app_invalidate(a); return 1;
+            }
         }
         if (s->page == P_APPEARANCE)
             for (int i = 0; i < 2; i++) { struct ntos_rect c = card_rect(a, i); if (ntos_rect_contains(&c, e->x, e->y)) { set_dark(a, i); return 1; } }
         if (s->page == P_KEYBOARD)
             for (int i = 0; i < NKB; i++) { struct ntos_rect r = kb_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { kb_set(a, i); return 1; } }
-        if (s->page == P_TIME)
-            for (int i = 0; i < 2; i++) { struct ntos_rect r = radio_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { set_clock24(a, i); return 1; } }
+        if (s->page == P_TIME && time_click(a, e->x, e->y)) return 1;
+        if (s->page == P_MOUSE && mouse_click(a, e->x, e->y)) return 1;
+        if (s->page == P_DEVICES && s->ndev > 0) {
+            struct ntos_rect sv = dsave_rect(a);
+            if (ntos_rect_contains(&sv, e->x, e->y)) { dev_save(a); return 1; }
+        }
+    } else if (e->type == NTOS_EV_MOUSE_WHEEL && s->page == P_DEVICES) {
+        s->dscroll -= e->wheel * 2;
+        if (s->dscroll > s->ndrow - dvis(a)) s->dscroll = s->ndrow - dvis(a);
+        if (s->dscroll < 0) s->dscroll = 0;
+        app_invalidate(a);
+        return 1;
     } else if (e->type == NTOS_EV_MOUSE_WHEEL && s->page == P_STORAGE) {
         s->scroll -= e->wheel;
         if (s->scroll > s->ndrv - srows(a)) s->scroll = s->ndrv - srows(a);
@@ -703,7 +1228,12 @@ static int event(struct app *a, const struct ntos_event *e)
         if (e->key == KEY_UP) { page_enter(a, (s->page + P_COUNT - 1) % P_COUNT); return 1; }
         if (s->page == P_SOUND && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { vol_set(a, s->vol + (e->key == KEY_RIGHT ? 5 : -5)); return 1; }
         if (s->page == P_APPEARANCE && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_dark(a, e->key == KEY_RIGHT); return 1; }
-        if (s->page == P_TIME && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { set_clock24(a, e->key == KEY_RIGHT); return 1; }
+        if (s->page == P_TIME && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { time_zone_step(a, e->key == KEY_RIGHT ? 1 : -1); return 1; }
+        if (s->page == P_MOUSE && s->ic_ok && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) {
+            int v = s->ic.speed + (e->key == KEY_RIGHT ? 1 : -1);
+            if (v >= 1 && v <= 10) { s->ic.speed = (uint8_t)v; mouse_apply(a); }
+            return 1;
+        }
         if (s->page == P_KEYBOARD && (e->key == KEY_LEFT || e->key == KEY_RIGHT)) { kb_set(a, (kb_current(a) + NKB + (e->key == KEY_RIGHT ? 1 : -1)) % NKB); return 1; }
     }
     return 0;
@@ -715,12 +1245,19 @@ static int init(struct app *a, const char *arg)
     if (arg) for (int i = 0; i < P_COUNT; i++) if (!strcmp(arg, PAGES[i])) s->page = i;
     if (arg && !strcmp(arg, "about")) s->page = P_ABOUT;
     s->sel = -1;
+    s->tone_h = -1;
     page_enter(a, s->page);
     return 0;
+}
+
+static void done(struct app *a)
+{
+    struct st *s = ST(a);
+    if (s->tone_h >= 0 && a->env->audio) a->env->audio->close(a->env->audio->ctx, s->tone_h);
 }
 
 const struct app_def app_settings = {
     .id = "settings", .name = "Settings", .width = 760, .height = 520,
     .state_size = sizeof(struct st), .nmenus = 0,
-    .init = init, .paint = paint, .event = event, .dialog_done = dialog_done, .tick = tick,
+    .init = init, .done = done, .paint = paint, .event = event, .dialog_done = dialog_done, .tick = tick,
 };

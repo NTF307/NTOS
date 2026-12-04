@@ -168,6 +168,35 @@ static void kbd_byte(uint8_t b)
 
 /* ---- mouse ------------------------------------------------------------------------------------------------ */
 static int mouse_id, mouse_n, mouse_accel = 1;
+static int m_speed = 5, m_left, m_natural, m_abs, rem_x, rem_y;   /* SYS_INPUT_CONFIG; m_abs: a position, not a motion */
+
+int input_config(const struct ntos_input_config *set, struct ntos_input_config *get)
+{
+    if (set && (set->speed < 1 || set->speed > 10)) return -NTOS_EINVAL;
+    spin_lock(&src_lock);
+    if (set) {
+        m_speed = set->speed; mouse_accel = set->accel ? 1 : 0; m_left = set->left_handed ? 1 : 0;
+        m_natural = set->natural_scroll ? 1 : 0; rem_x = rem_y = 0;
+    }
+    if (get) {
+        memset(get, 0, sizeof *get);
+        get->speed = (uint8_t)m_speed; get->accel = (uint8_t)mouse_accel; get->left_handed = (uint8_t)m_left;
+        get->natural_scroll = (uint8_t)m_natural;
+    }
+    spin_unlock(&src_lock);
+    if (set) kprintf("NTOS: input: mouse speed=%d accel=%d left-handed=%d natural-scroll=%d\n", m_speed, mouse_accel, m_left, m_natural);
+    return 0;
+}
+
+/* speed 1..10 as a multiplier in eighths (5 = 1:1); the remainder carries over so slow moves are not lost */
+static int scale(int d, int *rem)
+{
+    static const uint8_t mul[11] = { 8, 2, 3, 4, 6, 8, 10, 12, 15, 18, 22 };
+    int v = d * mul[m_speed] + *rem;
+    int o = v / 8;
+    *rem = v - o * 8;
+    return o;
+}
 
 /* Pointer acceleration: slow moves stay 1:1 (precision), fast flicks cover distance: d + d*d/16. */
 static int accel(int d)
@@ -219,17 +248,24 @@ void input_mouse_abs(int x16, int y16, uint8_t buttons_now, uint8_t buttons_prev
     spin_lock(&src_lock);
     int x = (int)((uint64_t)(unsigned)x16 * (uint64_t)scr_w / 0x10000u);
     int y = (int)((uint64_t)(unsigned)y16 * (uint64_t)scr_h / 0x10000u);
-    int sa = mouse_accel;
-    mouse_accel = 0;                                              /* a position is not a motion: no acceleration */
+    m_abs = 1;                                                    /* a position is not a motion: no acceleration */
     mouse_report(x - mx, my - y, buttons_now, buttons_prev, -wheel);
-    mouse_accel = sa;
+    m_abs = 0;
     spin_unlock(&src_lock);
 }
 
 /* dy and wheel in PS/2 sense: +dy up, +wheel down. buttons: bit0 left, bit1 right, bit2 middle, bit3 back, bit4 forward. */
 static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel)
 {
-    if (mouse_accel) { dx = accel(dx); dy = accel(dy); }
+    if (!m_abs) {
+        if (mouse_accel) { dx = accel(dx); dy = accel(dy); }
+        if (m_speed != 5) { dx = scale(dx, &rem_x); dy = scale(dy, &rem_y); }
+    }
+    if (m_left) {                                                 /* swap primary and secondary */
+        now = (uint8_t)((now & ~3u) | ((now & 1) << 1) | ((now >> 1) & 1));
+        prev = (uint8_t)((prev & ~3u) | ((prev & 1) << 1) | ((prev >> 1) & 1));
+    }
+    if (m_natural) wheel = -wheel;
     mx += dx; my -= dy;
     if (mx < 0) mx = 0;
     if (my < 0) my = 0;
@@ -312,10 +348,9 @@ static void vmmouse_poll(void)
         } else {                                                      /* 0..0xFFFF across the screen */
             int x = (int)((uint64_t)(r.b & 0xFFFF) * (uint64_t)scr_w / 0x10000u);
             int y = (int)((uint64_t)(r.c & 0xFFFF) * (uint64_t)scr_h / 0x10000u);
-            int sa = mouse_accel;
-            mouse_accel = 0;
+            m_abs = 1;
             mouse_report(x - mx, my - y, now, mbtn, wheel);           /* PS/2 sense: +dy is up */
-            mouse_accel = sa;
+            m_abs = 0;
         }
         spin_unlock(&src_lock);
         mbtn = now;

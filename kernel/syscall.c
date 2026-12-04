@@ -5,6 +5,7 @@
 #include "input.h"
 #include "power.h"
 #include "proc.h"
+#include "blk.h"
 #include <ntos/gfx.h>
 
 void kargs_init(struct kargs *a) { a->argc = 0; a->argv[0] = 0; a->buf[0] = 0; }
@@ -317,6 +318,44 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
 
     case SYS_TIME_MS: return (int64_t)time_ms();
     case SYS_RTC_TIME: return (int64_t)rtc_unix_time();
+    case SYS_TIME_CONFIG: {
+        struct ntos_time_config in, out;
+        if (a0 && copy_from_user(&in, (const void *)a0, sizeof in)) return -NTOS_EFAULT;
+        int r = time_config(a0 ? &in : 0, &out);
+        if (r < 0) return r;
+        if (a1 && copy_to_user((void *)a1, &out, sizeof out)) return -NTOS_EFAULT;
+        return 0;
+    }
+    case SYS_RTC_SET: return rtc_set(a0, (int)a1);
+    case SYS_DEV_LIST: {                                              /* PCI devices, then disks */
+        int max = (int)a1;
+        if (max <= 0) return 0;
+        if (max > NTOS_DEV_MAX) max = NTOS_DEV_MAX;
+        struct ntos_dev_info *buf = kmalloc((size_t)max * sizeof *buf);
+        if (!buf) return -NTOS_ENOMEM;
+        int n = pci_dev_list(buf, max);
+        for (int i = 0; i < blk_count() && n < max; i++) {
+            struct blkdev *d = blk_get(i);
+            if (!d) continue;
+            struct ntos_dev_info *o = &buf[n++];
+            memset(o, 0, sizeof *o);
+            o->kind = NTOS_DEV_DISK;
+            strncpy(o->name, d->name, sizeof o->name - 1);
+            o->size = d->nsect * 512;
+            o->flags = (uint8_t)((d->ro ? NTOS_DEVF_RO : 0) | (d->removable ? NTOS_DEVF_REMOVABLE : 0));
+        }
+        int r = copy_to_user((void *)a0, buf, (size_t)n * sizeof *buf) ? -NTOS_EFAULT : n;
+        kfree(buf);
+        return r;
+    }
+    case SYS_INPUT_CONFIG: {
+        struct ntos_input_config in, out;
+        if (a0 && copy_from_user(&in, (const void *)a0, sizeof in)) return -NTOS_EFAULT;
+        int r = input_config(a0 ? &in : 0, &out);
+        if (r < 0) return r;
+        if (a1 && copy_to_user((void *)a1, &out, sizeof out)) return -NTOS_EFAULT;
+        return 0;
+    }
     case SYS_DEBUG_LOG: return sys_debug_log(a0, a1);
     case SYS_SYSINFO: return sys_sysinfo(a0);
     case SYS_RANDOM: return sys_random(a0, a1);

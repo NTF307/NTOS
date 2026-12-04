@@ -129,6 +129,7 @@ def build_apps():
     udir.mkdir(parents=True, exist_ok=True)
     libobjs = []
     for src in (ROOT / "lib" / "u" / "crt0.c", ROOT / "lib" / "u" / "sys.c", ROOT / "lib" / "u" / "libc.c", ROOT / "lib" / "netconf.c",
+                ROOT / "lib" / "prefs.c", ROOT / "lib" / "sntp.c", ROOT / "lib" / "devnames.c", ROOT / "lib" / "u" / "timesync.c",
                 ROOT / "lib" / "string.c", ROOT / "lib" / "kprintf.c"):
         out = udir / (src.name + ".o")
         run([clang, *ELF_TARGET, *USER_CFLAGS, "-c", src, "-o", out])

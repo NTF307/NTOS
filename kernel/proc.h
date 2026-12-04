@@ -85,6 +85,8 @@ int  kargs_add(struct kargs *a, const char *s);
 
 /* misc.c */
 uint64_t rtc_unix_time(void);
+int time_config(const struct ntos_time_config *set, struct ntos_time_config *get);
+int rtc_set(uint64_t utc, int flags);
 void random_add_entropy(uint64_t v);
 
 /* uaccess */

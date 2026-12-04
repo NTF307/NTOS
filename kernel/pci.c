@@ -3,10 +3,12 @@
 /* PCI: enumeration via ECAM (MCFG) with a legacy 0xCF8/0xCFC fallback, BAR
  * decoding, driver matching (.ntos_drivers), MSI/MSI-X/INTx interrupt setup. */
 #include "kernel.h"
+#include <ntos/sysconf.h>
 
 #define MAX_PCI 512
 struct pci_node {
     struct ntos_pci_dev dev;
+    const struct ntos_driver *drv;           /* the driver that bound it (SYS_DEV_LIST) */
     uint8_t msi, msix, vector, irq_mode;     /* irq_mode: 1 msi, 2 msix, 3 intx */
     uint32_t gsi;
     void *msix_tbl;
@@ -168,11 +170,27 @@ static void bind_drivers(void)
             const struct ntos_driver *drv = *dp;
             for (const struct ntos_pci_id *id = drv->ids; id && (id->vendor || id->device || id->match_class); id++) {
                 if (!id_matches(id, &nodes[i]->dev)) continue;
-                if (drv->probe(&nodes[i]->dev) == 0) goto next_dev;
+                if (drv->probe(&nodes[i]->dev) == 0) { nodes[i]->drv = drv; goto next_dev; }
             }
         }
 next_dev:;
     }
+}
+
+int pci_dev_list(struct ntos_dev_info *out, int max)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < g_pci_count && n < max; i++, n++) {
+        const struct ntos_pci_dev *d = &nodes[i]->dev;
+        struct ntos_dev_info *o = &out[n];
+        memset(o, 0, sizeof *o);
+        o->kind = NTOS_DEV_PCI;
+        o->class_code = d->class_code; o->subclass = d->subclass; o->prog_if = d->prog_if;
+        o->vendor = d->vendor; o->device = d->device;
+        o->bus = d->bus; o->slot = d->slot; o->func = d->func;
+        if (nodes[i]->drv && nodes[i]->drv->name) strncpy(o->driver, nodes[i]->drv->name, sizeof o->driver - 1);
+    }
+    return n;
 }
 
 void pci_init(void)
