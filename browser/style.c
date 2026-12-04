@@ -185,6 +185,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
         case P_FLEX_GROW: s->flex_grow = src->flex_grow; return;
         case P_FLEX_SHRINK: s->flex_shrink = src->flex_shrink; return;
         case P_ORDER: s->order = src->order; return;
+        case P_Z_INDEX: s->z_index = src->z_index; return;
         case P_LIST_STYLE_POSITION: s->list_inside = src->list_inside; return;
         }
         return;
@@ -232,6 +233,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_FLEX_GROW: s->flex_grow = v->n; break;
     case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
     case P_ORDER: s->order = v->n / V_FP; break;
+    case P_Z_INDEX: s->z_index = v->n / V_FP; break;
     case P_LIST_STYLE_POSITION: s->list_inside = v->kw == K_inside; break;
     case P_TABLE_LAYOUT: s->table_fixed = v->kw == K_fixed; break;
     default: break;

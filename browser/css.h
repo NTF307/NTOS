@@ -152,6 +152,7 @@ struct b_style {
     int32_t row_gap, column_gap;                        /* px x64 */
     int32_t border_spacing;                             /* px x64 */
     int32_t order;
+    int32_t z_index;                                    /* integer; 0 when auto */
     const char *bg_image;
 };
 /* margin/padding/border index order: 0 top, 1 right, 2 bottom, 3 left */
