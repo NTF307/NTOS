@@ -654,6 +654,7 @@ class MockWeb:
         import threading
         self.hits = []
         self.cookies = []                               # (path, Cookie header) of every request
+        self.posts = []                                 # (path, body, Cookie header) of every POST
         pages = {
             "/index.html": ("text/html", b"<!doctype html><html><head><title>Text page</title></head><body>"
                             b"<h1>NTOS browser test</h1><p>The quick brown fox jumps over the lazy dog. This paragraph is long enough to wrap "
@@ -679,9 +680,43 @@ class MockWeb:
             def log_message(h, *a):
                 pass
 
+            def reply(h, body, extra=()):
+                h.send_response(200)
+                h.send_header("Content-Type", "text/html")
+                h.send_header("Content-Length", str(len(body)))
+                for k, v in extra:
+                    h.send_header(k, v)
+                h.end_headers()
+                h.wfile.write(body)
+
+            def do_POST(h):
+                n = int(h.headers.get("Content-Length", "0"))
+                body = h.rfile.read(n).decode("latin-1")
+                mock.hits.append(h.path)
+                mock.posts.append((h.path, body, h.headers.get("Cookie", ""), h.headers.get("Content-Type", "")))
+                if h.path == "/login" and "user=alice" in body and "pass=s3cret7" in body:
+                    h.reply(b"<html><head><title>Welcome</title></head><body><h1>Logged in as alice</h1></body></html>",
+                            [("Set-Cookie", "login=tok123; Path=/")])
+                else:
+                    h.reply(b"<html><body><h1>Login failed</h1></body></html>")
+
             def do_GET(h):
                 mock.hits.append(h.path)
                 mock.cookies.append((h.path, h.headers.get("Cookie", "")))
+                if h.path.startswith("/html/"):                 # search form like html.duckduckgo.com/html/
+                    q = h.path.partition("?")[2]
+                    h.reply(b"<html><head><title>Search</title></head><body><h1>Search</h1><form action=\"/html/\" method=get>"
+                            b"<input type=text name=q placeholder=\"Search\"><input type=submit value=Go></form>"
+                            + (b"<h2>Results for " + q.encode() + b"</h2>" if q else b"") + b"</body></html>")
+                    return
+                if h.path == "/login.html" or h.path == "/login":
+                    h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
+                            b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
+                    return
+                if h.path == "/secret":
+                    ok = "login=tok123" in h.headers.get("Cookie", "")
+                    h.reply(b"<html><body><h1>" + (b"Secret page for alice" if ok else b"Not logged in") + b"</h1></body></html>")
+                    return
                 if h.path not in pages:
                     h.send_response(404)
                     h.send_header("Content-Length", "0")
@@ -740,6 +775,31 @@ def find_color(img, want, tol=24, min_run=8, below=-1):
             else:
                 run = 0
     return None
+
+
+def check_browserforms(text, mock, shots):
+    if "/html/?q=ntos+kernel" not in mock.hits:
+        return False, "search form did not send GET /html/?q=ntos+kernel; server saw %r" % [h for h in mock.hits if h.startswith("/html")]
+    if len(mock.posts) != 1:
+        return False, "expected exactly 1 POST (going back must not resend it), got %d" % len(mock.posts)
+    path, body, cookie, ctype = mock.posts[0]
+    if path != "/login" or sorted(body.split("&")) != ["pass=s3cret7", "user=alice"]:
+        return False, "POST /login wrong: path=%s body=%r" % (path, body)
+    if not ctype.startswith("application/x-www-form-urlencoded"):
+        return False, "POST content type %r" % ctype
+    sec = [c for p, c in mock.cookies if p == "/secret"]
+    if sec != ["login=tok123"]:
+        return False, "/secret got cookies %r, expected the login cookie" % sec
+    if "s3cret" in text:
+        return False, "the password appeared in the serial output"
+    if "NTOS: browser error" in text:
+        return False, "browser reported an error: " + re.search(r"^NTOS: browser error.*$", text, re.M).group(0)
+    if text.count("NTOS: browser form post") != 1 or text.count("NTOS: browser form get") != 1:
+        return False, "expected one form get and one form post log line"
+    t = read_ppm(shots["typed"])
+    if count_color(t, (0, 0, 0), 60, (0, 0, t[0], t[1] - 60)) < 100:
+        return False, "typed page: no dark text on screen"
+    return True, "search field typed + Enter -> GET /html/?q=ntos+kernel; login POST (urlencoded) set a cookie used by /secret; back did not resend; password not in serial"
 
 
 def check_browser(text, mock, shots):
@@ -1076,7 +1136,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1602,6 +1662,69 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserforms"):
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserforms.img"
+                with_cmdline(IMG, f"browsertest=home:http://10.0.2.2:{mock.port}/html/", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    del mock.posts[:]
+                    del mock.cookies[:]
+                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserforms-{kind}.log"
+
+                    def ready(n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall(r"^NTOS: browser page ready$", logp.read_text(errors="replace"), re.M)) >= n:
+                                time.sleep(1.0)
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, shots=shots, state=state):
+                        ready(1)
+                        m.screendump(shots["start"])
+                        m.cmd("sendkey tab", 0.5)                         # first control: the search field
+                        m.type("ntos kernel")
+                        time.sleep(0.5)
+                        m.screendump(shots["typed"])
+                        m.cmd("sendkey ret", 0.5)                         # Enter in the field submits its form (GET)
+                        ready(2)
+                        m.screendump(shots["results"])
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/login.html")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(3)
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("alice")
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("s3cret7")
+                        time.sleep(0.5)
+                        m.screendump(shots["login"])
+                        m.cmd("sendkey ret", 0.5)                         # POST /login
+                        ready(4)
+                        m.screendump(shots["loggedin"])
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/secret")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(5)
+                        m.cmd("sendkey alt-left", 0.5)                    # back to the POST result: must not be sent again
+                        ready(6)
+                        time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserforms-{kind}", script=(r"NTOS: browser page ready", drive), cpu="max")
+                    ok, info = check_browserforms(text, mock, shots) if state["done"] else (False, "the test script did not finish")
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser forms {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

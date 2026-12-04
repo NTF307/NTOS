@@ -48,4 +48,15 @@ int b_find_count(const struct b_layout *L, const char *needle);
 /* Selected text, lines separated by '\n'. NUL-terminated, truncated at cap; returns the length. */
 size_t b_extract_text(const struct b_layout *L, struct b_pos a, struct b_pos b, char *buf, size_t cap);
 
+/* Form controls on the page, in document order, with their page-coordinate rectangles (the border box, and the content box
+ * inside the border and padding). The UI draws live control state over them and routes the mouse and keys. Returns the count
+ * (at most max); controls past max are left out. */
+struct b_ctlbox {
+    const struct b_node *node;
+    const struct b_style *style;
+    int x, y, w, h;
+    int cx, cy, cw, ch;
+};
+int b_layout_controls(const struct b_layout *L, struct b_ctlbox *out, int max);
+
 #endif

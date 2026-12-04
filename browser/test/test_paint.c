@@ -106,6 +106,22 @@ static void test_stack(void) {}
 
 void test_paint(void)
 {
+    /* form controls: document order, border and content rectangles in page coordinates */
+    {
+        struct b_layout *L = run("<p style='margin:0;height:30px'>x</p><form><input id=a size=8 style='margin:0;border:2px solid #000;padding:3px'>"
+                                 "<input type=checkbox id=c style='margin:0'><textarea id=t rows=3 cols=10 style='margin:0'></textarea>"
+                                 "<select id=s style='margin:0'><option>One</select><button id=b style='margin:0'>Go</button><input type=hidden id=h></form>", "");
+        struct b_ctlbox cb[16];
+        int n = b_layout_controls(L, cb, 16);
+        CHECK(n == 5);                                                      /* hidden inputs have no box */
+        if (n == 5) {
+            CHECK(cb[0].node->tag == B_T_input && cb[1].node->tag == B_T_input && cb[2].node->tag == B_T_textarea && cb[3].node->tag == B_T_select && cb[4].node->tag == B_T_button);
+            CHECK(cb[0].y >= 30 && cb[0].w > 40 && cb[0].cx == cb[0].x + 5 && cb[0].cy == cb[0].y + 5 && cb[0].cw == cb[0].w - 10 && cb[0].ch == cb[0].h - 10);
+            CHECK(cb[1].x >= cb[0].x + cb[0].w && cb[2].x >= cb[1].x + cb[1].w && cb[2].h >= 3 * 10);
+        }
+        CHECK(b_layout_controls(L, cb, 2) == 2 && b_layout_controls(0, cb, 2) == 0);
+    }
+
     struct b_layout *L;
     struct b_view v = view();
     const uint32_t red = NTOS_ARGB(255, 255, 0, 0), white = NTOS_ARGB(255, 255, 255, 255), blue = NTOS_ARGB(255, 0, 0, 255);
