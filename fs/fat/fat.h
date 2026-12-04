@@ -11,13 +11,19 @@
 #include <stdint.h>
 
 #define FAT_NAME_MAX 255              /* UTF-8 bytes of a long name (without the NUL) */
-#define FAT_CACHE_SECTORS 16
+#define FAT_CACHE_SECTORS 32
 
 /* errors (negative returns) */
 #define FAT_EIO      (-1)
 #define FAT_EINVAL   (-2)             /* not a FAT volume / bad argument */
 #define FAT_ECORRUPT (-3)             /* chain loop, bad cluster number, ... */
 #define FAT_ENOMEM   (-4)
+#define FAT_ENOSPC   (-5)             /* volume (or fixed root directory) full */
+#define FAT_EEXIST   (-6)
+#define FAT_ENOTEMPTY (-7)
+#define FAT_ENAME    (-8)             /* name not representable (bad characters, too long) */
+#define FAT_ERO      (-9)             /* read-only volume */
+#define FAT_EEND     (-10)            /* internal: past the end of a directory chain */
 
 struct fat_io {
     void *ctx;
@@ -25,6 +31,8 @@ struct fat_io {
     int  (*write)(void *ctx, uint64_t lba, uint32_t n, const void *buf);   /* NULL = read-only device */
     void *(*alloc)(size_t n);
     void (*release)(void *p);
+    int  (*flush)(void *ctx);                                              /* device write barrier, may be NULL */
+    uint64_t (*now)(void);                                                 /* unix seconds, may be NULL */
 };
 
 struct fat_dirent {
@@ -33,7 +41,18 @@ struct fat_dirent {
     uint32_t cluster;                 /* first cluster, 0 = empty file */
     uint32_t size;
     uint64_t mtime;                   /* unix seconds, 0 if the stamp is invalid */
+    uint32_t dir;                     /* first cluster of the containing directory, 0 = root */
+    uint32_t eidx;                    /* index of the short entry in that directory (stable until renamed) */
+    uint8_t  nlfn;                    /* long-name entries directly before it */
 };
+
+/* Identifies an existing file/directory for the write calls (fill with fat_ref_of). */
+struct fat_ref {
+    uint32_t dir, eidx, first, size;
+    uint8_t  nlfn, attr;
+};
+static inline struct fat_ref fat_ref_of(const struct fat_dirent *e)
+{ struct fat_ref r = { e->dir, e->eidx, e->cluster, e->size, e->nlfn, e->attr }; return r; }
 #define FAT_ATTR_RO  0x01
 #define FAT_ATTR_HID 0x02
 #define FAT_ATTR_SYS 0x04
@@ -55,6 +74,10 @@ struct fat_vol {
     uint32_t free_clusters;           /* 0xFFFFFFFF = unknown */
     /* sector cache + a one-entry chain position hint (sequential reads stay O(1) per cluster) */
     uint64_t ctag[FAT_CACHE_SECTORS];
+    uint8_t  cdirty[FAT_CACHE_SECTORS];   /* 0 clean, else 1 + FAT_K_* */
+    uint32_t next_free;               /* allocation hint */
+    uint32_t fsinfo;                  /* FAT32 FSInfo sector (volume-relative), 0 = none */
+    uint8_t  marked_dirty;            /* "volume not cleanly unmounted" bit set on disk */
     uint8_t *cdata;                   /* FAT_CACHE_SECTORS * 512 */
     uint32_t hint_first, hint_idx, hint_cl;
 };
@@ -70,6 +93,15 @@ int  fat_list(struct fat_vol *v, uint32_t dir, int (*cb)(void *arg, const struct
 /* Reads up to n bytes at off from the file whose chain starts at `first` and whose size is `size`;
  * returns the byte count (0 at/after the end) or a negative FAT_E*. */
 int  fat_read(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t off, void *buf, size_t n);
+
+/* ---- writing (all calls return 0/bytes or a negative FAT_E*; each commits before it returns:
+ * data, then FAT (copy 1 then copy 2), then directory entries, with device barriers between). ---- */
+int  fat_create(struct fat_vol *v, uint32_t dir, const char *name, int is_dir, struct fat_ref *out);
+int  fat_write(struct fat_vol *v, struct fat_ref *f, uint64_t off, const void *buf, size_t n);
+int  fat_truncate(struct fat_vol *v, struct fat_ref *f, uint64_t size);
+int  fat_remove(struct fat_vol *v, const struct fat_ref *f);          /* file, or an empty directory */
+int  fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const char *newname);
+int  fat_sync(struct fat_vol *v);                                     /* commit + FSInfo + clean flag + barrier */
 
 uint64_t fat_total_bytes(const struct fat_vol *v);
 uint64_t fat_free_bytes(const struct fat_vol *v);
