@@ -550,6 +550,7 @@ static int display_set(uint32_t w, uint32_t h)
     screen.pixels = P2V(p);
     screen.width = (int32_t)w; screen.height = (int32_t)h; screen.stride = (int32_t)w;
     pmm_free(old, old_pages);
+    input_set_screen((int)w, (int)h);
     if (wm) wm_screen_changed(wm);
     else { struct ntos_rect all = { 0, 0, (int32_t)w, (int32_t)h }; present_rect(&all); }
     mutex_unlock(&wm_mx);

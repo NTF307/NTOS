@@ -1285,19 +1285,37 @@ def main():
                     limg = Path(tmp) / "ntos-mode.img"
                     with_cmdline(IMG, "mode=1280x720", limg)
                     shot = Path(tmp) / f"mode-{kind}.ppm"
+                    shot2 = Path(tmp) / f"mode-{kind}-ptr.ppm"
+
+                    def live(m, shot=shot, shot2=shot2):
+                        time.sleep(2.0)
+                        m.screendump(str(shot))
+                        m.move_abs(1270, 710, 1280, 720)           # absolute pointer (vmmouse), then relative (PS/2): both
+                        m.move(2000, 2000)                         # must reach the new bottom-right corner, past 1024x768
+                        time.sleep(1.0)
+                        m.screendump(str(shot2))
                     text, err = boot(kind, limg, 1, a.timeout or (180 if kind == "uefi" else 90), tmp,
                                      lambda t: "desktop: display" in t or "PANIC" in t, a.verbose, f"mode-{kind}",
-                                     script=(r"desktop: display", lambda m, shot=shot: (time.sleep(2.0), m.screendump(str(shot)))))
+                                     script=(r"desktop: display", live))
+                    ptr = False                                    # the cursor moved into the area only the new mode has
+                    if shot.exists() and shot2.exists():
+                        p1, p2 = shot.read_bytes(), shot2.read_bytes()
+                        if len(p1) == len(p2) >= 1280 * 720 * 3:
+                            off = len(p1) - 1280 * 720 * 3
+                            ptr = any(p1[off + (y * 1280 + x) * 3:off + (y * 1280 + x) * 3 + 3] !=
+                                      p2[off + (y * 1280 + x) * 3:off + (y * 1280 + x) * 3 + 3]
+                                      for y in range(600, 720) for x in range(1150, 1280))
                     dims = None
                     if shot.exists():
                         hdr = shot.read_bytes()[:32].split()
                         if len(hdr) >= 3 and hdr[0] == b"P6":
                             dims = (int(hdr[1]), int(hdr[2]))
                     ok = ("NTOS: display: 1280x720 (bochs-dispi)" in text and "desktop: display 1280x720 set" in text
-                          and dims == (1280, 720))
+                          and dims == (1280, 720) and ptr)
                     report(f"display live mode {kind}", ok,
-                           "booted 1024x768, switched live to 1280x720 (bochs DISPI): device mode 1280x720, desktop resized"
-                           if ok else f"switch failed: screen {dims}, log: {[l for l in text.splitlines() if 'display' in l][-3:]}",
+                           "booted 1024x768, switched live to 1280x720 (bochs DISPI): device mode 1280x720, desktop resized, "
+                           "pointer reaches the new corner"
+                           if ok else f"switch failed: screen {dims}, pointer in new area {ptr}, log: {[l for l in text.splitlines() if 'display' in l][-3:]}",
                            text, err)
             finally:
                 VGA = saved_vga

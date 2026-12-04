@@ -90,8 +90,17 @@ static uint16_t kmods;
 static int caps;
 static int sc_e0, sc_break, sc_skip;
 static int scr_w = 1024, scr_h = 768;
+static int mx, my;                                    /* pointer position (also used by the mouse code below) */
 
-void input_set_screen(int w, int h) { scr_w = w; scr_h = h; }
+/* a live display mode change: the pointer range follows, and the pointer stays on screen */
+void input_set_screen(int w, int h)
+{
+    spin_lock(&src_lock);
+    scr_w = w; scr_h = h;
+    if (mx >= w) mx = w - 1;
+    if (my >= h) my = h - 1;
+    spin_unlock(&src_lock);
+}
 
 static void key_event(uint8_t usage, int down)
 {
@@ -155,7 +164,7 @@ static void kbd_byte(uint8_t b)
 }
 
 /* ---- mouse ------------------------------------------------------------------------------------------------ */
-static int mouse_id, mouse_n, mx, my, mouse_accel = 1;
+static int mouse_id, mouse_n, mouse_accel = 1;
 
 /* Pointer acceleration: slow moves stay 1:1 (precision), fast flicks cover distance: d + d*d/16. */
 static int accel(int d)
