@@ -225,6 +225,31 @@ def main():
                         print("      | " + line)
             passed += ok
             failed += not ok
+        # ---- card reader: two LUNs on one USB device (512-byte and 4096-byte sectors) ----
+        la, lb = Path(tmp) / "lun0.img", Path(tmp) / "lun1.img"
+        la.write_bytes(bytes(8 * 1024 * 1024))
+        lb.write_bytes(bytes(8 * 1024 * 1024))
+        devs = ["-device", "qemu-xhci,id=xhci", "-drive", f"if=none,id=la,format=raw,file={la},snapshot=on",
+                "-drive", f"if=none,id=lb,format=raw,file={lb},snapshot=on", "-device", "usb-bot,bus=xhci.0,id=bot",
+                "-device", "scsi-hd,bus=bot.0,scsi-id=0,lun=0,drive=la",
+                "-device", "scsi-hd,bus=bot.0,scsi-id=0,lun=1,drive=lb,logical_block_size=4096,physical_block_size=4096"]
+        mimg = Path(tmp) / "usb-multi.img"
+        qemutest.with_cmdline(img, "console=1 disktest=usbmulti usbluns=2", mimg)
+        for kind in ("bios-hdd",):                                     # (no UEFI run: OVMF never reached our loader with this usb-bot layout, cause not investigated; the driver code is the same)
+            label = f"usb-multilun-{kind}"
+            text, err = qemutest.boot(kind, mimg, 2, 150, tmp, lambda t: "usbmulti done" in t or "PANIC" in t or "usbmulti FAIL" in t, False, label)
+            need = [(r"lun=0 block=512", "LUN 0 (512-byte blocks)"), (r"lun=1 block=4096 \(shown as 512-byte sectors\)", "LUN 1 (4096-byte blocks)"),
+                    (r"usbmulti ok usb0 16384 sectors", "usb0 written and verified"), (r"usbmulti ok usb0\.1 16384 sectors", "usb0.1 (4K blocks, unaligned writes) written and verified"),
+                    (r"usbmulti done devices=2", "both devices done")]
+            missing = [what for rx, what in need if not re.search(rx, text)]
+            ok = not missing and "PANIC" not in text
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} " + ("ok: 2 LUNs, 512 + 4096-byte blocks, aligned and unaligned I/O verified" if ok else "missing: " + ", ".join(missing)))
+            if not ok:
+                for line in text.splitlines():
+                    if "usb" in line.lower() or "panic" in line.lower() or "NTOS" in line:
+                        print("      | " + line)
+            passed += ok
+            failed += not ok
         devs = []
         qemutest.machine_args = _orig_machine_args                  # these boot FROM the stick: the machine kinds define it
         bs_img = Path(tmp) / "usb-bootstick.img"

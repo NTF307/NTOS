@@ -599,6 +599,36 @@ static void usbio_thread(void *arg)             /* arg: device name prefix, "usb
     kfree(w); kfree(r);
 }
 
+/* disktest=usbmulti: every USB block device that is not the boot volume (card-reader LUNs, 4K-sector sticks): an aligned write,
+ * then an unaligned overwrite (read-modify-write on big-block media), then a read-back of the whole region against a model. */
+static void usbmulti_thread(void *arg)
+{
+    (void)arg;
+    sleep_ms(4000);                                                             /* enumeration runs in the background */
+    uint8_t *w = kmalloc(64 * 512), *r = kmalloc(64 * 512), *o = kmalloc(11 * 512);
+    int devs = 0, bad = 0;
+    if (!w || !r || !o) { kprintf("NTOS: usbmulti FAIL no memory\n"); return; }
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *dev = blk_get(i);
+        if (!dev || strncmp(dev->name, "usb", 3) || (boot_vol && boot_vol->dev == dev) || dev->nsect < 128) continue;
+        usbio_fill(w, 0, 64);
+        int e = blk_write(dev, 0, 64, w);
+        usbio_fill(o, 1000, 11);
+        e |= blk_write(dev, 5, 11, o);                                          /* unaligned: sectors 5..15 */
+        memcpy(w + 5 * 512, o, 11 * 512);
+        e |= blk_flush(dev);
+        e |= blk_read(dev, 0, 64, r);
+        if (e || memcmp(w, r, 64 * 512)) { kprintf("NTOS: usbmulti FAIL %s (%d)\n", dev->name, e); bad++; continue; }
+        uint8_t one[512];                                                       /* a single sector read at an odd place */
+        if (blk_read(dev, 7, 1, one) || memcmp(one, w + 7 * 512, 512)) { kprintf("NTOS: usbmulti FAIL %s single sector\n", dev->name); bad++; continue; }
+        kprintf("NTOS: usbmulti ok %s %llu sectors\n", dev->name, (unsigned long long)dev->nsect);
+        devs++;
+    }
+    kprintf(bad ? "NTOS: usbmulti FAIL\n" : "NTOS: usbmulti done devices=%d\n", bad ? bad : devs);
+    kfree(w); kfree(r); kfree(o);
+}
+
+void diskfs_usbmulti_start(void) { thread_create("usbmulti", usbmulti_thread, 0); }
 void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, "usb"); }
 void diskfs_mmcio_start(void) { thread_create("mmcio", usbio_thread, "mmc"); }
 
