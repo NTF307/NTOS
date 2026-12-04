@@ -124,6 +124,47 @@ static int e_kbd_layout(void *ctx, const char *set, char *cur, size_t n)
     }
     return r;
 }
+static void save_conf(const char *path, const char *text)        /* /config is written through to the boot disk */
+{
+    sys_mkdir("/config");
+    int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+    if (fd < 0) return;
+    sys_write(fd, text, strlen(text));
+    sys_close(fd);
+}
+static int e_net_info(void *ctx, struct ntos_net_info *ni) { (void)ctx; return (int)sys_call6(SYS_NET_INFO, (long)ni, 0, 0, 0, 0, 0); }
+static int e_net_config(void *ctx, const struct ntos_net_config *set, struct ntos_net_config *get)
+{
+    (void)ctx;
+    char b[NTOS_NETCONF_MAX];
+    if (get && (read_pref("/config/network.conf", b, sizeof b) <= 0 || ntos_netconf_parse(b, get))) {
+        memset(get, 0, sizeof *get);
+        get->mode = NTOS_NET_DHCP;
+    }
+    if (!set) return 0;
+    int r = sys_net_config(set);
+    if (r < 0) return r;
+    ntos_netconf_format(set, b);
+    save_conf("/config/network.conf", b);
+    b[strlen(b) - 1] = 0;
+    char line[NTOS_NETCONF_MAX + 48];
+    snprintf(line, sizeof line, "NTOS: network '%s' saved to /config/network.conf", b);
+    sys_debug_log(line);
+    return 0;
+}
+static int e_master_volume(void *ctx, int set)
+{
+    (void)ctx;
+    if (set >= 0) {
+        if (set > 100) set = 100;
+        int r = sys_audio_volume(-1, set);
+        if (r < 0) return r;
+        char b[8];
+        snprintf(b, sizeof b, "%d\n", set);
+        save_conf("/config/sound.conf", b);
+    }
+    return sys_audio_volume_get(-1);
+}
 static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
 
 int ntos_app_main(const struct app_def *def, int argc, char **argv)
@@ -140,6 +181,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.fs = &fs; env.clip = &clip; env.settings = &settings;
     env.realloc = e_realloc; env.now_ms = e_now; env.sleep_ms = e_sleep;
     env.audio = &audio; env.log = e_log; env.kbd_layout = e_kbd_layout;
+    env.net_info = e_net_info; env.net_config = e_net_config; env.master_volume = e_master_volume;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;

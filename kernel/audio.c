@@ -181,7 +181,16 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
         file_unref(f);
         return r;
     }
-    case SYS_AUDIO_VOLUME: {                                      /* (fd or -1 for master, percent 0..100) */
+    case SYS_AUDIO_VOLUME: {                                      /* (fd or -1 for master, percent 0..100 or _GET) */
+        if ((uint32_t)a1 == NTOS_AUDIO_VOLUME_GET) {
+            if ((int)a0 < 0) return adev ? (int64_t)master : -NTOS_ENODEV;
+            struct file *f = fd_get(p, (int)a0);
+            if (!f) return -NTOS_EBADF;
+            if (!f->aud) { file_unref(f); return -NTOS_EBADF; }
+            int64_t v = st[f->aud - 1].vol;
+            file_unref(f);
+            return v;
+        }
         uint32_t v = a1 > 100 ? 100 : (uint32_t)a1;
         if ((int)a0 < 0) {
             spin_lock(&amx); master = v; spin_unlock(&amx);

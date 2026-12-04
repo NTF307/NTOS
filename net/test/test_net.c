@@ -118,6 +118,21 @@ static void test_dhcp(void)
     CHECK_EQ(r, 0);
     done(s);
 
+    /* runtime switching (SYS_NET_CONFIG): static -> DHCP -> static -> DHCP */
+    fresh(s, 0, 0);                                     /* A starts static */
+    s->lease_s = 60; s->delay_ms = 2;
+    net_info_get(NA(s), &ni); CHECK(ni.configured && !ni.dhcp);
+    net_use_dhcp(NA(s));
+    net_info_get(NA(s), &ni); CHECK(!ni.configured);    /* old address dropped at once */
+    CHECK(WAIT_UNTIL(s, (net_info_get(NA(s), &ni), ni.configured), 5000));
+    CHECK(ni.dhcp); CHECK_EQ(ni.ip_be, IP4(10, 0, 0, 101));
+    net_set_static(NA(s), IP4(10, 0, 0, 77), IP4(255, 255, 255, 0), IP4(10, 0, 0, 1), IP4(10, 0, 0, 1), 0);
+    sim_advance(s, 40000);                              /* past T1: a stale lease must not renew over the static address */
+    net_info_get(NA(s), &ni); CHECK(ni.configured && !ni.dhcp); CHECK_EQ(ni.ip_be, IP4(10, 0, 0, 77));
+    net_use_dhcp(NA(s));
+    CHECK(WAIT_UNTIL(s, (net_info_get(NA(s), &ni), ni.configured && ni.dhcp), 5000));
+    done(s);
+
     /* 30% loss each way: still binds */
     fresh(s, 0, 0);
     net_destroy(NA(s)); { struct net_backend be = { &s->node[NODE_A], be_alloc, be_free, be_now, be_random, 0 };

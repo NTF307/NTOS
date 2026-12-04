@@ -899,6 +899,35 @@ def check_shellnet(text):
     return True, "ping 10.0.2.2 2/2 replies; ifconfig shows 10.0.2.15 via DHCP"
 
 
+NETCFG_KEYS1 = "ifconfig static 10.0.2.50/24 10.0.2.2 10.0.2.3\nifconfig\nping -c 2 10.0.2.2\nifconfig bogus\nifconfig dhcp\n"
+NETCFG_KEYS2 = "ifconfig\n"
+
+
+def netcfg_script(m):
+    time.sleep(3.0)                      # let the boot-time DHCP lease land first
+    m.type(NETCFG_KEYS1)
+    time.sleep(6.0)                      # ping, then DHCP from scratch
+    m.type(NETCFG_KEYS2)
+
+
+def check_netcfg(text):
+    """Static address set live from the shell, used (ping), then back to DHCP (SYS_NET_CONFIG)."""
+    i = text.find("ifconfig: static address set")
+    if i < 0:
+        return False, "ifconfig static was not accepted"
+    t = text[i:]
+    if not re.search(r"configured \(static\)", t) or not re.search(r"^\s+ip\s+10\.0\.2\.50$", t, re.M):
+        return False, "ifconfig does not show the static address 10.0.2.50"
+    if not re.search(r"^NTOS: ping 10\.0\.2\.2 sent=2 received=2$", t, re.M):
+        return False, "ping from the static address: expected 2 of 2 replies"
+    if "usage: ifconfig" not in t:
+        return False, "a bad ifconfig argument was not rejected"
+    j = t.find("ifconfig: DHCP started")
+    if j < 0 or not re.search(r"configured \(DHCP\)", t[j:]) or not re.search(r"^\s+ip\s+10\.0\.2\.15$", t[j:], re.M):
+        return False, "after ifconfig dhcp the DHCP address 10.0.2.15 did not come back"
+    return True, "static 10.0.2.50 set live, ping 2/2 from it, back to DHCP 10.0.2.15"
+
+
 SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
 
 
@@ -962,7 +991,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1154,6 +1183,15 @@ def main():
                              a.verbose, "shellnet", script=(r"ntos:/> ", lambda m: m.type(NET_KEYS)), cpu="max")
             ok, info = check_shellnet(text)
             report("shell net (ping, ifconfig)", ok, info, text, err)
+        if want("netcfg"):
+            nc_img = Path(tmp) / "ntos-netcfg.img"
+            with_cmdline(IMG, "console=1", nc_img)
+            text, err = boot("bios-floppy", nc_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or (
+                                 "DHCP started" in t and "configured (DHCP)" in t[t.find("DHCP started"):]),
+                             a.verbose, "netcfg", script=(r"ntos:/> ", netcfg_script), cpu="max")
+            ok, info = check_netcfg(text)
+            report("net config (static, dhcp)", ok, info, text, err)
         NL = chr(10)
         if want("claudekey"):                       # typing the API key at claude's prompt must not echo it to serial/screen
             ck_img = Path(tmp) / "ntos-claudekey.img"

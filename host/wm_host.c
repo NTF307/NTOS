@@ -83,6 +83,9 @@ static void fa_close(void *ctx, int hd);
 static void fa_volume(void *ctx, int hd, int pct);
 static void env_log(void *ctx, const char *line);
 static int env_kbd(void *ctx, const char *set, char *cur, size_t n);
+static int env_net_info(void *ctx, struct ntos_net_info *ni);
+static int env_net_config(void *ctx, const struct ntos_net_config *set, struct ntos_net_config *get);
+static int env_master_volume(void *ctx, int set);
 static uint64_t env_now(void *ctx) { struct hostwm *h = ctx; return h->real_time ? real_ms() : h->now_ms; }
 static void env_sleep(void *ctx, int ms) { (void)ctx; host_sleep_ms(ms); }
 
@@ -158,6 +161,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.realloc = env_realloc; h->env.now_ms = env_now; h->env.sleep_ms = env_sleep;
     h->audio = (struct app_audio){ h, fa_open, fa_status, fa_write, fa_close, fa_volume };
     h->env.audio = &h->audio; h->env.log = env_log; h->env.kbd_layout = env_kbd;
+    h->env.net_info = env_net_info; h->env.net_config = env_net_config; h->env.master_volume = env_master_volume;
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
         struct shell_env env = { h, env_launch, env_time, env_now, env_power };
@@ -494,6 +498,36 @@ static int env_kbd(void *ctx, const char *set, char *cur, size_t n)
     }
     if (cur) strcpy(cur, h->kbd);
     return 0;
+}
+
+/* fake NIC: a static choice shows up at once; DHCP "leases" 192.168.1.20/24 via .1 */
+static int env_net_info(void *ctx, struct ntos_net_info *ni) { struct hostwm *h = ctx; *ni = h->net; return 0; }
+static int env_net_config(void *ctx, const struct ntos_net_config *set, struct ntos_net_config *get)
+{
+    struct hostwm *h = ctx;
+    if (get) *get = h->net_saved;
+    if (!set) return 0;
+    if (h->net_fail) return -NTOS_EINVAL;
+    h->net_saved = *set; h->net_sets++;
+    static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+    memcpy(h->net.mac, mac, 6);
+    h->net.configured = 1;
+    h->net.dhcp = set->mode == NTOS_NET_DHCP;
+    if (h->net.dhcp) {
+        h->net.ip_be = 0x1401A8C0u; h->net.mask_be = 0x00FFFFFFu; h->net.gateway_be = 0x0101A8C0u;
+        h->net.dns_be[0] = 0x0101A8C0u; h->net.dns_be[1] = 0; h->net.lease_left_s = 86400;
+    } else {
+        h->net.ip_be = set->ip_be; h->net.mask_be = set->mask_be; h->net.gateway_be = set->gateway_be;
+        h->net.dns_be[0] = set->dns_be[0]; h->net.dns_be[1] = set->dns_be[1]; h->net.lease_left_s = 0;
+    }
+    return 0;
+}
+static int env_master_volume(void *ctx, int set)
+{
+    struct hostwm *h = ctx;
+    if (h->no_sound) return -NTOS_ENODEV;
+    if (set >= 0) { h->volume = set > 100 ? 100 : set; h->vol_sets++; }
+    return h->volume;
 }
 
 static void env_log(void *ctx, const char *line)
