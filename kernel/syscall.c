@@ -327,13 +327,14 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         return 0;
     }
     case SYS_RTC_SET: return rtc_set(a0, (int)a1);
-    case SYS_DEV_LIST: {                                              /* PCI devices, then disks */
+    case SYS_DEV_LIST: {                                              /* PCI devices, USB devices, then disks */
         int max = (int)a1;
         if (max <= 0) return 0;
         if (max > NTOS_DEV_MAX) max = NTOS_DEV_MAX;
         struct ntos_dev_info *buf = kmalloc((size_t)max * sizeof *buf);
         if (!buf) return -NTOS_ENOMEM;
         int n = pci_dev_list(buf, max);
+        n += usb_dev_list(buf + n, max - n);
         for (int i = 0; i < blk_count() && n < max; i++) {
             struct blkdev *d = blk_get(i);
             if (!d) continue;

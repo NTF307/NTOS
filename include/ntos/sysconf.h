@@ -77,7 +77,10 @@ struct ntos_input_config {
 };
 
 /* SYS_DEV_LIST: what NTOS found in the machine (Settings > Devices, `devices` in the shell) */
-enum { NTOS_DEV_PCI = 1, NTOS_DEV_DISK = 2 };
+/* PCI: ids, class, bus:slot.func. USB: vendor/device = idVendor/idProduct, class/subclass/prog_if = the first
+ * interface's class/subclass/protocol, bus = root port (1-based), slot = hub tier, func = speed (1 full, 2 low,
+ * 3 high, 4+ super). Disks: name, size, flags. */
+enum { NTOS_DEV_PCI = 1, NTOS_DEV_DISK = 2, NTOS_DEV_USB = 3 };
 struct ntos_dev_info {
     uint8_t  kind;                 /* NTOS_DEV_* */
     uint8_t  class_code, subclass, prog_if;    /* PCI class */

@@ -2,6 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* USB core: class-driver registry, interface binding, and thin wrappers over the host controller ops (usb.h). */
 #include "usb.h"
+#include <ntos/sysconf.h>
 
 #define MAX_DRIVERS 8
 static const struct usb_driver *drivers[MAX_DRIVERS];
@@ -21,6 +22,48 @@ void usb_core_init(void)
     done = 1;
     usb_hid_register();
     usb_msc_register();
+}
+
+/* ---- device list for SYS_DEV_LIST (Settings > Devices): every device the controllers handed to usb_bind ---------- */
+#define MAX_KNOWN 32
+static struct usb_dev *known[MAX_KNOWN];
+static ntos_spinlock known_lock = SPINLOCK_INIT;
+
+static void known_set(struct usb_dev *d, int add)
+{
+    spin_lock(&known_lock);
+    int free = -1, at = -1;
+    for (int i = 0; i < MAX_KNOWN; i++) { if (known[i] == d) at = i; if (!known[i] && free < 0) free = i; }
+    if (add && at < 0 && free >= 0) known[free] = d;
+    if (!add && at >= 0) known[at] = 0;
+    spin_unlock(&known_lock);
+}
+
+int usb_dev_list(struct ntos_dev_info *out, int max)
+{
+    int n = 0;
+    spin_lock(&known_lock);
+    for (int i = 0; i < MAX_KNOWN && n < max; i++) {
+        struct usb_dev *d = known[i];
+        if (!d || d->gone) continue;
+        struct ntos_dev_info *o = &out[n++];
+        memset(o, 0, sizeof *o);
+        o->kind = NTOS_DEV_USB;
+        o->vendor = d->vid; o->device = d->pid;
+        o->bus = (uint8_t)(d->port + 1); o->slot = d->tier; o->func = d->speed;
+        for (uint32_t off = 0; off + 9 <= d->cfg_len; off += d->cfg[off]) {         /* the first interface */
+            const uint8_t *b = d->cfg + off;
+            if (b[0] < 2) break;
+            if (b[1] == 4) { o->class_code = b[5]; o->subclass = b[6]; o->prog_if = b[7]; break; }
+        }
+        for (int k = 0; k < d->nbind; k++) {
+            size_t l = strlen(o->driver);
+            if (k && l + 2 < sizeof o->driver) { o->driver[l++] = ','; o->driver[l] = 0; }
+            strncpy(o->driver + l, d->bind[k].drv->name, sizeof o->driver - 1 - l);
+        }
+    }
+    spin_unlock(&known_lock);
+    return n;
 }
 
 /* ---- wrappers ------------------------------------------------------------------------------------------------------ */
@@ -174,6 +217,7 @@ static const struct usb_driver *match(const struct usb_dev *d, const struct usb_
 
 int usb_bind(struct usb_dev *d)
 {
+    known_set(d, 1);
     struct usb_iface ifs[USB_MAX_BINDS];
     int n = 0, cur = -1;
     for (uint32_t off = 0; off + 2 <= d->cfg_len; ) {                               /* the interfaces, alternate setting 0 */
@@ -213,4 +257,5 @@ void usb_unbind(struct usb_dev *d)
     for (int k = 0; k < d->nbind; k++)
         if (d->bind[k].drv->disconnect) d->bind[k].drv->disconnect(d, d->bind[k].priv);
     d->nbind = 0;
+    known_set(d, 0);
 }

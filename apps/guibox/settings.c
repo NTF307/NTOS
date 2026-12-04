@@ -904,11 +904,7 @@ static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_t
             app_cat(line, sizeof line, d->name);
             app_cat(line, sizeof line, "  \xC2\xB7  ");
             fs_format_size(d->size, b, sizeof b); app_cat(line, sizeof line, b);
-        } else {
-            const char *v = ntos_pci_vendor_name(d->vendor);
-            if (v) { app_cat(line, sizeof line, v); app_cat(line, sizeof line, " "); }
-            app_cat(line, sizeof line, ntos_pci_class_name(d->class_code, d->subclass, d->prog_if));
-        }
+        } else ntos_dev_title(d, line, sizeof line);
         ntos_font_draw(gc, f, r.x + 12, r.y + 5, line, -1, th->text);
         line[0] = 0;
         if (d->kind == NTOS_DEV_DISK) {
@@ -919,6 +915,7 @@ static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_t
             char id[10] = { HEX[d->vendor >> 12], HEX[(d->vendor >> 8) & 15], HEX[(d->vendor >> 4) & 15], HEX[d->vendor & 15], ':',
                             HEX[d->device >> 12], HEX[(d->device >> 8) & 15], HEX[(d->device >> 4) & 15], HEX[d->device & 15], 0 };
             app_cat(line, sizeof line, id);
+            if (d->kind == NTOS_DEV_USB && d->func) { app_cat(line, sizeof line, "  \xC2\xB7  "); app_cat(line, sizeof line, ntos_usb_speed_name(d->func)); }
         }
         ntos_font_draw(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, th->text_dim);
         const char *badge = d->kind == NTOS_DEV_DISK ? "storage" : d->driver[0] ? d->driver : "No driver";

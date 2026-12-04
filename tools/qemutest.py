@@ -1413,15 +1413,17 @@ def main():
                 m.type("mouse speed 7 left on natural on\ndate set 2030-01-02 03:04\ndate -u\ndevices\nmouse speed 11\n")
             text, err = boot("bios-floppy", sc_img, 2, a.timeout or 150, tmp,
                              lambda t: "FAIL" in t or "PANIC" in t or "speed must be" in t,
-                             a.verbose, "sysconf", script=(r"NTOS: timesync: (ok|failed|no network)", sc_script), cpu="max")
+                             a.verbose, "sysconf", script=(r"NTOS: timesync: (ok|failed|no network)", sc_script), cpu="max",
+                             extra=["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0"])
             ok = ("NTOS: input: mouse speed=7 accel=1 left-handed=1 natural-scroll=1" in text
                   and "NTOS: time: clock set to 2030-01-02 03:04:00 UTC" in text
                   and re.search(r"^2030-01-02 03:04:0\d UTC", text, re.M) is not None and "mouse: speed must be 1..10" in text
                   and re.search(r"8086:100e  class 02\.00\.00  Intel Ethernet controller  \[e1000\]", text) is not None
-                  and re.search(r"^  fd0  disk  1\.4 MB", text, re.M) is not None)
+                  and re.search(r"^  fd0  disk  1\.4 MB", text, re.M) is not None
+                  and re.search(r"usb port \d+  0627:0001  QEMU USB input device  .*\[hid\]", text) is not None)
             sync = re.search(r"NTOS: timesync: (.*)", text)
             info = ("mouse speed 7 + left-handed + natural scrolling applied; hardware clock set to 2030-01-02 03:04 and read back; "
-                    f"speed 11 refused; devices lists the e1000 NIC and fd0; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
+                    f"speed 11 refused; devices lists the e1000 NIC, the USB tablet and fd0; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
                    f"log: {[l for l in text.splitlines() if 'input:' in l or 'time' in l or 'mouse' in l][-6:]}"
             report("sysconf (mouse, clock, internet time)", ok, info, text, err)
         if want("theme"):                        # Settings > Appearance saved in /config/desktop.conf: applied at boot

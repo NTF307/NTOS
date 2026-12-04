@@ -1482,7 +1482,13 @@ static void test_settings_devices(void)
     H.devs[0] = e; H.devs[1] = w; H.devs[2] = k;
     struct ntos_dev_info v = { NTOS_DEV_PCI, 0x03, 0x00, 0x00, 0x1234, 0x1111, 0, 2, 0, 0, "", "bochs-display", 0 };
     struct ntos_dev_info u = { NTOS_DEV_PCI, 0x0C, 0x03, 0x30, 0x1B36, 0x000D, 0, 4, 0, 0, "", "xhci", 0 };
-    H.devs[3] = v; H.devs[4] = u; H.ndevs = 5;
+    struct ntos_dev_info m = { NTOS_DEV_USB, 0x03, 0x01, 0x02, 0x046D, 0xC077, 2, 1, 2, 0, "", "usb-hid", 0 };
+    ntos_dev_line(&m, line, sizeof line);
+    CHECK(!strcmp(line, "usb port 02  046d:c077  Logitech USB mouse  low speed  [usb-hid]") && ntos_dev_group(&m) == NTOS_DEVGRP_USBDEV);
+    struct ntos_dev_info q = { NTOS_DEV_USB, 0xFF, 0, 0, 0x1234, 0x5678, 1, 1, 4, 0, "", "", 0 };
+    ntos_dev_line(&q, line, sizeof line);
+    CHECK(!strcmp(line, "usb port 01  1234:5678  USB vendor-specific device  SuperSpeed  [no driver]"));
+    H.devs[3] = v; H.devs[4] = u; H.devs[5] = m; H.devs[6] = q; H.ndevs = 7;
     struct app *a = hostwm_launch_app(&H, "settings", "Devices");
     hostwm_settle(&H);
     CHECK(a != NULL && hostwm_verify_full(&H) == 0);
