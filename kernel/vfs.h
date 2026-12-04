@@ -73,6 +73,9 @@ void persist_mkdir(const char *abs);
 void persist_removed(const char *abs);
 void persist_renamed(const char *from, const char *to);
 void persist_status(struct ntos_persist_status *out);
+void logdisk_start(void);                                                                 /* log=disk: the boot log is also written to /disk/LOG.TXT */
+void persist_flush(void);                                                                 /* wait until queued /config saves are on the medium */
+int  diskfs_boot_slow(void);                                                              /* the boot medium is slow (floppy): /config is saved by a thread */
 void vfs_sync(void);                                                                     /* flush every disk volume */
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */

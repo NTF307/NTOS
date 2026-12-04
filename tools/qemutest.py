@@ -116,10 +116,36 @@ def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", 
             "-device", "ich9-ahci,id=ahci",
             "-drive", f"if=none,id=hd,format=raw,file={img},snapshot={SNAPSHOT}",
             "-device", "ide-hd,drive=hd,bus=ahci.0"]
+    if kind == "bios-usb":                                       # SeaBIOS booting from a USB stick on qemu-xhci
+        return base + ["-device", "qemu-xhci,id=xhci",
+                       "-drive", f"if=none,id=stick,format=raw,file={img},snapshot={SNAPSHOT}",
+                       "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,id=bootstick"]
+    if kind == "uefi-usb":                                       # OVMF booting from a USB stick on qemu-xhci
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-device", "qemu-xhci,id=xhci",
+            "-drive", f"if=none,id=stick,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,id=bootstick"]
+    if kind == "bios-nvme":                                      # SeaBIOS booting from an NVMe SSD
+        return base + ["-drive", f"if=none,id=nv,format=raw,file={img},snapshot={SNAPSHOT}",
+                       "-device", "nvme,serial=ntos0,drive=nv,bootindex=0"]
+    if kind == "uefi-nvme":                                      # OVMF booting from an NVMe SSD
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-drive", f"if=none,id=nv,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "nvme,serial=ntos0,drive=nv,bootindex=0"]
     raise ValueError(kind)
 
 
-DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata")                # ATA PIO, AHCI under BIOS, AHCI under UEFI
+DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme")   # ATA PIO, AHCI, USB stick on xHCI, NVMe: BIOS and UEFI
 LAST_REASON = ""                                                 # why the last boot() stopped: done / exited / stalled / timeout
 
 
@@ -1050,7 +1076,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1202,6 +1228,71 @@ def main():
                         if "NTOS: disk: /disk = " not in t2:
                             bad.append("the volume after the last power cut does not mount")
                 report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
+        if want("cdrom"):                        # ATAPI CD-ROM (QEMU ide-cd) with an ISO 9660 image, read-only at /cdrom
+            import zlib
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            files = {"readme.txt": b"hello from the cd\n" * 50, "data/Long File Name.bin": bytes(range(256)) * 37,
+                     "data/deep/er/big.bin": bytes((i * 7 + i // 251) & 255 for i in range(300000))}
+            iso = Path(tmp) / "test.iso"
+            iso.write_bytes(mkiso.make(files))
+            cimg = Path(tmp) / "ntos-cdrom.img"
+            with_cmdline(IMG, "disktest=cdrom", cimg)
+            for kind in ("bios-hdd",):                   # legacy IDE channel only (the q35 board has AHCI: no ATAPI there)
+                text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
+                                 extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
+                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD mounted at /cdrom; 3 files (Rock Ridge name, nested dir, 300 kB) read back with the right size and CRC32"
+                for path, data in files.items():
+                    want_line = f"cdtest file /cdrom/{path} size={len(data)} crc={zlib.crc32(data):08x}"
+                    if ok and want_line not in text:
+                        ok, info = False, "missing/different: " + want_line
+                if not ok and "NTOS: cdtest ok" not in text:
+                    info = "no 'NTOS: cdtest ok' / no /cdrom mount"
+                report(f"cdrom {kind}", ok, info, text, err)
+        if want("logdisk"):                      # log=disk: the boot log is written to /disk/LOG.TXT as it happens; the previous one is kept as LOG.OLD
+            import fatcheck
+            for kind in ("bios-hdd", "uefi-usb", "bios-floppy"):
+                limg = Path(tmp) / f"ntos-log-{kind}.img"
+                with_cmdline(IMG, "log=disk", limg)
+                SNAPSHOT = "off"
+                try:
+                    t1, e1 = boot(kind, limg, 2, a.timeout or (900 if kind == "bios-floppy" else 150), tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "log1", stall=300 if kind == "bios-floppy" else None)
+                    time.sleep(0.5)
+                    errs1, tree1, _ = fatcheck.check(limg.read_bytes(), strict=False)
+                    t2, e2 = boot(kind, limg, 2, a.timeout or (900 if kind == "bios-floppy" else 150), tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "log2", stall=300 if kind == "bios-floppy" else None)
+                    time.sleep(0.5)
+                    errs2, tree2, _ = fatcheck.check(limg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+
+                def get(tree, name):
+                    return next((v for k, v in tree.items() if k.upper() == name), b"").decode("utf-8", "replace")
+                log1, log2, old2 = get(tree1, "LOG.TXT"), get(tree2, "LOG.TXT"), get(tree2, "LOG.OLD")
+                need = ["NTOS: kernel ok", "NTOS: disk: /disk = ", "log=disk: writing the log", "NTOS: irq ok"]
+                miss1 = [n for n in need if n not in log1]
+                ok = not errs1 and not errs2 and not miss1 and "NTOS: kernel ok" in log2 and "NTOS: kernel ok" in old2 and old2.count("NTOS: kernel ok") == 1 and log2.count("NTOS: kernel ok") == 1
+                info = (f"boot 1 wrote {len(log1)} bytes of log to /disk/LOG.TXT (fatcheck clean); boot 2 kept it as LOG.OLD ({len(old2)} bytes) "
+                        f"and wrote a fresh LOG.TXT ({len(log2)} bytes)") if ok else \
+                       f"missing in LOG.TXT: {miss1} | LOG.TXT {len(log1)} B, after boot 2: LOG.TXT {len(log2)} B LOG.OLD {len(old2)} B | fatcheck {errs1[:1]} {errs2[:1]}"
+                report(f"log=disk {kind}", ok, info, t1 + t2, e1 + e2)
+        if want("configq"):                      # /config saves still queued in the write-behind thread when the power goes
+            import fatcheck
+            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", " persist-async")):
+                cimg = Path(tmp) / f"ntos-configq-{kind}.img"
+                with_cmdline(IMG, "disktest=configq" + extra_cmd, cimg)
+                SNAPSHOT = "off"
+                try:
+                    t1, e1 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "configq write" in t or "PANIC" in t, a.verbose, "configq1")
+                    errs, tree, finfo = fatcheck.check(cimg.read_bytes(), strict=False)          # the image as the power cut left it
+                    t2, e2 = boot(kind, cimg, 2, a.timeout or 150, tmp, lambda t: "configq verify" in t or "PANIC" in t, a.verbose, "configq2", stall=60)
+                finally:
+                    SNAPSHOT = "on"
+                m = re.search(r"configq write ok pending=(\d+)", t1)
+                v = re.search(r"configq verify ok restored=(\d+)", t2)
+                ok = bool(m) and bool(v) and not errs and (kind != "bios-floppy" or int(m.group(1)) > 0)
+                info = (f"12 /config files queued ({m.group(1) if m else '?'} still pending when the power was cut), image fatcheck clean; "
+                        f"boot 2 restored {v.group(1) if v else '?'} of them, each complete") if ok else                        f"write: {m.group(0) if m else 'no result'} | verify: {v.group(0) if v else 'no result'} | fatcheck: {errs[:2]}"
+                report(f"config queue power cut {kind}", ok, info, t1 + t2, e1 + e2)
         if want("config"):                       # /config written through to the boot medium and restored by the next boot
             import fatcheck
             for kind in DISK_KINDS + ("bios-floppy",):                      # the floppy: FDC driver, one revolution per sector write
@@ -1605,7 +1696,7 @@ def main():
                 time.sleep(2.0)
                 for k in ("down", "down", "right", "right"):             # Appearance > Date & time > Keyboard; US > UK > German
                     m.cmd("sendkey " + k, 0.4)
-                time.sleep(0.5 if kind == "uefi" else 10)                # on the floppy each layout change is saved to /config first (about 2 s each)
+                time.sleep(0.5)
                 for k in ("y", "z", "bracket_left", "alt_r-q"):          # now typed on a German keyboard
                     m.cmd("sendkey " + k, 0.3)
             text, err = boot(kind, kgi, 2, a.timeout or 150, tmp,

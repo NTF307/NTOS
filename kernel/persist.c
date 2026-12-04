@@ -8,7 +8,12 @@
  * file is removed and the new one renamed. After a power cut a leftover .NEW next to its original is
  * incomplete (dropped at restore); a .NEW without an original is complete (becomes the original).
  *
- * Files that must not reach the boot medium are listed in `excluded` (relative to /config). */
+ * Files that must not reach the boot medium are listed in `excluded` (relative to /config).
+ *
+ * Slow media (the floppy: about 2 s per file): changes are queued and a kernel thread ("persist") mirrors them in
+ * the same order, so the caller never waits for the disk. The queue holds paths only; a queued file is copied from
+ * RAM when its turn comes, so several writes to one file cost one save. vfs_sync() (sync, power-off, restart)
+ * calls persist_flush() first. The on-disk protocol (.NEW + remove + rename) is unchanged. */
 #include "vfs.h"
 
 /* ---- THE switch for what is NOT saved: names relative to /config, NULL terminated.
@@ -23,6 +28,7 @@ static const char *const excluded[] = { 0 };
 static struct mutex pmx = MUTEX_INIT;
 static int enabled;                     /* /disk is mounted read-write */
 static int last_err;                    /* the last mirror attempt failed */
+static int async;                       /* write-behind thread in use (slow boot medium) */
 
 static int ci_eq(const char *a, const char *b)
 {
@@ -132,11 +138,11 @@ static void result(int r, const char *what, const char *abs)
 {
     last_err = r != 0;
     if (r) kprintf("NTOS: persist: could not save %s %s (error %d); the saved copy keeps its old state\n", what, abs, r);
-    else vfs_sync();                                     /* also marks the volume cleanly unmounted */
+    else if (!async) vfs_sync();                         /* also marks the volume cleanly unmounted (async: the worker does it when the queue is empty) */
 }
 
 /* ---- hooks called by vfs.c after a change inside /config (no VFS lock held) ---- */
-void persist_file_closed(const char *abs)
+static void do_file(const char *abs)
 {
     const char *rel = rel_of(abs);
     if (!rel || !enabled || is_excluded(rel)) return;
@@ -145,7 +151,7 @@ void persist_file_closed(const char *abs)
     mutex_unlock(&pmx);
 }
 
-void persist_mkdir(const char *abs)
+static void do_mkdir(const char *abs)
 {
     const char *rel = rel_of(abs);
     if (!rel || !enabled || is_excluded(rel)) return;
@@ -177,7 +183,7 @@ static int remove_tree(const char *p, int depth)         /* on the disk side */
     return vfs_unlink(0, p);
 }
 
-void persist_removed(const char *abs)
+static void do_removed(const char *abs)
 {
     const char *rel = rel_of(abs);
     if (!rel || !enabled) return;
@@ -188,15 +194,114 @@ void persist_removed(const char *abs)
     mutex_unlock(&pmx);
 }
 
-void persist_renamed(const char *from, const char *to)
+static void do_renamed(const char *from, const char *to)
 {
     if (!enabled) return;
-    persist_removed(from);
+    do_removed(from);
     const char *rel = rel_of(to);
     if (!rel) return;
     mutex_lock(&pmx);
     result(mirror_tree(to, rel, 0), "renamed", to);
     mutex_unlock(&pmx);
+}
+
+/* ---- write-behind queue ---- */
+enum { Q_FILE, Q_MKDIR, Q_REMOVED, Q_RENAMED };
+#define QMAX 128
+struct qop { struct qop *next; int kind; char a[PBUF], b[PBUF]; };
+static struct waitq qwq = WAITQ_INIT;   /* guards the queue; the worker and flushers sleep here (everyone is woken, everyone re-checks) */
+static struct qop *qhead, *qtail;
+static unsigned qlen;
+static int busy;                        /* the worker is executing an op (already off the queue) */
+static struct thread *worker_thr;
+
+static void enqueue(int kind, const char *a, const char *b)
+{
+    struct qop *o = kzalloc(sizeof *o);
+    if (!o) {                                            /* no memory: do it now, the slow way */
+        if (kind == Q_FILE) do_file(a); else if (kind == Q_MKDIR) do_mkdir(a); else if (kind == Q_REMOVED) do_removed(a); else do_renamed(a, b);
+        return;
+    }
+    o->kind = kind;
+    ksnprintf(o->a, sizeof o->a, "%s", a);
+    if (b) ksnprintf(o->b, sizeof o->b, "%s", b);
+    spin_lock(&qwq.lock);
+    if (qtail && qtail->kind == kind && kind != Q_RENAMED && !strcmp(qtail->a, o->a)) {   /* same file again right behind itself: one save is enough */
+        spin_unlock(&qwq.lock);
+        kfree(o);
+        return;
+    }
+    while (qlen >= QMAX) waitq_wait_timeout(&qwq, 1000);        /* the disk is far behind: slow the writer down instead of growing */
+    if (qtail) qtail->next = o; else qhead = o;
+    qtail = o;
+    qlen++;
+    waitq_wake_all(&qwq);
+    spin_unlock(&qwq.lock);
+}
+
+static void worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        spin_lock(&qwq.lock);
+        while (!qhead) {
+            busy = 0;
+            waitq_wake_all(&qwq);                        /* flushers: idle now */
+            waitq_wait(&qwq);
+        }
+        struct qop *o = qhead;
+        qhead = o->next;
+        if (!qhead) qtail = 0;
+        qlen--;
+        busy = 1;
+        waitq_wake_all(&qwq);                            /* a writer may be waiting for room */
+        spin_unlock(&qwq.lock);
+        if (o->kind == Q_FILE) do_file(o->a);
+        else if (o->kind == Q_MKDIR) do_mkdir(o->a);
+        else if (o->kind == Q_REMOVED) do_removed(o->a);
+        else do_renamed(o->a, o->b);
+        kfree(o);
+        spin_lock(&qwq.lock);
+        int drained = !qhead;
+        spin_unlock(&qwq.lock);
+        if (drained) vfs_sync();                         /* batch done: flush and mark the volume cleanly unmounted */
+    }
+}
+
+/* returns when everything queued so far is on the medium (the persist thread itself never waits for itself) */
+void persist_flush(void)
+{
+    if (!async || current() == worker_thr) return;
+    spin_lock(&qwq.lock);
+    while (qhead || busy) waitq_wait_timeout(&qwq, 1000);
+    spin_unlock(&qwq.lock);
+}
+
+/* ---- hooks called by vfs.c after a change inside /config (no VFS lock held) ---- */
+void persist_file_closed(const char *abs)
+{
+    const char *rel = rel_of(abs);
+    if (!rel || !enabled || is_excluded(rel)) return;
+    if (async) enqueue(Q_FILE, abs, 0); else do_file(abs);
+}
+
+void persist_mkdir(const char *abs)
+{
+    const char *rel = rel_of(abs);
+    if (!rel || !enabled || is_excluded(rel)) return;
+    if (async) enqueue(Q_MKDIR, abs, 0); else do_mkdir(abs);
+}
+
+void persist_removed(const char *abs)
+{
+    if (!rel_of(abs) || !enabled) return;
+    if (async) enqueue(Q_REMOVED, abs, 0); else do_removed(abs);
+}
+
+void persist_renamed(const char *from, const char *to)
+{
+    if (!enabled) return;
+    if (async) enqueue(Q_RENAMED, from, to); else do_renamed(from, to);
 }
 
 /* ---- boot: disk -> /config ---- */
@@ -251,6 +356,10 @@ void persist_restore(void)
     if (ps.state == NTOS_PERSIST_NONE) { kprintf("NTOS: persist: no boot volume, /config is RAM only\n"); return; }
     restore_dir(DISK_CFG, "/config", "", 0);
     enabled = ps.state == NTOS_PERSIST_OK;                 /* only now: the copies above must not be written back */
+    if (enabled && (diskfs_boot_slow() || cmdline_has("persist-async"))) {      /* write-behind for slow media (the floppy) */
+        worker_thr = thread_create("persist", worker, 0);
+        async = worker_thr != 0;
+    }
     kprintf("NTOS: persist: /config %s (%s)\n", enabled ? "is saved to the boot medium" : "is restored but the boot medium is read-only", ps.dev_name);
 }
 
@@ -258,4 +367,7 @@ void persist_status(struct ntos_persist_status *out)
 {
     diskfs_persist_status(out);
     if (out->state == NTOS_PERSIST_OK && last_err) out->state = NTOS_PERSIST_ERROR;
+    spin_lock(&qwq.lock);
+    out->pending = qlen + (unsigned)busy;                   /* changes still to be written; 0 = everything is saved */
+    spin_unlock(&qwq.lock);
 }
