@@ -1536,6 +1536,11 @@ static void test_settings_net_sound(void)
     hostwm_app_click(&H, a, mx + 320 * 80 / 100, my + 112 + 12, NTOS_BTN_LEFT);       /* click on the track */
     hostwm_settle(&H);
     CHECK(H.volume == 80);
+    { struct ntos_rect m0 = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);                 /* Play test sound: fed from tick */
+      hostwm_app_click(&H, a, m0.x + 40, m0.y + 170 + 16, NTOS_BTN_LEFT);
+      CHECK(H.au.opens == 1 && H.au.rate == 22050);
+      for (int i = 0; i < 8; i++) hostwm_settle(&H);
+      CHECK(H.au.total_bytes == 22050 * 6 / 10 * 2 && H.au.over_room == 0 && H.au.closes == 1); }
     hostwm_press(&H, 0x50, 0); hostwm_settle(&H);
     CHECK(H.volume == 75);
     CHECK(hostwm_verify_full(&H) == 0);

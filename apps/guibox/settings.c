@@ -36,8 +36,8 @@ struct st {
     /* network: the choice being edited, the live state, a result line */
     struct ntos_net_config ncfg; struct ntos_net_info ni; int ni_ok, net_loaded; uint64_t ni_at;
     char nmsg[80];
-    /* sound: master volume percent, or -errno; dragging the slider */
-    int vol, vol_drag;
+    /* sound: master volume percent, or -errno; dragging the slider; the test chime (stream, frames written) */
+    int vol, vol_drag, tone_h, tone_pos;
     /* display: modes the driver can switch to live (count, or -errno), a result line */
     struct ntos_display_mode dm[NTOS_DISPLAY_MODES_MAX]; int ndm;
     char dmsg[80];
@@ -646,6 +646,63 @@ static void vol_at(struct app *a, int x)
     vol_set(a, ((x - r.x) * 100 + r.w / 2) / (r.w > 0 ? r.w : 1));
 }
 
+/* "Play test sound": two soft notes (C5, G5), 0.6 s, fed from tick() so the window never waits on the mixer */
+#define TONE_RATE 22050
+#define TONE_LEN  (TONE_RATE * 6 / 10)
+static struct ntos_rect tone_rect(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 170, 170, 32); }
+
+static float cosf_small(float x)                          /* |x| < 0.5: a few Taylor terms are plenty */
+{
+    float x2 = x * x;
+    return 1.0f - x2 / 2.0f + x2 * x2 / 24.0f - x2 * x2 * x2 / 720.0f;
+}
+
+static void tone_feed(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_audio *au = a->env->audio;
+    if (s->tone_h < 0 || !au) return;
+    struct app_audio_status st;
+    if (au->status(au->ctx, s->tone_h, &st)) return;
+    if (s->tone_pos >= TONE_LEN) {
+        if (st.played >= st.written) { au->close(au->ctx, s->tone_h); s->tone_h = -1; app_invalidate(a); }
+        return;
+    }
+    int16_t buf[1024];
+    int n = (int)st.room;
+    if (n > 1024) n = 1024;
+    if (n > TONE_LEN - s->tone_pos) n = TONE_LEN - s->tone_pos;
+    if (n <= 0) return;
+    for (int i = 0; i < n; i++) {
+        int p = s->tone_pos + i, half = TONE_LEN / 2, q = p < half ? p : p - half;
+        float w = 2.0f * 3.14159265f * (p < half ? 523.25f : 783.99f) / TONE_RATE;
+        /* sin(w q) from the angle reduced to a small one: sin(t) = cos(t - pi/2), stepped in quarter turns */
+        float t = w * (float)q, turn = 2.0f * 3.14159265f;
+        t -= turn * (float)(int)(t / turn);
+        int quad = (int)(t / (turn / 4));
+        float r = t - (float)quad * (turn / 4) - turn / 8;          /* -pi/4 .. pi/4 */
+        float c = cosf_small(r), sn = r - r * r * r / 6.0f + r * r * r * r * r / 120.0f;
+        const float k = 0.70710678f;                                  /* sin/cos of pi/4 */
+        float v = (quad == 0) ? k * (sn + c) : (quad == 1) ? k * (c - sn) : (quad == 2) ? -k * (sn + c) : -k * (c - sn);
+        float env = q < 400 ? (float)q / 400.0f : 1.0f - (float)(q - 400) / (float)(half - 400);
+        buf[i] = (int16_t)(v * env * 9000.0f);
+    }
+    au->write(au->ctx, s->tone_h, buf, (size_t)n * 2);
+    s->tone_pos += n;
+}
+
+static void tone_play(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_audio *au = a->env->audio;
+    if (!au || s->tone_h >= 0) return;
+    s->tone_h = au->open(au->ctx, TONE_RATE, 1);
+    s->tone_pos = 0;
+    if (s->tone_h < 0) { s->tone_h = -1; return; }
+    tone_feed(a);
+    app_invalidate(a);
+}
+
 static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
 {
     struct st *s = ST(a);
@@ -667,6 +724,9 @@ static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_the
     ntos_ui_progress(gc, th, &tr, s->vol, 100);
     int kx = r.x + r.w * s->vol / 100;
     circle(gc, kx, r.y + r.h / 2, 9, th->accent, th->bg);
+    struct ntos_rect tb = tone_rect(a);
+    app_button(a, gc, th, &tb, s->tone_h >= 0 ? "Playing..." : "Play test sound", a->env->audio ? 0 : NTOS_UI_DISABLED);
+    note(gc, th, m->x, tb.y + tb.h + 16, m->w > 460 ? 460 : m->w, "The volume keys on the keyboard change the master volume too.");
 }
 
 /* ---- Display ---- */
@@ -1105,6 +1165,7 @@ static void tick(struct app *a, uint64_t now)
         if (t != s->shown_s) { s->shown_s = t; app_invalidate(a); }         /* the seconds tick */
     }
     if (s->page == P_STORAGE && s->ps_ok && s->ps.pending) { persist_load(a); app_invalidate(a); }
+    tone_feed(a);
 }
 
 static int event(struct app *a, const struct ntos_event *e)
@@ -1125,6 +1186,8 @@ static int event(struct app *a, const struct ntos_event *e)
         if (s->page == P_DISPLAY)
             for (int i = 0; i < s->ndm; i++) { struct ntos_rect r = dm_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { disp_pick(a, i); return 1; } }
         if (s->page == P_SOUND && s->vol >= 0) {
+            struct ntos_rect tb = tone_rect(a);
+            if (ntos_rect_contains(&tb, e->x, e->y)) { tone_play(a); return 1; }
             struct ntos_rect r = ntos_rect_inset(vol_rect(a), -6);
             if (ntos_rect_contains(&r, e->x, e->y)) { s->vol_drag = 1; vol_at(a, e->x); return 1; }
         }
@@ -1182,12 +1245,19 @@ static int init(struct app *a, const char *arg)
     if (arg) for (int i = 0; i < P_COUNT; i++) if (!strcmp(arg, PAGES[i])) s->page = i;
     if (arg && !strcmp(arg, "about")) s->page = P_ABOUT;
     s->sel = -1;
+    s->tone_h = -1;
     page_enter(a, s->page);
     return 0;
+}
+
+static void done(struct app *a)
+{
+    struct st *s = ST(a);
+    if (s->tone_h >= 0 && a->env->audio) a->env->audio->close(a->env->audio->ctx, s->tone_h);
 }
 
 const struct app_def app_settings = {
     .id = "settings", .name = "Settings", .width = 760, .height = 520,
     .state_size = sizeof(struct st), .nmenus = 0,
-    .init = init, .paint = paint, .event = event, .dialog_done = dialog_done, .tick = tick,
+    .init = init, .done = done, .paint = paint, .event = event, .dialog_done = dialog_done, .tick = tick,
 };
