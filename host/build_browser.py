@@ -28,7 +28,7 @@ def main():
     if "--no-run" in sys.argv:
         return 0
     env = bn.asan_env() if san and "address" in " ".join(san) else None
-    return subprocess.run([str(exe), str(bdir / "test")], env=env).returncode
+    return subprocess.run([str(exe), str(bdir / "test"), *[a for a in sys.argv[1:] if a == "-v"]], env=env).returncode
 
 
 if __name__ == "__main__":

@@ -56,6 +56,7 @@ static void style_defaults(struct b_style *s)
     s->font_px = 16 * V_FP;
     s->line_height = -1;
     s->flex_shrink = V_FP;
+    for (int i = 0; i < 4; i++) { s->margin[i].kind = L_PX; s->padding[i].kind = L_PX; }   /* unset = 0, not auto */
     for (int i = 0; i < 4; i++) { s->border_w[i] = 3 * V_FP; s->border_color[i] = COLOR_CURRENT; s->border_style[i] = K_none; }
 }
 

@@ -1357,13 +1357,13 @@ static void parse_rules(struct b_sheet *sh, const char *s, size_t i, size_t n, i
         size_t se = i;
         size_t be = skip_block(s, i, n);
         struct sp p = { s + ss, 0, se - ss, sh->arena, 0, 0 };
-        struct b_sel sels[32];
+        struct b_sel sels[128];
         int nsel = 0, bad = 0;
         for (;;) {
             struct b_sel sel;
             p.bad = 0;
             if (!parse_complex(&p, &sel)) { bad = 1; break; }
-            if (nsel < 32) sels[nsel++] = sel;
+            if (nsel < 128) sels[nsel++] = sel;
             sp_ws(&p);
             if (p.i >= p.n) break;
             if (p.s[p.i] == ',') { p.i++; continue; }
