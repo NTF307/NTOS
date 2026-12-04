@@ -1,0 +1,137 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* USB core: class-driver registry, interface binding, and thin wrappers over the host controller ops (usb.h). */
+#include "usb.h"
+
+#define MAX_DRIVERS 8
+static const struct usb_driver *drivers[MAX_DRIVERS];
+static int ndrivers;
+
+int usb_register(const struct usb_driver *drv)
+{
+    if (ndrivers >= MAX_DRIVERS) return USB_ENOMEM;
+    drivers[ndrivers++] = drv;
+    return USB_OK;
+}
+
+void usb_core_init(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    usb_hid_register();
+}
+
+/* ---- wrappers ------------------------------------------------------------------------------------------------------ */
+int usb_control(struct usb_dev *d, uint8_t rtype, uint8_t req, uint16_t value, uint16_t index, void *data, uint16_t len)
+{
+    return d->hc->ops->control(d, rtype, req, value, index, data, len);
+}
+
+struct usb_pipe *usb_pipe_open(struct usb_dev *d, const struct usb_ep *ep, void (*done)(struct usb_pipe *, int, uint32_t), void *ctx)
+{
+    struct usb_pipe *p = d->hc->ops->pipe_open(d, ep);
+    if (p) { p->done = done; p->ctx = ctx; }
+    return p;
+}
+
+int usb_submit(struct usb_pipe *p, paddr_t phys, uint32_t len)
+{
+    p->reqlen = len;
+    return p->dev->hc->ops->submit(p, phys, len);
+}
+
+void usb_pipe_reset(struct usb_pipe *p) { p->dev->hc->ops->reset_pipe(p); }
+
+/* ---- descriptor helpers -------------------------------------------------------------------------------------------- */
+int usb_find_ep(const struct usb_iface *ifc, int dir_in, int type, int n, struct usb_ep *out)
+{
+    for (uint32_t off = 0; off + 2 <= ifc->len; ) {
+        const uint8_t *b = ifc->d + off;
+        uint8_t blen = b[0];
+        if (blen < 2 || off + blen > ifc->len) break;
+        if (b[1] == 5 && blen >= 7) {
+            int in = (b[2] & 0x80) != 0, t = b[3] & 3;
+            if ((dir_in < 0 || in == dir_in) && (!type || t == type) && n-- == 0) {
+                out->addr = b[2];
+                out->type = (uint8_t)t;
+                out->interval = b[6];
+                out->burst = (uint8_t)((((b[4] | b[5] << 8) >> 11) & 3));
+                out->maxpkt = (uint16_t)((b[4] | b[5] << 8) & 0x7FF);
+                return 0;
+            }
+        }
+        off += blen;
+    }
+    return -1;
+}
+
+const uint8_t *usb_find_desc(const struct usb_iface *ifc, uint8_t type)
+{
+    for (uint32_t off = 0; off + 2 <= ifc->len; ) {
+        const uint8_t *b = ifc->d + off;
+        if (b[0] < 2 || off + b[0] > ifc->len) break;
+        if (b[1] == type) return b;
+        off += b[0];
+    }
+    return 0;
+}
+
+/* ---- binding ------------------------------------------------------------------------------------------------------- */
+static const struct usb_driver *match(const struct usb_dev *d, const struct usb_iface *i)
+{
+    const struct usb_driver *best = 0;
+    for (int k = 0; k < ndrivers; k++) {
+        const struct usb_driver *g = drivers[k];
+        if ((g->match & USB_M_VIDPID) && (g->vid != d->vid || g->pid != d->pid)) continue;
+        if ((g->match & USB_M_CLASS) && g->cls != i->cls) continue;
+        if ((g->match & USB_M_SUB) && g->sub != i->sub) continue;
+        if ((g->match & USB_M_PROTO) && g->proto != i->proto) continue;
+        if (g->match & USB_M_VIDPID) return g;
+        if (!best) best = g;
+    }
+    return best;
+}
+
+int usb_bind(struct usb_dev *d)
+{
+    struct usb_iface ifs[USB_MAX_BINDS];
+    int n = 0, cur = -1;
+    for (uint32_t off = 0; off + 2 <= d->cfg_len; ) {                               /* the interfaces, alternate setting 0 */
+        const uint8_t *b = d->cfg + off;
+        if (b[0] < 2 || off + b[0] > d->cfg_len) break;
+        if (b[1] == 4 && b[0] >= 9) {
+            if (cur >= 0) { ifs[cur].len = (uint16_t)(b - ifs[cur].d); cur = -1; }  /* the next interface descriptor ends the previous one */
+            if (b[3] == 0 && n < USB_MAX_BINDS) {
+                struct usb_iface *i = &ifs[n];
+                i->num = b[2]; i->cls = b[5]; i->sub = b[6]; i->proto = b[7];
+                i->d = b;
+                i->len = (uint16_t)(d->cfg_len - off);
+                cur = n++;
+            }
+        }
+        off += b[0];
+    }
+    int bound[USB_MAX_BINDS], nb = 0;
+    for (int k = 0; k < n && d->nbind < USB_MAX_BINDS; k++) {
+        const struct usb_driver *g = match(d, &ifs[k]);
+        void *priv = 0;
+        if (!g || g->probe(d, &ifs[k], &priv) < 0) continue;
+        d->bind[d->nbind].drv = g;
+        d->bind[d->nbind].priv = priv;
+        bound[nb++] = k;
+        d->nbind++;
+    }
+    if (!nb) return 0;
+    if (d->hc->ops->commit(d) < 0) { kprintf("NTOS: usb: port %u: device %04x:%04x: configure endpoint failed\n", d->port + 1, d->vid, d->pid); usb_unbind(d); return -1; }
+    for (int k = 0; k < nb; k++)
+        if (d->bind[k].drv->start) d->bind[k].drv->start(d, &ifs[bound[k]], d->bind[k].priv);
+    return nb;
+}
+
+void usb_unbind(struct usb_dev *d)
+{
+    for (int k = 0; k < d->nbind; k++)
+        if (d->bind[k].drv->disconnect) d->bind[k].drv->disconnect(d, d->bind[k].priv);
+    d->nbind = 0;
+}
