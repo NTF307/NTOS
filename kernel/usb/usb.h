@@ -66,8 +66,10 @@ struct usb_hc_ops {
     void (*reset_pipe)(struct usb_pipe *p);
     /* process pending controller events (completions run from here); any thread may call it */
     void (*poll)(struct usb_hc *hc);
-    /* isochronous transfers: NULL until a controller implements them (needed by USB audio) */
+    /* queue one isochronous transfer (one service interval of data) of len bytes at physical address phys, ASAP after the last */
     int (*isoch)(struct usb_pipe *p, paddr_t phys, uint32_t len);
+    /* drop the endpoint from the controller and free its ring */
+    void (*pipe_close)(struct usb_pipe *p);
 };
 
 struct usb_hc {
@@ -109,7 +111,13 @@ struct usb_driver {
 /* ---- for class drivers --------------------------------------------------------------------------------------------- */
 int  usb_control(struct usb_dev *d, uint8_t rtype, uint8_t req, uint16_t value, uint16_t index, void *data, uint16_t len);
 struct usb_pipe *usb_pipe_open(struct usb_dev *d, const struct usb_ep *ep, void (*done)(struct usb_pipe *, int, uint32_t), void *ctx);
-int  usb_submit(struct usb_pipe *p, paddr_t phys, uint32_t len);
+int  usb_submit(struct usb_pipe *p, paddr_t phys, uint32_t len);       /* bulk, interrupt or isochronous, by the pipe's type */
+int  usb_commit(struct usb_dev *d);                                    /* configure the pipes opened since the last commit */
+void usb_pipe_close(struct usb_pipe *p);
+/* SET_INTERFACE: select an alternate setting. Open and commit the pipes of the new setting first, close those of the old one after. */
+int  usb_set_interface(struct usb_dev *d, uint8_t num, uint8_t alt);
+/* the descriptor range of interface num, alternate setting alt, in the active configuration; 0 on success */
+int  usb_find_alt(const struct usb_dev *d, uint8_t num, uint8_t alt, struct usb_iface *out);
 /* Synchronous bulk transfer from any thread (open the pipe with done = NULL). 0 = ok (*actual bytes), -1 error or timeout,
  * -2 device gone, -3 stalled (endpoint reset and halt cleared). */
 int  usb_bulk(struct usb_pipe *p, paddr_t phys, uint32_t len, uint32_t *actual, uint32_t timeout_ms);

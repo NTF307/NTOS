@@ -49,8 +49,42 @@ struct usb_pipe *usb_pipe_open(struct usb_dev *d, const struct usb_ep *ep, void 
 
 int usb_submit(struct usb_pipe *p, paddr_t phys, uint32_t len)
 {
+    const struct usb_hc_ops *o = p->dev->hc->ops;
     p->reqlen = len;
-    return p->dev->hc->ops->submit(p, phys, len);
+    if (p->ep.type == USB_EP_ISOCH) return o->isoch ? o->isoch(p, phys, len) : USB_ENOTSUP;
+    return o->submit(p, phys, len);
+}
+
+int usb_commit(struct usb_dev *d) { return d->hc->ops->commit(d); }
+
+void usb_pipe_close(struct usb_pipe *p)
+{
+    if (p->open && p->dev->hc->ops->pipe_close) p->dev->hc->ops->pipe_close(p);
+}
+
+int usb_set_interface(struct usb_dev *d, uint8_t num, uint8_t alt)
+{
+    return usb_control(d, 0x01, 0x0B, alt, num, 0, 0);
+}
+
+int usb_find_alt(const struct usb_dev *d, uint8_t num, uint8_t alt, struct usb_iface *out)
+{
+    int cur = 0;
+    for (uint32_t off = 0; off + 2 <= d->cfg_len; ) {
+        const uint8_t *b = d->cfg + off;
+        if (b[0] < 2 || off + b[0] > d->cfg_len) break;
+        if (b[1] == 4 && b[0] >= 9) {
+            if (cur) { out->len = (uint16_t)(b - out->d); return 0; }
+            if (b[2] == num && b[3] == alt) {
+                out->num = b[2]; out->cls = b[5]; out->sub = b[6]; out->proto = b[7];
+                out->d = b;
+                out->len = (uint16_t)(d->cfg_len - off);
+                cur = 1;
+            }
+        }
+        off += b[0];
+    }
+    return cur ? 0 : -1;
 }
 
 void usb_pipe_reset(struct usb_pipe *p) { p->dev->hc->ops->reset_pipe(p); }
