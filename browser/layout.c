@@ -525,6 +525,7 @@ static void place_atom(struct flow *f, struct line *ln, int idx)
         }
         b->x = ln->cur + pend_w + ml;
         b->flags |= BF_INLINE;
+        b->link = it->link;
         append(c, ln->lb, b);
         ln->cur = b->x + b->w + mr;
         ln->nfrag++; ln->pend = 0; ln->curfrag = 0; ln->cur_item = -1;
@@ -1513,6 +1514,13 @@ static void extent(const struct b_box *b, int ox, int *maxx)
     for (const struct b_box *ch = b->first; ch; ch = ch->next) extent(ch, cx, maxx);
 }
 
+static void number_text(struct b_box *b, int depth, int *seq)
+{
+    if (b->kind == BK_TEXT) b->aux = (*seq)++;
+    if (depth > 2 * MAXDEPTH + 8) return;
+    for (struct b_box *ch = b->first; ch; ch = ch->next) number_text(ch, depth + 1, seq);
+}
+
 int b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_styles *st, int viewport_w, int viewport_h,
                       const struct b_layout_env *env, size_t mem_limit)
 {
@@ -1529,6 +1537,8 @@ int b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_styl
     L->root = root;
     L->height = root->y + root->h + nz(root->mar[2]);
     L->width = viewport_w;
+    int seq = 0;
+    number_text(root, 0, &seq);
     int mx = 0;
     extent(root, 0, &mx);
     if (mx > L->width) L->width = mx;

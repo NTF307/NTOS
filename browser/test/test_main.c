@@ -11,6 +11,7 @@ const struct b_mem bt_mem = { 0, m_alloc, m_free };
 void test_html(void);
 void test_css(void);
 void test_layout(void);
+void test_paint(void);
 extern int bt_verbose;
 
 int main(int argc, char **argv)
@@ -19,6 +20,7 @@ int main(int argc, char **argv)
     test_html();
     test_css();
     test_layout();
+    test_paint();
     printf("browser tests: %d checks, %d failures\n", bt_checks, bt_fails);
     return bt_fails ? 1 : 0;
 }
