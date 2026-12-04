@@ -11,6 +11,8 @@
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
+#include "../kernel/power.h"
+#include "../kernel/keymap.h"
 #include "../apps/netbox/claude_gui.h"
 
 static int g_pass, g_fail;
@@ -1186,15 +1188,33 @@ static void test_settings(void)
     hostwm_press(&H, 0x4F, 0);                                                        /* Right = 24-hour */
     hostwm_settle(&H);
     CHECK(H.sh.clock24 == 1);
+    /* keyboard layout page: click a row, then Left/Right cycle; the app asks the OS (here: the fake) and the page repaints */
+    hostwm_app_click(&H, a, 60, 12 + 2 * 38 + 19, NTOS_BTN_LEFT);                     /* "Keyboard" */
+    hostwm_settle(&H);
+    CHECK(H.kbd_sets == 0);
+    int kx = 184 + 20 + 50, ky = a->content.y + 20 + 74 + 16;
+    hostwm_app_click(&H, a, kx, ky + 2 * 36, NTOS_BTN_LEFT);                          /* Deutsch */
+    hostwm_settle(&H);
+    CHECK(!strcmp(H.kbd, "de") && H.kbd_sets == 1);
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);
+    CHECK(!strcmp(H.kbd, "fr"));                                                      /* Right: next */
+    hostwm_press(&H, 0x50, 0); hostwm_press(&H, 0x50, 0); hostwm_settle(&H);
+    CHECK(!strcmp(H.kbd, "uk"));
+    hostwm_press(&H, 0x50, 0); hostwm_press(&H, 0x50, 0); hostwm_settle(&H);
+    CHECK(!strcmp(H.kbd, "dk"));                                                      /* Left wraps around */
+    hostwm_app_click(&H, a, kx, ky + 0 * 36, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(!strcmp(H.kbd, "us"));
     /* every page paints without trouble */
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 8; i++) {
         hostwm_app_click(&H, a, 60, 12 + i * 38 + 19, NTOS_BTN_LEFT);
         hostwm_settle(&H);
         CHECK(hostwm_verify_full(&H) == 0);
     }
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
-    for (int i = 0; i < 7; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
+    for (int i = 0; i < 8; i++) { hostwm_press(&H, 0x51, 0); hostwm_settle(&H); }
     CHECK(hostwm_verify_full(&H) == 0);
     finish();
 }
@@ -1692,11 +1712,113 @@ static void test_claude_gui_more(void)
     claude_end();
 }
 
+/* ------------------------------------------------------------------ keyboard layouts (kernel/keymap.c) */
+/* Types one key through the whole pipeline; returns the codepoint (0 = none) of the first reported character. */
+static uint32_t kt(uint8_t *dead, const char *lay, uint8_t usage, int shift, int ctrl, int altgr, int caps, uint8_t *key, int *n)
+{
+    uint32_t cps[2];
+    uint8_t k = usage;
+    int i = keymap_find(lay), c = keymap_translate(dead, i, usage, shift, ctrl, altgr, caps, &k, cps);
+    if (key) *key = k;
+    if (n) *n = c;
+    return c ? cps[0] : 0;
+}
+#define KC(lay, u, sh, ag) keymap_char(keymap_find(lay), (u), (sh), (ag))
+
+static void test_keymap(void)
+{
+    uint8_t d = 0, k;
+    int n;
+    CHECK(keymap_find("us") == 0 && keymap_find("de") > 0 && keymap_find("xx") < 0 && keymap_find("d") < 0 && keymap_find("de1") < 0);
+    CHECK(keymap_find("de rest") == keymap_find("de") && keymap_find(0) < 0);                  /* cmdline value ends at a space */
+    CHECK(keymap_count() == 9 && !keymap_has_altgr(0) && keymap_has_altgr(keymap_find("de")));
+    /* US */
+    CHECK(KC("us", 0x04, 0, 0) == 'a' && KC("us", 0x04, 1, 0) == 'A' && KC("us", 0x1E, 1, 0) == '!' && KC("us", 0x27, 0, 0) == '0');
+    CHECK(KC("us", 0x2D, 1, 0) == '_' && KC("us", 0x59, 0, 0) == '1' && KC("us", 0x62, 0, 0) == '0' && KC("us", 0x28, 0, 0) == '\n');
+    CHECK(KC("us", 0x32, 0, 0) == '\\' && KC("us", 0x64, 1, 0) == '|' && KC("us", 0x68, 0, 0) == 0);
+    /* German: y/z swap, umlauts on their own keys, AltGr+Q = @ */
+    CHECK(KC("de", 0x1C, 0, 0) == 'z' && KC("de", 0x1D, 0, 0) == 'y' && KC("de", 0x1D, 1, 0) == 'Y');
+    CHECK(KC("de", 0x2F, 0, 0) == 0xFC && KC("de", 0x33, 0, 0) == 0xF6 && KC("de", 0x34, 1, 0) == 0xC4 && KC("de", 0x2D, 0, 0) == 0xDF);
+    CHECK(KC("de", 0x14, 0, 1) == '@' && KC("de", 0x08, 0, 1) == 0x20AC && KC("de", 0x24, 1, 0) == '/' && KC("de", 0x24, 0, 1) == '{');
+    CHECK(KC("de", 0x32, 0, 0) == '#' && KC("de", 0x64, 0, 1) == '|' && KC("de", 0x2D, 0, 1) == '\\' && KC("de", 0x30, 0, 1) == '~');
+    CHECK(KC("de", 0x04, 0, 1) == 0 && KC("de", 0x28, 0, 1) == '\n' && KC("de", 0x2C, 0, 1) == ' ' && KC("de", 0x59, 0, 1) == '1');   /* AltGr: only printables change */
+    CHECK(kt(&d, "de", 0x14, 0, 0, 1, 0, 0, &n) == '@' && n == 1);
+    CHECK(kt(&d, "de", 0x2F, 0, 0, 0, 1, 0, &n) == 0xDC);                                      /* Caps Lock + ue = Ue */
+    CHECK(kt(&d, "de", 0x2F, 1, 0, 0, 1, 0, &n) == 0xFC);                                      /* Caps + Shift = lower again */
+    CHECK(kt(&d, "de", 0x2D, 0, 0, 0, 1, 0, &n) == 0xDF);                                      /* ss has no capital: Caps does nothing */
+    CHECK(kt(&d, "us", 0x04, 0, 0, 0, 1, 0, &n) == 'A' && kt(&d, "us", 0x1E, 0, 0, 0, 1, 0, &n) == '1');
+    /* French: AZERTY positions, digits need Shift, Caps Lock leaves the accented digit-row keys alone */
+    CHECK(KC("fr", 0x14, 0, 0) == 'a' && KC("fr", 0x04, 0, 0) == 'q' && KC("fr", 0x1A, 0, 0) == 'z' && KC("fr", 0x1D, 0, 0) == 'w');
+    CHECK(KC("fr", 0x33, 0, 0) == 'm' && KC("fr", 0x10, 0, 0) == ',' && KC("fr", 0x1E, 0, 0) == '&' && KC("fr", 0x1E, 1, 0) == '1');
+    CHECK(KC("fr", 0x1F, 0, 0) == 0xE9 && KC("fr", 0x1F, 0, 1) == '~' && KC("fr", 0x27, 0, 1) == '@' && KC("fr", 0x25, 0, 1) == '\\');
+    CHECK(kt(&d, "fr", 0x1F, 0, 0, 0, 1, 0, &n) == 0xE9);
+    /* UK, Spanish, Italian, Swedish samples */
+    CHECK(KC("uk", 0x1F, 1, 0) == '"' && KC("uk", 0x34, 1, 0) == '@' && KC("uk", 0x20, 1, 0) == 0xA3 && KC("uk", 0x08, 0, 1) == 0xE9);
+    CHECK(KC("es", 0x33, 0, 0) == 0xF1 && KC("es", 0x2E, 0, 0) == 0xA1 && KC("es", 0x1F, 0, 1) == '@' && KC("es", 0x31, 0, 0) == 0xE7);
+    CHECK(KC("it", 0x2F, 0, 0) == 0xE8 && KC("it", 0x33, 0, 1) == '@' && KC("it", 0x34, 0, 1) == '#' && KC("it", 0x35, 0, 0) == '\\');
+    CHECK(KC("se", 0x2F, 0, 0) == 0xE5 && KC("se", 0x33, 0, 0) == 0xF6 && KC("se", 0x34, 1, 0) == 0xC4 && KC("se", 0x1F, 0, 1) == '@');
+    CHECK(KC("no", 0x33, 0, 0) == 0xF8 && KC("no", 0x34, 0, 0) == 0xE6 && KC("no", 0x2F, 0, 0) == 0xE5 && KC("no", 0x21, 0, 1) == '$');   /* parent: se */
+    CHECK(KC("dk", 0x33, 0, 0) == 0xE6 && KC("dk", 0x34, 0, 0) == 0xF8 && KC("dk", 0x64, 0, 1) == '\\' && KC("dk", 0x2F, 1, 0) == 0xC5);
+    /* every layout can type every printable ASCII character (directly, or as a dead key followed by Space) and Latin-1 stays Latin-1 */
+    for (int l = 0; l < keymap_count(); l++) {
+        char seen[128] = { 0 };
+        for (int u = 4; u < KBD_USAGES; u++)
+            for (int c = 0; c < 4; c++) {
+                uint32_t cp = keymap_char(l, (uint8_t)u, c & 1, c >> 1);
+                if (l == 0 && (c >> 1)) continue;
+                if (KM_IS_DEAD(cp)) { uint8_t dd = 0; uint32_t o[2]; keymap_feed(&dd, cp, o); int m = keymap_feed(&dd, ' ', o); cp = m == 1 ? o[0] : 0; }
+                if (cp < 128) seen[cp] = 1;
+                else CHECK(cp == 0x20AC || (cp >= 0xA0 && cp <= 0xFF));
+            }
+        int missing = 0;
+        for (int ch = 0x20; ch < 0x7F; ch++) if (!seen[ch]) { missing++; printf("keymap %s cannot type '%c'\n", keymap_name(l), ch); }
+        CHECK(missing == 0);
+    }
+    /* dead keys (German: ' = acute, shift = grave, ^ = circumflex) */
+    d = 0;
+    CHECK(kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n) == 0 && n == 0 && d == KM_DEAD_ACUTE);        /* swallowed, pending */
+    CHECK(kt(&d, "de", 0x08, 0, 0, 0, 0, 0, &n) == 0xE9 && n == 1 && d == 0);                   /* e -> e-acute */
+    kt(&d, "de", 0x2E, 1, 0, 0, 0, 0, &n);
+    CHECK(kt(&d, "de", 0x18, 1, 0, 0, 0, 0, &n) == 0xD9);                                       /* grave + U */
+    kt(&d, "de", 0x35, 0, 0, 0, 0, 0, &n);
+    CHECK(kt(&d, "de", 0x12, 0, 0, 0, 0, 0, &n) == 0xF4);                                       /* circumflex + o */
+    kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n);
+    CHECK(kt(&d, "de", 0x2C, 0, 0, 0, 0, 0, &n) == 0xB4 && n == 1 && d == 0);                   /* + Space: the accent itself */
+    kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n);
+    CHECK(kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n) == 0xB4 && n == 1 && d == 0);                   /* the same dead key twice: the accent itself */
+    kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n);
+    CHECK(kt(&d, "de", 0x2E, 1, 0, 0, 0, 0, &n) == 0xB4 && n == 1 && d == KM_DEAD_GRAVE);    /* acute, then grave: first accent out, second pending */
+    d = 0;
+    kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n);
+    CHECK(kt(&d, "de", 0x1B, 0, 0, 0, 0, 0, &n) == 0xB4 && n == 2 && d == 0);                   /* acute + x (no such letter): accent, then x */
+    { uint32_t o[2]; uint8_t dd = KM_DEAD_ACUTE; CHECK(keymap_feed(&dd, 'x', o) == 2 && o[0] == 0xB4 && o[1] == 'x'); }
+    kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n);
+    CHECK(kt(&d, "de", 0x28, 0, 0, 0, 0, 0, &n) == '\n' && n == 1 && d == 0);                   /* Enter cancels the accent */
+    kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n);
+    kt(&d, "de", 0x4F, 0, 0, 0, 0, 0, &n);
+    CHECK(d == 0);                                                                              /* so does an arrow key */
+    kt(&d, "de", 0x2E, 0, 0, 0, 0, 0, &n);
+    kt(&d, "de", 0x39, 0, 0, 0, 0, 0, &n);
+    CHECK(d == KM_DEAD_ACUTE);                                                                  /* Caps Lock does not */
+    d = 0;
+    kt(&d, "se", 0x30, 0, 0, 1, 0, 0, &n);
+    CHECK(d == KM_DEAD_TILDE && kt(&d, "se", 0x11, 0, 0, 0, 0, 0, &n) == 0xF1);                 /* tilde + n */
+    CHECK(kt(&d, "se", 0x30, 0, 0, 0, 0, 0, &n) == 0 && kt(&d, "se", 0x1C, 0, 0, 0, 0, 0, &n) == 0xFF);   /* diaeresis + y */
+    /* Ctrl: control codes, and the shortcut key follows the letter on the cap */
+    d = 0;
+    CHECK(kt(&d, "us", 0x06, 0, 1, 0, 0, &k, &n) == 3 && k == 0x06);                            /* Ctrl+C */
+    CHECK(kt(&d, "de", 0x1C, 0, 1, 0, 0, &k, &n) == 0x1A && k == 0x1D);                         /* German Ctrl+Z is on the usage the US calls Y */
+    CHECK(kt(&d, "fr", 0x14, 0, 1, 0, 0, &k, &n) == 1 && k == 0x04);                            /* AZERTY Ctrl+A */
+    CHECK(kt(&d, "us", 0x2F, 0, 1, 0, 0, &k, &n) == 0x1B && k == 0x2F);                         /* Ctrl+[ */
+    CHECK(kt(&d, "de", 0x2F, 0, 1, 0, 0, &k, &n) == 0 && k == 0x2F);                            /* Ctrl+ue: nothing */
+    CHECK(kt(&d, "us", 0x28, 0, 1, 0, 0, &k, &n) == 0 && k == 0x28);                           /* Ctrl+Enter: key only, as before */
+}
+
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 7 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
-          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "video") && !strcmp(shell_apps[6].id, "about"));
+    CHECK(shell_app_count == 8 && !strcmp(shell_apps[0].id, "files") && !strcmp(shell_apps[1].id, "editor") &&
+          !strcmp(shell_apps[2].id, "imgview") && !strcmp(shell_apps[3].id, "settings") && !strcmp(shell_apps[4].id, "claude-gui") && !strcmp(shell_apps[5].id, "video") && !strcmp(shell_apps[6].id, "about") && !strcmp(shell_apps[7].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -1785,12 +1907,12 @@ static void test_font_blob(const char *path)
     unsigned char *c = (unsigned char *)bad;
     CHECK(ntos_font_init(c + 1, n - 1) != 0 && ntos_font_init(c, 20) != 0 && ntos_font_init(c, n - 1) != 0 && ntos_font_init(NULL, n) != 0);
     c[0] = 'X'; CHECK(ntos_font_init(c, n) != 0); c[0] = 'N';
-    c[4] = 2; CHECK(ntos_font_init(c, n) != 0); c[4] = 1;
+    c[4] = 3; CHECK(ntos_font_init(c, n) != 0); c[4] = 2;
     c[n / 2] ^= 0x40; CHECK(ntos_font_init(c, n) != 0); c[n / 2] ^= 0x40;       /* CRC */
     c[40] = 99; CHECK(ntos_font_init(c, n) != 0);                                  /* bad directory (CRC fails first) */
     CHECK(ntos_font_get(NTOS_FONT_UI) == before[1] && ntos_font_get(NTOS_FONT_MONO) == before[4]);
     /* render a string with every font before and after switching to the blob */
-    static const char *const text = "Hamburgefonstiv 0123456789 ,.;:!? XX W";
+    static const char *const text = "Hamburgefonstiv 0123456789 ,.;:!? XX W Ã¤â¬ ââ ââââ â¢â¦";
     static uint32_t ref[5][400 * 40], now[5][400 * 40];
     struct ntos_surface s;
     for (int pass = 0; pass < 2; pass++) {
@@ -1804,6 +1926,16 @@ static void test_font_blob(const char *path)
         }
     }
     for (int i = 0; i < 5; i++) CHECK(!memcmp(ref[i], now[i], sizeof ref[0]));
+    for (int i = 0; i < 5; i++) {                                   /* the extra glyphs: really drawn, inside the blob too */
+        const struct ntos_font *f = ntos_font_get((enum ntos_font_id)i);
+        const struct ntos_glyph *q = ntos_font_glyph(f, '?');
+        for (int k = 0; k < NTOS_FONT_NEXTRA; k++) {
+            const struct ntos_glyph *g = ntos_font_glyph(f, ntos_font_extra[k]);
+            CHECK(g != q && g->w > 0 && g->adv > 0 && g->off != q->off);
+        }
+        CHECK(ntos_font_glyph(f, 0x2603) == q && ntos_font_glyph(f, 0x2012) == q && ntos_font_glyph(f, 0x20AD) == q);   /* near misses stay '?' */
+        CHECK(ntos_font_glyph(f, 0xE4) != q && ntos_font_adv8(f, 0x2014) >= ntos_font_adv8(f, 0x2013) && ntos_font_width(f, "â¦", -1) > 3);
+    }
     CHECK(ntos_font_get(NTOS_FONT_UI) != before[1] && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs >= b && (const unsigned char *)ntos_font_get(NTOS_FONT_UI)->glyphs < b + n);
     free(bad);                                  /* the good blob stays: the fonts point into it for the rest of the run */
 }
@@ -2001,11 +2133,17 @@ static void video_play(void)
     video_info(a, &vi);
     CHECK(!vi.playing);
     int bar_y = c.y + c.h - 56, play_x = c.x + NTOS_SPACE_M, time_x = play_x + 72 + NTOS_SPACE_M, seek_x = time_x + 118 + NTOS_SPACE_S;
-    int vol_x = c.x + c.w - NTOS_SPACE_M - 90, seek_w = vol_x - NTOS_SPACE_M - seek_x;
+    int vol_x = c.x + c.w - NTOS_SPACE_M - 98, seek_w = vol_x - NTOS_SPACE_M - seek_x;
     hostwm_app_click(&H, a, seek_x + seek_w * 3 / 4, bar_y + 28, NTOS_BTN_LEFT);
     video_info(a, &vi);
     CHECK(vi.pos_ms >= 1400 && vi.pos_ms <= 1600 && vi.shown >= 14 && vi.shown <= 16 && !vi.playing);
-    hostwm_app_click(&H, a, vol_x + 45, bar_y + 28, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, vol_x + 32 + 33, bar_y + 28, NTOS_BTN_LEFT);
+    video_info(a, &vi);
+    CHECK(vi.vol >= 48 && vi.vol <= 52);
+    hostwm_app_click(&H, a, vol_x + 12, bar_y + 28, NTOS_BTN_LEFT);                    /* the speaker mutes */
+    video_info(a, &vi);
+    CHECK(vi.vol == 0);
+    hostwm_app_click(&H, a, vol_x + 12, bar_y + 28, NTOS_BTN_LEFT);
     video_info(a, &vi);
     CHECK(vi.vol >= 48 && vi.vol <= 52);
     hostwm_app_click(&H, a, play_x + 30, bar_y + 28, NTOS_BTN_LEFT);                    /* the Play button */
@@ -2169,6 +2307,58 @@ static void video_fuzz(void)
     }
 }
 
+/* ------------------------------------------------------------------ ACPI \_S5 scan (kernel/power.c) */
+static void test_power_aml(void)
+{
+    uint8_t a = 99, b = 99;
+    static const uint8_t qemu[] = { 0x10, 0x20, 0x08, '_', 'S', '5', '_', 0x12, 0x06, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14, 0x0B };
+    CHECK(acpi_find_s5(qemu, sizeof qemu, &a, &b) == 0 && a == 0 && b == 0);
+    static const uint8_t hw[] = { 0xA0, 0x08, 0x5C, '_', 'S', '5', '_', 0x12, 0x08, 0x04, 0x0A, 0x05, 0x0A, 0x05, 0x00, 0x00, 0x86 };
+    CHECK(acpi_find_s5(hw, sizeof hw, &a, &b) == 0 && a == 5 && b == 5);
+    static const uint8_t split[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x0B, 0x04, 0x0A, 0x07, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(acpi_find_s5(split, sizeof split, &a, &b) == 0 && a == 7 && b == 3);
+    static const uint8_t word[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x09, 0x02, 0x0B, 0x06, 0x00, 0x01, 0x00, 0x00 };
+    CHECK(acpi_find_s5(word, sizeof word, &a, &b) == 0 && a == 6 && b == 1);
+    static const uint8_t two[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x41, 0x0A, 0x04, 0x0A, 0x02, 0x0A, 0x04, 0, 0, 0, 0 };    /* two-byte PkgLength */
+    CHECK(acpi_find_s5(two, sizeof two, &a, &b) == 0 && a == 2 && b == 4);
+    /* not a Name object / not constants / out of range values are refused */
+    static const uint8_t str[] = { 'x', '_', 'S', '5', '_', 0x12, 0x06, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(acpi_find_s5(str, sizeof str, &a, &b) < 0);
+    static const uint8_t ref[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x06, 0x04, 'S', 'L', 'P', 'A', 0x00, 0x00 };
+    CHECK(acpi_find_s5(ref, sizeof ref, &a, &b) < 0);
+    static const uint8_t big[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x06, 0x04, 0x0A, 0x09, 0x0A, 0x02, 0x00, 0x00 };
+    CHECK(acpi_find_s5(big, sizeof big, &a, &b) < 0);
+    static const uint8_t wordbig[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x09, 0x04, 0x0B, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    CHECK(acpi_find_s5(wordbig, sizeof wordbig, &a, &b) < 0);
+    static const uint8_t one[] = { 0x08, '_', 'S', '5', '_', 0x12, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00 };         /* one element only */
+    CHECK(acpi_find_s5(one, sizeof one, &a, &b) < 0);
+    /* a bogus first match does not hide a real one */
+    uint8_t mix[64];
+    memset(mix, 0xAA, sizeof mix);
+    memcpy(mix + 3, str, sizeof str);
+    memcpy(mix + 30, hw, sizeof hw);
+    CHECK(acpi_find_s5(mix, sizeof mix, &a, &b) == 0 && a == 5 && b == 5);
+    CHECK(acpi_find_s5(NULL, 0, &a, &b) < 0 && acpi_find_s5(hw, 3, &a, &b) < 0);
+    /* every prefix of a valid object: no read past the end, and no result until both values are there */
+    int early = 0;
+    for (size_t n = 0; n < sizeof split; n++) if (acpi_find_s5(split, n, &a, &b) == 0 && n < 12) early++;
+    CHECK(early == 0);
+    /* random tables with planted names must never crash */
+    uint32_t seed = 12345;
+    int found = 0;
+    for (int it = 0; it < 20000; it++) {
+        uint8_t buf[96];
+        for (unsigned i = 0; i < sizeof buf; i++) { seed = seed * 1664525u + 1013904223u; buf[i] = (uint8_t)(seed >> 24); }
+        size_t at = (seed >> 8) % (sizeof buf - 4);
+        memcpy(buf + at, "_S5_", 4);
+        if (at) buf[at - 1] = 0x08;
+        if (at + 4 < sizeof buf && (seed & 1)) buf[at + 4] = 0x12;
+        size_t len = (seed >> 16) % (sizeof buf + 1);
+        if (acpi_find_s5(buf, len, &a, &b) == 0) { found++; CHECK(a <= 7 && b <= 7); }
+    }
+    CHECK(found >= 0);
+}
+
 int test_apps_run(const char *testdata, const char *extra, const char *fnt)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2191,6 +2381,8 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     video_play();
     video_errors();
     video_fuzz();
+    test_power_aml();
+    test_keymap();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
     printf("apps: %d passed, %d failed\n", g_pass, g_fail);

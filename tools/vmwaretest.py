@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import qemutest                                        # noqa: E402  (with_cmdline: the image with kernel command line words)
 IMG = ROOT / "build" / "ntos.img"
 VMRUN_CANDIDATES = [Path(r"C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe"),
                     Path(r"C:\Program Files\VMware\VMware Workstation\vmrun.exe")]
@@ -30,7 +32,19 @@ CONFIGS = {
     "bios-floppy": dict(firmware="bios", disk=None),
     "bios-disk": dict(firmware="bios", disk="ide"),
     "uefi-disk": dict(firmware="efi", disk="sata"),
+    # powertest=off: the desktop shuts down by its normal path (close requests, then SYS_POWER) a moment after it is up.
+    # Pass = ACPI S5 was written (serial) and the VM is gone from `vmrun list` within POWER_OFF_WAIT seconds.
+    "power-off": dict(firmware="bios", disk=None, powertest="off"),
+    "power-off-uefi": dict(firmware="efi", disk="sata", powertest="off"),
 }
+POWER_OFF_WAIT = 20
+
+POWER_NEED = [
+    (r"NTOS: kernel ok", "kernel started"),
+    (r"NTOS: desktop ok", "desktop started"),
+    (r"NTOS: power: off requested", "SYS_POWER(off) reached the kernel"),
+    (r"NTOS: power: S5 SLP_TYP \d+/\d+", "ACPI S5 sleep type found and written"),
+]
 
 NEED = [
     (r"NTOS: kernel ok", "kernel started"),
@@ -75,10 +89,55 @@ def vmdk_text(img_name, size):
             "ddb.geometry.sectors = \"18\"\nddb.adapterType = \"ide\"\n")
 
 
+def vm_running(vmrun, vmx):
+    r = subprocess.run([str(vmrun), "-T", "ws", "list"], capture_output=True, text=True, timeout=60)
+    return str(vmx).lower() in (r.stdout + r.stderr).lower()
+
+
+def power_wait(vmrun, vmx, serial, timeout):
+    """boot with powertest=off: wait for the S5 write, then for the VM to disappear from `vmrun list`"""
+    deadline = time.time() + timeout
+    text = ""
+    s5_at = None
+    seen = False                                           # vmrun list must show the VM while it runs, or 'gone' proves nothing
+    while time.time() < deadline:
+        text = serial.read_text(errors="replace") if serial.exists() else ""
+        if not seen:
+            seen = vm_running(vmrun, vmx)
+        if "PANIC" in text or "NTOS stopped" in text:
+            break
+        if s5_at is None and re.search(r"NTOS: power: S5 SLP_TYP", text):
+            s5_at = time.time()
+        if s5_at is not None and not vm_running(vmrun, vmx):
+            break
+        if s5_at is not None and time.time() - s5_at > POWER_OFF_WAIT:
+            break
+        time.sleep(1.0)
+    gone = not vm_running(vmrun, vmx)
+    if not gone:
+        subprocess.run([str(vmrun), "-T", "ws", "stop", str(vmx), "hard"], capture_output=True, text=True, timeout=120)
+    missing = [what for rx, what in POWER_NEED if not re.search(rx, text)]
+    if "PANIC" in text:
+        missing.insert(0, "kernel panic")
+    if "did not power" in text:
+        missing.append("the kernel reports that S5 did not power the machine off")
+    if not seen:
+        missing.append("vmrun list never showed the VM (cannot tell when it is off)")
+    if not missing and not gone:
+        missing.append("the VM was still running %d s after the S5 write" % POWER_OFF_WAIT)
+    if missing:
+        return False, "missing: " + ", ".join(missing), text
+    typ = re.search(r"S5 SLP_TYP (\d+/\d+)", text)
+    return True, "powered off by ACPI S5 (SLP_TYP %s), VM gone from vmrun list after %.0f s" % (typ.group(1) if typ else "?", time.time() - s5_at), text
+
+
 def run_one(vmrun, name, cfg, timeout, keep):
     d = Path(tempfile.mkdtemp(prefix=f"ntos-vmw-{name}-"))
     try:
-        shutil.copyfile(IMG, d / "ntos.img")
+        if cfg.get("powertest"):
+            qemutest.with_cmdline(IMG, "powertest=" + cfg["powertest"], d / "ntos.img")
+        else:
+            shutil.copyfile(IMG, d / "ntos.img")
         if cfg["disk"]:
             (d / "ntos.vmdk").write_text(vmdk_text("ntos.img", IMG.stat().st_size))
         vmx = d / "ntos.vmx"
@@ -87,6 +146,8 @@ def run_one(vmrun, name, cfg, timeout, keep):
         r = subprocess.run([str(vmrun), "-T", "ws", "start", str(vmx), "nogui"], capture_output=True, text=True, timeout=120)
         if r.returncode:
             return False, f"vmrun start failed: {(r.stdout + r.stderr).strip()[:300]}", ""
+        if cfg.get("powertest"):
+            return power_wait(vmrun, vmx, serial, timeout)
         deadline = time.time() + timeout
         text = ""
         while time.time() < deadline:

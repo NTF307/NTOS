@@ -4,6 +4,7 @@
  * keyboard, shell) asserting state and pixels, plus a randomised fuzz that checks the damage
  * tracking is exact (incremental result == full recomposite), nothing is written out of bounds,
  * and nothing crashes. Also the timing benchmark. */
+#include <ntos/syscall.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -374,7 +375,7 @@ static void test_shell(void)
     /* About via the menu; its close button destroys it */
     hostwm_click(&h, sx, sy); settle(&h);
     mi = info(&h, h.sh.menu);
-    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 6 * NTOS_MENU_ITEM_H + 10 + 12;
+    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 6 * NTOS_MENU_ITEM_H + 12;                 /* About: second to last */
     hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
     CHECK(h.sh.menu == 0 && h.sh.about != 0);
     struct wm_win_info ab = info(&h, h.sh.about);
@@ -387,6 +388,76 @@ static void test_shell(void)
     int ab1 = h.sh.about;
     shell_show_about(&h.sh); settle(&h);
     CHECK(h.sh.about == ab1);
+
+    /* Shut Down...: the sheet opens; Esc and Cancel dismiss it and nothing is called */
+    hostwm_click(&h, sx, sy); settle(&h);
+    mi = info(&h, h.sh.menu);
+    item_y = mi.rect.y + 18 + NTOS_MENU_PAD + 7 * NTOS_MENU_ITEM_H + 10 + 12;
+    hostwm_click(&h, mi.rect.x + 18 + 80, item_y); settle(&h);
+    CHECK(h.sh.menu == 0 && h.sh.power_win != 0);
+    struct wm_win_info pw = info(&h, h.sh.power_win);
+    CHECK(!strcmp(pw.title, "Shut down NTOS") && (pw.state & WM_WIN_FOCUSED));
+    CHECK(hostwm_verify_full(&h) == 0);
+    hostwm_key(&h, 0x29, 0, 0, 1); settle(&h);
+    CHECK(h.sh.power_win == 0 && h.power_calls == 0);
+    shell_show_power(&h.sh); settle(&h);
+    pw = info(&h, h.sh.power_win);
+    struct ntos_rect pc = ntos_ui_window_client(&pw.rect);
+    int by = pc.y + 214 - NTOS_SPACE_L - NTOS_CTRL_H / 2, cx_cancel = pc.x + 460 - NTOS_SPACE_L - 48,
+        cx_shut = pc.x + 460 - NTOS_SPACE_L - 96 - NTOS_SPACE_S - 104 - NTOS_SPACE_S - 116 / 2;
+    hostwm_click(&h, cx_cancel, by); settle(&h);
+    CHECK(h.sh.power_win == 0 && h.power_calls == 0);
+    /* Enter on the default button (Shut down) with the keyboard; Tab moves the selection */
+    shell_show_power(&h.sh); settle(&h);
+    hostwm_key(&h, 0x2B, 0, 0, 1); hostwm_key(&h, 0x2B, 0, 0, 1); hostwm_key(&h, 0x2B, 0, 0, 1); settle(&h);        /* wraps back to Shut down */
+    CHECK(h.sh.power_sel == 0);
+    hostwm_key(&h, 0x50, 0, 0, 1); settle(&h);                                                                        /* Left wraps to Cancel */
+    CHECK(h.sh.power_sel == 2);
+    hostwm_key(&h, 0x28, 0, 0, 1); settle(&h);
+    CHECK(h.sh.power_win == 0 && h.power_calls == 0);
+    /* Shut down: the open editor is asked to close, then the power hook runs once with OFF */
+    CHECK(h.nreal == 1);
+    shell_show_power(&h.sh); settle(&h);
+    CHECK(hostwm_verify_full(&h) == 0);
+    pw = info(&h, h.sh.power_win);
+    pc = ntos_ui_window_client(&pw.rect);
+    cx_shut = pc.x + 460 - NTOS_SPACE_L - 96 - NTOS_SPACE_S - 104 - NTOS_SPACE_S - 116 / 2;
+    by = pc.y + 214 - NTOS_SPACE_L - NTOS_CTRL_H / 2;
+    hostwm_click(&h, cx_shut, by);
+    for (int i = 0; i < 6 && !h.power_calls; i++) settle(&h);
+    CHECK(h.nreal == 0 && h.power_calls == 1 && h.last_power == NTOS_POWER_OFF);
+    CHECK(hostwm_verify_full(&h) == 0);
+    for (int i = 0; i < 4; i++) settle(&h);
+    CHECK(h.power_calls == 1);                                                          /* not called again */
+    /* the machine stayed up (hook returned >= 0 in the test): a second request is ignored until the sheet is closed */
+    shell_power(&h.sh, NTOS_POWER_RESTART); settle(&h);
+    CHECK(h.power_calls == 1);
+    shell_shutdown(&h.sh);
+    hostwm_shutdown(&h);
+
+    /* Restart with an app that ignores the close request: the 3 s timeout, then the hook, which fails here */
+    hostwm_init(&h, SW, SH, &ntos_theme_light, 1);
+    h.power_result = -5;
+    struct app *ed = hostwm_launch_app(&h, "editor", NULL);                          /* unsaved text: it asks instead of closing */
+    settle(&h);
+    hostwm_type(&h, "unsaved"); settle(&h);
+    CHECK(ed != NULL);
+    shell_show_power(&h.sh); settle(&h);
+    pw = info(&h, h.sh.power_win);
+    pc = ntos_ui_window_client(&pw.rect);
+    hostwm_click(&h, pc.x + 460 - NTOS_SPACE_L - 96 - NTOS_SPACE_S - 104 / 2, pc.y + 214 - NTOS_SPACE_L - NTOS_CTRL_H / 2); settle(&h);
+    CHECK(h.nreal == 1 && h.power_calls == 0 && h.sh.power_action == 1 + NTOS_POWER_RESTART);       /* waiting */
+    CHECK(hostwm_verify_full(&h) == 0);
+    for (int i = 0; i < 6 && !h.power_calls; i++) settle(&h);
+    CHECK(h.power_calls == 1 && h.last_power == NTOS_POWER_RESTART && h.sh.power_error == 1 && h.sh.power_action == 0);
+    CHECK(hostwm_verify_full(&h) == 0);
+    pw = info(&h, h.sh.power_win);
+    pc = ntos_ui_window_client(&pw.rect);
+    hostwm_click(&h, pc.x + 460 - NTOS_SPACE_L - 48, pc.y + 214 - NTOS_SPACE_L - NTOS_CTRL_H / 2); settle(&h);  /* Close */
+    CHECK(h.sh.power_win == 0 && h.sh.power_error == 0);
+    hostwm_shutdown(&h);
+    hostwm_init(&h, SW, SH, &ntos_theme_light, 1);
+    settle(&h);
     /* clock */
     h.clock.min = 43; settle(&h);
     CHECK(h.sh.drawn_time.min == 43);

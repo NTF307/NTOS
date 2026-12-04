@@ -50,6 +50,7 @@ struct hostwm {
     int present_calls, present_rects;
     long long present_px;
     int guard_violations;
+    int power_calls, last_power, power_result;        /* shell power hook: count, last action, what it returns */
     int launched;                                     /* count of shell launch() calls */
     char last_launch[32];
     struct fakeapp apps[HOSTWM_MAX_APPS];
@@ -62,6 +63,7 @@ struct hostwm {
     struct app_settings settings;
     struct app_audio audio;
     struct hostaudio au;
+    char kbd[16]; int kbd_sets;                       /* fake keyboard layout: active id, number of successful sets */
     char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;
     struct app *real[HOSTWM_MAX_REAL]; int nreal;

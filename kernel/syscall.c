@@ -2,6 +2,8 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* System call dispatch (ABI: include/ntos/syscall.h). GUI, network and audio
  * calls return -NTOS_ENOSYS until those subsystems exist. */
+#include "input.h"
+#include "power.h"
 #include "proc.h"
 #include <ntos/gfx.h>
 
@@ -318,6 +320,22 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_DEBUG_LOG: return sys_debug_log(a0, a1);
     case SYS_SYSINFO: return sys_sysinfo(a0);
     case SYS_RANDOM: return sys_random(a0, a1);
+    case SYS_POWER: return power_syscall(p, a0);
+    case SYS_KBD_LAYOUT: {
+        char nm[NTOS_KBD_LAYOUT_MAX];
+        if (a1 && a2 < NTOS_KBD_LAYOUT_MAX) return -NTOS_EINVAL;          /* checked first: a failed call changes nothing */
+        if (a0) {
+            int n = strncpy_from_user(nm, (const char *)a0, sizeof nm);
+            if (n == -NTOS_EFAULT) return n;
+            if (n <= 0 || n >= (int)sizeof nm) return -NTOS_ENOENT;       /* empty, too long or unterminated */
+            if (input_set_layout(nm)) return -NTOS_ENOENT;
+        }
+        if (a1) {
+            const char *cur = input_layout_name();
+            if (copy_to_user((void *)a1, cur, strlen(cur) + 1)) return -NTOS_EFAULT;
+        }
+        return 0;
+    }
     default:
         if ((nr >= SYS_WIN_CREATE && nr <= SYS_WIN_WORK_AREA)) return gfx_syscall(p, nr, a0, a1, a2, a3);
         if (nr >= SYS_SOCKET && nr <= SYS_PING) return net_syscall(p, nr, a0, a1, a2, a3, a4, a5);

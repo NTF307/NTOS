@@ -6,6 +6,7 @@
  * 200/100/80 sample-rate sequence, else a plain 3-byte mouse. */
 #include "proc.h"
 #include "input.h"
+#include "keymap.h"
 
 #define P_DATA 0x60
 #define P_CMD  0x64
@@ -44,32 +45,24 @@ int input_get(struct ntos_event *ev, int wait)
     return 1;
 }
 
-/* ---- US layout -------------------------------------------------------------------------------------- */
-static struct kbd_layout us_layout;
+/* ---- layout ------------------------------------------------------------------------------------------------ */
+static int cur_layout;                                /* index into kernel/keymap.c; 0 = us */
+static int keylog;                                    /* keylog=1 on the command line: every typed character goes to the log (qemutest) */
+static uint8_t dead_key;                              /* pending dead key (KM_DEAD_*) */
+static ntos_spinlock src_lock = SPINLOCK_INIT;        /* PS/2 IRQ vs USB thread vs the layout syscall: mods/pointer/layout state */
 
-static void us_init(void)
+const char *input_layout_name(void) { return keymap_name(cur_layout); }
+
+int input_set_layout(const char *name)
 {
-    static const char num_shift[] = "!@#$%^&*()";
-    struct kbd_layout *l = &us_layout;
-    l->name = "us";
-    for (int i = 0; i < 26; i++) { l->normal[4 + i] = (uint16_t)('a' + i); l->shifted[4 + i] = (uint16_t)('A' + i); }
-    for (int i = 0; i < 10; i++) {                                   /* usage 0x1E..0x27 = 1..9,0 */
-        l->normal[0x1E + i] = (uint16_t)(i == 9 ? '0' : '1' + i);
-        l->shifted[0x1E + i] = (uint16_t)num_shift[i];
-    }
-    static const struct { uint8_t u; char n, s; } sym[] = {
-        { 0x28, '\n', '\n' }, { 0x29, 27, 27 }, { 0x2A, 8, 8 }, { 0x2B, '\t', '\t' }, { 0x2C, ' ', ' ' },
-        { 0x2D, '-', '_' }, { 0x2E, '=', '+' }, { 0x2F, '[', '{' }, { 0x30, ']', '}' }, { 0x31, '\\', '|' },
-        { 0x33, ';', ':' }, { 0x34, '\'', '"' }, { 0x35, '`', '~' }, { 0x36, ',', '<' }, { 0x37, '.', '>' },
-        { 0x38, '/', '?' }, { 0x54, '/', '/' }, { 0x55, '*', '*' }, { 0x56, '-', '-' }, { 0x57, '+', '+' },
-        { 0x58, '\n', '\n' }, { 0x63, '.', '.' }, { 0x4C, 0x7F, 0x7F },
-    };
-    for (unsigned i = 0; i < sizeof sym / sizeof sym[0]; i++) { l->normal[sym[i].u] = (uint16_t)sym[i].n; l->shifted[sym[i].u] = (uint16_t)sym[i].s; }
-    for (int i = 0; i < 10; i++) { l->normal[0x59 + i] = l->shifted[0x59 + i] = (uint16_t)(i == 9 ? '0' : '1' + i); }
+    int i = keymap_find(name);
+    if (i < 0) return -1;
+    spin_lock(&src_lock);
+    cur_layout = i;
+    dead_key = 0;
+    spin_unlock(&src_lock);
+    return 0;
 }
-
-static const struct kbd_layout *layout;
-void input_set_layout(const struct kbd_layout *l) { layout = l ? l : &us_layout; }
 
 /* ---- scan code set 2 -> HID usage ---------------------------------------------------------------------- */
 static const uint8_t set2[0x84] = {
@@ -82,7 +75,7 @@ static const uint8_t set2[0x84] = {
     [0x3C] = 0x18, [0x3D] = 0x24, [0x3E] = 0x25, [0x41] = 0x36, [0x42] = 0x0E, [0x43] = 0x0C, [0x44] = 0x12,
     [0x45] = 0x27, [0x46] = 0x26, [0x49] = 0x37, [0x4A] = 0x38, [0x4B] = 0x0F, [0x4C] = 0x33, [0x4D] = 0x13,
     [0x4E] = 0x2D, [0x52] = 0x34, [0x54] = 0x2F, [0x55] = 0x2E, [0x58] = 0x39, [0x59] = 0xE5, [0x5A] = 0x28,
-    [0x5B] = 0x30, [0x5D] = 0x31, [0x66] = 0x2A, [0x69] = 0x59, [0x6B] = 0x5C, [0x6C] = 0x5F, [0x70] = 0x62,
+    [0x5B] = 0x30, [0x5D] = 0x31, [0x61] = 0x64, [0x66] = 0x2A, [0x69] = 0x59, [0x6B] = 0x5C, [0x6C] = 0x5F, [0x70] = 0x62,
     [0x71] = 0x63, [0x72] = 0x5A, [0x73] = 0x5D, [0x74] = 0x5E, [0x75] = 0x60, [0x76] = 0x29, [0x77] = 0x53,
     [0x78] = 0x44, [0x79] = 0x57, [0x7A] = 0x5B, [0x7B] = 0x56, [0x7C] = 0x55, [0x7D] = 0x61, [0x7E] = 0x47,
     [0x83] = 0x40,
@@ -119,20 +112,30 @@ static void key_event(uint8_t usage, int down)
         }
     }
     if (usage == 0x39 && down) caps = !caps;
+    int altgr = mod_down[6] && keymap_has_altgr(cur_layout);       /* right Alt on a layout that has a third level */
+    if (altgr && !mod_down[2]) kmods &= (uint16_t)~NTOS_MOD_ALT;   /* ... is not an Alt for shortcuts */
     struct ntos_event ev;
     memset(&ev, 0, sizeof ev);
     ev.type = down ? NTOS_EV_KEY_DOWN : NTOS_EV_KEY_UP;
     ev.key = usage;
     ev.mods = kmods;
-    if (down && usage < KBD_USAGES && !(kmods & (NTOS_MOD_ALT | NTOS_MOD_SUPER))) {
-        int shift = (kmods & NTOS_MOD_SHIFT) != 0;
-        uint16_t plain = layout->normal[usage];
-        int letter = plain >= 'a' && plain <= 'z';
-        if (letter && caps) shift = !shift;
-        uint32_t cp = shift ? layout->shifted[usage] : plain;
-        if ((kmods & NTOS_MOD_CTRL) && cp) cp = (letter || cp == '[' || cp == ']' || cp == '\\') ? (cp & 0x1F) : 0;
-        ev.codepoint = cp;
+    uint32_t cps[2] = { 0, 0 };
+    int ncp = 1;
+    if (down && usage < KBD_USAGES && !(kmods & (NTOS_MOD_ALT | NTOS_MOD_SUPER)))
+    {
+        uint8_t k = usage;
+        ncp = keymap_translate(&dead_key, cur_layout, usage, (kmods & NTOS_MOD_SHIFT) != 0, (kmods & NTOS_MOD_CTRL) != 0, altgr, caps, &k, cps);
+        ev.key = k;
     }
+    if (ncp == 2) {                                       /* an accent that did not combine: it comes first, as its own event */
+        struct ntos_event first = ev;
+        first.key = 0; first.codepoint = cps[0];
+        if (keylog) kprintf("NTOS: keylog U+%04X key=00\n", (unsigned)cps[0]);
+        input_post(&first);
+        cps[0] = cps[1];
+    }
+    ev.codepoint = ncp ? cps[0] : 0;                      /* a dead key is still a key event, without a character */
+    if (keylog && ev.codepoint && down) kprintf("NTOS: keylog U+%04X key=%02X\n", (unsigned)ev.codepoint, ev.key);
     input_post(&ev);
 }
 
@@ -162,7 +165,6 @@ static int accel(int d)
     return d < 0 ? -m : m;
 }
 static uint8_t mpkt[4], mbtn;
-static ntos_spinlock src_lock = SPINLOCK_INIT;        /* PS/2 IRQ vs USB thread: shared mods/pointer state */
 
 static void mouse_report(int dx, int dy, uint8_t now, uint8_t prev, int wheel);
 
@@ -337,8 +339,10 @@ static int dev_send(int mouse, uint8_t b)               /* returns the device's 
 
 int input_init(void)
 {
-    us_init();
-    layout = &us_layout;
+    keylog = cmdline_get("keylog") != 0;
+    {   const char *ln = cmdline_get("layout");            /* layout=de etc.; Settings changes it later */
+        if (ln && input_set_layout(ln)) kprintf("NTOS: input: unknown layout '%.8s'\r\n", ln);
+    }
     mx = scr_w / 2; my = scr_h / 2;
     {   const char *ma = cmdline_get("mouseaccel");
         if (ma && ma[0] == '0') mouse_accel = 0;
@@ -398,7 +402,7 @@ int input_init(void)
     if (mouse && irq_register_isa(12, irq_handler, 0)) mouse = 0;
     for (int i = 0; i < 16 && (inb(P_CMD) & 1); i++) inb(P_DATA);
     if (!kbd) { kprintf("NTOS: input: no PS/2 keyboard\n"); return -1; }
-    kprintf("NTOS: input: PS/2 keyboard (set 2, layout %s)%s\n", layout->name,
+    kprintf("NTOS: input: PS/2 keyboard (set 2, layout %s)%s\n", input_layout_name(),
             !mouse ? ", no mouse" : vmmouse ? ", VMware absolute mouse (vmmouse)" : mouse_id == 3 ? ", mouse with wheel" : ", mouse");
     return 0;
 }

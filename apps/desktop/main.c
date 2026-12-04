@@ -60,14 +60,28 @@ static void get_time(void *ctx, struct shell_time *t)
     t->min = (int)(sod / 60 % 60);
 }
 
+static uint64_t now_ms(void *ctx) { (void)ctx; return sys_time_ms(); }
+
+/* the shell has asked every app to close (or waited 3 s): hand over to the kernel. Returns only if it failed. */
+static int power(void *ctx, int action)
+{
+    (void)ctx;
+    sys_debug_log(action == NTOS_POWER_OFF ? "NTOS: desktop: powering off" : "NTOS: desktop: restarting");
+    return sys_power(action);
+}
+
 int main(int argc, char **argv)
 {
-    int dark = 0;
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dark")) dark = 1;
+    int dark = 0, powertest = -1;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--dark")) dark = 1;
+        if (!strcmp(argv[i], "--powertest=off")) powertest = NTOS_POWER_OFF;           /* qemutest / vmwaretest: shut down by the normal path */
+        if (!strcmp(argv[i], "--powertest=restart")) powertest = NTOS_POWER_RESTART;
+    }
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_dark = wm_get_dark;                      /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time };
+    struct shell_env env = { 0, launch, get_time, now_ms, power };
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;
@@ -77,9 +91,14 @@ int main(int argc, char **argv)
     char msg[64];
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
+    uint64_t t0 = sys_time_ms();
     for (;;) {
+        if (powertest >= 0 && sys_time_ms() - t0 > 2500) {               /* a moment after the desktop is up */
+            shell_power(&shell, powertest);
+            powertest = -1;
+        }
         shell_set_clock24(&shell, read_clock24());
         shell_poll(&shell);
-        ntos_wm_wait(1000);                    /* blocks in the kernel until an event arrives (or the clock needs a look) */
+        ntos_wm_wait(shell.power_action || powertest >= 0 ? 50 : 1000);                    /* blocks in the kernel until an event arrives (or the clock needs a look) */
     }
 }

@@ -138,6 +138,13 @@ void ntos_icon_draw(struct ntos_gc *gc, const struct ntos_theme *th, int icon, i
         poly(&c, PL, 3, th->accent);
         break;
     }
+    case NTOS_ICON_POWER:
+        tile(&c);
+        circle(&c, 50, 54, 26, cream);
+        circle(&c, 50, 54, 19, th->accent);
+        rrect(&c, 38, 20, 24, 30, 0, th->accent);                      /* the gap in the ring */
+        rrect(&c, 46, 22, 8, 34, 4, cream);
+        break;
     case NTOS_ICON_APP_ABOUT:
         ntos_logo_tile(gc, th, x, y, size, 0);
         break;
@@ -188,6 +195,7 @@ int ntos_icon_for_app_id(const char *id)
     if (!strcmp(id, "about")) return NTOS_ICON_APP_ABOUT;
     if (!strcmp(id, "claude-gui")) return NTOS_ICON_APP_CLAUDE;
     if (!strcmp(id, "video")) return NTOS_ICON_APP_VIDEO;
+    if (!strcmp(id, "power")) return NTOS_ICON_POWER;
     return NTOS_ICON_APP_GENERIC;
 }
 
@@ -202,6 +210,7 @@ int ntos_icon_for_title(const char *t)
     if (ends_with(t, "Text Editor")) return NTOS_ICON_APP_EDITOR;
     if (ends_with(t, "Image Viewer")) return NTOS_ICON_APP_IMGVIEW;
     if (ends_with(t, "Video Player")) return NTOS_ICON_APP_VIDEO;
+    if (!strcmp(t, "Shut down NTOS")) return NTOS_ICON_POWER;
     if (ends_with(t, "Files")) return NTOS_ICON_APP_FILES;
     if (ends_with(t, "Settings")) return NTOS_ICON_APP_SETTINGS;
     if (ends_with(t, "About NTOS")) return NTOS_ICON_APP_ABOUT;

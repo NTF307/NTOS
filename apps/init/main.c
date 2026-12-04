@@ -7,6 +7,15 @@
 #include <stdio.h>
 #include <string.h>
 
+static int start2(const char *path, const char *a1, const char *a2)
+{
+    const char *argv[4] = { path, a1, a2, 0 };
+    if (!a1) { argv[1] = a2; argv[2] = 0; }
+    int pid = sys_spawn(path, argv);
+    if (pid < 0) printf("init: cannot start %s (%d)\n", path, pid);
+    return pid;
+}
+
 static int start(const char *path, const char *a1)
 {
     const char *argv[3] = { path, a1, 0 };
@@ -21,6 +30,20 @@ static int run(const char *path)
     if (pid < 0) return pid;
     sys_wait(pid, &status);
     return status;
+}
+
+/* /config/keyboard.conf (one layout id, written by Settings): applied before anything reads the keyboard */
+static void keyboard_conf(void)
+{
+    char b[NTOS_KBD_LAYOUT_MAX + 4];
+    int fd = sys_open("/config/keyboard.conf", NTOS_O_READ);
+    if (fd < 0) return;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    if (n <= 0) return;
+    b[n] = 0;
+    for (long i = 0; i < n; i++) if (b[i] == '\n' || b[i] == '\r' || b[i] == ' ') { b[i] = 0; break; }
+    if (sys_kbd_layout(b, 0, 0) < 0) printf("init: unknown keyboard layout '%s' in /config/keyboard.conf\n", b);
 }
 
 /* nettest=<url> on the kernel command line: fetch it once (qemutest's network test) */
@@ -88,7 +111,7 @@ static void claudetest(const char *base)
 int main(int argc, char **argv)
 {
     int gui = 0, dark = 0;
-    const char *nt = 0, *ct = 0, *pt = 0, *cgu = 0;
+    const char *nt = 0, *ct = 0, *pt = 0, *cgu = 0, *pwt = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--gui")) gui = 1;
         if (!strcmp(argv[i], "--dark")) dark = 1;
@@ -96,12 +119,14 @@ int main(int argc, char **argv)
         if (!strncmp(argv[i], "--claudetest=", 13)) ct = argv[i] + 13;
         if (!strncmp(argv[i], "--playtest=", 11)) pt = argv[i] + 11;
         if (!strncmp(argv[i], "--claudegui=", 12)) cgu = argv[i] + 12;
+        if (!strncmp(argv[i], "--powertest=", 12)) pwt = argv[i];       /* handed to the desktop as is */
     }
     printf("NTOS init: pid %d (%s)\n", sys_getpid(), gui ? "desktop" : "text console");
+    keyboard_conf();
     struct ntos_stat st;
     int have_test = sys_stat("/sys/bin/test", &st) == 0;
     if (gui) {
-        int dpid = start("/sys/bin/desktop", dark ? "--dark" : 0);
+        int dpid = start2("/sys/bin/desktop", dark ? "--dark" : 0, pwt);
         if (have_test) run("/sys/bin/test");           /* runs while the desktop is already on screen */
         if (nt) nettest(nt);
         if (ct) claudetest(ct);
@@ -113,7 +138,7 @@ int main(int argc, char **argv)
             if (pid == dpid || pid < 0) {
                 printf("init: desktop exited with status %d, restarting\n", status);
                 sys_sleep_ms(500);
-                dpid = start("/sys/bin/desktop", dark ? "--dark" : 0);
+                dpid = start2("/sys/bin/desktop", dark ? "--dark" : 0, 0);        /* the power test must not run twice */
             }
         }
     }

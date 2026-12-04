@@ -460,6 +460,28 @@ static int child_unmap(void)
     return 99;                                                                   /* nobody faulted: stale TLB */
 }
 
+/* SYS_KBD_LAYOUT: set/get round trip, unknown names change nothing, a too-small buffer fails before anything changes */
+static void test_kbd_layout(void)
+{
+    char cur[NTOS_KBD_LAYOUT_MAX], orig[NTOS_KBD_LAYOUT_MAX], small[4], longname[40];
+    CHECK(sys_kbd_layout(0, orig, sizeof orig) == 0 && orig[0]);
+    CHECK(sys_kbd_layout("de", cur, sizeof cur) == 0 && !strcmp(cur, "de"));
+    CHECK(sys_kbd_layout(0, cur, sizeof cur) == 0 && !strcmp(cur, "de"));
+    CHECK(sys_kbd_layout("xx", cur, sizeof cur) == -NTOS_ENOENT);
+    CHECK(sys_kbd_layout("", 0, 0) == -NTOS_ENOENT);
+    memset(longname, 'd', sizeof longname - 1); longname[sizeof longname - 1] = 0;
+    CHECK(sys_kbd_layout(longname, 0, 0) == -NTOS_ENOENT);
+    CHECK(sys_kbd_layout("d", 0, 0) == -NTOS_ENOENT && sys_kbd_layout("deu", 0, 0) == -NTOS_ENOENT);
+    CHECK(sys_kbd_layout(0, cur, sizeof cur) == 0 && !strcmp(cur, "de"));           /* unchanged by the failures */
+    CHECK(sys_kbd_layout("fr", small, sizeof small) == -NTOS_EINVAL);                /* buffer checked first: nothing switched */
+    CHECK(sys_kbd_layout(0, cur, sizeof cur) == 0 && !strcmp(cur, "de"));
+    CHECK(sys_kbd_layout("fr", 0, 0) == 0 && sys_kbd_layout(0, cur, sizeof cur) == 0 && !strcmp(cur, "fr"));
+    CHECK(sys_kbd_layout(0, 0, 0) == 0);
+    CHECK(sys_kbd_layout((const char *)1, 0, 0) < 0);                                /* bad user pointer */
+    CHECK(sys_kbd_layout("us", cur, sizeof cur) == 0 && !strcmp(cur, "us"));
+    CHECK(sys_kbd_layout(orig, 0, 0) == 0);                                          /* put back what the boot chose */
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2) {
@@ -478,6 +500,7 @@ int main(int argc, char **argv)
     test_pipes();
     test_threads();
     test_misc();
+    test_kbd_layout();
     char msg[96];
     snprintf(msg, sizeof msg, failed ? "NTOS: utest FAIL passed=%d failed=%d" : "NTOS: utest ok passed=%d failed=%d", passed, failed);
     sys_debug_log(msg);

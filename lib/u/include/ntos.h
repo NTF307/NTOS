@@ -75,6 +75,8 @@ int  sys_dns_resolve(const char *host, uint32_t *ip_be);
 int  sys_net_info(struct ntos_net_info *ni);
 int  sys_poll(struct ntos_pollfd *fds, int n, int64_t timeout_ms);   /* -> ready count; timeout < 0 = forever */
 int  sys_shutdown(int fd, int how);
+int  sys_kbd_layout(const char *set, char *cur, size_t n);          /* set: layout name or NULL; cur (>= NTOS_KBD_LAYOUT_MAX bytes) gets the active name or NULL */
+int  sys_power(int action);                                         /* NTOS_POWER_OFF / _RESTART: does not return on success */
 int  sys_audio_open(uint32_t rate, int channels);                  /* -> fd (also sys_write/sys_close) */
 long sys_audio_write(int fd, const void *buf, size_t n);            /* whole frames; blocks until queued */
 int  sys_audio_volume(int fd, int percent);                         /* fd -1 = master volume; 0..100 */

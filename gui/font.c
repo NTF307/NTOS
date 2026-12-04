@@ -31,7 +31,7 @@ int ntos_font_init(const void *atlas, size_t len)
     if (rd32(b + 8) != len || rd16(b + 16) != NTOS_FONT_NFONTS) return -NTOS_EINVAL;
     if (rd16(b + 18) != NTOS_FONT_FIRST || rd16(b + 20) != NTOS_FONT_LAST || rd32(b + 24) != NTOS_FNT_HDR) return -NTOS_EINVAL;
     if (crc32(b + NTOS_FNT_HDR, len - NTOS_FNT_HDR) != rd32(b + 12)) return -NTOS_EINVAL;
-    uint32_t tab_len = (NTOS_FONT_LAST - NTOS_FONT_FIRST + 1) * (uint32_t)sizeof(struct ntos_glyph);
+    uint32_t tab_len = NTOS_FONT_NGLYPHS * (uint32_t)sizeof(struct ntos_glyph);
     for (int i = 0; i < NTOS_FONT_NFONTS; i++) {
         const uint8_t *d = b + NTOS_FNT_HDR + i * NTOS_FNT_DIRENT;
         uint32_t to = rd32(d + 4), tl = rd32(d + 8), bo = rd32(d + 12), bl = rd32(d + 16);
@@ -90,12 +90,21 @@ uint32_t ntos_utf8_next(const char **sp, const char *end)
     return c;   /* Latin-1 fallback */
 }
 
-static const struct ntos_glyph *glyph(const struct ntos_font *f, uint32_t cp)
+const uint16_t ntos_font_extra[NTOS_FONT_NEXTRA] = { 0x20AC, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026 };
+
+const struct ntos_glyph *ntos_font_glyph(const struct ntos_font *f, uint32_t cp)
 {
-    if (cp < NTOS_FONT_FIRST || cp > NTOS_FONT_LAST)
-        cp = '?';
-    return (const struct ntos_glyph *)f->glyphs + (cp - NTOS_FONT_FIRST);
+    const struct ntos_glyph *t = f->glyphs;
+    if (cp >= NTOS_FONT_FIRST && cp <= NTOS_FONT_LAST)
+        return t + (cp - NTOS_FONT_FIRST);
+    if (cp >= 0x2013 && cp <= 0x20AC)
+        for (unsigned i = 0; i < NTOS_FONT_NEXTRA; i++)
+            if (ntos_font_extra[i] == cp)
+                return t + (NTOS_FONT_LAST - NTOS_FONT_FIRST + 1) + i;
+    return t + ('?' - NTOS_FONT_FIRST);
 }
+
+#define glyph ntos_font_glyph
 
 int ntos_font_adv8(const struct ntos_font *f, uint32_t cp)
 {

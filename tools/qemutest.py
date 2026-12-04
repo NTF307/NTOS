@@ -179,6 +179,9 @@ class Monitor:
             self.q.close()
 
 
+LAST_EXIT = None
+
+
 def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, cpu=None, nic="e1000", extra=None):
     """script = (ready_regex, fn(Monitor)): once ready_regex shows up on serial, fn drives the guest through the
     monitor (keys, mouse, screendump); boot() keeps waiting for done_pred."""
@@ -195,7 +198,7 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
     ran = False
     try:
         while time.time() < deadline:
-            text = log.read_text(errors="replace")
+            text = log.read_text(encoding="utf-8", errors="replace")
             if script and not ran and re.search(script[0], text):
                 ran = True
                 time.sleep(0.5)
@@ -206,10 +209,12 @@ def boot(kind, img, smp, timeout, tmp, done_pred, verbose, label, script=None, c
                     mon.close()
             if done_pred(text) or p.poll() is not None:
                 time.sleep(0.3)                       # let trailing lines land
-                text = log.read_text(errors="replace")
+                text = log.read_text(encoding="utf-8", errors="replace")
                 break
             time.sleep(0.25)
     finally:
+        global LAST_EXIT
+        LAST_EXIT = p.poll()                          # None: QEMU was still running (we kill it); 0: it exited by itself
         if p.poll() is None:
             p.kill()
         p.wait()
@@ -348,7 +353,7 @@ def gui_script(outdir, absolute=False):
         m.click()
         time.sleep(1.0)
         m.screendump(Path(outdir) / "gui-menu.ppm")
-        goto(m, 94, 684, (60, -58))                              # "About NTOS" is the last start-menu item
+        goto(m, 94, 640, (60, -102))                             # "About NTOS": second to last (Shut Down... is last)
         m.click()
         time.sleep(2.0)
         m.screendump(Path(outdir) / "gui-about.ppm")
@@ -593,6 +598,48 @@ def check_video(text, wav):
     return True, "45 frames, %d dropped, %.1f s of sound captured from the mixer" % (dropped, dur)
 
 
+def power_script(restart):
+    """Start button -> Shut Down... -> the sheet: Enter = Shut down, Tab then Enter = Restart (vmmouse absolute pointer)."""
+    def run(m):
+        time.sleep(1.5)
+        m.move_abs(34, 742)                                      # start button
+        time.sleep(0.3)
+        m.click()
+        time.sleep(1.0)
+        m.move_abs(94, 684)                                      # "Shut Down...": the last start-menu item
+        m.click()
+        time.sleep(1.5)
+        if restart:
+            m.cmd("sendkey tab", 0.3)
+        m.cmd("sendkey ret", 0.3)
+    return run
+
+
+def check_power_off(text, exited):
+    if exited != 0:
+        return False, "QEMU did not exit by itself (exit status %r): the machine was not powered off" % (exited,)
+    for want in ("NTOS: power: off requested", "NTOS: desktop: powering off", "NTOS: power: S5 SLP_TYP"):
+        if want not in text:
+            return False, "serial log has no '%s'" % want
+    if "did not power" in text or "FAIL" in text or "PANIC" in text:
+        return False, "error line in serial output"
+    return True, "QEMU exited by itself after the ACPI S5 write"
+
+
+def check_restart(text):
+    if len(re.findall(r"NTOS: kernel ok ", text)) < 2:
+        return False, "no second 'NTOS: kernel ok': the machine did not restart"
+    for want in ("NTOS: power: restart requested", "NTOS: desktop: restarting"):
+        if want not in text:
+            return False, "serial log has no '%s'" % want
+    if len(re.findall(r"NTOS: desktop ok", text)) < 2:
+        return False, "the desktop did not come up after the restart"
+    if "FAIL" in text or "PANIC" in text:
+        return False, "error line in serial output"
+    how = re.search(r"NTOS: power: reset via ([^\r\n]+)", text)
+    return True, "booted twice (reset via %s)" % (how.group(1) if how else "the FADT/hardware reset")
+
+
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
@@ -735,6 +782,36 @@ def check_shell(text):
     return True, "typed 3 commands via sendkey; echo, ls and cat output seen on serial"
 
 
+# Keyboard layouts: layout=<id> keylog=1 on the command line; the kernel logs every character it makes ("NTOS: keylog U+00FC key=2F").
+# HMP sendkey names are physical keys (US positions), so the expected text shows what the layout does to them.
+KBD_CASES = {
+    "de": ("y z bracket_left semicolon apostrophe minus alt_r-q shift-bracket_left alt_r-7 alt_r-e equal e shift-equal a less shift-less "
+           "caps_lock bracket_left caps_lock",
+           [0x7A, 0x79, 0xFC, 0xF6, 0xE4, 0xDF, 0x40, 0xDC, 0x7B, 0x20AC, 0xE9, 0xE0, 0x3C, 0x3E, 0xDC]),
+    "fr": ("q a w z semicolon comma 1 shift-1 alt_r-0 2 alt_r-2 caps_lock 2 caps_lock",
+           [0x61, 0x71, 0x7A, 0x77, 0x6D, 0x3B, 0x26, 0x31, 0x40, 0xE9, 0x7E, 0xE9]),
+    "uk": ("shift-2 shift-3 shift-apostrophe alt_r-e", [0x22, 0xA3, 0x40, 0xE9]),
+    "us": ("y z shift-2 alt_r-q", [0x79, 0x7A, 0x40])      # no AltGr on US: right Alt stays Alt, no character,
+}
+
+
+def kbd_script(keys):
+    def run(m):
+        for k in keys.split():
+            m.cmd("sendkey " + k, 0.15)
+    return run
+
+
+def check_kbd(text, layout):
+    want = KBD_CASES[layout][1]
+    got = [int(x, 16) for x in re.findall(r"NTOS: keylog U\+([0-9A-F]+)", text)]
+    if got != want:
+        return False, "typed %s, expected %s" % (" ".join("%04X" % c for c in got), " ".join("%04X" % c for c in want))
+    if "NTOS: utest ok" not in text:
+        return False, "userspace self-test did not pass"
+    return True, "%d keys typed through sendkey, characters match (%s)" % (len(want), " ".join("%04X" % c for c in want))
+
+
 def check_panic(text, source):
     need = ["NTOS: panictest: triggering 1", "NTOS: PANIC: page fault at 0000000000000000", "RIP=", "stack trace:",
             "system halted"]
@@ -749,7 +826,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -800,6 +877,40 @@ def main():
                 report(f"nic {nic} {kind} smp=2", ok, info, text, err)
         qdir = ROOT / "build" / "qemu"
         qdir.mkdir(parents=True, exist_ok=True)
+        if want("kbdlayout"):
+            for lay in ("de", "fr", "uk", "us"):
+                kimg = Path(tmp) / f"ntos-kbd-{lay}.img"
+                with_cmdline(IMG, f"console=1 layout={lay} keylog=1", kimg)
+                for kind in (("bios-floppy", "uefi") if lay == "de" else ("bios-floppy",)):
+                    n = len(KBD_CASES[lay][1])
+                    text, err = boot(kind, kimg, 2, a.timeout or (150 if kind == "uefi" else 100), tmp,
+                                     lambda t, n=n: "FAIL" in t or "PANIC" in t or len(re.findall("NTOS: keylog", t)) >= n,
+                                     a.verbose, f"kbd-{lay}-{kind}", script=(r"ntos:/> ", kbd_script(KBD_CASES[lay][0])))
+                    ok, info = check_kbd(text, lay)
+                    report(f"keyboard {lay} {kind}", ok, info, text, err)
+        if want("kbdtty"):                       # Latin-1 typed on the console: stored and echoed as UTF-8, Backspace removes the whole character
+            tty_img = Path(tmp) / "ntos-kbdtty.img"
+            with_cmdline(IMG, "console=1 layout=de", tty_img)
+            keys = ("e c h o spc bracket_left semicolon apostrophe minus ret "
+                    "e c h o spc bracket_left semicolon backspace x ret")
+
+            def tty_drive(m):
+                for k in keys.split():
+                    m.cmd("sendkey " + k, 0.15)
+            text, err = boot("bios-floppy", tty_img, 2, a.timeout or 100, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or t.count(chr(0xFC) + "x") >= 2,
+                             a.verbose, "kbdtty", script=(r"ntos:/> ", tty_drive))
+            lines = [l.strip() for l in text.replace(chr(13), "").split(chr(10))]
+            want1, want2 = chr(0xFC) + chr(0xF6) + chr(0xE4) + chr(0xDF), chr(0xFC) + "x"
+            if not any(l.endswith("echo " + want1) for l in lines):
+                ok, info = False, "typed umlauts were not echoed on the console"
+            elif want1 not in lines:
+                ok, info = False, "the shell did not print the umlauts back (UTF-8 line did not arrive)"
+            elif want2 not in lines:
+                ok, info = False, "Backspace did not remove a whole UTF-8 character"
+            else:
+                ok, info = True, "typed 4 Latin-1 characters on the German layout: echoed and read by the shell as UTF-8, Backspace removes one character"
+            report("console latin-1 de", ok, info, text, err)
         if want("shell"):
             shell_img = Path(tmp) / "ntos-console.img"
             with_cmdline(IMG, "console=1", shell_img)
@@ -987,7 +1098,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                m.move_abs(94, 650)                                      # "Video Player": the item above About
+                m.move_abs(94, 606)                                      # "Video Player": the item above About
                 m.click()
                 time.sleep(2.0)
                 m.cmd("sendkey ctrl-o", 0.5)
@@ -1003,6 +1114,53 @@ def main():
             if ok and ("FAIL" in text or "PANIC" in text):
                 ok, info = False, "error line in serial output"
             report(f"video {kind} smp=2", ok, info, text, err)
+        for kind in ("bios-floppy", "uefi"):                          # Settings > Keyboard switches the layout live (no reboot)
+            if not want(f"kbdsettings {kind}") and not want("kbdsettings"):
+                continue
+            kgi = Path(tmp) / "ntos-kbdgui.img"
+            with_cmdline(IMG, "keylog=1", kgi)
+
+            def drive(m):
+                time.sleep(1.5)
+                m.move_abs(34, 742)                                      # start button
+                time.sleep(0.3)
+                m.click()
+                time.sleep(1.0)
+                m.move_abs(94, 538)                                      # "Settings": two above Video Player
+                m.click()
+                time.sleep(2.0)
+                for k in ("down", "down", "right", "right"):             # Appearance > Date & time > Keyboard; US > UK > German
+                    m.cmd("sendkey " + k, 0.4)
+                time.sleep(0.5)
+                for k in ("y", "z", "bracket_left", "alt_r-q"):          # now typed on a German keyboard
+                    m.cmd("sendkey " + k, 0.3)
+            text, err = boot(kind, kgi, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or len(re.findall("NTOS: keylog", t)) >= 4,
+                             a.verbose, f"kbdsettings-{kind}", script=("NTOS: desktop ok", drive), cpu="max")
+            got = [int(x, 16) for x in re.findall(r"NTOS: keylog U[+]([0-9A-F]+)", text)]
+            if got != [0x7A, 0x79, 0xFC, 0x40]:
+                ok, info = False, "typed " + " ".join("%04X" % c for c in got) + ", expected 007A 0079 00FC 0040"
+            elif "NTOS: keyboard layout de saved to /config/keyboard.conf" not in text:
+                ok, info = False, "Settings did not save /config/keyboard.conf"
+            else:
+                ok, info = True, "Settings > Keyboard: US > UK > German live; y z ue AltGr+q typed 007A 0079 00FC 0040; config saved"
+            report(f"kbd settings {kind}", ok, info, text, err)
+        for kind in ("bios-floppy", "uefi"):
+            if not want(f"power off {kind}") and not want("power off") and not want("power"):
+                continue
+            text, err = boot(kind, IMG, 2, a.timeout or 150, tmp, lambda t: "FAIL" in t or "PANIC" in t,
+                             a.verbose, f"poweroff-{kind}", script=("NTOS: desktop ok", power_script(False)), cpu="max")
+            ok, info = check_power_off(text, LAST_EXIT)
+            report(f"power off {kind} smp=2", ok, info, text, err)
+        for kind in ("bios-floppy", "uefi"):
+            if not want(f"restart {kind}") and not want("restart") and not want("power"):
+                continue
+            text, err = boot(kind, IMG, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or len(re.findall(r"NTOS: desktop ok", t)) >= 2,
+                             a.verbose, f"restart-{kind}", script=("NTOS: desktop ok", power_script(True)), cpu="max",
+                             extra=["-action", "reboot=reset"])
+            ok, info = check_restart(text)
+            report(f"restart {kind} smp=2", ok, info, text, err)
         if want("shots"):
             for theme in ("light", "dark"):
                 img = IMG

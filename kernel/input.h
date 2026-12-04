@@ -11,13 +11,10 @@
 #include "kernel.h"
 #include <ntos/gfx.h>
 
-/* HID usage -> codepoint, plain and with shift (0 = no character). Index = usage ID. */
-#define KBD_USAGES 0x68
-struct kbd_layout {
-    const char *name;
-    uint16_t normal[KBD_USAGES], shifted[KBD_USAGES];
-};
-void input_set_layout(const struct kbd_layout *l);     /* layout hook: default is US */
+/* Keyboard layout (kernel/keymap.c): "us" (default), "uk", "de", "fr", "es", "it", "se", "no", "dk". Live; takes effect on the
+ * next key press, for PS/2 and USB alike. layout=<name> on the kernel command line sets the boot default. */
+int  input_set_layout(const char *name);               /* 0, or -1 for an unknown name */
+const char *input_layout_name(void);
 
 int  input_init(void);                                 /* PS/2 controller, keyboard, mouse; 0 if a keyboard was found */
 void input_post(const struct ntos_event *ev);          /* any context */
