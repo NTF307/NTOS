@@ -36,6 +36,9 @@ void ata_probe(void);
 
 /* kernel/diskfs.c: mounts the volume the system booted from at /disk (after blk_init and vfs_init) */
 void diskfs_mount_boot(void);
+void diskfs_persist_test(int do_sync); /* disktest=persist[-nosync] */
+void diskfs_config_test(void);        /* disktest=config: /config survives a reboot */
+void diskfs_churn(void);               /* disktest=churn: never returns */
 void diskfs_selftest(void);            /* disktest=1: reads /disk files and logs their CRCs */
 
 #endif

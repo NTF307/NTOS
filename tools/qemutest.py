@@ -73,6 +73,9 @@ def with_cmdline(img_path, text, out_path):
     Path(out_path).write_bytes(b.build(raw[:512], raw[512:64 * 512]))
 
 
+SNAPSHOT = "on"                                                  # "off" only for tests that read the disk image back
+
+
 def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", hostfwd=None, extra=None):
     mon = f"tcp:127.0.0.1:{monitor_port},server,nowait" if monitor_port else "none"
     base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon]
@@ -83,11 +86,11 @@ def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", 
     if extra:                                                    # e.g. audio: -audiodev wav + the sound card
         base += list(extra)
     if kind == "bios-floppy":
-        return base + ["-drive", f"if=floppy,format=raw,file={img},snapshot=on", "-boot", "a"]
+        return base + ["-drive", f"if=floppy,format=raw,file={img},snapshot={SNAPSHOT}", "-boot", "a"]
     if kind == "bios-hdd":
-        return base + ["-drive", f"if=ide,format=raw,file={img},snapshot=on", "-boot", "c"]
+        return base + ["-drive", f"if=ide,format=raw,file={img},snapshot={SNAPSHOT}", "-boot", "c"]
     if kind == "bios-q35":
-        return base + ["-machine", "q35", "-drive", f"if=ide,format=raw,file={img},snapshot=on", "-boot", "c"]
+        return base + ["-machine", "q35", "-drive", f"if=ide,format=raw,file={img},snapshot={SNAPSHOT}", "-boot", "c"]
     if kind == "uefi":
         ovmf = toolchain.firmware("ovmf-code")
         vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
@@ -826,7 +829,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -930,6 +933,73 @@ def main():
                     if ok and want_line not in text:
                         ok, info = False, "missing/different: " + want_line
                 report(f"disk {kind}", ok, info, text, err)
+        if want("persist"):                      # data written by one boot is there after the next one (disk image NOT in snapshot mode)
+            global SNAPSHOT
+            for kind in ("bios-hdd",):
+                for variant, mode in (("synced", "persist"), ("unsynced", "persist-nosync")):
+                    pimg = Path(tmp) / f"ntos-persist-{variant}.img"
+                    with_cmdline(IMG, "disktest=" + mode, pimg)
+                    SNAPSHOT = "off"
+                    try:
+                        t1, e1 = boot(kind, pimg, 2, a.timeout or 100, tmp, lambda t: "persist write" in t or "PANIC" in t, a.verbose, f"persist1-{variant}")
+                        t2, e2 = boot(kind, pimg, 2, a.timeout or 100, tmp, lambda t: "persist verify" in t or "PANIC" in t, a.verbose, f"persist2-{variant}")
+                    finally:
+                        SNAPSHOT = "on"
+                    ok = "NTOS: persist write ok" in t1 and "NTOS: persist verify ok" in t2
+                    info = f"boot 1 wrote 2 dirs + 7 files (create, 70 KB + 300 KB data, rename, delete, truncate), power cut{'' if variant == 'synced' else ' without sync'}; boot 2 read them all back"
+                    if not ok:
+                        info = "write: " + ([l for l in t1.splitlines() if "persist" in l] or ["no result"])[-1] + " | verify: " + ([l for l in t2.splitlines() if "persist" in l] or ["no result"])[-1]
+                    report(f"persist {kind} {variant}", ok, info, t1 + t2, e1 + e2)
+        if want("churn"):                        # power cut at random moments while the kernel creates/renames/deletes files
+            import fatcheck
+            for kind in ("bios-hdd",):
+                cut_points = (1, 2, 4, 7, 11, 16, 23, 31)
+                bad = []
+                for k in cut_points:
+                    cimg = Path(tmp) / f"ntos-churn-{k}.img"
+                    with_cmdline(IMG, "disktest=churn", cimg)
+                    SNAPSHOT = "off"
+                    try:
+                        text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t, k=k: f"NTOS: churn {k}\n" in t or "PANIC" in t, a.verbose, f"churn-{k}")
+                    finally:
+                        SNAPSHOT = "on"
+                    errs, tree, info = fatcheck.check(cimg.read_bytes(), strict=False)
+                    if f"NTOS: churn {k}" not in text:
+                        bad.append(f"cut {k}: churn never reached")
+                    elif errs:
+                        bad.append(f"cut {k}: {errs[:2]}")
+                    elif not tree.get("NTOS.SYS") or not tree.get("RAMDISK.IMG") or not tree.get("EFI/BOOT/BOOTX64.EFI"):
+                        bad.append(f"cut {k}: boot files missing")
+                    elif k == cut_points[-1]:
+                        SNAPSHOT = "off"
+                        try:
+                            t2, e2 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: disk: /disk" in t or "boot volume not found" in t or "PANIC" in t, a.verbose, "churn-reboot")
+                        finally:
+                            SNAPSHOT = "on"
+                        if "NTOS: disk: /disk = " not in t2:
+                            bad.append("the volume after the last power cut does not mount")
+                report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
+        if want("config"):                       # /config written through to the boot medium and restored by the next boot
+            import fatcheck
+            for kind in ("bios-hdd",):
+                cimg = Path(tmp) / "ntos-config.img"
+                with_cmdline(IMG, "disktest=config", cimg)
+                SNAPSHOT = "off"
+                try:
+                    t1, e1 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "config write" in t or "PANIC" in t, a.verbose, "config1")
+                    errs, tree, finfo = fatcheck.check(cimg.read_bytes(), strict=True)          # the image as boot 1 left it
+                    t2, e2 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "config verify" in t or "PANIC" in t, a.verbose, "config2")
+                finally:
+                    SNAPSHOT = "on"
+                disk_ok = (not errs and tree.get("CONFIG/keyboard.conf") == b"fr\n" and tree.get("CONFIG/sub/x.txt") == b"x"
+                           and tree.get("CONFIG/new.txt") == b"renamed" and "CONFIG/old.txt" not in tree and "CONFIG/tmp.txt" not in tree
+                           and not any("claude" in p.lower() for p in tree) and not any(p.endswith(".NEW") for p in tree))
+                ok = "NTOS: config write ok" in t1 and "NTOS: config verify ok" in t2 and disk_ok
+                info = ("boot 1 saved /config (rewrite, subdir, rename, delete; claude.conf excluded); the image holds exactly that "
+                        "(fatcheck clean); boot 2 restored it before init and persist status is OK")
+                if not ok:
+                    info = f"write: {([l for l in t1.splitlines() if 'config' in l] or ['none'])[-1]} | verify: {([l for l in t2.splitlines() if 'config' in l] or ['none'])[-1]} | disk ok={disk_ok} errs={errs[:2]} files={sorted(p for p in tree if p.startswith('CONFIG'))}"
+                report(f"config persist {kind}", ok, info, t1 + t2, e1 + e2)
         if want("shell"):
             shell_img = Path(tmp) / "ntos-console.img"
             with_cmdline(IMG, "console=1", shell_img)

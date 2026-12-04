@@ -1,19 +1,84 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* FAT12/16/32: mount, directory listing (8.3 + long names), file reads. See fat.h. */
+/* FAT12/16/32: mount, directory listing (8.3 + long names), file reads and writes. See fat.h.
+ *
+ * Write ordering (crash safety): every public write call ends in commit(), which writes
+ *   1. data sectors (also zeroed new directory clusters),  2. FAT sectors: copy 1 for all, then copy 2,
+ *   3. directory sectors,  with a device barrier between the phases. Creating/extending therefore
+ *   never leaves a directory entry pointing at a cluster the FAT still calls free; deleting marks the
+ *   directory entry first and frees the chain in a second commit, so a crash leaks clusters (harmless,
+ *   a lost chain) instead of cross-linking them. A cache slot evicted early keeps this order. */
 #include "fat.h"
 #include <string.h>
 
+enum { K_DATA, K_FAT, K_DIR };
+
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void st16(uint8_t *p, uint32_t x) { p[0] = (uint8_t)x; p[1] = (uint8_t)(x >> 8); }
+static void st32(uint8_t *p, uint32_t x) { st16(p, x); st16(p + 2, x >> 16); }
 
-/* ---- sector cache (direct mapped) ---------------------------------------------------------- */
+/* ---- sector cache (direct mapped, write-back) ---------------------------------------------- */
+static int write_sector(struct fat_vol *v, uint32_t rel, const uint8_t *p, int mirror)
+{
+    if (!v->io.write) return FAT_ERO;
+    if (v->io.write(v->io.ctx, v->base + rel, 1, p)) return FAT_EIO;
+    if (mirror && v->nfats == 2 && rel >= v->reserved && rel < v->reserved + v->fat_sectors)
+        if (v->io.write(v->io.ctx, v->base + rel + v->fat_sectors, 1, p)) return FAT_EIO;
+    return 0;
+}
+
+static void barrier(struct fat_vol *v) { if (v->io.flush) v->io.flush(v->io.ctx); }
+
+static int flush_kind(struct fat_vol *v, int kind)
+{
+    int r = 0, any = 0;
+    for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) {            /* copy 1 (or everything for data/dir) */
+        if (v->cdirty[i] != kind + 1) continue;
+        uint32_t rel = (uint32_t)(v->ctag[i] - 1 - v->base);
+        int e = write_sector(v, rel, v->cdata + (size_t)i * 512, 0);
+        if (e) { r = e; v->cdirty[i] = 0; v->ctag[i] = 0; continue; }
+        any = 1;
+    }
+    if (kind == K_FAT && v->nfats == 2 && any)                    /* copy 2 only after all of copy 1 */
+        for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) {
+            if (v->cdirty[i] != kind + 1) continue;
+            uint32_t rel = (uint32_t)(v->ctag[i] - 1 - v->base);
+            if (v->io.write(v->io.ctx, v->base + rel + v->fat_sectors, 1, v->cdata + (size_t)i * 512)) r = FAT_EIO;
+        }
+    for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) if (v->cdirty[i] == kind + 1) v->cdirty[i] = 0;
+    return r;
+}
+
+static int commit(struct fat_vol *v)
+{
+    int r = flush_kind(v, K_DATA), e;
+    e = flush_kind(v, K_FAT); if (e) r = e;
+    barrier(v);
+    e = flush_kind(v, K_DIR); if (e) r = e;
+    barrier(v);
+    return r;
+}
+
+static void evict(struct fat_vol *v, unsigned i)
+{
+    int k = v->cdirty[i] - 1;
+    if (k < 0) return;
+    if (k >= K_FAT) flush_kind(v, K_DATA);
+    if (k >= K_DIR) flush_kind(v, K_FAT);
+    if (v->cdirty[i]) {
+        write_sector(v, (uint32_t)(v->ctag[i] - 1 - v->base), v->cdata + (size_t)i * 512, k == K_FAT);
+        v->cdirty[i] = 0;
+    }
+}
+
 static uint8_t *sec_get(struct fat_vol *v, uint32_t rel)        /* volume-relative sector -> cached copy */
 {
     uint64_t lba = v->base + rel;
     unsigned i = (unsigned)(lba % FAT_CACHE_SECTORS);
     uint8_t *p = v->cdata + (size_t)i * 512;
     if (v->ctag[i] != lba + 1) {
+        evict(v, i);
         v->ctag[i] = 0;
         if (v->io.read(v->io.ctx, lba, 1, p)) return 0;
         v->ctag[i] = lba + 1;
@@ -21,39 +86,85 @@ static uint8_t *sec_get(struct fat_vol *v, uint32_t rel)        /* volume-relati
     return p;
 }
 
-/* ---- FAT access ---------------------------------------------------------------------------- */
-/* Next cluster after c: >= 2 a valid cluster, 0 = end of chain, negative = error. */
-static int32_t fat_next(struct fat_vol *v, uint32_t c)
+static void sec_dirty(struct fat_vol *v, uint32_t rel, int kind)   /* call right after sec_get + modification */
 {
-    if (c < 2 || c >= v->nclusters + 2) return FAT_ECORRUPT;
+    unsigned i = (unsigned)((v->base + rel) % FAT_CACHE_SECTORS);
+    if (v->ctag[i] == v->base + rel + 1 && v->cdirty[i] < kind + 1) v->cdirty[i] = (uint8_t)(kind + 1);
+}
+
+/* whole sectors straight to the device; drops any cached copy */
+static int write_data(struct fat_vol *v, uint32_t rel, uint32_t n, const uint8_t *buf)
+{
+    if (!v->io.write) return FAT_ERO;
+    for (uint32_t k = 0; k < n; k++) {
+        unsigned i = (unsigned)((v->base + rel + k) % FAT_CACHE_SECTORS);
+        if (v->ctag[i] == v->base + rel + k + 1) { v->ctag[i] = 0; v->cdirty[i] = 0; }
+    }
+    return v->io.write(v->io.ctx, v->base + rel, n, buf) ? FAT_EIO : 0;
+}
+
+/* ---- FAT access ---------------------------------------------------------------------------- */
+#define RAW_ERR 0xFFFFFFFFu
+static uint32_t fat_raw(struct fat_vol *v, uint32_t c)         /* masked table entry of cluster c */
+{
+    uint32_t off = v->type == 12 ? c + c / 2 : v->type == 16 ? c * 2 : c * 4;
+    uint32_t sec = v->reserved + off / 512, in = off % 512;
+    if (sec >= v->reserved + v->fat_sectors) return RAW_ERR;
+    uint8_t *p = sec_get(v, sec);
+    if (!p) return RAW_ERR;
+    if (v->type == 12) {
+        uint32_t lo = p[in], hi;
+        if (in == 511) {
+            uint8_t *q = sec_get(v, sec + 1);
+            if (!q) return RAW_ERR;
+            hi = q[0];
+        } else hi = p[in + 1];
+        uint32_t e = lo | hi << 8;
+        return (c & 1) ? e >> 4 : e & 0xFFF;
+    }
+    return v->type == 16 ? le16(p + in) : le32(p + in) & 0x0FFFFFFF;
+}
+
+static uint32_t eoc(const struct fat_vol *v) { return v->type == 12 ? 0xFFF : v->type == 16 ? 0xFFFF : 0x0FFFFFFF; }
+
+static void mark_dirty(struct fat_vol *v);
+static int fat_put(struct fat_vol *v, uint32_t c, uint32_t val)
+{
+    if (v->ro) return FAT_ERO;
+    mark_dirty(v);
     uint32_t off = v->type == 12 ? c + c / 2 : v->type == 16 ? c * 2 : c * 4;
     uint32_t sec = v->reserved + off / 512, in = off % 512;
     if (sec >= v->reserved + v->fat_sectors) return FAT_ECORRUPT;
     uint8_t *p = sec_get(v, sec);
     if (!p) return FAT_EIO;
-    uint32_t e;
     if (v->type == 12) {
-        uint32_t lo = p[in], hi;
-        if (in == 511) {
-            uint8_t *q = sec_get(v, sec + 1);
-            if (!q) return FAT_EIO;
-            p = sec_get(v, sec);                       /* the second read may have evicted the first */
-            if (!p) return FAT_EIO;
-            hi = q[0];
-        } else hi = p[in + 1];
-        e = lo | hi << 8;
-        e = (c & 1) ? e >> 4 : e & 0xFFF;
-        if (e >= 0xFF8) return 0;
-        if (e == 0xFF7) return FAT_ECORRUPT;
+        if (c & 1) p[in] = (uint8_t)((p[in] & 0x0F) | ((val & 0xF) << 4));
+        else p[in] = (uint8_t)val;
+        sec_dirty(v, sec, K_FAT);
+        uint8_t *q = p + in + 1;
+        uint32_t qs = sec;
+        if (in == 511) { q = sec_get(v, sec + 1); qs = sec + 1; if (!q) return FAT_EIO; }
+        if (c & 1) *q = (uint8_t)(val >> 4);
+        else *q = (uint8_t)((*q & 0xF0) | ((val >> 8) & 0xF));
+        sec_dirty(v, qs, K_FAT);
     } else if (v->type == 16) {
-        e = le16(p + in);
-        if (e >= 0xFFF8) return 0;
-        if (e == 0xFFF7) return FAT_ECORRUPT;
+        st16(p + in, val);
+        sec_dirty(v, sec, K_FAT);
     } else {
-        e = le32(p + in) & 0x0FFFFFFF;
-        if (e >= 0x0FFFFFF8) return 0;
-        if (e == 0x0FFFFFF7) return FAT_ECORRUPT;
+        st32(p + in, (le32(p + in) & 0xF0000000u) | (val & 0x0FFFFFFF));
+        sec_dirty(v, sec, K_FAT);
     }
+    return 0;
+}
+
+/* Next cluster after c: >= 2 a valid cluster, 0 = end of chain, negative = error. */
+static int32_t fat_next(struct fat_vol *v, uint32_t c)
+{
+    if (c < 2 || c >= v->nclusters + 2) return FAT_ECORRUPT;
+    uint32_t e = fat_raw(v, c);
+    if (e == RAW_ERR) return FAT_EIO;
+    if (v->type == 12 ? e >= 0xFF8 : v->type == 16 ? e >= 0xFFF8 : e >= 0x0FFFFFF8) return 0;
+    if (v->type == 12 ? e == 0xFF7 : v->type == 16 ? e == 0xFFF7 : e == 0x0FFFFFF7) return FAT_ECORRUPT;
     if (e < 2 || e >= v->nclusters + 2) return FAT_ECORRUPT;   /* 0 = free cluster inside a chain */
     return (int32_t)e;
 }
@@ -100,6 +211,10 @@ int fat_read(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t off, voi
             if (so == 0 && m == 512) {                 /* whole sectors: straight into the caller's buffer */
                 uint32_t ns = (uint32_t)((chunk - k) / 512);
                 if (v->io.read(v->io.ctx, v->base + csec + cur / 512, ns, out + done + k)) return FAT_EIO;
+                for (uint32_t s = 0; s < ns; s++) {    /* dirty cached copies (none outside a write call) win */
+                    unsigned ci = (unsigned)((v->base + csec + cur / 512 + s) % FAT_CACHE_SECTORS);
+                    if (v->cdirty[ci] && v->ctag[ci] == v->base + csec + cur / 512 + s + 1) memcpy(out + done + k + (size_t)s * 512, v->cdata + (size_t)ci * 512, 512);
+                }
                 m = (size_t)ns * 512;
             } else {
                 uint8_t *p = sec_get(v, csec + cur / 512);
@@ -121,12 +236,12 @@ int fat_read(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t off, voi
     return (int)done;
 }
 
-/* ---- directories --------------------------------------------------------------------------- */
+/* ---- directories (read) -------------------------------------------------------------------- */
 static unsigned lfn_sum(const uint8_t *sn)
 {
     unsigned s = 0;
     for (int i = 0; i < 11; i++) s = ((((s & 1) << 7) | (s >> 1)) + sn[i]) & 0xFF;
-    return s & 0xFF;
+    return s;
 }
 
 static uint64_t days_from_civil(int y, unsigned m, unsigned d)
@@ -145,6 +260,24 @@ static uint64_t fat_time(uint16_t date, uint16_t tm)
     unsigned h = tm >> 11, mi = (tm >> 5) & 63, s = (tm & 31) * 2;
     if (!d || !mo || mo > 12 || d > 31 || h > 23 || mi > 59 || s > 59) return 0;
     return days_from_civil((int)y, mo, d) * 86400 + h * 3600 + mi * 60 + s;
+}
+
+static void unix_to_fat(uint64_t t, uint16_t *date, uint16_t *tm)
+{
+    if (t < 315532800) t = 315532800;                      /* 1980-01-01 */
+    uint64_t days = t / 86400, sec = t % 86400;
+    int64_t z = (int64_t)days + 719468;
+    int64_t era = z / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int y = (int)yoe + (int)(era * 400);
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    unsigned d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    if (y > 2107) y = 2107;
+    *date = (uint16_t)(((y - 1980) << 9) | (m << 5) | d);
+    *tm = (uint16_t)(((sec / 3600) << 11) | (((sec / 60) % 60) << 5) | ((sec % 60) / 2));
 }
 
 static size_t put_utf8(char *o, size_t pos, uint32_t cp)
@@ -178,73 +311,108 @@ static void short_name(const uint8_t *e, char *out)
     out[n] = 0;
 }
 
+/* Sequential access to directory entries by index. */
+struct dwalk { uint32_t first; int fixed; uint32_t cl, cl_idx; };
+
+static void dw_init(struct fat_vol *v, struct dwalk *w, uint32_t dir)
+{
+    w->fixed = dir == 0 && v->type != 32;
+    w->first = dir ? dir : v->root_cluster;
+    w->cl = w->first; w->cl_idx = 0;
+}
+
+static int zero_cluster(struct fat_vol *v, uint32_t c);
+static int alloc_cluster(struct fat_vol *v, uint32_t after, uint32_t *out);
+
+/* Pointer to entry idx (valid until the next sec_get), its sector. extend: grow the directory by zeroed clusters. */
+static int dw_get(struct fat_vol *v, struct dwalk *w, uint32_t idx, int extend, uint8_t **ent, uint32_t *secp)
+{
+    uint32_t sec;
+    if (w->fixed) {
+        if (idx >= v->root_entries) return FAT_EEND;
+        sec = v->reserved + v->nfats * v->fat_sectors + idx / 16;
+    } else {
+        if (idx >= 65536) return extend ? FAT_ENOSPC : FAT_EEND;   /* FAT directories hold at most 65536 entries */
+        uint32_t per = 16u * v->spc, ci = idx / per;
+        if (ci < w->cl_idx) { w->cl = w->first; w->cl_idx = 0; }
+        while (w->cl_idx < ci) {
+            int32_t n = fat_next(v, w->cl);
+            if (n < 0) return n;
+            if (n == 0) {
+                if (!extend) return FAT_EEND;
+                uint32_t nc;
+                int r = alloc_cluster(v, w->cl, &nc);
+                if (r) return r;
+                if ((r = zero_cluster(v, nc))) return r;
+                if ((r = fat_put(v, w->cl, nc))) return r;
+                n = (int32_t)nc;
+            }
+            w->cl = (uint32_t)n; w->cl_idx++;
+        }
+        sec = clus_sector(v, w->cl) + (idx % per) / 16;
+    }
+    uint8_t *p = sec_get(v, sec);
+    if (!p) return FAT_EIO;
+    *ent = p + (idx % 16) * 32;
+    if (secp) *secp = sec;
+    return 0;
+}
+
 int fat_list(struct fat_vol *v, uint32_t dir, int (*cb)(void *, const struct fat_dirent *), void *arg)
 {
     static const uint8_t lfn_pos[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
     struct fat_dirent *de = v->io.alloc(sizeof *de);
     if (!de) return FAT_ENOMEM;
     uint16_t lname[20 * 13];
-    int lfn_n = 0, lfn_ok = 0, lfn_next = 0;
+    int lfn_n = 0, lfn_ok = 0, lfn_next = 0, lfn_cnt = 0;
     unsigned lfn_crc = 0;
     int r = 0;
-    int fixed = dir == 0 && v->type != 32;
-    uint32_t cl = dir ? dir : v->root_cluster;
-    uint32_t steps = 0;
-    if (!fixed && (cl < 2 || cl >= v->nclusters + 2)) { r = FAT_ECORRUPT; goto out; }
-    uint32_t nsec_chunk = fixed ? v->root_sectors : v->spc;
-    uint32_t sec = fixed ? v->reserved + v->nfats * v->fat_sectors : clus_sector(v, cl);
-    for (;;) {
-        for (uint32_t s = 0; s < nsec_chunk; s++) {
-            uint8_t *p = sec_get(v, sec + s);
-            if (!p) { r = FAT_EIO; goto out; }
-            for (int k = 0; k < 512; k += 32) {
-                uint8_t e[32];
-                memcpy(e, p + k, 32);
-                if (e[0] == 0x00) goto out;                      /* end of directory */
-                if (e[0] == 0xE5) { lfn_ok = 0; continue; }
-                if ((e[11] & 0x3F) == 0x0F) {                    /* long-name fragment */
-                    unsigned ord = e[0] & 0x3F;
-                    if (e[0] & 0x40) { lfn_n = (int)ord; lfn_ok = ord >= 1 && ord <= 20; lfn_next = (int)ord; lfn_crc = e[13]; }
-                    else if (!lfn_ok || (int)ord != lfn_next - 1 || e[13] != lfn_crc) { lfn_ok = 0; continue; }
-                    else lfn_next = (int)ord;
-                    if (lfn_ok)
-                        for (int i = 0; i < 13; i++) lname[(ord - 1) * 13 + (unsigned)i] = le16(e + lfn_pos[i]);
-                    continue;
-                }
-                if (e[11] & 0x08) { lfn_ok = 0; continue; }       /* volume label */
-                if (e[0] == '.' && (e[1] == ' ' || (e[1] == '.' && e[2] == ' '))) { lfn_ok = 0; continue; }
-                memset(de, 0, sizeof *de);
-                if (lfn_ok && lfn_next == 1 && lfn_sum(e) == lfn_crc) {
-                    size_t pos = 0;
-                    for (int i = 0; i < lfn_n * 13 && lname[i] != 0 && lname[i] != 0xFFFF; i++) {
-                        uint32_t cp = lname[i];
-                        if (cp >= 0xD800 && cp < 0xE000) cp = '?';
-                        if (pos + 3 > FAT_NAME_MAX) break;
-                        pos = put_utf8(de->name, pos, cp);
-                    }
-                    de->name[pos] = 0;
-                    if (!pos) short_name(e, de->name);
-                } else short_name(e, de->name);
-                lfn_ok = 0;
-                de->attr = e[11];
-                de->cluster = (uint32_t)le16(e + 26) | (v->type == 32 ? (uint32_t)le16(e + 20) << 16 : 0);
-                de->size = (de->attr & FAT_ATTR_DIR) ? 0 : le32(e + 28);
-                de->mtime = fat_time(le16(e + 24), le16(e + 22));
-                if (de->cluster && (de->cluster < 2 || de->cluster >= v->nclusters + 2)) continue;   /* bogus entry: skip */
-                if (de->attr & FAT_ATTR_DIR && !de->cluster) continue;
-                r = cb(arg, de);
-                if (r) goto out;
-                p = sec_get(v, sec + s);                          /* cb may have used the cache (re-entrant walks) */
-                if (!p) { r = FAT_EIO; goto out; }
-            }
+    struct dwalk w;
+    dw_init(v, &w, dir);
+    if (!w.fixed && (w.first < 2 || w.first >= v->nclusters + 2)) { r = FAT_ECORRUPT; goto out; }
+    for (uint32_t idx = 0;; idx++) {
+        uint8_t *pe, e[32];
+        r = dw_get(v, &w, idx, 0, &pe, 0);
+        if (r == FAT_EEND) { r = 0; break; }
+        if (r) break;
+        memcpy(e, pe, 32);
+        if (e[0] == 0x00) break;                             /* end of directory */
+        if (e[0] == 0xE5) { lfn_ok = 0; continue; }
+        if ((e[11] & 0x3F) == 0x0F) {                        /* long-name fragment */
+            unsigned ord = e[0] & 0x3F;
+            if (e[0] & 0x40) { lfn_n = (int)ord; lfn_ok = ord >= 1 && ord <= 20; lfn_next = (int)ord; lfn_crc = e[13]; lfn_cnt = 1; }
+            else if (!lfn_ok || (int)ord != lfn_next - 1 || e[13] != lfn_crc) { lfn_ok = 0; continue; }
+            else { lfn_next = (int)ord; lfn_cnt++; }
+            if (lfn_ok)
+                for (int i = 0; i < 13; i++) lname[(ord - 1) * 13 + (unsigned)i] = le16(e + lfn_pos[i]);
+            continue;
         }
-        if (fixed) break;
-        int32_t nx = fat_next(v, cl);
-        if (nx < 0) { r = nx; goto out; }
-        if (nx == 0) break;
-        if (++steps > v->nclusters) { r = FAT_ECORRUPT; goto out; }
-        cl = (uint32_t)nx;
-        sec = clus_sector(v, cl);
+        if (e[11] & 0x08) { lfn_ok = 0; continue; }           /* volume label */
+        if (e[0] == '.' && (e[1] == ' ' || (e[1] == '.' && e[2] == ' '))) { lfn_ok = 0; continue; }
+        memset(de, 0, sizeof *de);
+        if (lfn_ok && lfn_next == 1 && lfn_sum(e) == lfn_crc) {
+            size_t pos = 0;
+            for (int i = 0; i < lfn_n * 13 && lname[i] != 0 && lname[i] != 0xFFFF; i++) {
+                uint32_t cp = lname[i];
+                if (cp >= 0xD800 && cp < 0xE000) cp = '?';
+                if (pos + 3 > FAT_NAME_MAX) break;
+                pos = put_utf8(de->name, pos, cp);
+            }
+            de->name[pos] = 0;
+            if (!pos) short_name(e, de->name);
+            else de->nlfn = (uint8_t)lfn_cnt;
+        } else short_name(e, de->name);
+        lfn_ok = 0;
+        de->dir = dir;
+        de->eidx = idx;
+        de->attr = e[11];
+        de->cluster = (uint32_t)le16(e + 26) | (v->type == 32 ? (uint32_t)le16(e + 20) << 16 : 0);
+        de->size = (de->attr & FAT_ATTR_DIR) ? 0 : le32(e + 28);
+        de->mtime = fat_time(le16(e + 24), le16(e + 22));
+        if (de->cluster && (de->cluster < 2 || de->cluster >= v->nclusters + 2)) continue;   /* bogus entry: skip */
+        if (de->attr & FAT_ATTR_DIR && !de->cluster) continue;
+        r = cb(arg, de);
+        if (r) break;
     }
 out:
     v->io.release(de);
@@ -281,11 +449,14 @@ int fat_mount(struct fat_vol *v, const struct fat_io *io, uint64_t base, uint64_
     v->spc = (uint8_t)spc; v->nfats = (uint8_t)nf; v->reserved = rsv; v->fat_sectors = fsz;
     v->root_entries = rootent; v->root_sectors = rootsec; v->nclusters = ncl;
     v->data_start = (uint32_t)meta;
+    v->next_free = 2;
     if (v->type == 32) {
         v->root_cluster = le32(b + 44);
         if (v->root_cluster < 2 || v->root_cluster >= ncl + 2) return FAT_EINVAL;
         v->serial = le32(b + 67);
         memcpy(v->label, b + 71, 11);
+        uint32_t fi = le16(b + 48);
+        if (fi > 0 && fi < rsv) v->fsinfo = fi;
     } else {
         v->serial = le32(b + 39);
         memcpy(v->label, b + 43, 11);
@@ -300,18 +471,8 @@ int fat_mount(struct fat_vol *v, const struct fat_io *io, uint64_t base, uint64_
     if (ncl <= (1u << 20)) {
         uint32_t fr = 0;
         for (uint32_t c = 2; c < ncl + 2; c++) {
-            uint32_t off = v->type == 12 ? c + c / 2 : v->type == 16 ? c * 2 : c * 4;
-            uint8_t *p = sec_get(v, rsv + off / 512);
-            if (!p) { fr = 0xFFFFFFFFu; break; }
-            uint32_t in = off % 512, e;
-            if (v->type == 12) {
-                uint32_t hi;
-                if (in == 511) { uint8_t *q = sec_get(v, rsv + off / 512 + 1); if (!q) { fr = 0xFFFFFFFFu; break; } p = sec_get(v, rsv + off / 512); hi = q[0]; }
-                else hi = p[in + 1];
-                e = p[in] | hi << 8;
-                e = (c & 1) ? e >> 4 : e & 0xFFF;
-            } else if (v->type == 16) e = le16(p + in);
-            else e = le32(p + in) & 0x0FFFFFFF;
+            uint32_t e = fat_raw(v, c);
+            if (e == RAW_ERR) { fr = 0xFFFFFFFFu; break; }
             if (e == 0) fr++;
         }
         v->free_clusters = fr;
@@ -321,7 +482,10 @@ int fat_mount(struct fat_vol *v, const struct fat_io *io, uint64_t base, uint64_
 
 void fat_unmount(struct fat_vol *v)
 {
-    if (v->cdata) v->io.release(v->cdata);
+    if (v->cdata) {
+        if (!v->ro && v->marked_dirty) fat_sync(v);
+        v->io.release(v->cdata);
+    }
     v->cdata = 0;
 }
 
@@ -340,4 +504,512 @@ int fat_name_eq(const char *a, const char *b)
         if (x != y) return 0;
     }
     return *a == *b;
+}
+
+/* ==== writing ================================================================================ */
+
+/* "volume in use" bit (FAT16: FAT[1] bit 15, FAT32: bit 27): cleared before the first change, set again by fat_sync */
+static void mark_dirty(struct fat_vol *v)
+{
+    if (v->marked_dirty || v->ro) return;
+    v->marked_dirty = 1;
+    if (v->type != 12) {
+        uint32_t e = fat_raw(v, 1);
+        uint32_t bit = v->type == 16 ? 0x8000u : 0x08000000u;
+        if (e != RAW_ERR && (e & bit) && fat_put(v, 1, e & ~bit) == 0) { flush_kind(v, K_FAT); barrier(v); }
+    }
+}
+
+static void wr_begin(struct fat_vol *v) { v->hint_cl = 0; mark_dirty(v); }
+
+int fat_sync(struct fat_vol *v)
+{
+    if (v->ro) return 0;
+    int r = commit(v);
+    if (v->marked_dirty && v->type != 12) {
+        uint32_t e = fat_raw(v, 1);
+        uint32_t bit = v->type == 16 ? 0x8000u : 0x08000000u;
+        if (e != RAW_ERR && !(e & bit)) fat_put(v, 1, e | bit);
+    }
+    v->marked_dirty = 0;
+    if (v->fsinfo && v->free_clusters != 0xFFFFFFFFu) {
+        uint8_t *p = sec_get(v, v->fsinfo);
+        if (p && le32(p) == 0x41615252 && le32(p + 484) == 0x61417272) {
+            st32(p + 488, v->free_clusters);
+            st32(p + 492, v->next_free);
+            sec_dirty(v, v->fsinfo, K_DIR);
+        }
+    }
+    int e = commit(v);
+    return r ? r : e;
+}
+
+static uint64_t now_unix(struct fat_vol *v) { return v->io.now ? v->io.now() : 0; }
+
+static int alloc_cluster(struct fat_vol *v, uint32_t after, uint32_t *out)
+{
+    if (v->ro) return FAT_ERO;
+    uint32_t n = v->nclusters, start = after >= 2 && after + 1 < n + 2 ? after + 1 : v->next_free;
+    if (start < 2 || start >= n + 2) start = 2;
+    for (uint32_t i = 0, c = start; i < n; i++, c++) {
+        if (c >= n + 2) c = 2;
+        uint32_t e = fat_raw(v, c);
+        if (e == RAW_ERR) return FAT_EIO;
+        if (e) continue;
+        int r = fat_put(v, c, eoc(v));
+        if (r) return r;
+        if (v->free_clusters != 0xFFFFFFFFu && v->free_clusters) v->free_clusters--;
+        v->next_free = c + 1 < n + 2 ? c + 1 : 2;
+        *out = c;
+        return 0;
+    }
+    return FAT_ENOSPC;
+}
+
+static int free_chain(struct fat_vol *v, uint32_t first)
+{
+    uint32_t c = first;
+    for (uint32_t i = 0; c >= 2 && i <= v->nclusters; i++) {
+        int32_t nx = fat_next(v, c);
+        int r = fat_put(v, c, 0);
+        if (r) return r;
+        if (v->free_clusters != 0xFFFFFFFFu) v->free_clusters++;
+        if (c < v->next_free) v->next_free = c;
+        if (nx <= 0) return nx < 0 ? nx : 0;
+        c = (uint32_t)nx;
+    }
+    return 0;
+}
+
+static int zero_cluster(struct fat_vol *v, uint32_t c)
+{
+    uint8_t z[512];
+    memset(z, 0, sizeof z);
+    for (uint32_t s = 0; s < v->spc; s++) {
+        int r = write_data(v, clus_sector(v, c) + s, 1, z);
+        if (r) return r;
+    }
+    return 0;
+}
+
+/* ---- names ---------------------------------------------------------------------------------- */
+static int utf8_to_16(const char *s, uint16_t *out, int max)
+{
+    int n = 0;
+    while (*s) {
+        uint32_t cp;
+        uint8_t c = (uint8_t)*s++;
+        if (c < 0x80) cp = c;
+        else if ((c & 0xE0) == 0xC0 && (*s & 0xC0) == 0x80) { cp = (uint32_t)(c & 0x1F) << 6 | (uint8_t)(*s++ & 0x3F); if (cp < 0x80) return -1; }
+        else if ((c & 0xF0) == 0xE0 && (s[0] & 0xC0) == 0x80 && (s[1] & 0xC0) == 0x80) {
+            cp = (uint32_t)(c & 0x0F) << 12 | (uint32_t)(s[0] & 0x3F) << 6 | (uint8_t)(s[1] & 0x3F); s += 2;
+            if (cp < 0x800 || (cp >= 0xD800 && cp < 0xE000)) return -1;
+        } else return -1;                                          /* 4-byte sequences / garbage: not representable */
+        if (cp < 0x20 || cp == '"' || cp == '*' || cp == '/' || cp == ':' || cp == '<' || cp == '>' || cp == '?' || cp == '\\' || cp == '|' || cp == 0x7F) return -1;
+        if (n >= max) return -1;
+        out[n++] = (uint16_t)cp;
+    }
+    if (!n || out[n - 1] == ' ' || out[n - 1] == '.') return -1;
+    return n;
+}
+
+static int is_sn_char(uint32_t c)
+{
+    if (c >= 'A' && c <= 'Z') return 1;
+    if (c >= '0' && c <= '9') return 1;
+    return c && c < 0x80 && strchr("!#$%&'()-@^_`{}~", (int)c) != 0;
+}
+
+/* name fits 8.3 exactly (modulo one case per part)? fills sn[11] and the NT case byte */
+static int fits_83(const uint16_t *nm, int n, uint8_t *sn, uint8_t *nt)
+{
+    int dot = -1;
+    for (int i = 0; i < n; i++) if (nm[i] == '.') { if (dot >= 0) return 0; dot = i; }
+    int bl = dot >= 0 ? dot : n, el = dot >= 0 ? n - dot - 1 : 0;
+    if (!bl || bl > 8 || el > 3 || (dot >= 0 && !el)) return 0;
+    memset(sn, ' ', 11);
+    int lo_b = 0, up_b = 0, lo_e = 0, up_e = 0;
+    for (int i = 0; i < n; i++) {
+        if (i == dot) continue;
+        uint32_t c = nm[i];
+        int ext = dot >= 0 && i > dot;
+        if (c >= 'a' && c <= 'z') { if (ext) lo_e = 1; else lo_b = 1; c -= 32; }
+        else if (c >= 'A' && c <= 'Z') { if (ext) up_e = 1; else up_b = 1; }
+        if (!is_sn_char(c)) return 0;
+        if (ext) sn[8 + (i - dot - 1)] = (uint8_t)c; else sn[i] = (uint8_t)c;
+    }
+    if ((lo_b && up_b) || (lo_e && up_e)) return 0;
+    *nt = (uint8_t)((lo_b ? 0x08 : 0) | (lo_e ? 0x10 : 0));
+    if (sn[0] == 0xE5) sn[0] = 0x05;
+    return 1;
+}
+
+static void alias_parts(const uint16_t *nm, int n, uint8_t *base6, int *bl, uint8_t *ext3, int *el)
+{
+    int dot = -1;
+    for (int i = 0; i < n; i++) if (nm[i] == '.') dot = i;           /* last dot */
+    int b = 0, e = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t c = nm[i];
+        if (c == ' ' || c == '.') continue;
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (!is_sn_char(c)) c = '_';
+        if (dot >= 0 && i > dot) { if (e < 3) ext3[e++] = (uint8_t)c; }
+        else if (b < 6) base6[b++] = (uint8_t)c;
+    }
+    if (!b) base6[b++] = '_';
+    *bl = b; *el = e;
+}
+
+/* ---- creating directory entries --------------------------------------------------------------- */
+struct nm_scan { const char *name; int clash; };
+
+static int nm_scan_cb(void *arg, const struct fat_dirent *e)
+{
+    struct nm_scan *s = arg;
+    if (fat_name_eq(e->name, s->name)) s->clash = 1;
+    return 0;
+}
+
+/* Writes the LFN + short entries for `name` into `dir` (cache only: the caller commits). */
+static int put_entry(struct fat_vol *v, uint32_t dir, const char *name, uint8_t attr, uint32_t first, uint32_t size,
+                     struct fat_ref *out)
+{
+    uint16_t nm[256];
+    int n = utf8_to_16(name, nm, 255);
+    if (n < 0) return FAT_ENAME;
+    uint8_t sn[11], nt = 0, alias[11];
+    int lfn = !fits_83(nm, n, sn, &nt);
+    struct nm_scan sc = { name, 0 };
+    int r = fat_list(v, dir, nm_scan_cb, &sc);                      /* same name (case-insensitive) already there? */
+    if (r < 0) return r;
+    if (sc.clash) return FAT_EEXIST;
+    int need = 1 + (lfn ? (n + 12) / 13 : 0);
+    struct dwalk w;
+    dw_init(v, &w, dir);
+    uint32_t start = 0;
+    for (int tail = 1;; tail++) {                                   /* alias numbers until the short name is unique */
+        if (lfn) {
+            uint8_t b6[6], e3[3];
+            int bl, el, sl = 0;
+            char digits[8];
+            alias_parts(nm, n, b6, &bl, e3, &el);
+            for (int t = tail; t; t /= 10) digits[sl++] = (char)('0' + t % 10);
+            if (bl > 7 - sl) bl = 7 - sl;
+            memset(alias, ' ', 11);
+            memcpy(alias, b6, (size_t)bl);
+            alias[bl] = '~';
+            for (int i = 0; i < sl; i++) alias[bl + 1 + i] = (uint8_t)digits[sl - 1 - i];
+            memcpy(alias + 8, e3, (size_t)el);
+        } else memcpy(alias, sn, 11);
+        uint32_t run = 0, run_len = 0, best = 0xFFFFFFFFu, end;
+        int clash = 0;
+        for (uint32_t i = 0;; i++) {
+            uint8_t *pe;
+            r = dw_get(v, &w, i, 0, &pe, 0);
+            if (r == FAT_EEND) { end = i; break; }
+            if (r) return r;
+            if (pe[0] == 0x00) { end = i; break; }
+            if (pe[0] == 0xE5) {
+                if (!run_len) run = i;
+                if (++run_len >= (uint32_t)need && best == 0xFFFFFFFFu) best = run;
+                continue;
+            }
+            run_len = 0;
+            if ((pe[11] & 0x3F) != 0x0F && !(pe[11] & 0x08) && !memcmp(pe, alias, 11)) clash = 1;
+        }
+        if (!clash) { start = best != 0xFFFFFFFFu ? best : run_len ? run : end; break; }
+        if (!lfn) return FAT_EEXIST;
+        if (tail >= 999999) return FAT_ENOSPC;
+    }
+    uint8_t ents[22][32];
+    memset(ents, 0, sizeof ents);
+    int nl = need - 1;
+    unsigned crc = lfn_sum(alias);
+    static const uint8_t lfn_pos[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+    for (int k = 0; k < nl; k++) {                                   /* chunk k = name units [13k, 13k+13), stored last-first */
+        uint8_t *e = ents[nl - 1 - k];
+        e[0] = (uint8_t)((k + 1) | (k == nl - 1 ? 0x40 : 0));
+        e[11] = 0x0F; e[13] = (uint8_t)crc;
+        for (int i = 0; i < 13; i++) {
+            int ui = k * 13 + i;
+            st16(e + lfn_pos[i], ui < n ? nm[ui] : ui == n ? 0 : 0xFFFF);
+        }
+    }
+    uint8_t *se = ents[nl];
+    memcpy(se, alias, 11);
+    se[11] = attr;
+    se[12] = lfn ? 0 : nt;
+    uint16_t d, t;
+    unix_to_fat(now_unix(v), &d, &t);
+    st16(se + 14, t); st16(se + 16, d); st16(se + 18, d);
+    st16(se + 20, v->type == 32 ? first >> 16 : 0);
+    st16(se + 22, t); st16(se + 24, d); st16(se + 26, first & 0xFFFF);
+    st32(se + 28, size);
+    for (int k = 0; k < need; k++) {
+        uint8_t *pe;
+        uint32_t sec;
+        r = dw_get(v, &w, start + (uint32_t)k, 1, &pe, &sec);
+        if (r) return r == FAT_EEND ? FAT_ENOSPC : r;
+        memcpy(pe, ents[k], 32);
+        sec_dirty(v, sec, K_DIR);
+    }
+    if (out) { out->dir = dir; out->eidx = start + (uint32_t)nl; out->nlfn = (uint8_t)nl; out->attr = attr; out->first = first; out->size = size; }
+    return 0;
+}
+
+static int kill_entries(struct fat_vol *v, uint32_t dir, uint32_t eidx, uint8_t nlfn)
+{
+    struct dwalk w;
+    dw_init(v, &w, dir);
+    for (uint32_t i = eidx - nlfn; i <= eidx; i++) {
+        uint8_t *pe;
+        uint32_t sec;
+        int r = dw_get(v, &w, i, 0, &pe, &sec);
+        if (r) return r;
+        pe[0] = 0xE5;
+        sec_dirty(v, sec, K_DIR);
+    }
+    return 0;
+}
+
+/* rewrite first cluster / size / time of an existing short entry */
+static int update_entry(struct fat_vol *v, const struct fat_ref *f)
+{
+    struct dwalk w;
+    dw_init(v, &w, f->dir);
+    uint8_t *pe;
+    uint32_t sec;
+    int r = dw_get(v, &w, f->eidx, 0, &pe, &sec);
+    if (r) return r;
+    if (v->type == 32) st16(pe + 20, f->first >> 16);
+    st16(pe + 26, f->first & 0xFFFF);
+    st32(pe + 28, (f->attr & FAT_ATTR_DIR) ? 0 : f->size);
+    if (now_unix(v)) {
+        uint16_t d, t;
+        unix_to_fat(now_unix(v), &d, &t);
+        st16(pe + 22, t); st16(pe + 24, d); st16(pe + 18, d);
+    }
+    sec_dirty(v, sec, K_DIR);
+    return 0;
+}
+
+static int make_dir_cluster(struct fat_vol *v, uint32_t parent, uint32_t *first)
+{
+    int r = alloc_cluster(v, 0, first);
+    if (r) return r;
+    if ((r = zero_cluster(v, *first))) return r;
+    uint8_t *sec0 = v->io.alloc(512);
+    if (!sec0) return FAT_ENOMEM;
+    memset(sec0, 0, 512);
+    uint16_t d, t;
+    unix_to_fat(now_unix(v), &d, &t);
+    for (int k = 0; k < 2; k++) {                                    /* "." and ".." */
+        uint8_t *e = sec0 + k * 32;
+        memset(e, ' ', 11);
+        e[0] = '.'; if (k) e[1] = '.';
+        e[11] = FAT_ATTR_DIR;
+        uint32_t c = k ? parent : *first;
+        if (v->type == 32) st16(e + 20, c >> 16);
+        st16(e + 14, t); st16(e + 16, d); st16(e + 18, d); st16(e + 22, t); st16(e + 24, d); st16(e + 26, c & 0xFFFF);
+    }
+    r = write_data(v, clus_sector(v, *first), 1, sec0);
+    v->io.release(sec0);
+    return r;
+}
+
+int fat_create(struct fat_vol *v, uint32_t dir, const char *name, int is_dir, struct fat_ref *out)
+{
+    if (v->ro) return FAT_ERO;
+    wr_begin(v);
+    uint32_t first = 0;
+    int r = is_dir ? make_dir_cluster(v, dir, &first) : 0;
+    if (!r) r = put_entry(v, dir, name, is_dir ? FAT_ATTR_DIR : 0x20, first, 0, out);
+    if (r) {
+        if (first) free_chain(v, first);
+        commit(v);
+        return r;
+    }
+    return commit(v);
+}
+
+/* ---- file data ------------------------------------------------------------------------------ */
+/* Writes n bytes (src == NULL: zeros) at pos, growing the chain as needed. Cache/device only: the
+ * caller commits and updates the directory entry. *written = bytes that made it. */
+static int span(struct fat_vol *v, struct fat_ref *w, uint64_t pos, const uint8_t *src, uint64_t n, uint64_t *written)
+{
+    static const uint8_t zeros[512];
+    uint32_t csz = (uint32_t)v->spc * 512, c = 0, ci = 0;
+    *written = 0;
+    while (*written < n) {
+        uint64_t p = pos + *written;
+        uint32_t want = (uint32_t)(p / csz);
+        if (!c || want < ci) {
+            if (!w->first) {
+                uint32_t nc;
+                int r = alloc_cluster(v, 0, &nc);
+                if (r) return r;
+                w->first = nc;
+            }
+            c = w->first; ci = 0;
+        }
+        while (ci < want) {
+            int32_t nx = fat_next(v, c);
+            if (nx < 0) return nx;
+            if (nx == 0) {
+                uint32_t nc;
+                int r = alloc_cluster(v, c, &nc);
+                if (r) return r;
+                if ((r = fat_put(v, c, nc))) return r;
+                nx = (int32_t)nc;
+            }
+            c = (uint32_t)nx; ci++;
+        }
+        uint32_t co = (uint32_t)(p % csz);
+        uint64_t chunk = csz - co;
+        if (chunk > n - *written) chunk = n - *written;
+        uint32_t csec = clus_sector(v, c);
+        uint32_t k = 0;
+        while (k < chunk) {
+            uint32_t cur = co + k, so = cur % 512, m = 512 - so;
+            if (m > chunk - k) m = (uint32_t)(chunk - k);
+            int r;
+            if (so == 0 && m == 512 && src) {
+                uint32_t ns = (uint32_t)((chunk - k) / 512);
+                r = write_data(v, csec + cur / 512, ns, src + *written + k);
+                m = ns * 512;
+            } else if (so == 0 && m == 512) {
+                r = write_data(v, csec + cur / 512, 1, zeros);
+            } else {
+                uint8_t *sp = sec_get(v, csec + cur / 512);
+                r = sp ? 0 : FAT_EIO;
+                if (!r) {
+                    if (src) memcpy(sp + so, src + *written + k, m); else memset(sp + so, 0, m);
+                    sec_dirty(v, csec + cur / 512, K_DATA);
+                }
+            }
+            if (r) { *written += k; return r; }
+            k += m;
+        }
+        *written += chunk;
+    }
+    return 0;
+}
+
+int fat_write(struct fat_vol *v, struct fat_ref *f, uint64_t off, const void *buf, size_t n)
+{
+    if (v->ro) return FAT_ERO;
+    if (f->attr & FAT_ATTR_DIR) return FAT_EINVAL;
+    if (!n) return 0;
+    if (off + n > 0xFFFFFFFFull) return FAT_ENOSPC;
+    wr_begin(v);
+    struct fat_ref w = *f;
+    uint64_t wr = 0, gapw = 0;
+    int err = 0;
+    if (off > w.size) {                                  /* zero-fill the gap between the old end and off */
+        err = span(v, &w, w.size, 0, off - w.size, &gapw);
+        w.size += (uint32_t)gapw;
+    }
+    if (!err) {
+        err = span(v, &w, off, buf, n, &wr);
+        if (off + wr > w.size) w.size = (uint32_t)(off + wr);
+    }
+    int r1 = commit(v);                                  /* data + FAT first ... */
+    int r2 = update_entry(v, &w);                        /* ... then size / first cluster in the directory */
+    int r3 = commit(v);
+    *f = w;
+    if (r1 || r2 || r3) return r1 ? r1 : r2 ? r2 : r3;
+    return wr ? (int)wr : err;
+}
+
+int fat_truncate(struct fat_vol *v, struct fat_ref *f, uint64_t size)
+{
+    if (v->ro) return FAT_ERO;
+    if (f->attr & FAT_ATTR_DIR) return FAT_EINVAL;
+    if (size > 0xFFFFFFFFull) return FAT_ENOSPC;
+    if (size > f->size) {                                  /* grow: zero-filled */
+        uint8_t z = 0;
+        struct fat_ref w = *f;
+        int r = fat_write(v, &w, size - 1, &z, 1);
+        *f = w;
+        return r < 0 ? r : 0;
+    }
+    if (size == f->size) return 0;
+    wr_begin(v);
+    struct fat_ref w = *f;
+    uint32_t csz = (uint32_t)v->spc * 512, tail = 0, keep = 0;
+    int r = 0;
+    if (size == 0) {
+        tail = w.first; w.first = 0;
+    } else if (w.first) {
+        int32_t k = chain_at(v, w.first, (uint32_t)((size - 1) / csz));
+        if (k < 0) return k;
+        int32_t nx = fat_next(v, (uint32_t)k);
+        if (nx < 0) return nx;
+        keep = (uint32_t)k;
+        if (nx > 0) tail = (uint32_t)nx;
+    }
+    w.size = (uint32_t)size;
+    r = update_entry(v, &w);                               /* 1: the entry says "shorter" (chain still long enough) ... */
+    int e = commit(v);
+    if (r || e) return r ? r : e;
+    if (tail && keep) {                                    /* 2: ... then the chain ends at the new last cluster ... */
+        r = fat_put(v, keep, eoc(v));
+        e = commit(v);
+        if (r || e) return r ? r : e;
+    }
+    if (tail) { r = free_chain(v, tail); e = commit(v); if (!r) r = e; }   /* 3: ... then the tail is released */
+    v->hint_cl = 0;
+    *f = w;
+    return r;
+}
+
+int fat_remove(struct fat_vol *v, const struct fat_ref *f)
+{
+    if (v->ro) return FAT_ERO;
+    wr_begin(v);
+    if (f->attr & FAT_ATTR_DIR) {                          /* must be empty */
+        struct dwalk w;
+        dw_init(v, &w, f->first);
+        for (uint32_t i = 2;; i++) {
+            uint8_t *pe;
+            int r = dw_get(v, &w, i, 0, &pe, 0);
+            if (r == FAT_EEND) break;
+            if (r) return r;
+            if (pe[0] == 0x00) break;
+            if (pe[0] != 0xE5 && (pe[11] & 0x3F) != 0x0F) return FAT_ENOTEMPTY;
+        }
+    }
+    int r = kill_entries(v, f->dir, f->eidx, f->nlfn);
+    int e = commit(v);                                     /* entry gone before the clusters are freed */
+    if (r || e) return r ? r : e;
+    if (f->first) { r = free_chain(v, f->first); e = commit(v); if (!r) r = e; }
+    return r;
+}
+
+int fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const char *newname)
+{
+    if (v->ro) return FAT_ERO;
+    wr_begin(v);
+    struct fat_ref nw;
+    int r = put_entry(v, newdir, newname, f->attr, f->first, (f->attr & FAT_ATTR_DIR) ? 0 : f->size, &nw);
+    if (r) { commit(v); return r; }
+    if ((f->attr & FAT_ATTR_DIR) && newdir != f->dir && f->first) {   /* ".." of a moved directory */
+        uint8_t *pe;
+        uint32_t sec;
+        struct dwalk w;
+        dw_init(v, &w, f->first);
+        if (dw_get(v, &w, 1, 0, &pe, &sec) == 0) {
+            if (v->type == 32) st16(pe + 20, newdir >> 16);
+            st16(pe + 26, newdir & 0xFFFF);
+            sec_dirty(v, sec, K_DIR);
+        }
+    }
+    r = commit(v);                                         /* the new name exists ... */
+    if (r) return r;
+    r = kill_entries(v, f->dir, f->eidx, f->nlfn);        /* ... before the old one goes (a crash can leave both) */
+    int e = commit(v);
+    if (r || e) return r ? r : e;
+    *f = nw;
+    return 0;
 }

@@ -10,7 +10,28 @@
 struct diskvol {
     struct fat_vol fat;
     struct blkdev *dev;
+    struct mutex mx;                    /* the FAT code and its sector cache are single-threaded */
 };
+
+static struct diskvol *boot_vol;                 /* the volume mounted at /disk */
+uint64_t rtc_unix_time(void);
+static uint64_t t_base, t_ms0;
+static uint64_t io_now(void) { return t_base + (time_ms() - t_ms0) / 1000; }
+static int io_flush(void *ctx) { return blk_flush(ctx); }
+
+static int ferr(int r)                  /* FAT_E* -> -NTOS_E* */
+{
+    if (r >= 0) return r;
+    switch (r) {
+    case FAT_ENOSPC: return -NTOS_ENOSPC;
+    case FAT_EEXIST: return -NTOS_EEXIST;
+    case FAT_ENOTEMPTY: return -NTOS_ENOTEMPTY;
+    case FAT_ENAME: return -NTOS_EINVAL;
+    case FAT_ERO: return -NTOS_EPERM;
+    case FAT_ENOMEM: return -NTOS_ENOMEM;
+    default: return -NTOS_EIO;
+    }
+}
 
 static int io_read(void *ctx, uint64_t lba, uint32_t n, void *buf) { return blk_read(ctx, lba, n, buf); }
 static int io_write(void *ctx, uint64_t lba, uint32_t n, const void *buf) { return blk_write(ctx, lba, n, buf); }
@@ -28,7 +49,8 @@ static struct diskvol *try_volume(struct blkdev *dev, uint64_t base, uint64_t ns
 {
     struct diskvol *dv = kzalloc(sizeof *dv);
     if (!dv) return 0;
-    struct fat_io io = { dev, io_read, dev->ro || !dev->write ? 0 : io_write, io_alloc, io_free };
+    dv->mx = (struct mutex)MUTEX_INIT;
+    struct fat_io io = { dev, io_read, dev->ro || !dev->write ? 0 : io_write, io_alloc, io_free, io_flush, io_now };
     if (fat_mount(&dv->fat, &io, base, nsect) == 0) {
         int found = 0;
         if (need_ntos) fat_list(&dv->fat, 0, has_ntos_cb, &found);
@@ -82,15 +104,18 @@ static struct diskvol *scan_device(struct blkdev *dev)
 
 void diskfs_mount_boot(void)
 {
+    t_base = rtc_unix_time();
+    t_ms0 = time_ms();
     for (int i = 0; i < blk_count(); i++) {
         struct blkdev *dev = blk_get(i);
         struct diskvol *dv = scan_device(dev);
         if (!dv) continue;
-        if (!vfs_disk_mount("disk", dv, NTOS_FS_RO)) {             /* read-only until write support lands */
+        if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
             fat_unmount(&dv->fat);
             kfree(dv);
             return;
         }
+        boot_vol = dv;
         kprintf("NTOS: disk: /disk = %s FAT%u label='%s' serial=%08x %llu KiB free\n", dev->name, dv->fat.type, dv->fat.label,
                 dv->fat.serial, (unsigned long long)(fat_free_bytes(&dv->fat) >> 10));
         return;
@@ -101,18 +126,40 @@ void diskfs_mount_boot(void)
 /* ---- VFS callbacks ---------------------------------------------------------------------- */
 struct load_ctx { struct vnode *dir; };
 
+/* NTOS.SYS, RAMDISK.IMG, EFI/BOOT/BOOTX64.EFI and the directories that lead to it (stage 2 lives in reserved
+ * sectors outside the file system). Only on the boot volume's root tree. */
+static int is_boot_file(const struct vnode *dir, const char *name)
+{
+    if (dir->volroot)
+        return fat_name_eq(name, "NTOS.SYS") || fat_name_eq(name, "RAMDISK.IMG") || fat_name_eq(name, "EFI");
+    if (dir->parent && dir->parent->volroot && fat_name_eq(dir->name, "EFI")) return fat_name_eq(name, "BOOT");
+    if (dir->parent && dir->parent->parent && dir->parent->parent->volroot && fat_name_eq(dir->name, "BOOT") &&
+        fat_name_eq(dir->parent->name, "EFI")) return fat_name_eq(name, "BOOTX64.EFI");
+    return 0;
+}
+
 static int load_cb(void *arg, const struct fat_dirent *e)
 {
     struct load_ctx *c = arg;
-    vfs_disk_add(c->dir, e->name, (e->attr & FAT_ATTR_DIR) ? VN_DIR : VN_FILE, e->size, e->mtime, e->cluster);
+    struct vnode *n = vfs_disk_add(c->dir, e->name, (e->attr & FAT_ATTR_DIR) ? VN_DIR : VN_FILE, e->size, e->mtime, e->cluster, e->eidx, e->nlfn);
+    if (n && is_boot_file(c->dir, e->name)) n->ro = 1;      /* the VFS then refuses write/unlink/rename: the medium stays bootable */
     return 0;
+}
+
+static struct fat_ref ref_of(const struct vnode *v)
+{
+    struct fat_ref r = { v->parent ? v->parent->fcl : 0, v->fidx, v->fcl, (uint32_t)v->size, v->fnl,
+                         v->type == VN_DIR ? FAT_ATTR_DIR : 0x20 };
+    return r;
 }
 
 int diskfs_load_dir(struct vnode *dir)
 {
     struct diskvol *dv = dir->fs;
     struct load_ctx c = { dir };
+    mutex_lock(&dv->mx);
     int r = fat_list(&dv->fat, dir->fcl, load_cb, &c);
+    mutex_unlock(&dv->mx);
     if (r < 0) kprintf("NTOS: disk: directory read error %d\n", r);
     return r;
 }
@@ -120,15 +167,94 @@ int diskfs_load_dir(struct vnode *dir)
 int diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n)
 {
     struct diskvol *dv = v->fs;
+    mutex_lock(&dv->mx);
     int r = fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
+    mutex_unlock(&dv->mx);
     return r < 0 ? -NTOS_EIO : r;
 }
 
 void diskfs_statfs(void *fs, uint64_t *total, uint64_t *free_bytes)
 {
     struct diskvol *dv = fs;
+    mutex_lock(&dv->mx);
     *total = fat_total_bytes(&dv->fat);
     *free_bytes = fat_free_bytes(&dv->fat);
+    mutex_unlock(&dv->mx);
+}
+
+int diskfs_create(struct vnode *dir, struct vnode *v, const char *name, int is_dir)
+{
+    struct diskvol *dv = dir->fs;
+    struct fat_ref r;
+    mutex_lock(&dv->mx);
+    int e = fat_create(&dv->fat, dir->fcl, name, is_dir, &r);
+    mutex_unlock(&dv->mx);
+    if (e) return ferr(e);
+    v->fcl = r.first; v->fidx = r.eidx; v->fnl = r.nlfn; v->size = 0;
+    return 0;
+}
+
+int diskfs_write(struct vnode *v, uint64_t off, const void *buf, size_t n)
+{
+    struct diskvol *dv = v->fs;
+    struct fat_ref r = ref_of(v);
+    mutex_lock(&dv->mx);
+    int e = fat_write(&dv->fat, &r, off, buf, n);
+    mutex_unlock(&dv->mx);
+    v->fcl = r.first;                       /* an empty file got its first cluster */
+    if (r.size > v->size) v->size = r.size;
+    return ferr(e);
+}
+
+int diskfs_truncate(struct vnode *v, uint64_t size)
+{
+    struct diskvol *dv = v->fs;
+    struct fat_ref r = ref_of(v);
+    mutex_lock(&dv->mx);
+    int e = fat_truncate(&dv->fat, &r, size);
+    mutex_unlock(&dv->mx);
+    if (!e) { v->fcl = r.first; v->size = r.size; }
+    return ferr(e);
+}
+
+int diskfs_remove(struct vnode *v)
+{
+    struct diskvol *dv = v->fs;
+    struct fat_ref r = ref_of(v);
+    mutex_lock(&dv->mx);
+    int e = fat_remove(&dv->fat, &r);
+    mutex_unlock(&dv->mx);
+    return ferr(e);
+}
+
+int diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name)
+{
+    struct diskvol *dv = v->fs;
+    struct fat_ref r = ref_of(v);
+    mutex_lock(&dv->mx);
+    int e = fat_rename(&dv->fat, &r, newdir->fcl, name);
+    mutex_unlock(&dv->mx);
+    if (!e) { v->fidx = r.eidx; v->fnl = r.nlfn; }
+    return ferr(e);
+}
+
+void diskfs_sync(void *fs)
+{
+    struct diskvol *dv = fs;
+    mutex_lock(&dv->mx);
+    int e = fat_sync(&dv->fat);
+    if (!e) blk_flush(dv->dev);
+    mutex_unlock(&dv->mx);
+    if (e) kprintf("NTOS: disk: sync error %d\n", e);
+}
+
+void diskfs_persist_status(struct ntos_persist_status *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!boot_vol) { out->state = NTOS_PERSIST_NONE; return; }
+    out->state = boot_vol->fat.ro ? NTOS_PERSIST_RO : NTOS_PERSIST_OK;
+    out->bytes_free = fat_free_bytes(&boot_vol->fat);
+    strncpy(out->dev_name, boot_vol->dev->name, sizeof out->dev_name - 1);
 }
 
 /* ---- boot self-test (disktest=1 on the command line) -------------------------------------- */
@@ -160,4 +286,145 @@ void diskfs_selftest(void)
         kfree(b);
     }
     kprintf(bad ? "NTOS: disktest FAIL\n" : "NTOS: disktest ok\n");
+}
+
+/* ---- persistence self-test (disktest=persist[-nosync]): the first boot writes, the next boot verifies ---- */
+static void pat(uint8_t *b, size_t n, uint32_t seed)
+{
+    uint32_t x = seed * 2654435761u + 1;
+    for (size_t i = 0; i < n; i++) { x = x * 1664525u + 1013904223u; b[i] = (uint8_t)(x >> 24); }
+}
+
+static int put_file(const char *path, uint32_t seed, size_t n, int flags)
+{
+    struct file *f;
+    int r = vfs_open(0, path, NTOS_O_WRITE | flags, &f);
+    if (r) { kprintf("NTOS: persist: open %s failed %d\n", path, r); return r; }
+    uint8_t *b = kmalloc(n ? n : 1);
+    if (!b) { file_unref(f); return -NTOS_ENOMEM; }
+    pat(b, n, seed);
+    for (size_t o = 0; o < n && r >= 0;) {
+        size_t c = n - o < 3001 ? n - o : 3001;
+        ssize_t w = file_write(f, b + o, c, 0);
+        if (w != (ssize_t)c) { kprintf("NTOS: persist: write %s at %zu returned %d\n", path, o, (int)w); r = -NTOS_EIO; break; }
+        o += c;
+    }
+    kfree(b);
+    file_unref(f);
+    return r;
+}
+
+static int expect_file(const char *path, uint32_t seed, size_t n)
+{
+    size_t got = 0;
+    uint8_t *b = vfs_read_all(0, path, &got);
+    if (!b) { kprintf("NTOS: persist: FAIL missing %s\n", path); return 1; }
+    uint8_t *w = kmalloc(n ? n : 1);
+    int bad = 0;
+    if (w) { pat(w, n, seed); bad = got != n || memcmp(b, w, n); kfree(w); }
+    if (bad) kprintf("NTOS: persist: FAIL %s size %zu (want %zu) or content differs\n", path, got, n);
+    kfree(b);
+    return bad;
+}
+
+void diskfs_persist_test(int do_sync)
+{
+    struct ntos_stat st;
+    int bad = 0;
+    if (vfs_stat(0, "/disk/PTEST/DONE.TXT", &st) == 0) {                 /* second boot: verify what the first one left */
+        bad += expect_file("/disk/PTEST/small.txt", 11, 100);
+        bad += expect_file("/disk/PTEST/Long File Name Test.dat", 12, 70000);
+        bad += expect_file("/disk/PTEST/Sub Dir/deep.bin", 13, 5000);
+        bad += expect_file("/disk/PTEST/Renamed Name.tmp", 14, 3000);
+        bad += expect_file("/disk/PTEST/over.txt", 15, 40);
+        bad += expect_file("/disk/PTEST/big.bin", 17, 300000);
+        if (vfs_stat(0, "/disk/PTEST/gone.txt", &st) == 0) { kprintf("NTOS: persist: FAIL deleted file is back\n"); bad++; }
+        if (vfs_stat(0, "/disk/PTEST/old.tmp", &st) == 0) { kprintf("NTOS: persist: FAIL renamed file kept its old name\n"); bad++; }
+        kprintf(bad ? "NTOS: persist verify FAIL\n" : "NTOS: persist verify ok\n");
+        return;
+    }
+    bad += vfs_mkdir(0, "/disk/PTEST") != 0;
+    bad += vfs_mkdir(0, "/disk/PTEST/Sub Dir") != 0;
+    bad += put_file("/disk/PTEST/small.txt", 11, 100, NTOS_O_CREATE) != 0;
+    bad += put_file("/disk/PTEST/Long File Name Test.dat", 12, 70000, NTOS_O_CREATE) != 0;
+    bad += put_file("/disk/PTEST/Sub Dir/deep.bin", 13, 5000, NTOS_O_CREATE) != 0;
+    bad += put_file("/disk/PTEST/old.tmp", 14, 3000, NTOS_O_CREATE) != 0;
+    bad += vfs_rename(0, "/disk/PTEST/old.tmp", "/disk/PTEST/Renamed Name.tmp") != 0;
+    bad += put_file("/disk/PTEST/gone.txt", 16, 777, NTOS_O_CREATE) != 0;
+    bad += vfs_unlink(0, "/disk/PTEST/gone.txt") != 0;
+    bad += put_file("/disk/PTEST/over.txt", 99, 5000, NTOS_O_CREATE) != 0;              /* long, then truncated + rewritten shorter */
+    bad += put_file("/disk/PTEST/over.txt", 15, 40, NTOS_O_TRUNC) != 0;
+    bad += put_file("/disk/PTEST/big.bin", 17, 300000, NTOS_O_CREATE) != 0;
+    bad += put_file("/disk/PTEST/DONE.TXT", 1, 4, NTOS_O_CREATE) != 0;                  /* marker last */
+    if (do_sync) vfs_sync();
+    kprintf(bad ? "NTOS: persist write FAIL (%d)\n" : "NTOS: persist write ok\n", bad);
+}
+
+/* disktest=churn: keeps creating, rewriting, renaming and deleting files until the power is cut (qemutest kills QEMU) */
+void diskfs_churn(void)
+{
+    vfs_mkdir(0, "/disk/CHURN");
+    char a[64], b[64];
+    for (uint32_t i = 0;; i++) {
+        ksnprintf(a, sizeof a, "/disk/CHURN/file %u.dat", i % 7);
+        ksnprintf(b, sizeof b, "/disk/CHURN/moved %u.tmp", i % 5);
+        put_file(a, i + 1, (i * 7919u) % 41000, NTOS_O_CREATE | NTOS_O_TRUNC);
+        if (i % 3 == 1) { vfs_unlink(0, b); vfs_rename(0, a, b); }
+        if (i % 4 == 3) vfs_unlink(0, "/disk/CHURN/file 2.dat");
+        kprintf("NTOS: churn %u\n", i);
+    }
+}
+
+static int put_text(const char *path, const char *text)
+{
+    struct file *f;
+    int r = vfs_open(0, path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f);
+    if (r) return r;
+    size_t n = strlen(text);
+    r = file_write(f, text, n, 0) == (ssize_t)n ? 0 : -NTOS_EIO;
+    file_unref(f);                                                           /* the close is what saves /config */
+    return r;
+}
+
+/* disktest=config: through the real VFS paths (so the /config hooks fire), boot 1 saves settings, boot 2 finds them restored */
+static int has_text(const char *path, const char *want)
+{
+    size_t n = 0;
+    uint8_t *b = vfs_read_all(0, path, &n);
+    int ok = b && n == strlen(want) && !memcmp(b, want, n);
+    kfree(b);
+    return ok;
+}
+
+void diskfs_config_test(void)
+{
+    struct ntos_stat st;
+    int bad = 0;
+    if (vfs_stat(0, "/config/marker.txt", &st) == 0) {                         /* boot 2: restored before any process started */
+        bad += !has_text("/config/keyboard.conf", "fr\n");
+        bad += !has_text("/config/sub/x.txt", "x");
+        bad += !has_text("/config/new.txt", "renamed");
+        bad += vfs_stat(0, "/config/old.txt", &st) == 0;
+        bad += vfs_stat(0, "/config/tmp.txt", &st) == 0;
+        bad += vfs_stat(0, "/config/claude.conf", &st) == 0;                  /* excluded: never saved, so never restored */
+        bad += vfs_stat(0, "/disk/CONFIG/claude.conf", &st) == 0;
+        bad += vfs_stat(0, "/disk/CONFIG/keyboard.conf.NEW", &st) == 0;      /* no temp files left behind */
+        struct ntos_persist_status ps;
+        persist_status(&ps);
+        bad += ps.state != NTOS_PERSIST_OK;
+        kprintf(bad ? "NTOS: config verify FAIL (%d)\n" : "NTOS: config verify ok\n", bad);
+        return;
+    }
+    vfs_mkdir(0, "/config");
+    vfs_mkdir(0, "/config/sub");
+    bad += put_text("/config/keyboard.conf", "de\n");
+    bad += put_text("/config/keyboard.conf", "fr\n");                         /* a rewrite replaces the saved copy */
+    bad += put_text("/config/claude.conf", "key=SECRET\n");
+    bad += put_text("/config/sub/x.txt", "x");
+    bad += put_text("/config/tmp.txt", "temporary");
+    bad += vfs_unlink(0, "/config/tmp.txt") != 0;
+    bad += put_text("/config/old.txt", "renamed");
+    bad += vfs_rename(0, "/config/old.txt", "/config/new.txt") != 0;
+    bad += put_text("/config/marker.txt", "m");
+    kprintf(bad ? "NTOS: config write FAIL (%d)\n" : "NTOS: config write ok\n", bad);
 }

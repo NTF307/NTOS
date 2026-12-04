@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+import fatcheck  # noqa: E402
 import mkfat  # noqa: E402
 import toolchain  # noqa: E402
 
@@ -80,6 +81,70 @@ def main():
         for img in images:
             res = run("loop", img)
             check(res.returncode == 0 and "OK" in res.stdout, f"chain loops {img.name}", res.stdout + res.stderr)
+        # ---- write tests: random operations vs a model, checked by the independent fatcheck.py ----
+        wexe = td / "test_fat_w.exe"
+        r = subprocess.run([toolchain.tool("clang"), "-O1", "-g", "-std=c11", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-Wall", "-Wextra", str(ROOT / "host" / "test_fat_w.c"), str(ROOT / "fs" / "fat" / "fat.c"), "-o", str(wexe)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            return 1
+
+        def runw(*a):
+            return subprocess.run([str(wexe), *map(str, a)], capture_output=True, text=True, timeout=900, env=env)
+
+        nops = int(os.environ.get("FAT_OPS", "150"))
+        for fat in (12, 16, 32):
+            for frag in (False, True):
+                for seed in (1, 2):
+                    base = td / f"w{fat}{frag}{seed}.img"
+                    base.write_bytes(mkfat.make({}, fat=fat, fragment=frag, seed=seed))
+                    out, man = td / "wout.img", td / "wout.txt"
+                    res = runw("ops", base, seed * 7919 + fat, nops, out, man)
+                    ok = res.returncode == 0 and res.stdout.startswith("OK")
+                    detail = res.stdout + res.stderr
+                    if ok:
+                        errs, tree, info = fatcheck.check(out.read_bytes(), strict=True)
+                        want = {}
+                        for line in man.read_text(encoding="utf-8").splitlines():
+                            p, sz, crc = line.rsplit(" ", 2)
+                            want[p] = None if sz == "-" else (int(sz), crc)
+                        import zlib
+                        got = {p: (None if d is None else (len(d), "%08x" % zlib.crc32(d))) for p, d in tree.items()}
+                        if errs:
+                            ok, detail = False, "fatcheck: " + "; ".join(errs[:5])
+                        elif got != want:
+                            diff = sorted(set(got.items(), key=str) ^ set(want.items(), key=str)) if False else [k for k in set(got) | set(want) if got.get(k) != want.get(k)]
+                            ok, detail = False, "tree differs from model: " + ", ".join(diff[:5])
+                        else:
+                            detail = f"{info}"
+                    check(ok, f"write ops FAT{fat}{' frag' if frag else ''} seed {seed}", detail)
+                    if ok:
+                        print(f"write ops FAT{fat}{' frag' if frag else ''} seed {seed}: {nops} ops OK, fatcheck clean ({info['owned']} clusters, lost {info['lost']})")
+
+        # ---- power loss at every Nth sector write: structural invariants + untouched files intact ----
+        base_files = {"KEEP1.TXT": b"keep me" * 100, "dir/keep two.bin": bytes(range(256)) * 12, "Another Long Name.dat": b"z" * 5000}
+        for fat, points in ((12, 120), (16, 40), (32, 25)):
+            base = td / f"c{fat}.img"
+            base.write_bytes(mkfat.make(base_files, fat=fat, seed=3))
+            cnt = runw("crash", base, 11 + fat, 60, -1, td / "c.out")
+            total = int(cnt.stdout.split("WRITES")[1].split()[0]) if "WRITES" in cnt.stdout else 0
+            check(total > 20, f"crash FAT{fat}: count writes", cnt.stdout + cnt.stderr)
+            bad = 0
+            pts = sorted(set([0, 1, 2, 3, total - 1, total] + [total * i // points for i in range(points)]))
+            for n in pts:
+                res = runw("crash", base, 11 + fat, 60, n, td / "c.out")
+                if res.returncode > 1:
+                    bad += 1; print(f"crash FAT{fat} N={n}: harness error {res.stdout}{res.stderr}")
+                    continue
+                errs, tree, info = fatcheck.check((td / "c.out").read_bytes(), strict=False)
+                lost = [p for p, d in base_files.items() if tree.get(p) != d]
+                if errs or lost:
+                    bad += 1
+                    print(f"crash FAT{fat} after {n}/{total} writes: {errs[:3]} damaged: {lost}")
+            check(bad == 0, f"power loss FAT{fat}: {len(pts)} cut points of {total} writes", f"{bad} bad")
+            if bad == 0:
+                print(f"power loss FAT{fat}: {len(pts)} cut points over {total} writes: no cross-links, chains valid, pre-existing files intact")
         for i, img in enumerate(images):
             res = run("fuzz", img, 1000 + i, iters)
             check(res.returncode == 0 and "OK fuzz" in res.stdout, f"fuzz {img.name}", res.stdout + res.stderr)

@@ -40,6 +40,26 @@ static uint64_t boot_unix;
 uint64_t rtc_unix_time(void);
 
 static uint64_t now_unix(void) { return boot_unix + time_ms() / 1000; }
+static int disk_new(struct vnode *dir, struct vnode *v, const char *leaf);
+
+static int node_path(const struct vnode *v, char *out, size_t sz)       /* absolute path of a node (vfs_mx held) */
+{
+    const struct vnode *chain[24];
+    int n = 0;
+    for (; v && v->parent; v = v->parent) { if (n == 24) return -NTOS_EINVAL; chain[n++] = v; }
+    size_t l = 0;
+    out[0] = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        size_t nl = strlen(chain[i]->name);
+        if (l + nl + 2 > sz) return -NTOS_EINVAL;
+        out[l++] = '/';
+        memcpy(out + l, chain[i]->name, nl);
+        l += nl;
+        out[l] = 0;
+    }
+    if (!l) { out[0] = '/'; out[1] = 0; }
+    return 0;
+}
 
 /* drive a node is charged to: a mount point counts against the drive it sits in */
 static struct volume *charge_vol(const struct vnode *v)
@@ -286,11 +306,16 @@ void file_unref(struct file *f)
     if (f->aud) { int s = f->aud - 1; kfree(f); audiofile_close(s); return; }
     if (f->pipe) { struct kpipe *k = f->pipe; int w = f->pipe_w; kfree(f); pipe_end_closed(k, w); return; }
     struct vnode *v = f->vn;
+    int wr = (f->flags & NTOS_O_WRITE) != 0;
     kfree(f);
+    char cfg[PATH_MAX];
+    int mirror = 0;
     mutex_lock(&vfs_mx);
+    if (wr && v->type == VN_FILE && !v->unlinked && !v->fs) mirror = node_path(v, cfg, sizeof cfg) == 0 && !strncmp(cfg, "/config/", 8);
     vols[v->vol].open--;
     if (--v->refs == 0 && v->unlinked) node_free(v);
     mutex_unlock(&vfs_mx);
+    if (mirror) persist_file_closed(cfg);                    /* /config is saved to the boot medium as it is written */
 }
 
 int vfs_open(const char *cwd, const char *path, int flags, struct file **out)
@@ -305,10 +330,11 @@ int vfs_open(const char *cwd, const char *path, int flags, struct file **out)
         r = walk(abs, 1, &dir, leaf);
         if (r == 0) {
             if (is_sys(dir) || dir == ram_dir) r = -NTOS_EPERM;
-            else if (!has_room(dir, NODE_COST)) r = -NTOS_ENOSPC;
+            else if (!dir->fs && !has_room(dir, NODE_COST)) r = -NTOS_ENOSPC;
             else {
                 v = node_new(dir, leaf, strlen(leaf), VN_FILE);
                 if (!v) r = -NTOS_ENOMEM;
+                else if (dir->fs && (r = disk_new(dir, v, leaf))) v = 0;
             }
         }
     } else if (r == 0) {
@@ -316,8 +342,8 @@ int vfs_open(const char *cwd, const char *path, int flags, struct file **out)
         else if (v->type != VN_DIR && (flags & NTOS_O_DIR)) r = -NTOS_ENOTDIR;
         else if (v->type == VN_FILE && (flags & NTOS_O_WRITE) && is_sys(v)) r = -NTOS_EPERM;
         else if (v->type == VN_FILE && (flags & NTOS_O_TRUNC) && (flags & NTOS_O_WRITE) && !v->rom) {
-            free_data(v);
-            v->size = 0;
+            if (v->fs) r = diskfs_truncate(v, 0);
+            else { free_data(v); v->size = 0; }
             v->mtime = now_unix();
         }
     }
@@ -386,6 +412,52 @@ ssize_t file_read(struct file *f, void *buf, size_t n, int user)
     return r;
 }
 
+/* ---- disk nodes: the FAT volume has its own lock, so a slow write never holds up the rest of the VFS ---- */
+static void disk_adopt(struct vnode *v, struct vnode *dir)
+{
+    vols[v->vol].used -= NODE_COST;                      /* disk nodes are not charged to a RAM drive */
+    v->fs = dir->fs;
+    v->loaded = 1;
+}
+
+static int disk_new(struct vnode *dir, struct vnode *v, const char *leaf)   /* vfs_mx held; frees v on error */
+{
+    int r = diskfs_create(dir, v, leaf, v->type == VN_DIR);
+    if (r) { node_detach(v); node_free(v); return r; }
+    disk_adopt(v, dir);
+    return 0;
+}
+
+static ssize_t disk_write(struct file *f, const void *buf, size_t n, int user)
+{
+    struct vnode *v = f->vn;
+    mutex_lock(&vfs_mx);
+    if (is_sys(v)) { mutex_unlock(&vfs_mx); return -NTOS_EPERM; }
+    if (f->flags & NTOS_O_APPEND) f->pos = v->size;
+    uint64_t pos = f->pos;
+    mutex_unlock(&vfs_mx);
+    size_t cap = n < 16384 ? n : 16384;
+    uint8_t *tmp = cap ? kmalloc(cap) : 0;
+    if (cap && !tmp) return -NTOS_ENOMEM;
+    ssize_t done = 0;
+    while ((size_t)done < n) {
+        size_t c = n - (size_t)done < cap ? n - (size_t)done : cap;
+        if (in_copy(user, tmp, (const uint8_t *)buf + done, c)) { if (!done) done = -NTOS_EFAULT; break; }
+        int g = diskfs_write(v, pos + (uint64_t)done, tmp, c);
+        if (g < 0) { if (!done) done = g; break; }
+        done += g;
+        if ((size_t)g < c) break;
+    }
+    kfree(tmp);
+    if (done > 0) {
+        mutex_lock(&vfs_mx);
+        f->pos = pos + (uint64_t)done;
+        v->mtime = now_unix();
+        mutex_unlock(&vfs_mx);
+    }
+    return done;
+}
+
 ssize_t file_write(struct file *f, const void *buf, size_t n, int user)
 {
     if (f->aud) return audiofile_write(f, buf, n, user);
@@ -401,6 +473,7 @@ ssize_t file_write(struct file *f, const void *buf, size_t n, int user)
     }
     if (v->type != VN_FILE) return -NTOS_EISDIR;
     if (v->rom) return -NTOS_EPERM;
+    if (v->fs) return disk_write(f, buf, n, user);
     mutex_lock(&vfs_mx);
     if (f->flags & NTOS_O_APPEND) f->pos = v->size;
     ssize_t r;
@@ -503,10 +576,15 @@ int vfs_mkdir(const char *cwd, const char *path)
     if (!r) {
         if (is_sys(dir) || dir == ram_dir) r = -NTOS_EPERM;
         else if (find_child(dir, leaf, strlen(leaf))) r = -NTOS_EEXIST;
-        else if (!has_room(dir, NODE_COST)) r = -NTOS_ENOSPC;
-        else if (!node_new(dir, leaf, strlen(leaf), VN_DIR)) r = -NTOS_ENOMEM;
+        else if (!dir->fs && !has_room(dir, NODE_COST)) r = -NTOS_ENOSPC;
+        else {
+            struct vnode *nd = node_new(dir, leaf, strlen(leaf), VN_DIR);
+            if (!nd) r = -NTOS_ENOMEM;
+            else if (dir->fs) r = disk_new(dir, nd, leaf);
+        }
     }
     mutex_unlock(&vfs_mx);
+    if (!r) persist_mkdir(abs);
     return r;
 }
 
@@ -521,12 +599,15 @@ int vfs_unlink(const char *cwd, const char *path)
     if (!r) {
         if (v == root || v == ram_dir || v->volroot || is_sys(v) || v->type == VN_DEV || !strcmp(abs, "/dev") || !strcmp(abs, "/sys")) r = -NTOS_EPERM;
         else if (v->type == VN_DIR && v->child) r = -NTOS_ENOTEMPTY;
+        else if (v->fs && v->refs) r = -NTOS_EBUSY;               /* FAT can't keep an unlinked file alive */
+        else if (v->fs && (r = diskfs_remove(v))) { }
         else {
             node_detach(v);
             if (v->refs) v->unlinked = 1; else node_free(v);
         }
     }
     mutex_unlock(&vfs_mx);
+    if (!r) persist_removed(abs);
     return r;
 }
 
@@ -548,6 +629,8 @@ int vfs_rename(const char *cwd, const char *from, const char *to)
             struct vnode *ex = find_child(dir, leaf, strlen(leaf));
             if (!r && ex == v) r = 0;
             else if (!r && ex) r = -NTOS_EEXIST;
+            if (!r && ex != v && v->fs && v->refs) r = -NTOS_EBUSY;
+            if (!r && ex != v && v->fs) r = diskfs_rename(v, dir, leaf);
             if (!r && ex != v) {
                 char *nn = kmalloc(strlen(leaf) + 1);
                 if (!nn) r = -NTOS_ENOMEM;
@@ -566,6 +649,7 @@ int vfs_rename(const char *cwd, const char *from, const char *to)
         }
     }
     mutex_unlock(&vfs_mx);
+    if (!r) persist_renamed(a, b);
     return r;
 }
 
@@ -853,16 +937,25 @@ struct vnode *vfs_disk_mount(const char *name, void *fs, uint32_t flags)
     return m;
 }
 
-struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl)
+struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl, uint32_t eidx, uint8_t nlfn)
 {
     struct vnode *v = node_new(dir, name, strlen(name), type);
     if (!v) return 0;
     vols[v->vol].used -= NODE_COST;
     v->fs = dir->fs;
     v->fcl = fcl;
+    v->fidx = eidx;
+    v->fnl = nlfn;
+    v->loaded = 0;
     v->size = (size_t)size;
     v->mtime = mtime ? mtime : v->mtime;
     return v;
+}
+
+void vfs_sync(void)
+{
+    for (int i = 0; i < MAX_VOLS; i++)
+        if (vols[i].live && (vols[i].flags & NTOS_FS_DISK)) diskfs_sync(vols[i].root->fs);
 }
 
 void vfs_init(void)
