@@ -395,6 +395,11 @@ void test_layout(void)
             CHECK(L->root && sane(L->root, 0));
         }
     }
+    /* ---- colspan: the spanning cell gets the width of the columns it spans, its text does not wrap ---- */
+    L = run("<table><tr><td>a</td><td>b</td></tr><tr><td id=w colspan=2>wide text here</td></tr></table>", "", 800);
+    b = find(L->root, "w");
+    CHECK(b && b->h <= lh + 2);
+    CHECK(sane(L->root, 0));
     /* ---- inline horizontal margin / padding ---- */
     L = run("<div id=d><span style='margin-left:10px;padding-left:5px'>a</span></div>", "", 800);
     b = find(L->root, "d");

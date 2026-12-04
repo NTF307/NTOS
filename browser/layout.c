@@ -1219,8 +1219,16 @@ static void grid_measure(struct ctx *c, struct tgrid *g)
                 int sn = 0, sx = 0;
                 for (int k = t->col; k < t->col + t->cs; k++) { sn += g->cmin[k]; sx += g->cmax[k]; }
                 int extra = g->ns * (t->cs - 1);
-                if (mn > sn + extra) { int d = (mn - sn - extra) / t->cs; for (int k = t->col; k < t->col + t->cs; k++) g->cmin[k] += d; }
-                if (mx > sx + extra) { int d = (mx - sx - extra) / t->cs; for (int k = t->col; k < t->col + t->cs; k++) g->cmax[k] += d; }
+                if (mn > sn + extra) {                           /* spread the shortfall, the rounding remainder goes to the last column */
+                    int tot = mn - sn - extra, d = tot / t->cs;
+                    for (int k = t->col; k < t->col + t->cs; k++) g->cmin[k] += d;
+                    g->cmin[t->col + t->cs - 1] += tot - d * t->cs;
+                }
+                if (mx > sx + extra) {
+                    int tot = mx - sx - extra, d = tot / t->cs;
+                    for (int k = t->col; k < t->col + t->cs; k++) g->cmax[k] += d;
+                    g->cmax[t->col + t->cs - 1] += tot - d * t->cs;
+                }
                 for (int k = t->col; k < t->col + t->cs; k++) if (g->cmax[k] < g->cmin[k]) g->cmax[k] = g->cmin[k];
             }
         }
