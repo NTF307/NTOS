@@ -1076,7 +1076,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1116,7 +1116,7 @@ def main():
                              a.verbose, f"{tag}-{smp}", cpu=cpu)
             ok, info = check_normal(text, source, smp, gui=True, hardening=bool(cpu))
             report(name, ok, info, text, err)
-        for nic in ("rtl8139", "e1000e", "virtio-net-pci"):       # e1000 is the default NIC of every run above
+        for nic in ("rtl8139", "e1000e", "virtio-net-pci", "igb"):       # e1000 is the default NIC of every run above
             if not (want("nic") or want(nic)) or (a.smp and a.smp != 2):
                 continue
             for kind, source in (("bios-floppy", "bios"), ("bios-q35", "bios")):
