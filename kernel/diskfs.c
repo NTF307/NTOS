@@ -6,8 +6,11 @@
 #include "vfs.h"
 #include "blk.h"
 #include "../fs/fat/fat.h"
+#include "../fs/iso9660/iso9660.h"
 
 struct diskvol {
+    int iso;                            /* 1: an ISO 9660 volume (CD-ROM), read only; else FAT */
+    struct iso_vol isov;
     struct fat_vol fat;
     struct blkdev *dev;
     struct mutex mx;                    /* the FAT code and its sector cache are single-threaded */
@@ -113,27 +116,45 @@ static int is_loader_volume(const struct diskvol *dv)
     return dv->fat.serial == g_bi.vol_serial && strcmp(dv->fat.label, l) == 0;
 }
 
+/* mounts the first volume (from block device index `from` on) that holds NTOS.SYS; match_only: it must also be the volume the loader booted from */
+static int mount_pass(int match_only, int from)
+{
+    for (int i = from; i < blk_count(); i++) {
+        struct blkdev *dev = blk_get(i);
+        if (!dev || blk_pin(dev)) continue;
+        struct diskvol *dv = scan_device(dev);
+        if (!dv) { blk_unpin(dev); continue; }
+        if (match_only && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); blk_unpin(dev); continue; }
+        if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
+            fat_unmount(&dv->fat);
+            kfree(dv);
+            blk_unpin(dev);
+            return 1;
+        }
+        boot_vol = dv;
+        kprintf("NTOS: disk: /disk = %s FAT%u label='%s' serial=%08x %llu KiB free\n", dev->name, dv->fat.type, dv->fat.label,
+                dv->fat.serial, (unsigned long long)(fat_free_bytes(&dv->fat) >> 10));
+        return 1;
+    }
+    return 0;
+}
+
 void diskfs_mount_boot(void)
 {
     t_base = rtc_unix_time();
     t_ms0 = time_ms();
     int known = g_bi.vol_serial != 0;                  /* loader identified the volume: look for exactly that one first */
-    for (int pass = known ? 0 : 1; pass < 2; pass++)
-    for (int i = 0; i < blk_count(); i++) {
-        struct blkdev *dev = blk_get(i);
-        struct diskvol *dv = scan_device(dev);
-        if (!dv) continue;
-        if (pass == 0 && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); continue; }
-        if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
-            fat_unmount(&dv->fat);
-            kfree(dv);
-            return;
-        }
-        boot_vol = dv;
-        kprintf("NTOS: disk: /disk = %s FAT%u label='%s' serial=%08x %llu KiB free\n", dev->name, dv->fat.type, dv->fat.label,
-                dv->fat.serial, (unsigned long long)(fat_free_bytes(&dv->fat) >> 10));
-        return;
+    int scanned = 0;
+    uint64_t t0 = time_ms();
+    for (;;) {
+        int n = blk_count();
+        if (mount_pass(known, scanned)) return;
+        scanned = n;
+        /* Booted from a medium we cannot see yet? USB sticks enumerate in the background: give them a few seconds. */
+        if (g_bi.boot_media == NTOS_BOOTMEDIA_FLOPPY || !usb_probing() || time_ms() - t0 > 8000) break;
+        sleep_ms(100);
     }
+    if (known && mount_pass(0, 0)) return;             /* not found by identity: the first volume with NTOS.SYS */
     kprintf("NTOS: disk: boot volume not found on any block device\n");
 }
 
@@ -167,12 +188,19 @@ static struct fat_ref ref_of(const struct vnode *v)
     return r;
 }
 
+static int iso_load_cb(void *arg, const struct iso_dirent *e)
+{
+    struct load_ctx *c = arg;
+    vfs_disk_add(c->dir, e->name, e->is_dir ? VN_DIR : VN_FILE, e->size, e->mtime, e->extent, 0, 0);
+    return 0;
+}
+
 int diskfs_load_dir(struct vnode *dir)
 {
     struct diskvol *dv = dir->fs;
     struct load_ctx c = { dir };
     mutex_lock(&dv->mx);
-    int r = fat_list(&dv->fat, dir->fcl, load_cb, &c);
+    int r = dv->iso ? iso_list(&dv->isov, dir->fcl, (uint32_t)dir->size, iso_load_cb, &c) : fat_list(&dv->fat, dir->fcl, load_cb, &c);
     mutex_unlock(&dv->mx);
     if (r < 0) kprintf("NTOS: disk: directory read error %d\n", r);
     return r;
@@ -182,7 +210,7 @@ int diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n)
 {
     struct diskvol *dv = v->fs;
     mutex_lock(&dv->mx);
-    int r = fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
+    int r = dv->iso ? iso_read(&dv->isov, v->fcl, (uint32_t)v->size, off, buf, n) : fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
     mutex_unlock(&dv->mx);
     return r < 0 ? -NTOS_EIO : r;
 }
@@ -191,8 +219,8 @@ void diskfs_statfs(void *fs, uint64_t *total, uint64_t *free_bytes)
 {
     struct diskvol *dv = fs;
     mutex_lock(&dv->mx);
-    *total = fat_total_bytes(&dv->fat);
-    *free_bytes = fat_free_bytes(&dv->fat);
+    if (dv->iso) { *total = (uint64_t)dv->isov.blocks * 2048; *free_bytes = 0; }
+    else { *total = fat_total_bytes(&dv->fat); *free_bytes = fat_free_bytes(&dv->fat); }
     mutex_unlock(&dv->mx);
 }
 
@@ -255,12 +283,15 @@ int diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name)
 void diskfs_sync(void *fs)
 {
     struct diskvol *dv = fs;
+    if (dv->iso) return;                    /* read only */
     mutex_lock(&dv->mx);
     int e = fat_sync(&dv->fat);
     if (!e) blk_flush(dv->dev);
     mutex_unlock(&dv->mx);
     if (e) kprintf("NTOS: disk: sync error %d\n", e);
 }
+
+int diskfs_boot_slow(void) { return boot_vol && boot_vol->dev->slow; }
 
 void diskfs_persist_status(struct ntos_persist_status *out)
 {
@@ -300,6 +331,21 @@ void diskfs_selftest(void)
         kfree(b);
     }
     kprintf(bad ? "NTOS: disktest FAIL\n" : "NTOS: disktest ok\n");
+}
+
+/* disktest=cdrom: files of the test ISO (tools/qemutest.py) read back through /cdrom */
+void diskfs_cdtest(void)
+{
+    static const char *const files[] = { "/cdrom/readme.txt", "/cdrom/data/Long File Name.bin", "/cdrom/data/deep/er/big.bin" };
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) {
+        size_t n = 0;
+        uint8_t *b = vfs_read_all(0, files[i], &n);
+        if (!b) { kprintf("NTOS: cdtest FAIL cannot read %s\n", files[i]); bad = 1; continue; }
+        kprintf("NTOS: cdtest file %s size=%llu crc=%08x\n", files[i], (unsigned long long)n, crc32_upd(0, b, n));
+        kfree(b);
+    }
+    kprintf(bad ? "NTOS: cdtest FAIL\n" : "NTOS: cdtest ok\n");
 }
 
 /* ---- persistence self-test (disktest=persist[-nosync]): the first boot writes, the next boot verifies ---- */
@@ -439,5 +485,116 @@ void diskfs_config_test(void)
     bad += put_text("/config/old.txt", "renamed");
     bad += vfs_rename(0, "/config/old.txt", "/config/new.txt") != 0;
     bad += put_text("/config/marker.txt", "m");
+    vfs_sync();                                                                 /* write-behind media: everything is on the disk before we say so */
     kprintf(bad ? "NTOS: config write FAIL (%d)\n" : "NTOS: config write ok\n", bad);
+}
+
+/* disktest=configq: /config saves still queued when the power goes. Boot 1 writes a marker straight to /disk, then 12 /config
+ * files through the VFS (write-behind queues them) and reports; the test kills the VM at once. Boot 2 must find the volume
+ * clean and every /config file either absent or complete. */
+static void q_body(char *out, size_t cap, int i)
+{
+    size_t n = 100 + (size_t)i * 17 < cap ? 100 + (size_t)i * 17 : cap - 1;
+    size_t k = (size_t)ksnprintf(out, cap, "q%02d:", i);
+    for (; k < n; k++) out[k] = (char)('a' + (i + (int)k) % 26);
+    out[n] = 0;
+}
+
+void diskfs_configq_test(void)
+{
+    struct ntos_stat st;
+    char path[32], want[512];
+    if (vfs_stat(0, "/disk/QSTART", &st) == 0) {                                 /* boot 2 */
+        int bad = 0, restored = 0;
+        for (int i = 0; i < 12; i++) {
+            ksnprintf(path, sizeof path, "/config/q%02d", i);
+            if (vfs_stat(0, path, &st)) continue;
+            restored++;
+            q_body(want, sizeof want, i);
+            bad += !has_text(path, want);
+        }
+        struct ntos_persist_status ps;
+        persist_status(&ps);
+        bad += ps.state != NTOS_PERSIST_OK;
+        kprintf(bad ? "NTOS: configq verify FAIL (%d)\n" : "NTOS: configq verify ok restored=%d\n", bad ? bad : restored);
+        return;
+    }
+    int bad = put_text("/disk/QSTART", "go");
+    vfs_sync();
+    vfs_mkdir(0, "/config");
+    for (int i = 0; i < 12; i++) {
+        ksnprintf(path, sizeof path, "/config/q%02d", i);
+        q_body(want, sizeof want, i);
+        bad += put_text(path, want);
+    }
+    struct ntos_persist_status ps;
+    persist_status(&ps);
+    kprintf(bad ? "NTOS: configq write FAIL (%d)\n" : "NTOS: configq write ok pending=%u\n", bad ? bad : (int)ps.pending);
+}
+
+/* disktest=usbio: a scratch USB stick (any "usbN" that is not /disk): write + verify a pattern, then keep reading until it
+ * disappears. The test unplugs it meanwhile and checks that nothing panics and the system stays up. */
+static void usbio_fill(uint8_t *b, uint32_t lba, uint32_t n)
+{
+    for (uint32_t i = 0; i < n * 512; i++) b[i] = (uint8_t)(lba * 7 + i * 13 + (i >> 8));
+}
+
+static void usbio_thread(void *arg)
+{
+    (void)arg;
+    struct blkdev *dev = 0;
+    for (int w = 0; w < 100 && !dev; w++) {                                     /* enumeration runs in the background */
+        for (int i = 0; i < blk_count(); i++) {
+            struct blkdev *b = blk_get(i);
+            if (b && b->name[0] == 'u' && b->name[1] == 's' && b->name[2] == 'b' && (!boot_vol || boot_vol->dev != b)) dev = b;
+        }
+        if (!dev) sleep_ms(100);
+    }
+    if (!dev) { kprintf("NTOS: usbio FAIL no usb block device\n"); return; }
+    uint8_t *w = kmalloc(32768), *r = kmalloc(32768);
+    if (!w || !r) { kprintf("NTOS: usbio FAIL no memory\n"); return; }
+    int bad = 0;
+    uint32_t total = 0;
+    for (uint32_t lba = 0; lba + 64 <= 2048 && lba + 64 <= dev->nsect; lba += 64, total += 64) {
+        usbio_fill(w, lba, 64);
+        if (blk_write(dev, lba, 64, w)) { bad++; break; }
+    }
+    bad += blk_flush(dev) != 0;
+    for (uint32_t lba = 0; lba < total; lba += 64) {
+        usbio_fill(w, lba, 64);
+        if (blk_read(dev, lba, 64, r) || memcmp(w, r, 32768)) { bad++; break; }
+    }
+    if (bad || !total) { kprintf("NTOS: usbio FAIL (%d)\n", bad); return; }
+    kprintf("NTOS: usbio ok %s %u sectors written and verified\n", dev->name, total);
+    uint32_t reads = 0;
+    kprintf("NTOS: usbio running\n");
+    while (blk_read(dev, (reads * 64) % total, 64, r) == 0) reads++;
+    kprintf("NTOS: usbio ended after %u reads: I/O error, device gone\n", reads);
+    kfree(w); kfree(r);
+}
+
+void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, 0); }
+
+/* ---- CD-ROM: the first ATAPI drive with an ISO 9660 disc is mounted read-only at /cdrom ---- */
+void diskfs_mount_cdrom(void)
+{
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *dev = blk_get(i);
+        if (!dev || dev->name[0] != 'c' || dev->name[1] != 'd') continue;
+        struct diskvol *dv = kzalloc(sizeof *dv);
+        if (!dv) return;
+        dv->mx = (struct mutex)MUTEX_INIT;
+        dv->iso = 1;
+        struct iso_io io = { dev, io_read, io_alloc, io_free };
+        int r = iso_mount(&dv->isov, &io, 0, dev->nsect);
+        if (r) { kprintf("NTOS: disk: %s is not an ISO 9660 volume (%d)\n", dev->name, r); kfree(dv); continue; }
+        if (blk_pin(dev)) { kfree(dv); continue; }
+        dv->dev = dev;
+        struct vnode *root = vfs_disk_mount("cdrom", dv, NTOS_FS_RO);
+        if (!root) { blk_unpin(dev); kfree(dv); return; }
+        root->fcl = dv->isov.root_extent;                    /* the root directory's extent and length */
+        root->size = dv->isov.root_size;
+        kprintf("NTOS: disk: /cdrom = %s ISO9660 label='%s' %u MiB\n", dev->name, dv->isov.label, dv->isov.blocks / 512);
+        return;
+    }
 }

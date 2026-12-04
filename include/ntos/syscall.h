@@ -218,7 +218,7 @@ struct ntos_stat {
 enum { NTOS_PERSIST_NONE = 0, NTOS_PERSIST_OK = 1, NTOS_PERSIST_RO = 2, NTOS_PERSIST_ERROR = 3 };
 struct ntos_persist_status {
     uint32_t state;        /* NTOS_PERSIST_*: NONE = no boot volume found, /config is RAM only */
-    uint32_t reserved;
+    uint32_t pending;      /* /config changes queued but not on the disk yet (write-behind); 0 = everything is saved */
     uint64_t bytes_free;   /* on the volume that holds /config */
     char     dev_name[16]; /* e.g. "fd0", "ata0", "ahci0p1" */
 };

@@ -22,12 +22,14 @@
 struct ata_dev {
     struct blkdev blk;
     uint16_t io, ctl;
-    uint8_t slave, lba48;
+    uint8_t slave, lba48, atapi;
     uint32_t sectors28;
+    uint32_t cd_blocks;                 /* ATAPI: 2048-byte blocks on the medium */
+    uint8_t *cd_buf;                    /* ATAPI: 64 KiB bounce buffer */
 };
 
 static struct ata_dev devs[4];
-static int ndev;
+static int ndev, ncd;
 
 static uint8_t altstatus(const struct ata_dev *d) { return inb(d->ctl); }
 static void delay400(const struct ata_dev *d) { for (int i = 0; i < 4; i++) (void)altstatus(d); }
@@ -138,7 +140,8 @@ static int identify(struct ata_dev *d)
     delay400(d);
     if (altstatus(d) == 0) return -1;
     if (wait_not_busy(d, 3000)) return -1;
-    if (inb(d->io + R_LBA1) || inb(d->io + R_LBA2)) return -1;       /* ATAPI/SATA signature: not a plain ATA disk */
+    if (inb(d->io + R_LBA1) == 0x14 && inb(d->io + R_LBA2) == 0xEB) return 1;     /* ATAPI signature */
+    if (inb(d->io + R_LBA1) || inb(d->io + R_LBA2)) return -1;       /* SATA signature: not a plain ATA disk */
     if (wait(d, ST_DRQ, ST_DRQ, 3000)) return -1;
     uint16_t id[256];
     for (int i = 0; i < 256; i++) id[i] = inw(d->io + R_DATA);
@@ -156,6 +159,102 @@ static int identify(struct ata_dev *d)
     return 0;
 }
 
+/* ---- ATAPI (CD-ROM / DVD): PACKET command, PIO. The medium is exposed as 512-byte sectors (4 per 2048-byte block). ---- */
+#define R_FEAT 1
+
+/* one packet command with a 12-byte CDB; up to buflen bytes of the data phase go to buf (the rest is discarded). 0 = ok */
+static int atapi_cmd(struct ata_dev *d, const uint8_t *cdb, void *buf, uint32_t buflen, uint32_t *got)
+{
+    if (wait_not_busy(d, 2000)) return -1;
+    outb(d->ctl, 2);
+    outb(d->io + R_DEV, 0xA0 | (d->slave << 4));
+    delay400(d);
+    outb(d->io + R_FEAT, 0);
+    outb(d->io + R_COUNT, 0);
+    outb(d->io + R_LBA1, 0xFE); outb(d->io + R_LBA2, 0xFF);          /* byte count limit 65534 */
+    outb(d->io + R_CMD, 0xA0);
+    delay400(d);
+    if (wait(d, ST_BSY | ST_DRQ, ST_DRQ, 3000)) return -1;
+    for (int i = 0; i < 6; i++) outw(d->io + R_DATA, (uint16_t)(cdb[2 * i] | cdb[2 * i + 1] << 8));
+    uint8_t *p = buf;
+    uint32_t n = 0;
+    for (;;) {
+        delay400(d);
+        uint64_t t0 = time_ms();
+        uint8_t st;
+        while ((st = altstatus(d)) & ST_BSY) if (time_ms() - t0 > 10000) return -1;
+        if (st & ST_ERR) return -1;
+        if (!(st & ST_DRQ)) break;                                   /* command complete */
+        uint32_t len = inb(d->io + R_LBA1) | (uint32_t)inb(d->io + R_LBA2) << 8;
+        for (uint32_t i = 0; i < len; i += 2) {
+            uint16_t w = inw(d->io + R_DATA);
+            if (n + 1 < buflen) { p[n] = (uint8_t)w; p[n + 1] = (uint8_t)(w >> 8); }
+            n += 2;
+        }
+    }
+    if (got) *got = n < buflen ? n : buflen;
+    return 0;
+}
+
+static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
+{
+    struct ata_dev *d = b->drv;
+    uint8_t *o = buf;
+    while (n) {
+        uint64_t blk0 = lba / 4;
+        uint32_t skip = (uint32_t)(lba % 4) * 512;
+        uint32_t nb = (skip + n * 512 + 2047) / 2048;
+        if (nb > 32) nb = 32;                                        /* 64 KiB per command */
+        uint8_t cdb[12] = { 0x28, 0, (uint8_t)(blk0 >> 24), (uint8_t)(blk0 >> 16), (uint8_t)(blk0 >> 8), (uint8_t)blk0, 0,
+                            (uint8_t)(nb >> 8), (uint8_t)nb, 0, 0, 0 };
+        uint32_t got = 0;
+        int r = -1;
+        for (int tries = 0; tries < 3 && r; tries++) r = atapi_cmd(d, cdb, d->cd_buf, nb * 2048, &got);
+        if (r || got != nb * 2048) return -1;
+        uint32_t avail = nb * 2048 - skip;
+        uint32_t take = avail < n * 512 ? avail : n * 512;
+        memcpy(o, d->cd_buf + skip, take);
+        o += take; lba += take / 512; n -= take / 512;
+    }
+    return 0;
+}
+
+static int atapi_init(struct ata_dev *d)
+{
+    uint16_t id[256];
+    outb(d->io + R_DEV, 0xA0 | (d->slave << 4));
+    delay400(d);
+    outb(d->io + R_CMD, 0xA1);                                       /* IDENTIFY PACKET DEVICE */
+    delay400(d);
+    if (wait(d, ST_BSY | ST_DRQ, ST_DRQ, 3000)) return -1;
+    for (int i = 0; i < 256; i++) id[i] = inw(d->io + R_DATA);
+    if (((id[0] >> 8) & 0x1F) != 5) return -1;                       /* not a CD-ROM/DVD */
+    if ((id[0] & 3) != 0) return -1;                                 /* 12-byte packets only */
+    d->cd_buf = kmalloc(65536);
+    if (!d->cd_buf) return -1;
+    static const uint8_t tur[12] = { 0 };
+    int ready = 0;
+    for (int i = 0; i < 10 && !ready; i++) {
+        if (atapi_cmd(d, tur, 0, 0, 0) == 0) { ready = 1; break; }
+        uint8_t sense[18], rs[12] = { 0x03, 0, 0, 0, 18, 0 };
+        atapi_cmd(d, rs, sense, 18, 0);                              /* clears the unit attention (media change) */
+        sleep_ms(100);
+    }
+    if (!ready) return -1;                                           /* no medium: hot insertion is not supported */
+    uint8_t cap[8], rc[12] = { 0x25 };
+    uint32_t got = 0;
+    if (atapi_cmd(d, rc, cap, 8, &got) || got != 8) return -1;
+    uint32_t last = (uint32_t)cap[0] << 24 | cap[1] << 16 | cap[2] << 8 | cap[3];
+    uint32_t bsz = (uint32_t)cap[4] << 24 | cap[5] << 16 | cap[6] << 8 | cap[7];
+    if (bsz != 2048 || last >= 0x3FFFFFFFu) return -1;
+    d->cd_blocks = last + 1;
+    d->atapi = 1;
+    d->blk.nsect = (uint64_t)d->cd_blocks * 4;
+    d->blk.ro = 1;
+    d->blk.removable = 1;
+    return 0;
+}
+
 void ata_probe(void)
 {
     static const uint16_t io[2] = { 0x1F0, 0x170 }, ctl[2] = { 0x3F6, 0x376 };
@@ -165,7 +264,16 @@ void ata_probe(void)
             struct ata_dev *d = &devs[ndev];
             memset(d, 0, sizeof *d);
             d->io = io[ch]; d->ctl = ctl[ch]; d->slave = (uint8_t)sl;
-            if (identify(d)) continue;
+            int ir = identify(d);
+            if (ir == 1) {                                           /* CD-ROM: "cd0", read only, 512-byte view of 2048-byte blocks */
+                if (atapi_init(d) || ncd >= 2) continue;
+                d->blk.name[0] = 'c'; d->blk.name[1] = 'd'; d->blk.name[2] = (char)('0' + ncd); d->blk.name[3] = 0;
+                d->blk.drv = d;
+                d->blk.read = atapi_read;
+                if (blk_register(&d->blk) == 0) { ndev++; ncd++; }
+                continue;
+            }
+            if (ir) continue;
             d->blk.name[0] = 'a'; d->blk.name[1] = 't'; d->blk.name[2] = 'a'; d->blk.name[3] = (char)('0' + ndev); d->blk.name[4] = 0;
             d->blk.drv = d;
             d->blk.read = ata_read;
