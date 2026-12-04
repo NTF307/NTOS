@@ -65,6 +65,7 @@ int  diskfs_truncate(struct vnode *v, uint64_t size);
 int  diskfs_remove(struct vnode *v);
 int  diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name);            /* updates v->fidx/fnl */
 void diskfs_sync(void *fs);
+void diskfs_persist_status(struct ntos_persist_status *out);                              /* SYS_PERSIST_STATUS */
 void vfs_sync(void);                                                                     /* flush every disk volume */
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */

@@ -321,6 +321,12 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_SYSINFO: return sys_sysinfo(a0);
     case SYS_RANDOM: return sys_random(a0, a1);
     case SYS_POWER: return power_syscall(p, a0);
+    case SYS_SYNC: vfs_sync(); return 0;
+    case SYS_PERSIST_STATUS: {
+        struct ntos_persist_status ps;
+        diskfs_persist_status(&ps);
+        return copy_to_user((void *)a0, &ps, sizeof ps) ? -NTOS_EFAULT : 0;
+    }
     case SYS_KBD_LAYOUT: {
         char nm[NTOS_KBD_LAYOUT_MAX];
         if (a1 && a2 < NTOS_KBD_LAYOUT_MAX) return -NTOS_EINVAL;          /* checked first: a failed call changes nothing */

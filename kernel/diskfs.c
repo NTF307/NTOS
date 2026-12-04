@@ -13,6 +13,7 @@ struct diskvol {
     struct mutex mx;                    /* the FAT code and its sector cache are single-threaded */
 };
 
+static struct diskvol *boot_vol;                 /* the volume mounted at /disk */
 uint64_t rtc_unix_time(void);
 static uint64_t t_base, t_ms0;
 static uint64_t io_now(void) { return t_base + (time_ms() - t_ms0) / 1000; }
@@ -114,6 +115,7 @@ void diskfs_mount_boot(void)
             kfree(dv);
             return;
         }
+        boot_vol = dv;
         kprintf("NTOS: disk: /disk = %s FAT%u label='%s' serial=%08x %llu KiB free\n", dev->name, dv->fat.type, dv->fat.label,
                 dv->fat.serial, (unsigned long long)(fat_free_bytes(&dv->fat) >> 10));
         return;
@@ -231,6 +233,15 @@ void diskfs_sync(void *fs)
     if (!e) blk_flush(dv->dev);
     mutex_unlock(&dv->mx);
     if (e) kprintf("NTOS: disk: sync error %d\n", e);
+}
+
+void diskfs_persist_status(struct ntos_persist_status *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!boot_vol) { out->state = NTOS_PERSIST_NONE; return; }
+    out->state = boot_vol->fat.ro ? NTOS_PERSIST_RO : NTOS_PERSIST_OK;
+    out->bytes_free = fat_free_bytes(&boot_vol->fat);
+    strncpy(out->dev_name, boot_vol->dev->name, sizeof out->dev_name - 1);
 }
 
 /* ---- boot self-test (disktest=1 on the command line) -------------------------------------- */

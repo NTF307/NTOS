@@ -51,6 +51,7 @@ int acpi_find_s5(const uint8_t *aml, size_t len, uint8_t *typa, uint8_t *typb)
 
 #ifndef NTOS_POWER_HOSTED
 #include "arch/x86_64/arch.h"
+#include "vfs.h"
 
 void udelay(uint32_t us);
 
@@ -168,6 +169,7 @@ int64_t power_syscall(struct proc *p, uint64_t action)
     (void)p;
     if (action != NTOS_POWER_OFF && action != NTOS_POWER_RESTART) return -NTOS_EINVAL;
     kprintf("NTOS: power: %s requested\r\n", action == NTOS_POWER_OFF ? "off" : "restart");
+    vfs_sync();                                   /* disk volumes: everything written and marked clean before the power goes */
     if (action == NTOS_POWER_RESTART) power_restart();
     return power_off();
 }
