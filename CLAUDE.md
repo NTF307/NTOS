@@ -4,7 +4,7 @@ NTOS is a small x86_64 OS that boots from one 1.44 MB floppy image (BIOS or UEFI
 and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
 
 ## Team & ownership
-- **The coordinator** (currently session `ntos-f5`; run ListAgents if unsure) owns `include/ntos/` (frozen interfaces), `docs/`,
+- **The coordinator** (currently session `ntos-f1`; run ListAgents if unsure) owns `include/ntos/` (frozen interfaces), `docs/`,
   `CLAUDE.md`, merges into `main`, and pushes to GitHub. Only the coordinator pushes.
 - **Workers** each work on their own branch in their own git worktree under
   `.worktrees/<name>` and only edit the directories assigned to them.
