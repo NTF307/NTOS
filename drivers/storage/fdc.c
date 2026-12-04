@@ -189,7 +189,7 @@ void fdc_probe(void)
     fd_flush(0);
     memset(&fd, 0, sizeof fd);
     strcpy(fd.name, "fd0");
-    fd.nsect = NSECT; fd.removable = 1; fd.ro = (uint8_t)wp;
+    fd.nsect = NSECT; fd.removable = 1; fd.slow = 1; fd.ro = (uint8_t)wp;
     fd.read = fd_read; fd.write = wp ? 0 : fd_write; fd.flush = fd_flush;
     blk_register(&fd);
 }

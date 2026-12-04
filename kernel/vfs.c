@@ -954,6 +954,7 @@ struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64
 
 void vfs_sync(void)
 {
+    persist_flush();                                          /* queued /config saves first */
     for (int i = 0; i < MAX_VOLS; i++)
         if (vols[i].live && (vols[i].flags & NTOS_FS_DISK)) diskfs_sync(vols[i].root->fs);
 }

@@ -8,7 +8,9 @@ qemu-xhci controller, a USB keyboard and a USB mouse attached, then:
   - types a command into the console shell via the monitor (QEMU routes keys to
     the USB keyboard once it is active) and checks the shell ran it,
   - moves/clicks the mouse and checks the USB mouse delivered input,
-  - hot-unplugs the mouse and checks the driver notices.
+  - hot-unplugs the mouse and checks the driver notices,
+  - USB mass storage: a scratch stick written, verified and read until it is unplugged mid-I/O (no panic, the system stays up),
+    and a boot from a stick on xHCI (BIOS and UEFI) that is unplugged while the system runs.
 
 Run from the repo root: python tools/usbtest.py   (builds nothing: run build.py image first)
 """
@@ -71,6 +73,52 @@ def check_hub(text):
     return ok, why
 
 
+def storage_check(text):
+    need = [
+        (r"NTOS: usb storage ok port=\d+", "stick enumerated"),
+        (r"NTOS: usbio ok usb\d+ \d+ sectors written and verified", "pattern written and verified"),
+        (r"NTOS: usbio ended after \d+ reads", "I/O stopped cleanly when the stick vanished"),
+        (r"NTOS: usb storage: usb\d+ removed", "unplug seen by the driver"),
+        (r"(?m)^alive-after-unplug\s*$", "shell still alive afterwards"),
+    ]
+    missing = [what for rx, what in need if not re.search(rx, text)]
+    if "NTOS stopped" in text or "PANIC" in text:
+        missing.append("kernel panic")
+    return (not missing), ("ok: write+verify, read until unplug, system alive" if not missing else "missing: " + ", ".join(missing))
+
+
+def storage_script(m):
+    time.sleep(1.0)
+    m.cmd("device_del ustick", 1.0)               # hot-unplug while the I/O thread is reading
+    time.sleep(3.0)
+    m.type("echo alive-after-unplug\n")
+
+
+def bootstick_check(text):
+    need = [
+        (r"NTOS: usb storage ok port=\d+", "stick enumerated"),
+        (r"NTOS: disk: /disk = usb\d+ FAT12", "boot volume found on the stick"),
+        (r"NTOS: persist: /config is saved to the boot medium \(usb\d+\)", "/config saved to the stick"),
+        (r"NTOS: usb storage: usb\d+ removed", "unplug seen by the driver"),
+        (r"(?m)^alive-after-unplug\s*$", "shell still alive after the boot stick was pulled"),
+    ]
+    missing = [what for rx, what in need if not re.search(rx, text)]
+    if "NTOS stopped" in text or "PANIC" in text:
+        missing.append("kernel panic")
+    return (not missing), ("ok: booted from the stick, /disk + /config on it, unplugged, still alive" if not missing else "missing: " + ", ".join(missing))
+
+
+def bootstick_script(m):
+    time.sleep(2.0)
+    m.type("echo before-unplug\n")
+    time.sleep(0.5)
+    m.cmd("device_del bootstick", 1.0)                # pull the stick the system booted from
+    time.sleep(2.0)
+    m.type("ls /disk\n")                          # touches the dead volume: an error, not a panic
+    time.sleep(1.0)
+    m.type("echo alive-after-unplug\n")
+
+
 def main():
     global devs
     qemutest.machine_args = machine_args_usb
@@ -125,6 +173,42 @@ def main():
             if ok and "NTOS: usb kbd input seen" not in text:
                 ok, why = False, "keys did not arrive over USB"
             print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            passed += ok
+            failed += not ok
+        # ---- USB mass storage ----
+        scratch = Path(tmp) / "scratch.img"
+        scratch.write_bytes(bytes(8 * 1024 * 1024))
+        devs = ["-device", "qemu-xhci,id=xhci", "-drive", f"if=none,id=scratch,format=raw,file={scratch},snapshot=on",
+                "-device", "usb-storage,bus=xhci.0,drive=scratch,id=ustick"]
+        io_img = Path(tmp) / "usb-io.img"
+        qemutest.with_cmdline(img, "console=1 disktest=usbio", io_img)
+        for kind in ("bios-hdd", "uefi"):
+            label = f"usb-storage-{kind}"
+            text, err = qemutest.boot(kind, io_img, 2, 90, tmp, lambda t: "alive-after-unplug" in t or "PANIC" in t or "usbio FAIL" in t,
+                                      False, label, script=(r"NTOS: usbio running", storage_script))
+            ok, why = storage_check(text)
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            if not ok:
+                for line in text.splitlines():
+                    if "usb" in line.lower() or "panic" in line.lower():
+                        print("      | " + line)
+            passed += ok
+            failed += not ok
+        devs = []
+        qemutest.machine_args = _orig_machine_args                  # these boot FROM the stick: the machine kinds define it
+        bs_img = Path(tmp) / "usb-bootstick.img"
+        qemutest.with_cmdline(img, "console=1", bs_img)
+        for kind in ("bios-usb", "uefi-usb"):
+            label = f"usb-bootstick-{kind}"
+            qemutest.SNAPSHOT = "on"
+            text, err = qemutest.boot(kind, bs_img, 2, 120, tmp, lambda t: "alive-after-unplug" in t or "PANIC" in t,
+                                      False, label, script=(r"NTOS: persist: /config is saved", bootstick_script))
+            ok, why = bootstick_check(text)
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            if not ok:
+                for line in text.splitlines():
+                    if "usb" in line.lower() or "panic" in line.lower() or "disk" in line.lower():
+                        print("      | " + line)
             passed += ok
             failed += not ok
     print(f"\n{passed} passed, {failed} failed, {passed + failed} total")

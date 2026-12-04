@@ -1,0 +1,167 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* ISO 9660 reader: see iso9660.h. Every length and extent read from the medium is checked against the volume before use. */
+#include "iso9660.h"
+#include <string.h>
+
+#define BLK 2048u
+#define SPB 4u                                  /* 512-byte sectors per block */
+
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
+
+static int rd_blocks(struct iso_vol *v, uint32_t block, uint32_t n, void *buf)
+{
+    return v->io.read(v->io.ctx, v->base + (uint64_t)block * SPB, n * SPB, buf) ? ISO_EIO : 0;
+}
+
+int iso_mount(struct iso_vol *v, const struct iso_io *io, uint64_t base, uint64_t nsect)
+{
+    memset(v, 0, sizeof *v);
+    v->io = *io;
+    v->base = base;
+    uint8_t *b = io->alloc(BLK);
+    if (!b) return ISO_ENOMEM;
+    int r = ISO_EINVAL;
+    for (uint32_t blk = 16; blk < 32 && (uint64_t)(blk + 1) * SPB <= nsect; blk++) {      /* volume descriptors start at block 16 */
+        if (v->io.read(v->io.ctx, base + (uint64_t)blk * SPB, SPB, b)) { r = ISO_EIO; break; }
+        if (memcmp(b + 1, "CD001", 5) != 0 || b[6] != 1) { if (b[0] == 255 && !memcmp(b + 1, "CD001", 5)) break; continue; }
+        if (b[0] == 255) break;                                   /* terminator */
+        if (b[0] != 1) continue;                                  /* primary volume descriptor only */
+        if (le16(b + 128) != BLK) { r = ISO_EINVAL; break; }       /* logical block size */
+        uint32_t blocks = le32(b + 80);
+        const uint8_t *root = b + 156;
+        if (root[0] < 34) { r = ISO_ECORRUPT; break; }
+        v->blocks = blocks;
+        v->root_extent = le32(root + 2);
+        v->root_size = le32(root + 10);
+        if (!blocks || (uint64_t)blocks * SPB > nsect || v->root_extent >= blocks || v->root_size == 0 ||
+            (uint64_t)v->root_extent + (v->root_size + BLK - 1) / BLK > blocks) { r = ISO_ECORRUPT; break; }
+        memcpy(v->label, b + 40, 32);
+        v->label[32] = 0;
+        for (int i = 31; i >= 0 && v->label[i] == ' '; i--) v->label[i] = 0;
+        r = 0;
+        break;
+    }
+    io->release(b);
+    return r;
+}
+
+static uint64_t days_from_civil(int y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    int era = y / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (uint64_t)((int64_t)era * 146097 + (int64_t)doe - 719468);
+}
+
+static uint64_t rec_time(const uint8_t *t)                     /* 7-byte directory record date */
+{
+    unsigned mo = t[1], d = t[2];
+    if (!mo || mo > 12 || !d || d > 31) return 0;
+    uint64_t days = days_from_civil(1900 + t[0], mo, d);
+    int tz = (int8_t)t[6] * 15 * 60;
+    return days * 86400 + (uint64_t)t[3] * 3600 + t[4] * 60 + t[5] - (int64_t)tz;
+}
+
+/* Rock Ridge NM entries in the system use area [su, su + n): the alternate name, if any. Returns its length (0 = none). */
+static size_t rr_name(const uint8_t *su, size_t n, char *out, size_t cap)
+{
+    size_t len = 0;
+    for (size_t o = 0; o + 4 <= n; ) {
+        uint8_t l = su[o + 2];
+        if (l < 4 || o + l > n) break;
+        if (su[o] == 'N' && su[o + 1] == 'M' && l > 5) {
+            uint8_t flags = su[o + 4];
+            if (flags & 6) { o += l; continue; }               /* "." / ".." markers */
+            size_t c = (size_t)l - 5;
+            if (len + c >= cap) c = cap - 1 - len;
+            memcpy(out + len, su + o + 5, c);
+            len += c;
+        }
+        o += l;
+    }
+    out[len] = 0;
+    return len;
+}
+
+int iso_list(struct iso_vol *v, uint32_t extent, uint32_t size, int (*cb)(void *, const struct iso_dirent *), void *arg)
+{
+    if (!size || extent >= v->blocks || (uint64_t)extent + (size + BLK - 1) / BLK > v->blocks) return ISO_ECORRUPT;
+    uint8_t *b = v->io.alloc(BLK);
+    struct iso_dirent *e = v->io.alloc(sizeof *e);
+    if (!b || !e) { if (b) v->io.release(b); if (e) v->io.release(e); return ISO_ENOMEM; }
+    int ret = 0;
+    uint32_t nblk = (size + BLK - 1) / BLK;
+    for (uint32_t k = 0; k < nblk && !ret; k++) {
+        if (rd_blocks(v, extent + k, 1, b)) { ret = ISO_EIO; break; }
+        uint32_t limit = size - k * BLK < BLK ? size - k * BLK : BLK;
+        for (uint32_t o = 0; o < limit; ) {
+            uint32_t len = b[o];
+            if (len == 0) break;                                    /* records never cross a block: the rest of it is padding */
+            if (len < 34 || o + len > BLK) { ret = ISO_ECORRUPT; break; }
+            const uint8_t *r = b + o;
+            uint32_t nl = r[32];
+            if (33 + nl > len) { ret = ISO_ECORRUPT; break; }
+            o += len;
+            if (nl == 1 && (r[33] == 0 || r[33] == 1)) continue;    /* "." and ".." */
+            memset(e, 0, sizeof *e);
+            e->extent = le32(r + 2);
+            e->size = le32(r + 10);
+            e->is_dir = (r[25] & 2) != 0;
+            e->mtime = rec_time(r + 18);
+            if (r[25] & 1) continue;                                /* hidden */
+            if (e->extent >= v->blocks || (!e->is_dir && e->size && (uint64_t)e->extent + (e->size + BLK - 1) / BLK > v->blocks)) continue;
+            size_t su_off = 33 + nl + ((nl & 1) ? 0 : 1);           /* the name field is padded to an even record length */
+            size_t rn = su_off < len ? rr_name(r + su_off, len - su_off, e->name, sizeof e->name) : 0;
+            if (!rn) {                                              /* plain ISO name: strip ";version" and a trailing dot */
+                size_t m = nl < sizeof e->name - 1 ? nl : sizeof e->name - 1;
+                memcpy(e->name, r + 33, m);
+                e->name[m] = 0;
+                char *semi = strchr(e->name, ';');
+                if (semi) *semi = 0;
+                size_t l2 = strlen(e->name);
+                if (l2 > 1 && e->name[l2 - 1] == '.') e->name[l2 - 1] = 0;
+                if (!e->name[0]) continue;
+            }
+            if (strchr(e->name, '/')) continue;
+            ret = cb(arg, e);
+            if (ret) break;
+        }
+    }
+    v->io.release(b);
+    v->io.release(e);
+    return ret;
+}
+
+int iso_read(struct iso_vol *v, uint32_t extent, uint32_t size, uint64_t off, void *buf, size_t n)
+{
+    if (off >= size || !n) return 0;
+    if (n > size - off) n = (size_t)(size - off);
+    if (extent >= v->blocks || (uint64_t)extent + ((uint64_t)size + BLK - 1) / BLK > v->blocks) return ISO_ECORRUPT;
+    uint64_t byte0 = (uint64_t)extent * BLK + off;                  /* byte position on the volume */
+    uint8_t *out = buf;
+    size_t done = 0;
+    uint8_t *sec = 0;
+    while (done < n) {
+        uint64_t pos = byte0 + done;
+        uint32_t so = (uint32_t)(pos % 512);
+        uint64_t s = pos / 512;
+        size_t whole = so == 0 ? (n - done) / 512 : 0;
+        if (whole) {                                                /* whole sectors straight into the caller's buffer */
+            if (whole > 128) whole = 128;
+            if (v->io.read(v->io.ctx, v->base + s, (uint32_t)whole, out + done)) { if (sec) v->io.release(sec); return ISO_EIO; }
+            done += whole * 512;
+        } else {
+            if (!sec && !(sec = v->io.alloc(512))) return ISO_ENOMEM;
+            if (v->io.read(v->io.ctx, v->base + s, 1, sec)) { v->io.release(sec); return ISO_EIO; }
+            size_t c = 512 - so < n - done ? 512 - so : n - done;
+            memcpy(out + done, sec + so, c);
+            done += c;
+        }
+    }
+    if (sec) v->io.release(sec);
+    return (int)done;
+}
