@@ -20,7 +20,7 @@ from toolchain import tool  # noqa: E402
 OUT = ROOT / "build" / "host"
 OS_ONLY = ("fs_ntos.c", "ntos_app.c")                 # need the NTOS user runtime
 HOST_APPS = ("editor", "imgview", "files", "settings", "video")   # apps/guibox/<name>.c; guibox/main.c is the OS entry point
-GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) + sorted((ROOT / "gui" / "video").glob("*.c")) + [ROOT / "kernel" / "power.c", ROOT / "kernel" / "keymap.c", ROOT / "lib" / "netconf.c"] +
+GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) + sorted((ROOT / "gui" / "video").glob("*.c")) + [ROOT / "kernel" / "power.c", ROOT / "kernel" / "keymap.c", ROOT / "kernel" / "usb" / "hid.c", ROOT / "lib" / "netconf.c"] +
        sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
        [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +
        [ROOT / "apps" / "guibox" / (d + ".c") for d in HOST_APPS] +
@@ -49,10 +49,10 @@ def build():
          "-o", OUT / "demo_wm.exe", "-luser32", "-lgdi32"])
     san = ["-fsanitize=undefined", "-fno-sanitize-recover=undefined"]
     try:
-        run([clang, *common, *san, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "hostfs.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_apps.c", ROOT / "host" / "test_main.c",
+        run([clang, *common, *san, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "hostfs.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_apps.c", ROOT / "host" / "test_hid.c", ROOT / "host" / "test_main.c",
              "-o", OUT / "ntos_host_test.exe", "-luser32", "-lgdi32"], stderr=subprocess.DEVNULL)
     except SystemExit:
-        run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "hostfs.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_apps.c", ROOT / "host" / "test_main.c",
+        run([clang, *common, *GUI, ROOT / "host" / "win_shim.c", ROOT / "host" / "wm_host.c", ROOT / "host" / "hostfs.c", ROOT / "host" / "test_wm.c", ROOT / "host" / "test_apps.c", ROOT / "host" / "test_hid.c", ROOT / "host" / "test_main.c",
              "-o", OUT / "ntos_host_test.exe", "-luser32", "-lgdi32"])
     print("host build OK ->", OUT)
 

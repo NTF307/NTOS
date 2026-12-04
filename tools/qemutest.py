@@ -79,9 +79,12 @@ def with_cmdline(img_path, text, out_path, extra_files=None):
 SNAPSHOT = "on"                                                  # "off" only for tests that read the disk image back
 
 
+VGA = "VGA,edid=off"                                             # no EDID: the loaders keep 1024x768 (GUI tests click at fixed spots)
+
+
 def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", hostfwd=None, extra=None):
     mon = f"tcp:127.0.0.1:{monitor_port},server,nowait" if monitor_port else "none"
-    base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon]
+    base = ["-m", "256M", "-smp", str(smp), "-display", "none", "-no-reboot", "-monitor", mon, "-vga", "none", "-device", VGA]
     if cpu:
         base += ["-cpu", cpu]
     if nic:                                                      # user-mode networking: gateway 10.0.2.2, DNS 10.0.2.3
@@ -113,10 +116,36 @@ def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", 
             "-device", "ich9-ahci,id=ahci",
             "-drive", f"if=none,id=hd,format=raw,file={img},snapshot={SNAPSHOT}",
             "-device", "ide-hd,drive=hd,bus=ahci.0"]
+    if kind == "bios-usb":                                       # SeaBIOS booting from a USB stick on qemu-xhci
+        return base + ["-device", "qemu-xhci,id=xhci",
+                       "-drive", f"if=none,id=stick,format=raw,file={img},snapshot={SNAPSHOT}",
+                       "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,id=bootstick"]
+    if kind == "uefi-usb":                                       # OVMF booting from a USB stick on qemu-xhci
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-device", "qemu-xhci,id=xhci",
+            "-drive", f"if=none,id=stick,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0,id=bootstick"]
+    if kind == "bios-nvme":                                      # SeaBIOS booting from an NVMe SSD
+        return base + ["-drive", f"if=none,id=nv,format=raw,file={img},snapshot={SNAPSHOT}",
+                       "-device", "nvme,serial=ntos0,drive=nv,bootindex=0"]
+    if kind == "uefi-nvme":                                      # OVMF booting from an NVMe SSD
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-drive", f"if=none,id=nv,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "nvme,serial=ntos0,drive=nv,bootindex=0"]
     raise ValueError(kind)
 
 
-DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata")                # ATA PIO, AHCI under BIOS, AHCI under UEFI
+DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme")   # ATA PIO, AHCI, USB stick on xHCI, NVMe: BIOS and UEFI
 LAST_REASON = ""                                                 # why the last boot() stopped: done / exited / stalled / timeout
 
 
@@ -1107,7 +1136,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1198,7 +1227,7 @@ def main():
             with_cmdline(IMG, "disktest=1", disk_img)
             exp = {"/disk/NTOS.SYS": ROOT / "build" / "NTOS.SYS.ntlz", "/disk/ramdisk.img": ROOT / "build" / "RAMDISK.IMG.ntlz",
                    "/disk/EFI/BOOT/BOOTX64.EFI": ROOT / "build" / "BOOTX64.EFI"}
-            for kind in DISK_KINDS:
+            for kind in DISK_KINDS + ("bios-floppy",):
                 text, err = boot(kind, disk_img, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp,
                                  lambda t: "FAIL" in t or "PANIC" in t or "NTOS: disktest ok" in t,
                                  a.verbose, f"disk-{kind}")
@@ -1213,14 +1242,16 @@ def main():
                 report(f"disk {kind}", ok, info, text, err)
         if want("persist"):                      # data written by one boot is there after the next one (disk image NOT in snapshot mode)
             global SNAPSHOT
-            for kind in DISK_KINDS:
+            for kind in DISK_KINDS + ("bios-floppy",):
                 for variant, mode in (("synced", "persist"), ("unsynced", "persist-nosync")):
+                    if kind == "bios-floppy" and variant == "unsynced":
+                        continue                                           # writes take minutes on the floppy; one variant is enough there
                     pimg = Path(tmp) / f"ntos-persist-{variant}.img"
                     with_cmdline(IMG, "disktest=" + mode, pimg)
                     SNAPSHOT = "off"
                     try:
-                        t1, e1 = boot(kind, pimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist write" in t or "PANIC" in t, a.verbose, f"persist1-{variant}")
-                        t2, e2 = boot(kind, pimg, 2, a.timeout or (180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist verify" in t or "PANIC" in t, a.verbose, f"persist2-{variant}")
+                        t1, e1 = boot(kind, pimg, 2, a.timeout or (900 if kind == "bios-floppy" else 180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist write" in t or "PANIC" in t, a.verbose, f"persist1-{variant}", stall=300 if kind == "bios-floppy" else None)
+                        t2, e2 = boot(kind, pimg, 2, a.timeout or (900 if kind == "bios-floppy" else 180 if kind.startswith("uefi") else 100), tmp, lambda t: "persist verify" in t or "PANIC" in t, a.verbose, f"persist2-{variant}", stall=300 if kind == "bios-floppy" else None)
                     finally:
                         SNAPSHOT = "on"
                     ok = "NTOS: persist write ok" in t1 and "NTOS: persist verify ok" in t2
@@ -1257,9 +1288,74 @@ def main():
                         if "NTOS: disk: /disk = " not in t2:
                             bad.append("the volume after the last power cut does not mount")
                 report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
+        if want("cdrom"):                        # ATAPI CD-ROM (QEMU ide-cd) with an ISO 9660 image, read-only at /cdrom
+            import zlib
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            files = {"readme.txt": b"hello from the cd\n" * 50, "data/Long File Name.bin": bytes(range(256)) * 37,
+                     "data/deep/er/big.bin": bytes((i * 7 + i // 251) & 255 for i in range(300000))}
+            iso = Path(tmp) / "test.iso"
+            iso.write_bytes(mkiso.make(files))
+            cimg = Path(tmp) / "ntos-cdrom.img"
+            with_cmdline(IMG, "disktest=cdrom", cimg)
+            for kind in ("bios-hdd",):                   # legacy IDE channel only (the q35 board has AHCI: no ATAPI there)
+                text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
+                                 extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
+                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD mounted at /cdrom; 3 files (Rock Ridge name, nested dir, 300 kB) read back with the right size and CRC32"
+                for path, data in files.items():
+                    want_line = f"cdtest file /cdrom/{path} size={len(data)} crc={zlib.crc32(data):08x}"
+                    if ok and want_line not in text:
+                        ok, info = False, "missing/different: " + want_line
+                if not ok and "NTOS: cdtest ok" not in text:
+                    info = "no 'NTOS: cdtest ok' / no /cdrom mount"
+                report(f"cdrom {kind}", ok, info, text, err)
+        if want("logdisk"):                      # log=disk: the boot log is written to /disk/LOG.TXT as it happens; the previous one is kept as LOG.OLD
+            import fatcheck
+            for kind in ("bios-hdd", "uefi-usb", "bios-floppy"):
+                limg = Path(tmp) / f"ntos-log-{kind}.img"
+                with_cmdline(IMG, "log=disk", limg)
+                SNAPSHOT = "off"
+                try:
+                    t1, e1 = boot(kind, limg, 2, a.timeout or (900 if kind == "bios-floppy" else 150), tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "log1", stall=300 if kind == "bios-floppy" else None)
+                    time.sleep(0.5)
+                    errs1, tree1, _ = fatcheck.check(limg.read_bytes(), strict=False)
+                    t2, e2 = boot(kind, limg, 2, a.timeout or (900 if kind == "bios-floppy" else 150), tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "log2", stall=300 if kind == "bios-floppy" else None)
+                    time.sleep(0.5)
+                    errs2, tree2, _ = fatcheck.check(limg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+
+                def get(tree, name):
+                    return next((v for k, v in tree.items() if k.upper() == name), b"").decode("utf-8", "replace")
+                log1, log2, old2 = get(tree1, "LOG.TXT"), get(tree2, "LOG.TXT"), get(tree2, "LOG.OLD")
+                need = ["NTOS: kernel ok", "NTOS: disk: /disk = ", "log=disk: writing the log", "NTOS: irq ok"]
+                miss1 = [n for n in need if n not in log1]
+                ok = not errs1 and not errs2 and not miss1 and "NTOS: kernel ok" in log2 and "NTOS: kernel ok" in old2 and old2.count("NTOS: kernel ok") == 1 and log2.count("NTOS: kernel ok") == 1
+                info = (f"boot 1 wrote {len(log1)} bytes of log to /disk/LOG.TXT (fatcheck clean); boot 2 kept it as LOG.OLD ({len(old2)} bytes) "
+                        f"and wrote a fresh LOG.TXT ({len(log2)} bytes)") if ok else \
+                       f"missing in LOG.TXT: {miss1} | LOG.TXT {len(log1)} B, after boot 2: LOG.TXT {len(log2)} B LOG.OLD {len(old2)} B | fatcheck {errs1[:1]} {errs2[:1]}"
+                report(f"log=disk {kind}", ok, info, t1 + t2, e1 + e2)
+        if want("configq"):                      # /config saves still queued in the write-behind thread when the power goes
+            import fatcheck
+            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", " persist-async")):
+                cimg = Path(tmp) / f"ntos-configq-{kind}.img"
+                with_cmdline(IMG, "disktest=configq" + extra_cmd, cimg)
+                SNAPSHOT = "off"
+                try:
+                    t1, e1 = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "configq write" in t or "PANIC" in t, a.verbose, "configq1")
+                    errs, tree, finfo = fatcheck.check(cimg.read_bytes(), strict=False)          # the image as the power cut left it
+                    t2, e2 = boot(kind, cimg, 2, a.timeout or 150, tmp, lambda t: "configq verify" in t or "PANIC" in t, a.verbose, "configq2", stall=60)
+                finally:
+                    SNAPSHOT = "on"
+                m = re.search(r"configq write ok pending=(\d+)", t1)
+                v = re.search(r"configq verify ok restored=(\d+)", t2)
+                ok = bool(m) and bool(v) and not errs and (kind != "bios-floppy" or int(m.group(1)) > 0)
+                info = (f"12 /config files queued ({m.group(1) if m else '?'} still pending when the power was cut), image fatcheck clean; "
+                        f"boot 2 restored {v.group(1) if v else '?'} of them, each complete") if ok else                        f"write: {m.group(0) if m else 'no result'} | verify: {v.group(0) if v else 'no result'} | fatcheck: {errs[:2]}"
+                report(f"config queue power cut {kind}", ok, info, t1 + t2, e1 + e2)
         if want("config"):                       # /config written through to the boot medium and restored by the next boot
             import fatcheck
-            for kind in DISK_KINDS:
+            for kind in DISK_KINDS + ("bios-floppy",):                      # the floppy: FDC driver, one revolution per sector write
                 cimg = Path(tmp) / f"ntos-config-{kind}.img"
                 with_cmdline(IMG, "disktest=config", cimg)
                 SNAPSHOT = "off"
@@ -1308,6 +1404,75 @@ def main():
                              a.verbose, "netcfg", script=(r"ntos:/> ", netcfg_script), cpu="max")
             ok, info = check_netcfg(text)
             report("net config (static, dhcp)", ok, info, text, err)
+        if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
+            global VGA
+            cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
+                     ("bios-floppy", "VGA,edid=on,xres=1600,yres=900", "res=1280x1024", (1280, 1024), "res= beats EDID"),
+                     ("bios-floppy", "VGA,edid=on,xres=2560,yres=1440", None, (1920, 1080), "EDID 2560x1440 -> capped, same aspect"),
+                     ("uefi", "VGA,edid=on,xres=1600,yres=900", "res=1280x1024", (1280, 1024), "res= on UEFI"),
+                     ("uefi", "VGA,edid=on,xres=1600,yres=900", None, None, "EDID on UEFI (if the firmware exposes it)")]
+            saved_vga = VGA
+            try:
+                for kind, vga, cmd, want_wh, what in cases:
+                    VGA = vga
+                    dimg = IMG
+                    if cmd:
+                        dimg = Path(tmp) / f"ntos-disp-{cmd[4:]}.img"
+                        with_cmdline(IMG, cmd, dimg)
+                    text, err = boot(kind, dimg, 1, a.timeout or (180 if kind == "uefi" else 90), tmp,
+                                     lambda t: "desktop ok" in t or "PANIC" in t, a.verbose, f"display-{kind}")
+                    m = re.search(r"kernel ok source=\w+ fb=(\d+)x(\d+)", text)
+                    got = (int(m.group(1)), int(m.group(2))) if m else None
+                    if want_wh is None:                  # informational: OVMF may not publish EDID to the loader
+                        ok = got in ((1600, 900), (1024, 768))
+                        info = f"{what}: {got[0]}x{got[1]}" if got else "no kernel-ok line"
+                    else:
+                        ok = got == want_wh and "desktop ok" in text
+                        info = f"{what}: {got[0]}x{got[1]}, desktop up" if ok else f"{what}: wanted {want_wh}, got {got}"
+                    report(f"display {kind} {what}", ok, info, text, err)
+                # live switch after boot (bochs DISPI driver): the device mode really changes, the desktop follows
+                for kind, vga, dname in (("bios-floppy", "VGA,edid=off", "bochs-dispi"), ("uefi", "VGA,edid=off", "bochs-dispi"),
+                                         ("bios-floppy", "vmware-svga", "vmware-svga"), ("uefi", "vmware-svga", "vmware-svga")):
+                    VGA = vga
+                    limg = Path(tmp) / "ntos-mode.img"
+                    with_cmdline(IMG, "mode=1280x720", limg)
+                    shot = Path(tmp) / f"mode-{kind}-{dname}.ppm"
+                    shot2 = Path(tmp) / f"mode-{kind}-{dname}-ptr.ppm"
+
+                    def live(m, shot=shot, shot2=shot2):
+                        time.sleep(2.0)
+                        m.screendump(str(shot))
+                        m.move_abs(1270, 710, 1280, 720)           # absolute pointer (vmmouse), then relative (PS/2): both
+                        m.move(2000, 2000)                         # must reach the new bottom-right corner, past 1024x768
+                        time.sleep(1.0)
+                        m.screendump(str(shot2))
+                        if a.verbose:
+                            shutil.copy(shot2, Path("build") / shot2.name)
+                    text, err = boot(kind, limg, 1, a.timeout or (180 if kind == "uefi" else 90), tmp,
+                                     lambda t: "desktop: display" in t or "PANIC" in t, a.verbose, f"mode-{kind}-{dname}",
+                                     script=(r"desktop: display", live))
+                    ptr = False                                    # the cursor moved into the area only the new mode has
+                    if shot.exists() and shot2.exists():
+                        p1, p2 = shot.read_bytes(), shot2.read_bytes()
+                        if len(p1) == len(p2) >= 1280 * 720 * 3:
+                            off = len(p1) - 1280 * 720 * 3
+                            ptr = any(p1[off + (y * 1280 + x) * 3:off + (y * 1280 + x) * 3 + 3] !=
+                                      p2[off + (y * 1280 + x) * 3:off + (y * 1280 + x) * 3 + 3]
+                                      for y in range(600, 720) for x in range(1150, 1280))
+                    dims = None
+                    if shot.exists():
+                        hdr = shot.read_bytes()[:32].split()
+                        if len(hdr) >= 3 and hdr[0] == b"P6":
+                            dims = (int(hdr[1]), int(hdr[2]))
+                    ok = (f"NTOS: display: 1280x720 ({dname})" in text and "desktop: display 1280x720 set" in text
+                          and dims == (1280, 720) and ptr)
+                    report(f"display live mode {kind} {dname}", ok,
+                           f"booted 1024x768, switched live to 1280x720 ({dname}): device mode 1280x720, desktop resized, "
+                           "pointer reaches the new corner"
+                           if ok else f"switch failed: screen {dims}, pointer in new area {ptr}, log: {[l for l in text.splitlines() if 'display' in l][-3:]}",
+                           text, err)
+            finally:
+                VGA = saved_vga
         if want("netboot"):                      # boot 1 saves /config/network.conf from the shell; boot 2: init applies it at once
             nb_img = Path(tmp) / "ntos-netboot.img"
             with_cmdline(IMG, "console=1", nb_img)
@@ -1571,6 +1736,22 @@ def main():
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"audio {card} {kind} {what}", ok, info, text, err)
+        if want("mediakeys"):                                   # volume keys work globally; PS/2 5-button mouse found
+            wav = Path(tmp) / "cap-media.wav"
+
+            def keys(m):
+                time.sleep(1.0)
+                for k in ("volumedown", "volumedown", "audiomute", "audiomute", "volumeup"):
+                    m.cmd("sendkey " + k, 0.4)
+                time.sleep(1.0)
+            text, err = boot("bios-floppy", IMG, 1, a.timeout or 90, tmp,
+                             lambda t: "PANIC" in t or t.count("NTOS: audio: volume") >= 5, a.verbose, "mediakeys",
+                             extra=audio_args("intel-hda", wav), script=(r"NTOS: desktop ok", keys))
+            vols = re.findall(r"NTOS: audio: volume (\d+)%", text)
+            ok = vols == ["95", "90", "0", "90", "95"] and "5-button" in text
+            report("mediakeys bios-floppy", ok,
+                   "Volume -/-/Mute/Mute/+ gave 95 90 0 90 95 %; PS/2 IntelliMouse Explorer (back/forward buttons) detected"
+                   if ok else f"volumes {vols}, 5-button mouse {'5-button' in text}", text, err)
         if want("tls"):
             if not internet_up():
                 print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")

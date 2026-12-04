@@ -662,6 +662,13 @@ void proc_start_init(int gui)
         arg[k] = 0;
         if (k > 12) kargs_add(&a, arg);
     }
+    {   const char *u = cmdline_get("mode");              /* mode=WxH: the desktop switches to it live once it is up (qemutest) */
+        char arg[24] = "--mode=";
+        size_t k = strlen(arg);
+        while (u && *u && *u != ' ' && k < sizeof arg - 1) arg[k++] = *u++;
+        arg[k] = 0;
+        if (k > 7) kargs_add(&a, arg);
+    }
     {   const char *u = cmdline_get("claudetest");        /* claudetest=BASE_URL: init runs a one-shot claude against a mock server (qemutest) */
         char arg[160] = "--claudetest=";
         size_t k = strlen(arg);

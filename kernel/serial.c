@@ -7,6 +7,23 @@
 static ntos_spinlock serial_lock = SPINLOCK_INIT;
 static char last_char;
 
+/* Everything printed to the serial log is also kept here (the last 64 KiB), for log=disk (logdisk.c). */
+#define KLOG_SIZE 65536
+static char klog[KLOG_SIZE];
+static volatile uint64_t klog_total;
+
+size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost)
+{
+    uint64_t total = klog_total;
+    *lost = 0;
+    if (total - *pos > KLOG_SIZE) { *pos = total - KLOG_SIZE; *lost = 1; }
+    size_t n = (size_t)(total - *pos);
+    if (n > max) n = max;
+    for (size_t i = 0; i < n; i++) out[i] = klog[(*pos + i) % KLOG_SIZE];
+    *pos += n;
+    return n;
+}
+
 void serial_init(void)
 {
     outb(COM1 + 1, 0x00);   /* no interrupts */
@@ -26,6 +43,8 @@ static void raw_putc(char c)
 
 void serial_putc(char c)
 {
+    klog[klog_total % KLOG_SIZE] = c;
+    klog_total++;
     if (c == '\n' && last_char != '\r') raw_putc('\r');
     raw_putc(c);
     last_char = c;

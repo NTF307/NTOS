@@ -716,6 +716,32 @@ void wm_set_work_area(struct wm *wm, const struct ntos_rect *r)
         if (wm->order[i]->maximized) apply_outer(wm, wm->order[i], wm->work, true);
 }
 
+void wm_screen_changed(struct wm *wm)
+{
+    struct ntos_rect full = ntos_rect_make(0, 0, wm->screen->width, wm->screen->height);
+    struct ntos_rect work;
+    if (!ntos_rect_intersect(&wm->work, &full, &work) || work.w < full.w / 2 || work.h < full.h / 2) work = full;
+    wm->work = work;
+    for (int i = 0; i < wm->n; i++) {
+        struct wm_win *w = wm->order[i];
+        if (w->flags & NTOS_WIN_DESKTOP) apply_outer(wm, w, full, true);
+        else if (w->maximized) apply_outer(wm, w, wm->work, true);
+        else {
+            struct ntos_rect r = w->r;
+            if (r.w > full.w) r.w = full.w;                 /* bigger than the new screen: shrink to fit */
+            if (r.h > full.h) r.h = full.h;
+            if (r.x + r.w > full.w) r.x = full.w - r.w;
+            if (r.y + r.h > full.h) r.y = full.h - r.h;
+            if (r.x < 0) r.x = 0;
+            if (r.y < 0) r.y = 0;
+            apply_outer(wm, w, clamp_pos(wm, r, w), true);
+        }
+    }
+    wm->mx = clamp_i(wm->mx, 0, full.w - 1);
+    wm->my = clamp_i(wm->my, 0, full.h - 1);
+    wm_damage_all(wm);
+}
+
 void wm_screen_info(const struct wm *wm, struct ntos_screen_info *o)
 {
     memset(o, 0, sizeof *o);

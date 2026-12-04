@@ -32,6 +32,13 @@ def main():
     else:
         passed += 1
 
+    r = run("hid")
+    print(r.stdout.strip() or r.stderr.strip())
+    if r.returncode:
+        failed += 1; fails.append("hid tests")
+    else:
+        passed += 1
+
     r = run("wm")
     print(r.stdout.strip() or r.stderr.strip())
     if r.returncode:

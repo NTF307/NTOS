@@ -41,7 +41,7 @@ struct hostaudio {
 
 struct hostwm {
     struct ntos_surface screen;
-    uint32_t *screen_mem;
+    uint32_t *screen_mem; int screen_cap_w, screen_cap_h;   /* room for live mode changes (fake display driver) */
     struct wm *wm;
     struct ntos_wm_client cl;
     struct shell sh;
@@ -63,9 +63,10 @@ struct hostwm {
     struct app_settings settings;
     struct app_audio audio;
     struct hostaudio au;
-    char kbd[16]; int kbd_sets;
+    char kbd[16]; int kbd_sets;                       /* fake keyboard layout: active id, number of successful sets */
     struct ntos_net_info net; struct ntos_net_config net_saved; int net_sets, net_fail;  /* fake NIC: live state, saved choice */
-    int volume, vol_sets, no_sound;                   /* fake master volume (percent); no_sound: -ENODEV                       /* fake keyboard layout: active id, number of successful sets */
+    int volume, vol_sets, no_sound;                   /* fake master volume (percent); no_sound: -ENODEV */
+    int no_display_driver, disp_sets;                 /* fake display driver: modes 1920x1080..800x600; sets resize the screen */
     char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;
     struct app *real[HOSTWM_MAX_REAL]; int nreal;
