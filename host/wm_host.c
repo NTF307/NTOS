@@ -398,7 +398,7 @@ void hostwm_key(struct hostwm *h, uint32_t key, uint32_t cp, uint16_t mods, int 
 
 void hostwm_set_theme(struct hostwm *h, const struct ntos_theme *th)
 {
-    wm_set_dark(h->wm, th == &ntos_theme_dark);
+    wm_set_dark(h->wm, th->is_dark);
     if (h->sh.bar) shell_set_theme(&h->sh, th);
     for (int i = 0; i < h->napps; i++) fakeapp_draw(&h->apps[i]);
 }

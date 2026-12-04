@@ -17,19 +17,26 @@ void app_invalidate(struct app *a) { a->dirty = 1; }
 void app_quit(struct app *a) { a->quit = 1; }
 int  app_modal(const struct app *a) { return a->nov > 0; }
 
-void app_set_dark(struct app *a, int dark)
+uint32_t app_theme_code(const struct app *a)
 {
-    if (a->env->wm.set_dark) a->env->wm.set_dark(a->env->wm.ctx, dark);
+    return a->env->wm.get_theme ? a->env->wm.get_theme(a->env->wm.ctx) : 0;
 }
 
-int app_is_dark(const struct app *a)
+void app_set_theme_code(struct app *a, uint32_t code)
 {
-    return a->env->wm.get_dark ? a->env->wm.get_dark(a->env->wm.ctx) : 0;
+    if (a->env->wm.set_theme) a->env->wm.set_theme(a->env->wm.ctx, code & NTOS_THEME_MASK);
 }
+
+void app_set_dark(struct app *a, int dark)
+{
+    app_set_theme_code(a, (app_theme_code(a) & ~1u) | (dark ? 1u : 0u));
+}
+
+int app_is_dark(const struct app *a) { return (int)NTOS_THEME_IS_DARK(app_theme_code(a)); }
 
 const struct ntos_theme *app_theme(const struct app *a)
 {
-    return app_is_dark(a) ? &ntos_theme_dark : &ntos_theme_light;
+    return ntos_theme_for_code(app_theme_code(a));
 }
 
 int app_hot(const struct app *a, const struct ntos_rect *r)
@@ -875,7 +882,7 @@ struct app *app_create(const struct app_env *env, const struct app_def *def, con
     d.flags = NTOS_WIN_DECORATED | NTOS_WIN_RESIZABLE | def->win_flags;
     a->win = env->wm.create(env->wm.ctx, &d);
     if (a->win <= 0) { env->realloc(env->ctx, a, 0); return NULL; }
-    a->dark_seen = app_is_dark(a);
+    a->theme_seen = app_theme_code(a);
     env->wm.set(env->wm.ctx, a->win, NTOS_WINP_ICON, (uint64_t)ntos_icon_for_app_id(def->id) + 1);   /* taskbar icon */
     if (def->init && def->init(a, arg) < 0) {
         env->wm.destroy(env->wm.ctx, a->win);
@@ -894,8 +901,8 @@ int app_pump(struct app *a)
     struct ntos_event e;
     while (!a->quit && env->wm.next_event(env->wm.ctx, a->win, &e)) dispatch(a, &e);
     if (a->quit) return 0;
-    int dark = app_is_dark(a);
-    if (dark != a->dark_seen) { a->dark_seen = dark; a->dirty = 1; }
+    uint32_t code = app_theme_code(a);
+    if (code != a->theme_seen) { a->theme_seen = code; a->dirty = 1; }
     if (a->wants_blink || a->nov) {
         uint64_t ph = a->now / 530;
         if (ph != a->blink_phase) { a->blink_phase = ph; a->blink_on = !a->blink_on; a->dirty = 1; }

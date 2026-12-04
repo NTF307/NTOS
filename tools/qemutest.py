@@ -1076,7 +1076,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1364,6 +1364,14 @@ def main():
                     f"speed 11 refused; devices lists the e1000 NIC and fd0; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
                    f"log: {[l for l in text.splitlines() if 'input:' in l or 'time' in l or 'mouse' in l][-6:]}"
             report("sysconf (mouse, clock, internet time)", ok, info, text, err)
+        if want("theme"):                        # Settings > Appearance saved in /config/desktop.conf: applied at boot
+            th_img = Path(tmp) / "ntos-theme.img"
+            with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=3\n"})
+            text, err = boot("bios-floppy", th_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: theme" in t, a.verbose, "theme")
+            ok = "NTOS: desktop: theme dark accent=teal wallpaper=Fox" in text
+            line = re.search(r"NTOS: desktop: theme.*", text)
+            report("theme from desktop.conf (dark, accent, wallpaper)", ok, line.group(0) if line else "no theme line", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),

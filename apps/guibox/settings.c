@@ -10,6 +10,7 @@
 #include "../../gui/app/apps.h"
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
+#include "../../gui/logo.h"
 
 enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_ABOUT, P_COUNT };
 static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
@@ -112,6 +113,52 @@ static struct ntos_rect card_rect(struct app *a, int i)
 {
     struct ntos_rect m = main_rect(a);
     return ntos_rect_make(m.x + i * (CARD_W + NTOS_SPACE_L), m.y + 74, CARD_W, CARD_H);
+}
+
+/* accent swatches (circles, radius 13) and wallpaper tiles under the light/dark cards */
+#define SW_R 13
+static struct ntos_rect accent_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x + i * 40, m.y + 74 + CARD_H + 76, 2 * SW_R, 2 * SW_R);
+}
+
+static struct ntos_rect wall_rect(struct app *a, int i)
+{
+    struct ntos_rect m = main_rect(a);
+    return ntos_rect_make(m.x + i * 112, m.y + 74 + CARD_H + 144, 100, 56);
+}
+
+static void set_theme_part(struct app *a, int accent, int wall)    /* -1 = keep */
+{
+    uint32_t c = app_theme_code(a);
+    if (accent < 0) accent = (int)NTOS_THEME_ACCENT(c);
+    if (wall < 0) wall = (int)NTOS_THEME_WALL(c);
+    uint32_t n = NTOS_THEME_CODE(NTOS_THEME_IS_DARK(c), accent, wall);
+    if (n != c) app_set_theme_code(a, n);
+    app_invalidate(a);
+}
+
+/* a small picture of each wallpaper style in the current theme (the shell draws the real one) */
+static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r, int style)
+{
+    struct ntos_rect old = ntos_gc_push_clip(gc, r);
+    if (style == NTOS_WALL_SOLID) ntos_fill_rect(gc, r, th->desktop_bottom);
+    else ntos_gradient_v(gc, r, th->desktop_top, th->desktop_bottom);
+    if (style == NTOS_WALL_SHAPES) {
+        struct ntos_rect c1 = ntos_rect_make(r->x + r->w * 62 / 100, r->y - r->h / 4, r->h * 3 / 4, r->h * 3 / 4);
+        struct ntos_rect c2 = ntos_rect_make(r->x - r->h / 5, r->y + r->h / 2, r->h, r->h);
+        ntos_round_rect(gc, &c1, c1.w / 2, ntos_scale_alpha(th->accent, 46), 0);
+        ntos_round_rect(gc, &c2, c2.w / 2, ntos_scale_alpha(th->accent_soft, 120), 0);
+    } else if (style == NTOS_WALL_FOX) {
+        int lh = r->h / 2, lw = ntos_logo_width(lh);
+        struct ntos_rect g = ntos_rect_make(r->x + r->w / 2 - lh, r->y + r->h / 2 - lh, lh * 2, lh * 2);
+        ntos_round_rect(gc, &g, g.w / 2, ntos_scale_alpha(th->accent_soft, 110), 0);
+        ntos_logo_draw(gc, th, th->is_dark ? NTOS_LOGO_DARK : NTOS_LOGO_LIGHT, r->x + r->w / 2 - lw / 2, r->y + r->h / 2 - lh / 2, lh);
+    }
+    struct ntos_rect bar = ntos_rect_make(r->x, r->y + r->h - 7, r->w, 7);
+    ntos_fill_rect(gc, &bar, th->taskbar);
+    ntos_gc_restore_clip(gc, old);
 }
 
 static void circle(struct ntos_gc *gc, int cx, int cy, int r, ntos_color fill, ntos_color border)
@@ -1092,10 +1139,31 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
             struct ntos_rect outer = ntos_rect_inset(c, -4);
             if (sel) ntos_round_rect(gc, &outer, 11, 0, th->accent);
             else if (app_hot(a, &c)) ntos_round_rect(gc, &outer, 11, 0, th->border);
-            preview(gc, i ? &ntos_theme_dark : &ntos_theme_light, &c);
+            preview(gc, ntos_theme_get(i, (int)NTOS_THEME_ACCENT(app_theme_code(a))), &c);
             circle(gc, c.x + 12, c.y + c.h + 24, 7, sel ? th->accent : th->bg, sel ? 0 : th->border);
             if (sel) circle(gc, c.x + 12, c.y + c.h + 24, 3, th->accent_text, 0);
             ntos_font_draw(gc, f, c.x + 28, c.y + c.h + 24 - ntos_font_height(f) / 2, i ? "Dark" : "Light", -1, th->text);
+        }
+        uint32_t code = app_theme_code(a);
+        ntos_font_draw(gc, bold, m.x, m.y + 74 + CARD_H + 50, "Accent colour", -1, th->text);
+        for (int i = 0; i < NTOS_ACCENT_COUNT; i++) {
+            struct ntos_rect r = accent_rect(a, i);
+            const struct ntos_theme *v = ntos_theme_get(th->is_dark, i);
+            int sel = (int)NTOS_THEME_ACCENT(code) == i, cx = r.x + SW_R, cy = r.y + SW_R;
+            if (sel || app_hot(a, &r)) circle(gc, cx, cy, SW_R + 4, 0, sel ? th->text : th->border);
+            circle(gc, cx, cy, SW_R, v->accent, 0);
+            if (sel) circle(gc, cx, cy, 4, v->accent_text, 0);
+        }
+        ntos_font_draw(gc, bold, m.x, m.y + 74 + CARD_H + 118, "Wallpaper", -1, th->text);
+        for (int i = 0; i < NTOS_WALL_COUNT; i++) {
+            struct ntos_rect r = wall_rect(a, i);
+            int sel = (int)NTOS_THEME_WALL(code) == i;
+            struct ntos_rect outer = ntos_rect_inset(r, -3);
+            if (sel) ntos_round_rect(gc, &outer, 8, 0, th->accent);
+            else if (app_hot(a, &r)) ntos_round_rect(gc, &outer, 8, 0, th->border);
+            wall_preview(gc, th, &r, i);
+            const struct ntos_font *cf = ntos_font_get(NTOS_FONT_CAPTION);
+            ntos_font_draw(gc, cf, r.x, r.y + r.h + 6, ntos_wall_names[i], -1, sel ? th->text : th->text_dim);
         }
         break;
     }
@@ -1203,7 +1271,17 @@ static int event(struct app *a, const struct ntos_event *e)
             }
         }
         if (s->page == P_APPEARANCE)
+        {
             for (int i = 0; i < 2; i++) { struct ntos_rect c = card_rect(a, i); if (ntos_rect_contains(&c, e->x, e->y)) { set_dark(a, i); return 1; } }
+            for (int i = 0; i < NTOS_ACCENT_COUNT; i++) {
+                struct ntos_rect r = ntos_rect_inset(accent_rect(a, i), -4);
+                if (ntos_rect_contains(&r, e->x, e->y)) { set_theme_part(a, i, -1); return 1; }
+            }
+            for (int i = 0; i < NTOS_WALL_COUNT; i++) {
+                struct ntos_rect r = wall_rect(a, i);
+                if (ntos_rect_contains(&r, e->x, e->y)) { set_theme_part(a, -1, i); return 1; }
+            }
+        }
         if (s->page == P_KEYBOARD)
             for (int i = 0; i < NKB; i++) { struct ntos_rect r = kb_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { kb_set(a, i); return 1; } }
         if (s->page == P_TIME && time_click(a, e->x, e->y)) return 1;

@@ -1199,6 +1199,32 @@ static void test_settings(void)
     /* keyboard: Left selects Light */
     hostwm_press(&H, 0x50, 0); hostwm_settle(&H);
     CHECK(!wm_is_dark(H.wm) && H.sh.th == &ntos_theme_light);
+    /* accent colour: the second swatch (blue) recolours every window and the shell; light/dark keeps it */
+    hostwm_app_click(&H, a, m.x + 40 + 13, m.y + 74 + 128 + 76 + 13, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    const struct ntos_theme *blue = ntos_theme_get(0, NTOS_ACCENT_BLUE);
+    CHECK(NTOS_THEME_ACCENT(wm_theme_code(H.wm)) == NTOS_ACCENT_BLUE && H.sh.th == blue && app_theme(ed) == blue);
+    CHECK(blue->accent != ntos_theme_light.accent && blue->bg == ntos_theme_light.bg && blue->brand_red == ntos_theme_light.brand_red);
+    hostwm_app_click(&H, a, m.x + 190 + 20 + 60, m.y + 74 + 60, NTOS_BTN_LEFT);      /* Dark */
+    hostwm_settle(&H);
+    CHECK(H.sh.th == ntos_theme_get(1, NTOS_ACCENT_BLUE) && H.sh.th->is_dark);
+    shot("settings_accent_dark");
+    /* wallpaper: "Plain" fills the desktop with one colour; "Shapes" brings back the default */
+    hostwm_app_click(&H, a, m.x + 2 * 112 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(NTOS_THEME_WALL(wm_theme_code(H.wm)) == NTOS_WALL_SOLID && H.sh.wall_style == NTOS_WALL_SOLID);
+    wm_surface(H.wm, H.sh.wall, &s);
+    CHECK(s.pixels[10 * s.stride + 10] == H.sh.th->desktop_bottom && s.pixels[300 * s.stride + 900] == H.sh.th->desktop_bottom);
+    hostwm_app_click(&H, a, m.x + 3 * 112 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);   /* Fox */
+    hostwm_settle(&H);
+    CHECK(H.sh.wall_style == NTOS_WALL_FOX);
+    shot("desktop_fox");
+    hostwm_app_click(&H, a, m.x + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, m.x + 13, m.y + 74 + 128 + 76 + 13, NTOS_BTN_LEFT);         /* red again */
+    hostwm_app_click(&H, a, m.x + 60, m.y + 74 + 60, NTOS_BTN_LEFT);                     /* Light */
+    hostwm_settle(&H);
+    CHECK(wm_theme_code(H.wm) == 0 && H.sh.th == &ntos_theme_light && H.sh.wall_style == NTOS_WALL_SHAPES);
+    CHECK(hostwm_verify_full(&H) == 0);
     /* clock format */
     hostwm_app_click(&H, a, 60, 12 + 38 + 19, NTOS_BTN_LEFT);                          /* "Date & time" */
     hostwm_settle(&H);

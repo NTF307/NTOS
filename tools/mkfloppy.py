@@ -53,6 +53,30 @@ def short_name(name):
     return base.ljust(8).encode() + ext.ljust(3).encode()
 
 
+def is_short(name):
+    try:
+        short_name(name)
+        return True
+    except ValueError:
+        return False
+
+
+def lfn_entries(long, name11):
+    """VFAT long-name entries (last part first, as stored) for `long`, tied to the 8.3 alias by checksum."""
+    s = 0
+    for b in name11:
+        s = (((s & 1) << 7) + (s >> 1) + b) & 0xFF
+    u = [ord(c) for c in long] + [0]
+    u += [0xFFFF] * (-len(u) % 13)
+    parts = [u[i:i + 13] for i in range(0, len(u), 13)]
+    out = []
+    for k, part in enumerate(parts):
+        seq = (k + 1) | (0x40 if k == len(parts) - 1 else 0)
+        e = struct.pack("<B5HBBB6HH2H", seq, *part[0:5], 0x0F, 0, s, *part[5:11], 0, *part[11:13])
+        out.append(e)
+    return b"".join(reversed(out))
+
+
 class Dir:
     def __init__(self, parent_cluster):
         self.entries = []              # (name11, attr, cluster, size)
@@ -72,12 +96,24 @@ class Builder:
         self.data = {}                 # cluster -> 512 bytes
 
     def add_file(self, path, data):
+        """Directory names must be 8.3; a file name that is not gets a VFAT long name and a NAME~N.EXT alias."""
         parts = path.strip("/").split("/")
         d = self.root
         for p in parts[:-1]:
             d = d.sub.setdefault(short_name(p), Dir(0))
-        d.entries.append(short_name(parts[-1]))
-        self.files.append((d, short_name(parts[-1]), data))
+        long = None
+        if is_short(parts[-1]):
+            name11 = short_name(parts[-1])
+        else:
+            long = parts[-1]
+            stem, _, ext = long.rpartition(".") if "." in long else (long, "", "")
+            clean = lambda t: "".join(ch for ch in t.upper() if ch.isalnum() or ch in "_-")
+            for n in range(1, 10):
+                name11 = (clean(stem)[:6] + "~" + str(n)).ljust(8).encode() + clean(ext)[:3].ljust(3).encode()
+                if name11 not in d.entries:
+                    break
+        d.entries.append(name11)
+        self.files.append((d, name11, data, long))
 
     def alloc(self, nbytes):
         n = max(1, (nbytes + BPS * SPC - 1) // (BPS * SPC)) if nbytes else 0
@@ -100,7 +136,7 @@ class Builder:
     def build(self, stage1, stage2):
         # 1. file data, contiguous, in the order added
         placed = {}
-        for d, name, data in self.files:
+        for d, name, data, _ in self.files:
             first, n = self.alloc(len(data))
             if n:
                 self.write_chain(first, n, data)
@@ -110,7 +146,7 @@ class Builder:
         def walk(d):
             for name, sd in d.sub.items():
                 sd.parent = d
-                nbytes = (2 + len(sd.sub) + sum(1 for x in self.files if x[0] is sd)) * 32
+                nbytes = (2 + len(sd.sub)) * 32 + sum(32 + (len(lfn_entries(x[3], x[1])) if x[3] else 0) for x in self.files if x[0] is sd)
                 sd.cluster, sd.n = self.alloc(nbytes)
                 dirs.append((name, d, sd))
                 walk(sd)
@@ -123,9 +159,11 @@ class Builder:
                 out += self.ent(b"..".ljust(11), ATTR_DIR, 0 if d.parent is self.root else d.parent.cluster, 0)
             for name, sd in d.sub.items():
                 out += self.ent(name, ATTR_DIR, sd.cluster, 0)
-            for fd, name, data in self.files:
+            for fd, name, data, long in self.files:
                 if fd is d:
                     first, size = placed[(id(fd), name)]
+                    if long:
+                        out += lfn_entries(long, name)
                     out += self.ent(name, 0x20, first, size)
             return out
         for name, parent, sd in dirs:

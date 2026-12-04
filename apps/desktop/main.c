@@ -27,13 +27,30 @@ static void launch(void *ctx, const char *id)
     sys_spawn(path, argv);
 }
 
-static int wm_get_dark(void *ctx)
+static uint32_t wm_get_theme(void *ctx)
 {
     (void)ctx;
     struct ntos_screen_info si;
     memset(&si, 0, sizeof si);
     sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
-    return (int)si.dark;
+    return si.theme | (si.dark ? 1u : 0u);
+}
+
+/* accent colour and wallpaper style from /config/desktop.conf (written by Settings > Appearance) */
+static uint32_t theme_conf(int dark)
+{
+    char b[NTOS_PREFS_MAX], v[16];
+    int accent = 0, wall = 0;
+    int fd = sys_open("/config/desktop.conf", NTOS_O_READ);
+    if (fd >= 0) {
+        long n = sys_read(fd, b, sizeof b - 1);
+        sys_close(fd);
+        b[n > 0 ? n : 0] = 0;
+        if (!ntos_pref_get(b, "accent", v, sizeof v))
+            for (int i = 0; i < NTOS_ACCENT_COUNT; i++) if (!strcmp(v, ntos_accent_names[i])) accent = i;
+        wall = ntos_pref_int(b, "wallpaper", 0, NTOS_WALL_COUNT - 1, 0);
+    }
+    return NTOS_THEME_CODE(dark, accent, wall);
 }
 
 /* /etc/clock24 ("12" or "24") is written by Settings; the shell shows the clock accordingly */
@@ -110,15 +127,23 @@ int main(int argc, char **argv)
     }
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
-    wm.get_dark = wm_get_dark;                      /* the shell follows the system theme (NTOS_WINP_THEME) */
+    wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
     struct shell_env env = { 0, launch, get_time, now_ms, power };
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;
     }
+    char msg[96];
+    uint32_t code = theme_conf(dark);
+    if (code != (uint32_t)dark) {
+        sys_call6(SYS_WIN_SET, 0, NTOS_WINP_THEME, code, 0, 0, 0);
+        shell_poll(&shell);
+    }
+    snprintf(msg, sizeof msg, "NTOS: desktop: theme %s accent=%s wallpaper=%s", dark ? "dark" : "light",
+             ntos_accent_names[NTOS_THEME_ACCENT(code)], ntos_wall_names[NTOS_THEME_WALL(code)]);
+    sys_debug_log(msg);
     struct wm_win_info list[16];
     int n = wm.list(0, list, 16);
-    char msg[64];
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
     display_conf(mode_arg);

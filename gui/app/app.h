@@ -162,7 +162,7 @@ struct app {
     int mx, my, mdown;              /* last pointer position (client coords) and left button state */
     struct ntos_rect content;       /* client area below the menu bar */
     int bar_hover;                  /* hovered menu bar title, -1 none */
-    int dark_seen, blink_on, wants_blink; uint64_t blink_phase;
+    uint32_t theme_seen; int blink_on, wants_blink; uint64_t blink_phase;
     uint64_t now;
     struct app_ov ov[APP_MAX_OV]; int nov;
     char result_text[APP_RESULT_TEXT];
@@ -179,6 +179,8 @@ int  app_run(const struct app_env *env, const struct app_def *def, const char *a
 const struct ntos_theme *app_theme(const struct app *a);
 int app_is_dark(const struct app *a);                 /* system theme (0 if the window client has no theme support) */
 void app_set_dark(struct app *a, int dark);
+uint32_t app_theme_code(const struct app *a);        /* NTOS_THEME_CODE: dark, accent, wallpaper */
+void app_set_theme_code(struct app *a, uint32_t code);  /* global: every window redraws; Settings saves it */
 void app_invalidate(struct app *a);
 void app_quit(struct app *a);
 void app_set_title(struct app *a, const char *doc, int dirty);       /* "*doc - Name" or just "Name" */

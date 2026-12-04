@@ -34,6 +34,7 @@ struct shell {
     struct ntos_wm_client wm;
     struct shell_env env;
     const struct ntos_theme *th;
+    int wall_style;                        /* NTOS_WALL_* (from the system theme code) */
     int w, h;                              /* screen size */
     int wall, bar, menu, about;            /* window ids (0 = none) */
     int hover;                             /* taskbar: 0 none, -1 start, k+1 task k */
