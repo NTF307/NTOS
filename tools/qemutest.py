@@ -1322,7 +1322,7 @@ def main():
                 report(f"panic dump {kind}", ok, info, text, err)
         if want("configq"):                      # /config saves still queued in the write-behind thread when the power goes
             import fatcheck
-            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", " persist-async")):
+            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", ""), ("bios-q35", ""), ("bios-nvme", "")):
                 cimg = Path(tmp) / f"ntos-configq-{kind}.img"
                 with_cmdline(IMG, "disktest=configq" + extra_cmd, cimg)
                 SNAPSHOT = "off"
