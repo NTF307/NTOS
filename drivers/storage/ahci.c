@@ -2,8 +2,8 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* AHCI (SATA) disks: polled, one command slot, DMA through a 64 KiB bounce buffer per port (callers'
  * buffers need not be physically contiguous). 512-byte sectors; LBA48 when the drive has it. Interrupts
- * stay off (GHC.IE clear); every wait has a timeout. Serialised by blk.c's mutex. ATAPI and port
- * multipliers are ignored. */
+ * stay off (GHC.IE clear); every wait has a timeout. Serialised by blk.c's mutex. ATAPI drives (CD/DVD, PACKET command, PIO
+ * data phase) show up as read-only "cdN" with 512-byte sectors; port multipliers are ignored. */
 #include <ntos/driver.h>
 #include <string.h>
 #include "../../kernel/blk.h"
@@ -42,7 +42,8 @@ struct ahci_port {
     volatile uint8_t *regs;            /* this port's registers */
     uint8_t *clb, *fis, *ct, *buf;     /* command list, received FIS, command table, bounce buffer */
     paddr_t clb_p, fis_p, ct_p, buf_p;
-    uint8_t lba48;
+    uint8_t lba48, atapi;
+    uint32_t cd_blocks;                /* ATAPI: 2048-byte blocks on the medium */
 };
 
 static struct ahci_port ports[8];
@@ -74,6 +75,8 @@ static void engine_start(volatile uint8_t *r)
     mmio_write32(r, PX_CMD, prd(r, PX_CMD) | CMD_FRE | CMD_ST);
 }
 
+static int issue(struct ahci_port *p, uint32_t flags, uint32_t bytes);
+
 /* one command: FIS in the command table, optional data through the bounce buffer. 0 = ok */
 static int run(struct ahci_port *p, uint8_t cmd, uint64_t lba, uint32_t n, int write, uint32_t bytes)
 {
@@ -87,6 +90,14 @@ static int run(struct ahci_port *p, uint8_t cmd, uint64_t lba, uint32_t n, int w
     ct[8] = (uint8_t)(lba >> 24); ct[9] = (uint8_t)(lba >> 32); ct[10] = (uint8_t)(lba >> 40);
     if (!p->lba48) { ct[7] = (uint8_t)(0x40 | ((lba >> 24) & 0x0F)); ct[8] = ct[9] = ct[10] = 0; }   /* 28-bit: LBA 24..27 live in the device byte */
     ct[12] = (uint8_t)n; ct[13] = (uint8_t)(n >> 8);
+    return issue(p, write ? 1u << 6 : 0, bytes);
+}
+
+/* the command table is filled: one PRDT entry for `bytes`, command header 0, issue, wait. flags: header bits (W, A) */
+static int issue(struct ahci_port *p, uint32_t flags, uint32_t bytes)
+{
+    volatile uint8_t *r = p->regs;
+    uint8_t *ct = p->ct;
     if (bytes) {                                                   /* one PRDT entry */
         uint8_t *e = ct + 0x80;
         uint64_t a = p->buf_p;
@@ -96,7 +107,7 @@ static int run(struct ahci_port *p, uint8_t cmd, uint64_t lba, uint32_t n, int w
         e[12] = (uint8_t)dbc; e[13] = (uint8_t)(dbc >> 8); e[14] = (uint8_t)(dbc >> 16);
     }
     uint32_t *h = (uint32_t *)p->clb;                              /* command header 0 */
-    h[0] = 5u | (write ? 1u << 6 : 0) | (bytes ? 1u << 16 : 0);    /* CFL 5 dwords, W, PRDTL */
+    h[0] = 5u | flags | (bytes ? 1u << 16 : 0);                    /* CFL 5 dwords, W/A, PRDTL */
     h[1] = 0;
     h[2] = (uint32_t)p->ct_p; h[3] = (uint32_t)(p->ct_p >> 32);
     mmio_write32(r, PX_IS, 0xFFFFFFFFu);
@@ -148,6 +159,71 @@ static int ahci_flush(struct blkdev *b)
     return run(p, p->lba48 ? 0xEA : 0xE7, 0, 0, 0, 0) ? -1 : 0;
 }
 
+/* ---- ATAPI ---- */
+/* PACKET command with a 12-byte CDB; the data phase lands in the bounce buffer. *got = bytes transferred. 0 = ok */
+static int packet(struct ahci_port *p, const uint8_t *cdb, uint32_t bytes, uint32_t *got)
+{
+    volatile uint8_t *r = p->regs;
+    if (wait_clear(r, PX_TFD, TFD_BSY | TFD_DRQ, 2000)) return -1;
+    uint8_t *ct = p->ct;
+    memset(ct, 0, 128 + 16);
+    ct[0] = 0x27; ct[1] = 0x80; ct[2] = 0xA0;                      /* PACKET, PIO data phase */
+    ct[5] = 0xFE; ct[6] = 0xFF;                                    /* byte count limit 65534 */
+    memcpy(ct + 0x40, cdb, 12);                                    /* ACMD */
+    int rc = issue(p, 1u << 5, bytes);                             /* header bit A: ATAPI */
+    if (!rc && got) *got = ((volatile uint32_t *)p->clb)[1];       /* PRDBC */
+    return rc;
+}
+
+static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
+{
+    struct ahci_port *p = b->drv;
+    uint8_t *o = buf;
+    while (n) {
+        uint64_t blk0 = lba / 4;
+        uint32_t skip = (uint32_t)(lba % 4) * 512;
+        uint32_t nb = (skip + n * 512 + 2047) / 2048;
+        if (nb > 32) nb = 32;
+        uint8_t cdb[12] = { 0x28, 0, (uint8_t)(blk0 >> 24), (uint8_t)(blk0 >> 16), (uint8_t)(blk0 >> 8), (uint8_t)blk0, 0,
+                            (uint8_t)(nb >> 8), (uint8_t)nb, 0, 0, 0 };
+        uint32_t got = 0;
+        int r = -1;
+        for (int tries = 0; tries < 3 && r; tries++) r = packet(p, cdb, nb * 2048, &got);
+        if (r || got != nb * 2048) return -1;
+        uint32_t avail = nb * 2048 - skip;
+        uint32_t take = avail < n * 512 ? avail : n * 512;
+        memcpy(o, p->buf + skip, take);
+        o += take; lba += take / 512; n -= take / 512;
+    }
+    return 0;
+}
+
+static int atapi_identify(struct ahci_port *p)
+{
+    if (run(p, 0xA1, 0, 0, 0, 512)) return -1;                     /* IDENTIFY PACKET DEVICE */
+    const uint16_t *id = (const uint16_t *)p->buf;
+    if (((id[0] >> 8) & 0x1F) != 5 || (id[0] & 3)) return -1;      /* CD/DVD with 12-byte packets only */
+    static const uint8_t tur[12] = { 0 };
+    int ready = 0;
+    for (int i = 0; i < 10 && !ready; i++) {
+        if (packet(p, tur, 0, 0) == 0) { ready = 1; break; }
+        uint8_t rs[12] = { 0x03, 0, 0, 0, 18, 0 };
+        packet(p, rs, 18, 0);                                      /* clears the unit attention (media change) */
+        sleep_ms(100);
+    }
+    if (!ready) return -1;                                         /* no medium: hot insertion is not supported */
+    uint8_t rc[12] = { 0x25 };
+    uint32_t got = 0;
+    if (packet(p, rc, 8, &got) || got != 8) return -1;
+    const uint8_t *c = p->buf;
+    uint32_t last = (uint32_t)c[0] << 24 | c[1] << 16 | c[2] << 8 | c[3];
+    uint32_t bsz = (uint32_t)c[4] << 24 | c[5] << 16 | c[6] << 8 | c[7];
+    if (bsz != 2048 || last >= 0x3FFFFFFFu) return -1;
+    p->cd_blocks = last + 1;
+    p->blk.nsect = (uint64_t)p->cd_blocks * 4;
+    return 0;
+}
+
 static int identify(struct ahci_port *p)
 {
     if (run(p, 0xEC, 0, 0, 0, 512)) return -1;
@@ -165,7 +241,17 @@ static int identify(struct ahci_port *p)
     return 0;
 }
 
-static int setup_port(volatile uint8_t *abar, int idx, int s64)
+static int next_cd(void)
+{
+    int n = 0;
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *b = blk_get(i);
+        if (b && b->name[0] == 'c' && b->name[1] == 'd') n++;
+    }
+    return n;
+}
+
+static int setup_port(volatile uint8_t *abar, int idx, int s64, int atapi)
 {
     struct ahci_port *p = &ports[nports];
     memset(p, 0, sizeof *p);
@@ -184,6 +270,20 @@ static int setup_port(volatile uint8_t *abar, int idx, int s64)
     mmio_write32(r, PX_IS, 0xFFFFFFFFu);
     mmio_write32(r, PX_IE, 0);
     engine_start(r);
+    if (atapi) {
+        int cd = next_cd();
+        mmio_write32(r, PX_CMD, prd(r, PX_CMD) | (1u << 24));         /* PxCMD.ATAPI */
+        if (cd >= 4 || atapi_identify(p)) { engine_stop(r); return -1; }
+        p->atapi = 1;
+        p->blk.drv = p;
+        p->blk.read = atapi_read;
+        p->blk.ro = 1;
+        p->blk.removable = 1;
+        p->blk.name[0] = 'c'; p->blk.name[1] = 'd'; p->blk.name[2] = (char)('0' + cd); p->blk.name[3] = 0;
+        if (blk_register(&p->blk)) return -1;
+        nports++;
+        return 0;
+    }
     if (identify(p)) { engine_stop(r); return -1; }
     p->blk.drv = p;
     p->blk.read = ahci_read;
@@ -214,8 +314,9 @@ static int ahci_probe(struct ntos_pci_dev *pd)
         volatile uint8_t *r = abar + PX(i);
         uint32_t ssts = prd(r, PX_SSTS);
         if ((ssts & 0xF) != 3 || ((ssts >> 8) & 0xF) != 1) continue;   /* no device, or no phy communication */
-        if (prd(r, PX_SIG) != 0x00000101) continue;                    /* ATAPI, port multiplier, enclosure: not handled */
-        if (setup_port(abar, i, (cap >> 31) & 1) == 0) found++;
+        uint32_t sig = prd(r, PX_SIG);
+        if (sig != 0x00000101 && sig != 0xEB140101) continue;          /* port multiplier, enclosure: not handled */
+        if (setup_port(abar, i, (cap >> 31) & 1, sig == 0xEB140101) == 0) found++;
     }
     return found ? 0 : -1;
 }

@@ -1238,7 +1238,7 @@ def main():
             iso.write_bytes(mkiso.make(files))
             cimg = Path(tmp) / "ntos-cdrom.img"
             with_cmdline(IMG, "disktest=cdrom", cimg)
-            for kind in ("bios-hdd",):                   # legacy IDE channel only (the q35 board has AHCI: no ATAPI there)
+            for kind in ("bios-hdd", "bios-q35"):         # legacy IDE (PIIX) and AHCI (ICH9): both ATAPI paths
                 text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
                                  extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
                 ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD mounted at /cdrom; 3 files (Rock Ridge name, nested dir, 300 kB) read back with the right size and CRC32"
