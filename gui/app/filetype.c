@@ -7,6 +7,7 @@ const char *app_for_file(const char *name)
 {
     if (fs_ext_is(name, "png,jpg,jpeg,bmp")) return "imgview";
     if (fs_ext_is(name, "avi")) return "video";
-    if (fs_ext_is(name, "txt,md,c,h,py,log,ini,cfg,json,xml,html,css,js,asm,sh,csv,conf,s")) return "editor";
+    if (fs_ext_is(name, "html,htm")) return "browser";
+    if (fs_ext_is(name, "txt,md,c,h,py,log,ini,cfg,json,xml,css,js,asm,sh,csv,conf,s")) return "editor";
     return NULL;
 }

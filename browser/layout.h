@@ -29,6 +29,7 @@ struct b_box {
     const struct ntos_font *font;
     uint32_t color, bg;
     const struct b_node *link;              /* the <a> this text sits in, or NULL */
+    const struct b_node *tn;                /* the DOM text node a text fragment came from (anchors scroll to it), or NULL */
     /* anonymous scratch used while building */
     int32_t aux;
 };

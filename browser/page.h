@@ -9,6 +9,7 @@
 #define BROWSER_PAGE_H
 
 #include "layout.h"
+#include "cookie.h"
 
 #define B_MAX_IMG 48
 #define B_MAX_SHEETS 8
@@ -41,6 +42,9 @@ struct b_resp {
     int status;
     char ctype[96], encoding[24], location[B_URL_MAX];
     char err[96];                           /* transport failure text */
+    char req_cookie[768];                   /* in: the Cookie header value to send ("" = none) */
+    char set_cookie[6][320];                /* out: Set-Cookie header values of the response, first nset entries */
+    int nset;
 };
 
 struct b_fetcher {
@@ -50,6 +54,7 @@ struct b_fetcher {
     int (*get)(void *ctx, const char *url, size_t max_body, struct b_resp *r);
     int (*cancelled)(void *ctx);            /* nonzero: abandon the load */
     uint64_t (*now_ms)(void *ctx);          /* optional: rate-limits relayouts while images arrive */
+    uint64_t (*now_s)(void *ctx);           /* optional: wall clock (unix seconds) for cookie expiry */
 };
 
 struct b_load {
@@ -60,6 +65,7 @@ struct b_load {
      * the callee takes its own reference on pg with b_page_ref if it keeps it. final = nothing more will arrive. */
     void (*publish)(void *user, struct b_page *pg, struct b_layout *lay, int final);
     void *user;
+    struct b_jar *jar;                      /* optional session cookie jar (kept by the caller across loads) */
     char err[128];                          /* set when b_page_load fails */
 };
 

@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "browser.h"
+#include "../../browser/url.h"
+#include "../../browser/mem.h"
 #include "http.h"
 #include "../../gui/app/ntos_app.h"
 
@@ -83,6 +85,8 @@ static int g_headers(void *u, const struct http_hdrs *h)
     struct gctx *g = u;
     const char *v;
     g->r->status = h->status;
+    for (int i = 0; i < h->count && g->r->nset < 6; i++)
+        if (b_streq_ci(h->h[i].name, "set-cookie")) snprintf(g->r->set_cookie[g->r->nset++], sizeof g->r->set_cookie[0], "%s", h->h[i].value);
     if ((v = http_hdr_get(h, "content-type"))) snprintf(g->r->ctype, sizeof g->r->ctype, "%s", v);
     if ((v = http_hdr_get(h, "content-encoding"))) snprintf(g->r->encoding, sizeof g->r->encoding, "%s", v);
     if ((v = http_hdr_get(h, "location"))) snprintf(g->r->location, sizeof g->r->location, "%s", v);
@@ -109,17 +113,73 @@ static int g_body(void *u, const void *d, size_t n)
     return 0;
 }
 
+/* file: URLs are read through the VFS; the content type comes from the extension */
+static const char *ctype_for(const char *path)
+{
+    static const struct { const char *ext, *type; } T[] = {
+        { "html", "text/html" }, { "htm", "text/html" }, { "xhtml", "text/html" }, { "css", "text/css" },
+        { "png", "image/png" }, { "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" }, { "bmp", "image/bmp" },
+        { "txt", "text/plain" }, { "md", "text/plain" }, { "c", "text/plain" }, { "h", "text/plain" }, { "py", "text/plain" },
+        { "log", "text/plain" }, { "ini", "text/plain" }, { "cfg", "text/plain" }, { "json", "text/plain" }, { "csv", "text/plain" },
+    };
+    const char *dot = strrchr(path, '.'), *sl = strrchr(path, '/');
+    if (!dot || (sl && dot < sl)) return "text/plain";
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+        const char *a = dot + 1, *b = T[i].ext;
+        while (*a && *b && (*a | 0x20) == *b) { a++; b++; }
+        if (!*a && !*b) return T[i].type;
+    }
+    return "application/octet-stream";
+}
+
+static int file_get(const char *url, size_t max, struct b_resp *r)
+{
+    char path[512];
+    struct ntos_stat st;
+    static const char NOTFOUND[] = "<p>File not found";
+    if (b_url_file_path(url, path, sizeof path) != 0) { snprintf(r->err, sizeof r->err, "bad file address"); return -1; }
+    int fd = -1;
+    if (sys_stat(path, &st) == 0 && (st.mode & NTOS_S_FILE)) fd = sys_open(path, NTOS_O_READ);
+    if (fd < 0) {
+        r->status = 404;
+        snprintf(r->ctype, sizeof r->ctype, "text/html");
+        r->data = malloc(sizeof NOTFOUND);
+        if (!r->data) { snprintf(r->err, sizeof r->err, "out of memory"); return -1; }
+        memcpy(r->data, NOTFOUND, sizeof NOTFOUND);
+        r->len = sizeof NOTFOUND - 1;
+        return 0;
+    }
+    if (st.size > max) { sys_close(fd); snprintf(r->err, sizeof r->err, "file too large"); return -1; }
+    r->data = malloc((size_t)st.size + 1);
+    if (!r->data) { sys_close(fd); snprintf(r->err, sizeof r->err, "out of memory"); return -1; }
+    size_t got = 0;
+    while (got < st.size) {
+        long n = sys_read(fd, r->data + got, (size_t)st.size - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    sys_close(fd);
+    r->data[got] = 0;
+    r->len = got;
+    r->status = 200;
+    snprintf(r->ctype, sizeof r->ctype, "%s", ctype_for(path));
+    return 0;
+}
+
 static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
 {
     (void)ctx;
+    if (b_url_is_file(url)) return file_get(url, max, r);
     struct gctx g = { r, max, 0, 0 };
-    static const struct http_header hdr[] = {
+    struct http_header hdr[5] = {
         { "accept", "text/html,application/xhtml+xml,image/png,image/jpeg,image/bmp,*/*;q=0.5" },
         { "accept-encoding", "gzip, deflate" },
         { "accept-language", "en" },
         { "user-agent", "NTOS-Browser/1.0" },
     };
-    struct http_request rq = { "GET", url, hdr, 4, 0, 0, -1 };
+    int nh = 4;
+    if (r->req_cookie[0]) { hdr[nh].name = "cookie"; hdr[nh].value = r->req_cookie; nh++; }
+    struct http_request rq = { "GET", url, hdr, nh, 0, 0, -1 };
     struct http_callbacks cb = { &g, g_headers, g_body };
     int rc = http_request(&client, &rq, &cb);
     if (g.big || rc == HTTP_E_ABORT) {
@@ -140,7 +200,9 @@ static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
 
 static int w_cancelled(void *ctx) { (void)ctx; return should_cancel(); }
 static uint64_t w_now(void *ctx) { (void)ctx; return sys_time_ms(); }
-static const struct b_fetcher FETCH = { 0, w_get, w_cancelled, w_now };
+static uint64_t w_now_s(void *ctx) { (void)ctx; return sys_rtc_time(); }
+static const struct b_fetcher FETCH = { 0, w_get, w_cancelled, w_now, w_now_s };
+static struct b_jar jar;                                /* session cookies: in memory, gone when the browser closes */
 
 static uint32_t run_gen;                                /* worker only: the navigation being served */
 static struct b_page *cur_page;                         /* worker only: page of the last successful load */
@@ -176,7 +238,7 @@ static void worker(void *arg)
         seen = wake;
         struct b_load ld;
         memset(&ld, 0, sizeof ld);
-        ld.mem = &MEM; ld.fetch = &FETCH; ld.viewport_w = j.w; ld.viewport_h = j.h; ld.publish = w_publish;
+        ld.mem = &MEM; ld.fetch = &FETCH; ld.viewport_w = j.w; ld.viewport_h = j.h; ld.publish = w_publish; ld.jar = &jar;
         if (j.kind == J_RELAYOUT) {
             if (cur_page) b_page_relayout(&ld, cur_page);
             continue;
@@ -185,6 +247,7 @@ static void worker(void *arg)
         run_gen = j.gen;
         if (cur_page) { b_page_unref(cur_page); cur_page = 0; }
         int up = 0;
+        if (b_url_is_file(j.url)) up = 1;
         for (int i = 0; i < 200 && !up; i++) {                  /* wait for the network to come up (20 s) */
             struct ntos_net_info ni;
             if (sys_net_info(&ni) == 0 && ni.configured) up = 1;

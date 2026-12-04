@@ -140,6 +140,7 @@ struct b_style {
     uint8_t flex_dir, flex_wrap, justify, align_items, align_self;
     uint8_t border_collapse, table_fixed;
     uint8_t border_style[4];                            /* 0 none 1 solid 2 dashed 3 dotted 4 double ... (K_*) */
+    struct b_len off[4];                                /* top, right, bottom, left (position: relative) */
     struct b_len margin[4], padding[4], width, height, min_w, max_w, min_h, max_h, flex_basis, text_indent;
     int32_t border_w[4];                                /* px x64 */
     uint32_t border_color[4], color, bg;
