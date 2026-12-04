@@ -20,6 +20,7 @@
 #define NTOS_SYSCALL_H
 
 #include <ntos/types.h>
+#include <ntos/netcfg.h>    /* struct ntos_net_info, ntos_net_config */
 
 #define NTOS_USER_BASE  0x0000000000400000ull
 #define NTOS_USER_TOP   0x00007FFFFFFFF000ull
@@ -131,13 +132,17 @@ enum ntos_syscall {
                                   -> 0 on reply, -ETIMEDOUT, -EHOSTUNREACH (no address/route).
                                   Blocking, one ICMP echo per call; callers are serialised.
                                   seq_and_len = seq << 16 | payload_len (0..1400, 0 = 32 bytes) */
+    SYS_NET_CONFIG    = 0x8E,  /* (const struct ntos_net_config *) -> 0. DHCP or a static address for eth0, applied now
+                                  (or when the link first comes up). -EINVAL: unknown mode, static without an ip,
+                                  or a mask that is not contiguous. Not saved: the GUI keeps /config/network.conf */
 
     /* audio: 0xA0 */
     SYS_AUDIO_OPEN    = 0xA0,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM. -ENODEV: no sound device;
                                   -EINVAL: rate outside 8000..48000 or channels not 1/2; -EMFILE: 8 streams open */
     SYS_AUDIO_WRITE   = 0xA1,  /* (fd, buf, bytes) -> bytes queued (whole frames). Blocks while the ~100 ms ring is
                                   full; write at most status.room frames to never block */
-    SYS_AUDIO_VOLUME  = 0xA2,  /* (fd or -1 for master, percent 0..100) -> 0 */
+    SYS_AUDIO_VOLUME  = 0xA2,  /* (fd or -1 for master, percent 0..100) -> 0; percent NTOS_AUDIO_VOLUME_GET -> the
+                                  current percent. -ENODEV: no sound device (master) */
     SYS_AUDIO_STATUS  = 0xA3,  /* (fd, struct ntos_audio_status *out) -> 0. For A/V sync and non-blocking feeding */
 };
 
@@ -235,13 +240,8 @@ struct ntos_pollfd {
     int16_t revents;
 };
 
-struct ntos_net_info {
-    uint32_t ip_be, mask_be, gateway_be, dns_be[2];
-    uint8_t  mac[6];
-    uint8_t  configured;      /* has an IPv4 address */
-    uint8_t  dhcp;            /* address came from DHCP */
-    uint32_t lease_left_s;
-};
+
+#define NTOS_AUDIO_VOLUME_GET 0xFFFFFFFFu   /* SYS_AUDIO_VOLUME percent: read instead of set */
 
 struct ntos_sysinfo {
     uint64_t total_ram, free_ram;

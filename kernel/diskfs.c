@@ -420,8 +420,7 @@ void diskfs_config_test(void)
         bad += !has_text("/config/new.txt", "renamed");
         bad += vfs_stat(0, "/config/old.txt", &st) == 0;
         bad += vfs_stat(0, "/config/tmp.txt", &st) == 0;
-        bad += vfs_stat(0, "/config/claude.conf", &st) == 0;                  /* excluded: never saved, so never restored */
-        bad += vfs_stat(0, "/disk/CONFIG/claude.conf", &st) == 0;
+        bad += !has_text("/config/claude.conf", "key=SECRET\n");              /* the API key survives a restart too */
         bad += vfs_stat(0, "/disk/CONFIG/keyboard.conf.NEW", &st) == 0;      /* no temp files left behind */
         struct ntos_persist_status ps;
         persist_status(&ps);

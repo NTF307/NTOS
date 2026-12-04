@@ -12,7 +12,7 @@
 #define P_CMD  0x64
 
 /* ---- event queue --------------------------------------------------------------------------------- */
-#define QLEN 256
+#define QLEN 1024                                   /* typed paste from a hypervisor arrives in bursts */
 static struct ntos_event queue[QLEN];
 static uint32_t qhead, qtail;
 static struct waitq qwait = WAITQ_INIT;

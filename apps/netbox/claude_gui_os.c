@@ -5,7 +5,7 @@
  * and pumps the window so the UI stays alive while the reply streams, and can abort for Stop.
  *
  *   claude-gui [--base-url=URL] [--key=KEY] [--model=M] [--effort=E]
- * The key comes from /config/claude.conf; it is never printed or logged. */
+ * The key comes from /config/claude.conf (saved to the boot disk with the rest of /config); it is never printed or logged. */
 #include <ntos.h>
 #include <ntos_net.h>
 #include <stdio.h>

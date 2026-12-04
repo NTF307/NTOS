@@ -81,6 +81,9 @@ int  sys_audio_open(uint32_t rate, int channels);                  /* -> fd (als
 long sys_audio_write(int fd, const void *buf, size_t n);            /* whole frames; blocks until queued */
 int  sys_audio_volume(int fd, int percent);                         /* fd -1 = master volume; 0..100 */
 int  sys_audio_status(int fd, struct ntos_audio_status *st);       /* position/room for A/V sync, never blocks */
+int  sys_audio_volume_get(int fd);                                  /* fd -1 = master; percent, or -ENODEV */
+int  sys_net_config(const struct ntos_net_config *c);              /* DHCP or static for eth0 (not saved) */
+#include <netconf.h>                                                /* network.conf text (lib/netconf.c) */
 int  sys_ping(uint32_t ip_be, uint16_t seq, uint16_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms);
 
 /* threads: start fn(arg) on a new stack (mmap'd, never freed); returns tid or -errno */

@@ -8,7 +8,7 @@
 #include "draw.h"
 #include "theme.h"
 
-#define NTOS_VERSION   "0.0.1"
+#include <ntos/version.h>    /* NTOS_VERSION */
 #define NTOS_COPYRIGHT "Copyright (C) 2026 NTF307 and NTOS contributors"
 #define NTOS_URL       "https://github.com/NTF307/NTOS"
 

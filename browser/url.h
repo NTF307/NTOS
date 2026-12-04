@@ -6,10 +6,10 @@
 
 #include <stddef.h>
 
-/* RFC 3986 reference resolution (http/https; other schemes are returned unchanged). Dot segments are removed.
+/* RFC 3986 reference resolution (http/https/file; other schemes are returned unchanged). Dot segments are removed.
  * Returns 0, or -1 if the result does not fit in cap or the input is unusable. */
 int b_url_resolve(const char *base, const char *ref, char *out, size_t cap);
-/* Address-bar text to a URL: adds a scheme (http for localhost / IPv4 / host:port, else https) and a root path.
+/* Address-bar text to a URL: a path starting with a single "/" becomes file://; otherwise adds a scheme (http for localhost / IPv4 / host:port, else https) and a root path.
  * Returns 0, or -1 for empty input or input with spaces. */
 int b_url_from_input(const char *in, char *out, size_t cap);
 /* Part after '#' or NULL. */
@@ -18,6 +18,10 @@ const char *b_url_fragment(const char *url);
 void b_url_strip_fragment(char *url);
 /* 1 if the URL is http: or https: */
 int b_url_is_http(const char *url);
+/* 1 if the URL is file: (read through the VFS; web pages may not load these). */
+int b_url_is_file(const char *url);
+/* The percent-decoded path of a file: URL (query and fragment dropped). Returns 0, or -1 if it is not a file URL or does not fit. */
+int b_url_file_path(const char *url, char *out, size_t cap);
 /* Host part (without port) copied into out. */
 int b_url_host(const char *url, char *out, size_t cap);
 

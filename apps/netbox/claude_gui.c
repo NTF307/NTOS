@@ -992,6 +992,7 @@ static void paint_sheet(struct app *a, struct ntos_gc *gc, const struct ntos_the
         ntos_fill_rect(gc, &cr, th->text);
     }
     if (g->sheet_msg[0]) ntos_font_draw_ellipsis(gc, cap, s.x + 20, s.y + 256, g->sheet_msg, -1, s.w - 40, th->link);
+    else ntos_font_draw_ellipsis(gc, cap, s.x + 20, s.y + 256, "Kept across restarts in plain text on the boot disk (/config).", -1, s.w - 40, th->text_dim);
     struct ntos_rect sv = sheet_btn(a, 0), cn = sheet_btn(a, 1);
     cn.x -= 0;
     app_button(a, gc, th, &sv, "Save", NTOS_UI_DEFAULT);

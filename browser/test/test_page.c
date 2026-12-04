@@ -13,6 +13,8 @@ static int nsite;
 static int calls, cancel_after;
 static char fetched[32][160];
 static int nfetched;
+static char fetched_cookie[32][200];                /* the Cookie header each request carried */
+static const char *set_cookie_url, *set_cookie_val;    /* the response for this URL carries this Set-Cookie */
 
 static void add(const char *url, int status, const char *ctype, const char *enc, const char *loc, const void *body, size_t len)
 {
@@ -25,7 +27,8 @@ static int s_get(void *ctx, const char *url, size_t max, struct b_resp *r)
 {
     (void)ctx; (void)max;
     calls++;
-    if (nfetched < 32) snprintf(fetched[nfetched++], sizeof fetched[0], "%s", url);
+    if (nfetched < 32) { snprintf(fetched_cookie[nfetched], sizeof fetched_cookie[0], "%s", r->req_cookie); snprintf(fetched[nfetched++], sizeof fetched[0], "%s", url); }
+    if (set_cookie_url && !strcmp(url, set_cookie_url)) { snprintf(r->set_cookie[0], sizeof r->set_cookie[0], "%s", set_cookie_val); r->nset = 1; }
     for (int i = 0; i < nsite; i++) {
         if (strcmp(site[i].url, url)) continue;
         if (!site[i].ctype) { snprintf(r->err, sizeof r->err, "connection refused"); return -1; }
@@ -49,7 +52,7 @@ static int s_get(void *ctx, const char *url, size_t max, struct b_resp *r)
 static int s_cancelled(void *ctx) { (void)ctx; return cancel_after && calls >= cancel_after; }
 static uint64_t clock_ms;
 static uint64_t s_now(void *ctx) { (void)ctx; return clock_ms += 400; }
-static const struct b_fetcher fetcher = { 0, s_get, s_cancelled, s_now };
+static const struct b_fetcher fetcher = { 0, s_get, s_cancelled, s_now, 0 };
 
 /* ---- publish sink ---- */
 static int npub, last_final, first_final;
@@ -63,6 +66,13 @@ static void pub(void *u, struct b_page *pg, struct b_layout *lay, int final)
     npub++; last_final = final;
     if (last_lay) { b_layout_free(last_lay); free(last_lay); }
     last_lay = lay;
+}
+
+static const struct b_box *find_id(const struct b_box *b, const char *id)
+{
+    if (b->node && b->kind == BK_BLOCK) { const char *v = b_attr(b->node, "id"); if (v && !strcmp(v, id)) return b; }
+    for (const struct b_box *c = b->first; c; c = c->next) { const struct b_box *r = find_id(c, id); if (r) return r; }
+    return 0;
 }
 
 static const struct b_box *find_img(const struct b_box *b, const char *id)
@@ -114,6 +124,7 @@ static struct b_load mkload(void)
 
 static void reset(void)
 {
+    set_cookie_url = 0;
     nsite = 0; calls = 0; cancel_after = 0; nfetched = 0; npub = 0; last_final = 0; first_final = 0; clock_ms = 0;
     if (last_lay) { b_layout_free(last_lay); free(last_lay); last_lay = 0; }
 }
@@ -235,6 +246,132 @@ void test_page(void)
     pg = b_page_load(&ld, "http://t/");
     CHECK(pg && pg->nimg == 3 && last_final);
     b_page_unref(pg);
+
+    /* @media re-evaluated on resize: styles are redone only when the width crosses a breakpoint */
+    reset();
+    ld = mkload();
+    ld.viewport_w = 500;
+    adds("http://t/m", 200, "text/html", "<body style=margin:0><link rel=stylesheet href=m.css><p id=a>x</p>"
+         "<style>@media (min-width: 700px) { #a { padding-left: 90px } }</style>");
+    adds("http://t/m.css", 200, "text/css", "#a{margin:0 0 0 5px} @media (max-width:300px){#a{margin-left:50px}}");
+    pg = b_page_load(&ld, "http://t/m");
+    CHECK(pg != 0 && last_lay != 0);
+    if (pg && last_lay) {
+        const struct b_box *pa;
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 5 && pa->pad[3] == 0);
+        ld.viewport_w = 600;                                            /* no breakpoint crossed: no restyle */
+        int vw0 = pg->st.viewport_w;
+        CHECK(b_page_relayout(&ld, pg) == 0 && pg->st.viewport_w == vw0 && last_lay->viewport_w == 600);
+        ld.viewport_w = 250;                                            /* crosses max-width:300px */
+        CHECK(b_page_relayout(&ld, pg) == 0 && pg->st.viewport_w == 250);
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 50);
+        ld.viewport_w = 800;                                            /* back over 300 and over min-width:700px */
+        CHECK(b_page_relayout(&ld, pg) == 0);
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 5 && pa->pad[3] == 90);
+        ld.viewport_w = 500;
+        CHECK(b_page_relayout(&ld, pg) == 0);
+        pa = find_id(last_lay->root, "a");
+        CHECK(pa && pa->x == 5 && pa->pad[3] == 0);
+    }
+    if (pg) b_page_unref(pg);
+
+    /* fragment anchors: any id, <a name>, inline targets resolve to the first box at or after them */
+    reset();
+    ld = mkload();
+    adds("http://t/anc", 200, "text/html", "<body style=margin:0><p style=margin:0>top</p><div style=height:300px></div>"
+         "<p style=margin:0>x <a name=n1></a><span id=n2>target</span> y</p><h2 id=blk style=margin:0>h</h2>"
+         "<p id=last style=margin:0>end <b id=bold>bb</b></p></body>");
+    pg = b_page_load(&ld, "http://t/anc");
+    CHECK(pg != 0 && last_lay != 0);
+    if (pg && last_lay) {
+        int y1 = -1, y2 = -1, yb = -1, yl = -1, yg = -1, yz = -1;
+        CHECK(b_layout_anchor_y(last_lay, "n1", &y1) && b_layout_anchor_y(last_lay, "n2", &y2) && b_layout_anchor_y(last_lay, "blk", &yb));
+        CHECK(b_layout_anchor_y(last_lay, "last", &yl) && b_layout_anchor_y(last_lay, "bold", &yg));
+        CHECK(y1 >= 300 && y1 == y2 && yb > y2 && yl > yb && yg >= yl);
+        CHECK(!b_layout_anchor_y(last_lay, "missing", &yz) && !b_layout_anchor_y(last_lay, "", &yz));
+    }
+    if (pg) b_page_unref(pg);
+
+    /* file: pages load file: images and sheets; web pages cannot reach local files, not even through a redirect */
+    reset();
+    ld = mkload();
+    adds("file:///disk/d/p.html", 200, "text/html", "<link rel=stylesheet href=s.css><p>local</p><img src=pic.png>");
+    adds("file:///disk/d/s.css", 200, "text/css", "p{margin:0}");
+    add("file:///disk/d/pic.png", 200, "image/png", 0, 0, png, pn);
+    pg = b_page_load(&ld, "file:///disk/d/p.html");
+    CHECK(pg && pg->nimg == 1 && !strcmp(pg->url, "file:///disk/d/p.html"));
+    CHECK(pg && pg->sheets[0] != 0);
+    if (pg) b_page_unref(pg);
+    reset();
+    ld = mkload();
+    adds("http://t/", 200, "text/html", "<p>web</p><img src=\"file:///disk/d/pic.png\">");
+    add("file:///disk/d/pic.png", 200, "image/png", 0, 0, png, pn);
+    pg = b_page_load(&ld, "http://t/");
+    int file_fetches = 0;
+    for (int i = 0; i < nfetched; i++) if (!strncmp(fetched[i], "file:", 5)) file_fetches++;
+    CHECK(pg && pg->nimg == 0 && file_fetches == 0);
+    if (pg) b_page_unref(pg);
+    reset();
+    ld = mkload();
+    add("http://t/go", 302, "text/html", 0, "file:///disk/secret.html", "", 0);
+    adds("file:///disk/secret.html", 200, "text/html", "<p>secret</p>");
+    pg = b_page_load(&ld, "http://t/go");
+    CHECK(!pg && strstr(ld.err, "blocked") != 0);
+
+    /* cookies: stored from a response (also from a redirect), sent on later requests, subresources included */
+    {
+        static struct b_jar jar;
+        b_jar_init(&jar);
+        reset();
+        ld = mkload();
+        ld.jar = &jar;
+        add("http://t/start", 302, "text/html", 0, "http://t/page", "", 0);
+        set_cookie_url = "http://t/start"; set_cookie_val = "sid=s1; Path=/";
+        adds("http://t/page", 200, "text/html", "<p>x</p><img src=pic.png>");
+        add("http://t/pic.png", 200, "image/png", 0, 0, png, pn);
+        pg = b_page_load(&ld, "http://t/start");
+        CHECK(pg != 0);
+        CHECK(nfetched >= 3 && !fetched_cookie[0][0] && !strcmp(fetched_cookie[1], "sid=s1") && !strcmp(fetched_cookie[2], "sid=s1"));
+        if (pg) b_page_unref(pg);
+        reset();
+        ld = mkload();
+        ld.jar = &jar;
+        adds("http://t/page", 200, "text/html", "<p>again</p>");
+        set_cookie_url = "http://t/page"; set_cookie_val = "sid=gone; Path=/; Max-Age=0";
+        pg = b_page_load(&ld, "http://t/page");
+        CHECK(pg && !strcmp(fetched_cookie[0], "sid=s1"));              /* the second visit sends it ... */
+        if (pg) b_page_unref(pg);
+        set_cookie_url = 0;
+        nfetched = 0;
+        pg = b_page_load(&ld, "http://t/page");
+        CHECK(pg && !fetched_cookie[0][0]);                             /* ... and the Max-Age=0 reply deleted it */
+        if (pg) b_page_unref(pg);
+        /* SameSite: a third-party image gets only SameSite=None cookies; a same-site one gets all of them */
+        b_jar_init(&jar);
+        b_jar_set(&jar, "https://cdn.other.example/", "lax=1", 0, 0);
+        b_jar_set(&jar, "https://cdn.other.example/", "none=1; SameSite=None; Secure", 0, 0);
+        b_jar_set(&jar, "https://img.shop.example/", "own=1", 0, 0);
+        reset();
+        ld = mkload();
+        ld.jar = &jar;
+        adds("https://www.shop.example/", 200, "text/html", "<img src=\"https://cdn.other.example/a.png\"><img src=\"https://img.shop.example/b.png\">");
+        add("https://cdn.other.example/a.png", 200, "image/png", 0, 0, png, pn);
+        add("https://img.shop.example/b.png", 200, "image/png", 0, 0, png, pn);
+        pg = b_page_load(&ld, "https://www.shop.example/");
+        CHECK(pg && nfetched == 3 && !fetched_cookie[0][0]);
+        CHECK(nfetched == 3 && !strcmp(fetched_cookie[1], "none=1") && !strcmp(fetched_cookie[2], "own=1"));
+        if (pg) b_page_unref(pg);
+        reset();
+        ld = mkload();                                                  /* no jar: nothing is sent or kept */
+        adds("http://t/page", 200, "text/html", "<p>x</p>");
+        set_cookie_url = "http://t/page"; set_cookie_val = "a=b";
+        pg = b_page_load(&ld, "http://t/page");
+        CHECK(pg && !fetched_cookie[0][0]);
+        if (pg) b_page_unref(pg);
+    }
 
     if (last_lay) { b_layout_free(last_lay); free(last_lay); last_lay = 0; }
     free(png);

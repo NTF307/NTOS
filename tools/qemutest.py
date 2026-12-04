@@ -61,8 +61,9 @@ IMG = toolchain.BUILD / "ntos.img"
 KOK = re.compile(r"NTOS: kernel ok source=(\w+) fb=(\d+)x(\d+) mmap=(\d+) ramdisk=(\d+)")
 
 
-def with_cmdline(img_path, text, out_path):
-    """Rebuild the image with a CMDLINE.TXT added (stage1/stage2 and files taken from the image)."""
+def with_cmdline(img_path, text, out_path, extra_files=None):
+    """Rebuild the image with a CMDLINE.TXT added (stage1/stage2 and files taken from the image).
+    extra_files: {"CONFIG/network.conf": bytes, ...} are added too."""
     raw = Path(img_path).read_bytes()
     files = mkfloppy.read_fat12(raw)
     files.pop("\0free_bytes")
@@ -70,6 +71,8 @@ def with_cmdline(img_path, text, out_path):
     for name, data in files.items():
         b.add_file(name, data)
     b.add_file("CMDLINE.TXT", text.encode("ascii"))
+    for name, data in (extra_files or {}).items():
+        b.add_file(name, data)
     Path(out_path).write_bytes(b.build(raw[:512], raw[512:64 * 512]))
 
 
@@ -123,7 +126,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot", ":": "shift-semicolon"}
+KEYNAMES = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot", ":": "shift-semicolon", ">": "shift-dot"}
 
 
 class Monitor:
@@ -621,17 +624,19 @@ class MockWeb:
         import socketserver
         import threading
         self.hits = []
+        self.cookies = []                               # (path, Cookie header) of every request
         pages = {
             "/index.html": ("text/html", b"<!doctype html><html><head><title>Text page</title></head><body>"
                             b"<h1>NTOS browser test</h1><p>The quick brown fox jumps over the lazy dog. This paragraph is long enough to wrap "
                             b"onto a second line inside the window, and it has <b>bold</b> and <i>italic</i> words.</p>"
-                            b"<ul><li>first item</li><li>second item</li></ul><p><a href=\"/img.html\">Go to the image page</a></p></body></html>", None),
+                            b"<ul><li>first item</li><li>second item</li></ul><p><a href=\"/img.html\">Go to the image page</a></p><p><a href=\"file:///sys/etc/version\">Local file (blocked from web pages)</a></p></body></html>", None),
             "/img.html": ("text/html", b"<html><head><title>Image page</title></head><body><h2>Images</h2><p>A 96x64 magenta PNG:</p>"
                           b"<img src=\"/pic.png\" width=96 height=64><p>End of page.</p></body></html>", None),
             "/pic.png": ("image/png", self.png(96, 64, self.MAGENTA), None),
             "/style.css": ("text/css", b".box{width:120px;height:60px;float:left;margin:8px}#a{background:#ff8800}#b{background:#00aa44}"
                            b"#c{background:#2255dd;border:4px solid #222}.row{display:flex;gap:10px;padding:10px;background:#eeeeaa}"
-                           b".row div{flex:1;height:40px;background:#aa0088;color:#fff}table{border-collapse:collapse}td{background:#ccddff;padding:6px;border:1px solid #003}", None),
+                           b".row div{flex:1;height:40px;background:#aa0088;color:#fff}table{border-collapse:collapse}td{background:#ccddff;padding:6px;border:1px solid #003}"
+                           b"@media (min-width: 960px){.row div{background:#00aaaa}}", None),
             "/css.html": ("text/html", b"<html><head><title>CSS page</title><link rel=stylesheet href=/style.css></head><body style=\"background:#fdf6e3\">"
                           b"<h1 style=\"color:#aa2200\">Styled</h1><div class=box id=a></div><div class=box id=b></div><div class=box id=c></div>"
                           b"<div style=\"clear:both\"></div><div class=row><div>one</div><div>two</div><div>three</div></div>"
@@ -647,6 +652,7 @@ class MockWeb:
 
             def do_GET(h):
                 mock.hits.append(h.path)
+                mock.cookies.append((h.path, h.headers.get("Cookie", "")))
                 if h.path not in pages:
                     h.send_response(404)
                     h.send_header("Content-Length", "0")
@@ -658,6 +664,10 @@ class MockWeb:
                 h.send_response(200)
                 h.send_header("Content-Type", ctype)
                 h.send_header("Content-Length", str(len(body)))
+                if h.path == "/index.html":
+                    h.send_header("Set-Cookie", "sid=abc123; Path=/; HttpOnly")
+                    h.send_header("Set-Cookie", "gone=1; Path=/; Max-Age=0")
+                    h.send_header("Set-Cookie", "sec=1; Path=/; Secure")      # ignored: set over plain http
                 if enc:
                     h.send_header("Content-Encoding", enc)
                 h.end_headers()
@@ -687,10 +697,10 @@ def count_color(img, want, tol=6, box=None):
     return n
 
 
-def find_color(img, want, tol=24, min_run=8):
-    """First (x, y) of a horizontal run of >= min_run pixels near `want` (an underline), scanning above the taskbar."""
+def find_color(img, want, tol=24, min_run=8, below=-1):
+    """First (x, y) of a horizontal run of >= min_run pixels near `want` (an underline), scanning above the taskbar and below row `below`."""
     w, h, px = img
-    for y in range(0, h - 60):
+    for y in range(below + 1, h - 60):
         run = 0
         for x in range(w):
             o = (y * w + x) * 3
@@ -704,8 +714,20 @@ def find_color(img, want, tol=24, min_run=8):
 
 
 def check_browser(text, mock, shots):
-    if len(re.findall(r"^NTOS: browser page ready$", text, re.M)) != 4:
-        return False, "expected 4 'NTOS: browser page ready' lines (text, image, back, css), got %d" % len(re.findall(r"^NTOS: browser page ready$", text, re.M))
+    nready = len(re.findall(r"^NTOS: browser page ready$", text, re.M))
+    if nready != 6:
+        return False, "expected 6 'NTOS: browser page ready' lines (text, image, back, css, resize, file), got %d" % nready
+    if len(re.findall(r"^NTOS: browser navigate$", text, re.M)) != 5:
+        return False, "expected 5 navigations (the blocked file link must not navigate)"
+    if text.count("NTOS: browser blocked file link") != 1:
+        return False, "the web page's file: link was not blocked"
+    ck = dict()
+    for path, c in mock.cookies:
+        ck.setdefault(path, []).append(c)
+    if ck.get("/index.html", [""])[0] != "":
+        return False, "first request already carried a cookie"
+    if ck.get("/img.html", [None])[0] != "sid=abc123" or ck.get("/pic.png", [None])[0] != "sid=abc123" or ck.get("/css.html", [None])[0] != "sid=abc123":
+        return False, "cookie not sent back as exactly 'sid=abc123': %r" % ck
     if "NTOS: browser error" in text:
         return False, "browser reported an error: " + re.search(r"^NTOS: browser error.*$", text, re.M).group(0)
     for path in ("/index.html", "/img.html", "/pic.png", "/css.html", "/style.css"):
@@ -726,6 +748,15 @@ def check_browser(text, mock, shots):
         return False, "image page: %d magenta pixels, expected about %d" % (mg, 96 * 64)
     info.append(f"image {mg}px")
     c = read_ppm(shots["css"])
+    purple_before = count_color(c, (170, 0, 136), 3, (0, 0, c[0], c[1] - 60))
+    rs = read_ppm(shots["resized"])
+    purple_after = count_color(rs, (170, 0, 136), 3, (0, 0, rs[0], rs[1] - 60))
+    teal_after = count_color(rs, (0, 170, 170), 3, (0, 0, rs[0], rs[1] - 60))
+    if purple_before < 30000 or purple_after > 500 or teal_after < 30000:
+        return False, "maximizing must restyle the page (@media min-width:960px): purple %d -> %d px, teal after %d px" % (purple_before, purple_after, teal_after)
+    fl = read_ppm(shots["file"])
+    if count_color(fl, (0, 0, 0), 60, (0, 0, fl[0], fl[1] - 60)) < 50:
+        return False, "file:// page shows no text"
     box = (0, 0, c[0], c[1] - 60)
     for name, col, lo in (("orange box", (255, 136, 0), 120 * 60 * 0.9), ("green box", (0, 170, 68), 120 * 60 * 0.9), ("blue box", (34, 85, 221), 112 * 52 * 0.9),
                           ("flex items (below the floats)", (170, 0, 136), 30000), ("body bg", (253, 246, 227), 20000), ("table cells", (204, 221, 255), 400)):
@@ -733,7 +764,7 @@ def check_browser(text, mock, shots):
         if n < lo:
             return False, "css page: %s has %d pixels, expected >= %d" % (name, n, lo)
     info.append("css boxes/flex/table/bg ok")
-    return True, "click, back (alt-left), address bar, gzip, png: " + ", ".join(info)
+    return True, "click, back, address bar, gzip, png, cookie round trip, file:// (web->file blocked), maximize restyle+relayout (@media): " + ", ".join(info)
 
 
 def check_video(text, wav):
@@ -924,6 +955,35 @@ def check_shellnet(text):
     return True, "ping 10.0.2.2 2/2 replies; ifconfig shows 10.0.2.15 via DHCP"
 
 
+NETCFG_KEYS1 = "ifconfig static 10.0.2.50/24 10.0.2.2 10.0.2.3\nifconfig\nping -c 2 10.0.2.2\nifconfig bogus\nifconfig dhcp\n"
+NETCFG_KEYS2 = "ifconfig\n"
+
+
+def netcfg_script(m):
+    time.sleep(3.0)                      # let the boot-time DHCP lease land first
+    m.type(NETCFG_KEYS1)
+    time.sleep(6.0)                      # ping, then DHCP from scratch
+    m.type(NETCFG_KEYS2)
+
+
+def check_netcfg(text):
+    """Static address set live from the shell, used (ping), then back to DHCP (SYS_NET_CONFIG)."""
+    i = text.find("ifconfig: static address set")
+    if i < 0:
+        return False, "ifconfig static was not accepted"
+    t = text[i:]
+    if not re.search(r"configured \(static\)", t) or not re.search(r"^\s+ip\s+10\.0\.2\.50$", t, re.M):
+        return False, "ifconfig does not show the static address 10.0.2.50"
+    if not re.search(r"^NTOS: ping 10\.0\.2\.2 sent=2 received=2$", t, re.M):
+        return False, "ping from the static address: expected 2 of 2 replies"
+    if "usage: ifconfig" not in t:
+        return False, "a bad ifconfig argument was not rejected"
+    j = t.find("ifconfig: DHCP started")
+    if j < 0 or not re.search(r"configured \(DHCP\)", t[j:]) or not re.search(r"^\s+ip\s+10\.0\.2\.15$", t[j:], re.M):
+        return False, "after ifconfig dhcp the DHCP address 10.0.2.15 did not come back"
+    return True, "static 10.0.2.50 set live, ping 2/2 from it, back to DHCP 10.0.2.15"
+
+
 SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
 
 
@@ -987,7 +1047,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1153,9 +1213,9 @@ def main():
                     SNAPSHOT = "on"
                 disk_ok = (not errs and tree.get("CONFIG/keyboard.conf") == b"fr\n" and tree.get("CONFIG/sub/x.txt") == b"x"
                            and tree.get("CONFIG/new.txt") == b"renamed" and "CONFIG/old.txt" not in tree and "CONFIG/tmp.txt" not in tree
-                           and not any("claude" in p.lower() for p in tree) and not any(p.endswith(".NEW") for p in tree))
+                           and tree.get("CONFIG/claude.conf") == b"key=SECRET\n" and not any(p.endswith(".NEW") for p in tree))
                 ok = "NTOS: config write ok" in t1 and "NTOS: config verify ok" in t2 and disk_ok
-                info = ("boot 1 saved /config (rewrite, subdir, rename, delete; claude.conf excluded); the image holds exactly that "
+                info = ("boot 1 saved /config (rewrite, subdir, rename, delete, claude.conf); the image holds exactly that "
                         "(fatcheck clean); boot 2 restored it before init and persist status is OK")
                 if not ok:
                     info = f"write: {([l for l in t1.splitlines() if 'config' in l] or ['none'])[-1]} | verify: {([l for l in t2.splitlines() if 'config' in l] or ['none'])[-1]} | disk ok={disk_ok} errs={errs[:2]} files={sorted(p for p in tree if p.startswith('CONFIG'))}"
@@ -1181,6 +1241,35 @@ def main():
                              a.verbose, "shellnet", script=(r"ntos:/> ", lambda m: m.type(NET_KEYS)), cpu="max")
             ok, info = check_shellnet(text)
             report("shell net (ping, ifconfig)", ok, info, text, err)
+        if want("netcfg"):
+            nc_img = Path(tmp) / "ntos-netcfg.img"
+            with_cmdline(IMG, "console=1", nc_img)
+            text, err = boot("bios-floppy", nc_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or (
+                                 "DHCP started" in t and "configured (DHCP)" in t[t.find("DHCP started"):]),
+                             a.verbose, "netcfg", script=(r"ntos:/> ", netcfg_script), cpu="max")
+            ok, info = check_netcfg(text)
+            report("net config (static, dhcp)", ok, info, text, err)
+        if want("netboot"):                      # boot 1 saves /config/network.conf from the shell; boot 2: init applies it at once
+            nb_img = Path(tmp) / "ntos-netboot.img"
+            with_cmdline(IMG, "console=1", nb_img)
+            SNAPSHOT = "off"
+            try:
+                t1, e1 = boot("bios-hdd", nb_img, 2, a.timeout or 120, tmp,
+                              lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos:/> ") >= 3, a.verbose, "netboot1",
+                              script=(r"ntos:/> ", lambda m: m.type("echo static 10.0.2.77/24 10.0.2.2 10.0.2.3 > /config/network.conf\n"
+                                                                    "echo 30 > /config/sound.conf\n")), cpu="max")
+                t2, e2 = boot("bios-hdd", nb_img, 2, a.timeout or 120, tmp,
+                              lambda t: "FAIL" in t or "PANIC" in t or re.search(r"^NTOS: ping .* sent=1", t, re.M),
+                              a.verbose, "netboot2", script=(r"ntos:/> ", lambda m: (time.sleep(1.0), m.type("ifconfig\nping -c 1 10.0.2.2\n"))), cpu="max")
+            finally:
+                SNAPSHOT = "on"
+            ok = bool(re.search(r"configured \(static\)", t2) and re.search(r"^\s+ip\s+10\.0\.2\.77$", t2, re.M)
+                      and re.search(r"^NTOS: ping 10\.0\.2\.2 sent=1 received=1$", t2, re.M) and "bad /config/network.conf" not in t2
+                      and "net: config static" in t2)
+            report("net config from /config at boot", ok,
+                   "boot 1 saved network.conf + sound.conf; boot 2: init applied the static 10.0.2.77, ping 1/1 from it"
+                   if ok else "the saved static address was not used on the next boot", t1 + t2, e1 + e2)
         NL = chr(10)
         if want("claudekey"):                       # typing the API key at claude's prompt must not echo it to serial/screen
             ck_img = Path(tmp) / "ntos-claudekey.img"
@@ -1273,7 +1362,8 @@ def main():
                 with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/index.html", bimg)
                 for kind in ("bios-floppy", "uefi"):
                     del mock.hits[:]
-                    shots = {k: ROOT / "build" / "qemu" / f"browser-{k}-{kind}.ppm" for k in ("text", "images", "css")}
+                    del mock.cookies[:]
+                    shots = {k: ROOT / "build" / "qemu" / f"browser-{k}-{kind}.ppm" for k in ("text", "text2", "images", "css", "resized", "file")}
                     shots["images"] = shots["images"]
                     state = {"done": False}
                     logp = Path(tmp) / f"browser-{kind}.log"
@@ -1299,11 +1389,28 @@ def main():
                         m.screendump(shots["images"])
                         m.cmd("sendkey alt-left", 0.5)                    # back to the text page
                         ready(3)
+                        m.screendump(shots["text2"])
+                        pos2 = find_color(read_ppm(shots["text2"]), (0, 0, 238), below=pos[1] + 2) if pos else None
+                        if pos2:
+                            m.move_abs(*pos2)                             # a web page's link to a local file: refused
+                            time.sleep(0.5)
+                            m.click()
+                            time.sleep(1.5)
                         m.cmd("sendkey ctrl-l", 0.3)
                         m.type(f"http://10.0.2.2:{mock.port}/css.html")
                         m.cmd("sendkey ret", 0.5)
                         ready(4)
                         m.screendump(shots["css"])
+                        m.move_abs(893, 49)                               # maximize: the page is laid out again at the new width
+                        time.sleep(0.5)
+                        m.click()
+                        ready(5)
+                        m.screendump(shots["resized"])
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type("file:///sys/etc/version")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(6)
+                        m.screendump(shots["file"])
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
                                      lambda t: "FAIL" in t or "PANIC" in t or state["done"],

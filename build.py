@@ -9,6 +9,7 @@
     python build.py clean
 """
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -125,7 +126,7 @@ def build_apps():
     udir = OBJ / "user"
     udir.mkdir(parents=True, exist_ok=True)
     libobjs = []
-    for src in (ROOT / "lib" / "u" / "crt0.c", ROOT / "lib" / "u" / "sys.c", ROOT / "lib" / "u" / "libc.c",
+    for src in (ROOT / "lib" / "u" / "crt0.c", ROOT / "lib" / "u" / "sys.c", ROOT / "lib" / "u" / "libc.c", ROOT / "lib" / "netconf.c",
                 ROOT / "lib" / "string.c", ROOT / "lib" / "kprintf.c"):
         out = udir / (src.name + ".o")
         run([clang, *ELF_TARGET, *USER_CFLAGS, "-c", src, "-o", out])
@@ -168,7 +169,8 @@ def build_ramdisk(apps=None):
     root = BUILD / "ramdisk_root"
     (root / "etc").mkdir(parents=True, exist_ok=True)
     (root / "etc" / "motd.txt").write_text("Welcome to NTOS.\n")
-    (root / "etc" / "version").write_text("ntos 0.0.1-boot\n")
+    ver = re.search(r'#define NTOS_VERSION "([^"]+)"', (ROOT / "include" / "ntos" / "version.h").read_text()).group(1)
+    (root / "etc" / "version").write_text(f"ntos {ver}\n")            # include/ntos/version.h is the one source
     (root / "fonts").mkdir(exist_ok=True)                 # shared UI font atlas: /sys/fonts/ui.fnt
     run([sys.executable, str(ROOT / "tools" / "mkfont.py"), "--blob", str(root / "fonts" / "ui.fnt")])
     demo = ROOT / "assets" / "video" / "demo.avi"          # demo clip for the video player: /sys/videos/demo.avi (tools/mkavi.py)

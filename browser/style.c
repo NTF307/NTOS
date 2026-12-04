@@ -108,7 +108,8 @@ static void set_len(struct b_len *l, const struct b_val *v, const struct vctx *c
 
 static int is_len_prop(int p)
 {
-    return (p >= P_MARGIN_TOP && p <= P_PADDING_LEFT) || (p >= P_WIDTH && p <= P_MAX_HEIGHT) || p == P_FLEX_BASIS || p == P_TEXT_INDENT;
+    return (p >= P_MARGIN_TOP && p <= P_PADDING_LEFT) || (p >= P_WIDTH && p <= P_MAX_HEIGHT) || p == P_FLEX_BASIS || p == P_TEXT_INDENT ||
+           (p >= P_TOP && p <= P_LEFT);
 }
 
 static struct b_len *len_field(struct b_style *s, int p)
@@ -124,6 +125,7 @@ static struct b_len *len_field(struct b_style *s, int p)
     case P_MAX_HEIGHT: return &s->max_h;
     case P_FLEX_BASIS: return &s->flex_basis;
     case P_TEXT_INDENT: return &s->text_indent;
+    case P_TOP: case P_RIGHT: case P_BOTTOM: case P_LEFT: return &s->off[p - P_TOP];     /* position: relative offsets */
     }
     return 0;
 }
@@ -515,6 +517,13 @@ int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int v
     style_defaults(&defaults_style);
     if (d->html) compute(st, d->html, 0, &defaults_style);
     return d->arena.oom ? -1 : 0;
+}
+
+int b_style_needs_restyle(const struct b_styles *st, int new_w)
+{
+    for (int i = 0; i < st->sheet.nbp; i++)
+        if ((st->viewport_w >= st->sheet.bp[i]) != (new_w >= st->sheet.bp[i])) return 1;
+    return 0;
 }
 
 void b_style_recompute(struct b_styles *st)

@@ -41,6 +41,10 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
   font files may also be SIL OFL).
   Vendor it under `third_party/<name>/` with its LICENSE file, and note it in
   `docs/THIRD_PARTY.md`.
+- Exception, decided by the owner: redistributable binary firmware (e.g. AMD GPU microcode) may ship
+  ONLY on a separate add-on disk (first one: "AMD-Driver"), never on the main NTOS floppy and never
+  committed to this repo. A build script downloads it from linux-firmware at a pinned commit, checks
+  SHA-256 hashes, and packs it with its license text. The NTOS driver code that loads it is ours (GPL).
 - License: GPL-3.0-or-later with the attribution terms in `NOTICE`. Every
   source file we write (C, headers, asm, Python) starts with these two lines,
   in that language's comment syntax:

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <windows.h>
 #include "hostfs.h"
+#include <ntos/version.h>
 
 #define MAX_FD 32
 
@@ -373,7 +374,7 @@ int hostfs_reset(struct app_fs *fs, const char *root)
     snprintf(sys, sizeof sys, "%s\\home", h->root);
     CreateDirectoryA(sys, NULL);
     snprintf(sys, sizeof sys, "%s\\sys", h->root);
-    static const char *const files[][2] = { { "README.txt", "NTOS system files.\nThis folder is read-only.\n" }, { "version.txt", "NTOS 0.0.1\n" } };
+    static const char *const files[][2] = { { "README.txt", "NTOS system files.\nThis folder is read-only.\n" }, { "version.txt", "NTOS " NTOS_VERSION "\n" } };
     for (int i = 0; i < 2; i++) {
         char p[MAX_PATH];
         snprintf(p, sizeof p, "%s\\%s", sys, files[i][0]);
