@@ -14,6 +14,10 @@ and runs entirely from RAM. Read `docs/ARCHITECTURE.md` before writing code.
   the coordinator with the branch name, what works, test output (pass/fail counts),
   and anything left undone. Don't merge into main yourself.
 
+## Feature notes
+- Every feature discussed with the owner (or proposed in a report) goes into `docs/IDEAS.md` with its status
+  (done / doing / planned / idea / no). Workers send additions to the coordinator, who keeps the file.
+
 ## Toolchain (native Windows, no WSL)
 - clang/lld (LLVM 23), NASM 3, QEMU 11, Python 3.12. Paths are discovered by
   `tools/toolchain.py` — import it instead of hardcoding paths.
