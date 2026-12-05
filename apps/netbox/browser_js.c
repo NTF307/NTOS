@@ -64,6 +64,7 @@ static void apply(char *line)
     case B_JS_CHANGED: dirty = 1; break;
     case B_JS_LOG: case B_JS_ERROR: {
         char t[300];
+        for (char *q = m.text; *q; q++) if (*q == 10 || *q == 13) *q = 32;     /* one serial line per message */
         snprintf(t, sizeof t, "NTOS: js %s", m.text);
         br_log(t);
         break;

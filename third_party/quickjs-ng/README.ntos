@@ -1,0 +1,6 @@
+QuickJS-ng (https://github.com/quickjs-ng/quickjs), MIT licence (LICENSE).
+Commit 6ec23107805f2bec02cd06d70eceee037c6095b9 (2026-12-03 "Reword string encoding documentation (#1951)").
+Only the engine is vendored: quickjs.c/.h, libregexp, libunicode (+ table), dtoa, cutils.h, list.h and the generated builtin-*.h,
+unchanged. quickjs-libc.c, qjs.c, qjsc.c, the REPL, tests and test262 are left out: NTOS has its own host (addons/javascript/main.c).
+Built only by `python build.py addons` into the "javascript" add-on, never into the main floppy. The libc it needs is in
+addons/javascript/shim/ and libcshim.c (-D__wasi__=1 selects QuickJS's no-pthread, no-atomics paths); libm is third_party/musl-math.

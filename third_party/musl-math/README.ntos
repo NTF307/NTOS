@@ -1,0 +1,6 @@
+The double-precision libm of musl (https://musl.libc.org), MIT licence (COPYRIGHT).
+Commit 7813e9119eb5fe681b6750b8a033a0490bca0941 (2026-10-14). Files copied unchanged from src/math/ (plus src/internal/libm.h,
+arch/generic/fp_arch.h and arch/x86_64/lrint.c): sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, exp,
+expm1, log, log2, log10, log1p, pow, cbrt, hypot, fmod, floor, ceil, trunc, round, rint, nearbyint, scalbn, ldexp, frexp, fmax, fmin,
+copysign, lrint and their helpers/tables. sqrt/fabs are compiler builtins (addons/javascript/shim/math.h, libcshim.c).
+Used only by the "javascript" add-on (QuickJS needs libm); the headers it expects are in addons/javascript/shim/.

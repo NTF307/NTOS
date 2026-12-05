@@ -9,6 +9,7 @@ const esc = s => String(s).replace(/[%\x00-\x20\x7f]/g, c => '%' + ('0' + c.char
 let out = [], flags = 0, hasClick = false;
 const emit = (...a) => { out.push(a.map(esc).join(' ')); };
 const flush = () => { out.push('. ' + flags); flags = 0; __send(out.join('\n') + '\n'); out = []; };
+const errStr = e => (e && e.name ? e.name + ': ' + e.message : String(e)) + (e && e.stack ? '\n' + e.stack : '');
 const warned = {};
 const unsupported = what => { if (!warned[what]) { warned[what] = 1; emit('l', 'not supported yet: ' + what); } };
 
@@ -35,11 +36,11 @@ class EventTarget {
     const a = (this._ls && this._ls[ev.type]) || [];
     for (const x of a.slice()) {
       if (x.once) this.removeEventListener(ev.type, x.fn);
-      try { typeof x.fn === 'function' ? x.fn.call(this, ev) : x.fn.handleEvent(ev); } catch (e) { emit('E', String(e && e.stack || e)); }
+      try { typeof x.fn === 'function' ? x.fn.call(this, ev) : x.fn.handleEvent(ev); } catch (e) { emit('E', errStr(e)); }
       if (ev._stopNow) break;
     }
     const h = this['on' + ev.type];
-    if (typeof h === 'function' && !ev._stopNow) { try { h.call(this, ev); } catch (e) { emit('E', String(e && e.stack || e)); } }
+    if (typeof h === 'function' && !ev._stopNow) { try { h.call(this, ev); } catch (e) { emit('E', errStr(e)); } }
   }
   dispatchEvent(ev) {
     ev.target = this;
@@ -217,7 +218,7 @@ g.__run = () => {
   for (const t of due) {
     if (!timers.includes(t)) continue;
     if (t.repeat) t.at = now + t.ms; else timers.splice(timers.indexOf(t), 1);
-    try { t.fn(...t.args); } catch (e) { emit('E', String(e && e.stack || e)); }
+    try { t.fn(...t.args); } catch (e) { emit('E', errStr(e)); }
   }
   if (due.length) flush();
 };

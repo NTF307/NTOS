@@ -764,6 +764,19 @@ class MockWeb:
                             b"setTimeout(function(){b.style.backgroundColor='rgb(0,255,0)';console.log('timer ran');},700);"
                             b"console.log('script ran');</script></body></html>")
                     return
+                if h.path == "/jsloop.html":                    # a script that never returns is interrupted; later scripts and DOMContentLoaded still run; an external script is fetched
+                    h.reply(b"<html><body style=\"margin:0\"><div id=box style=\"width:300px;height:60px;background:rgb(255,0,0)\">box</div><div id=ext style=\"width:300px;height:60px;background:rgb(0,0,255)\">e</div>"
+                            b"<script>document.addEventListener('DOMContentLoaded',function(){document.getElementById('box').style.backgroundColor='rgb(0,255,0)';});</script>"
+                            b"<script>while(true){}</script><script src=\"/ext.js\"></script></body></html>")
+                    return
+                if h.path == "/ext.js":
+                    h.send_response(200)
+                    h.send_header("Content-Type", "application/javascript")
+                    body = b"document.getElementById('ext').style.display='none';console.log('ext ran');"
+                    h.send_header("Content-Length", str(len(body)))
+                    h.end_headers()
+                    h.wfile.write(body)
+                    return
                 if h.path == "/login.html" or h.path == "/login":
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
@@ -2276,6 +2289,70 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser JavaScript add-on {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserjsloop"):                       # watchdog: while(true){} is interrupted, the page goes on (DOMContentLoaded, external script)
+            subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
+            npk = (ROOT / "build" / "addons" / "JAVASCRI.NPK").read_bytes()
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserjsloop.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/jsloop.html", bimg,
+                             {"ADDONS/JAVASCRI.NPK": npk, "CONFIG/addons.conf": b"javascript=/disk/ADDONS/JAVASCRI.NPK\n"})
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"browserjsloop-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserjsloop-{kind}.log"
+
+                    def drive(m, shot=shot, state=state):
+                        end = time.time() + 40
+                        while time.time() < end and "NTOS: js ext ran" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.5)
+                        m.screendump(shot)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserjsloop-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        img = read_ppm(shot)
+                        if "NTOS: js error InternalError:_interrupted" not in text and "interrupted" not in text:
+                            ok, info = False, "the endless loop was not reported as interrupted"
+                        elif not find_color(img, (0, 255, 0), min_run=40):
+                            ok, info = False, "DOMContentLoaded after the interrupted script should have turned the box green"
+                        elif find_color(img, (0, 0, 255), min_run=40) or "NTOS: js ext ran" not in text:
+                            ok, info = False, "the external script should have run and hidden the blue block"
+                        else:
+                            ok, info = True, "while(true){} interrupted after ~1.5 s, DOMContentLoaded and the external script still ran"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser JavaScript watchdog {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserjsoff"):                        # without the add-on a page with scripts just loads: nothing starts, the box stays red
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserjsoff.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/js.html", bimg)
+                shot = ROOT / "build" / "qemu" / "browserjsoff.ppm"
+                state = {"done": False}
+                logp = Path(tmp) / "browserjsoff-bios-floppy.log"
+
+                def drive(m):
+                    end = time.time() + 45
+                    while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                        time.sleep(0.25)
+                    time.sleep(3.0)
+                    m.screendump(shot)
+                    state["done"] = True
+                text, err = boot("bios-floppy", bimg, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                 a.verbose, "browserjsoff-bios-floppy", script=(r"NTOS: browser navigate", drive), cpu="max")
+                ok = state["done"] and "NTOS: js" not in text and find_color(read_ppm(shot), (255, 0, 0), min_run=40) is not None                     and find_color(read_ppm(shot), (0, 255, 0), min_run=40) is None
+                report("browser without the JavaScript add-on: scripts are ignored, nothing starts", ok,
+                       "page with scripts loaded, no script process, box still red" if ok else "unexpected: %r" % [l for l in text.splitlines() if "js" in l][:4], text, err)
             finally:
                 mock.close()
 
