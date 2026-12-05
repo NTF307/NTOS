@@ -321,10 +321,11 @@ static int floppy_writable(void)
     return v && v[0] == '1' && (v[1] == 0 || v[1] == ' ');
 }
 
-/* Mounts the first FAT volume of `dev` (no NTOS.SYS needed). 0 = mounted (mnt, label filled), -1 none, 1 = the boot volume (not ours). */
+/* Mounts the first FAT volume of `dev` (no NTOS.SYS needed). 0 = mounted (mnt, label filled), -1 none, 1 = the boot volume on a hard disk (not
+ * listed), 2 = the boot volume on removable media, 3 = the boot volume, plugged in again (label filled). */
 int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
 {
-    if (boot_vol && boot_vol->dev == dev) return 1;                      /* the boot stick is /disk */
+    if (boot_vol && boot_vol->dev == dev) return boot_dev == dev ? 2 : 1;   /* the boot stick is /disk (2: listed in the media table, 1: not) */
     int floppy = dev->changed != 0;                                      /* floppy drive: /floppy, read-only, one at a time */
     struct diskvol *dv;
     if (prescan_dev == dev && prescan) { dv = prescan; prescan = 0; }
@@ -333,7 +334,7 @@ int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, s
         dv = scan_device(dev, 0);
     }
     if (!dv) { blk_unpin(dev); return -1; }
-    if (boot_away && boot_return(dev, dv)) return 1;                      /* the boot stick, plugged in again */
+    if (boot_away && boot_return(dev, dv)) return 3;                      /* the boot stick, plugged in again */
     if (floppy && !floppy_writable()) dv->fat.ro = 1;                    /* floppyrw=1 on the command line: add-on disks can be written */
     mutex_lock(&rv_mx);
     int slot = -1;
@@ -408,16 +409,13 @@ static int boot_return(struct blkdev *b, struct diskvol *dv)
 
 void diskfs_disk_changed(struct blkdev *b)
 {
-    if (!diskfs_boot_removed(b)) media_removed(b);
+    media_removed(b);                                                    /* boot disk: /disk goes away first (media_removed), its table entry too */
     blk_ack_change(b);
     if (b->nomedia) { kprintf("NTOS: disk: %s is empty\n", b->name); return; }
     if (blk_pin(b)) return;
     struct diskvol *dv = scan_device(b, 0);
     if (!dv) { blk_unpin(b); media_inserted(b); return; }                 /* not FAT: announced, not mounted */
-    if (boot_away) {
-        if (boot_return(b, dv)) return;
-    }
-    prescan = dv; prescan_dev = b;
+    prescan = dv;                                                         /* media_inserted -> diskfs_media_mount: the boot disk coming back is recognised there */ prescan_dev = b;
     media_inserted(b);
     if (prescan) { fat_unmount(&prescan->fat); kfree(prescan); prescan = 0; blk_unpin(b); }   /* media_inserted did not take it */
     prescan_dev = 0;
@@ -484,6 +482,11 @@ int diskfs_boot_slow(void) { return (boot_vol && boot_vol->dev->slow) || boot_aw
 int diskfs_boot_away(void) { return boot_away; }
 
 int diskfs_boot_removable(void) { return boot_dev != 0; }
+struct blkdev *diskfs_boot_device(char *label, size_t lsz)         /* the removable device the boot volume lives on (or is away from) */
+{
+    if (boot_dev && label) { strncpy(label, boot_label, lsz - 1); label[lsz - 1] = 0; }
+    return boot_dev;
+}
 
 void diskfs_persist_status(struct ntos_persist_status *out)
 {
@@ -529,7 +532,8 @@ void diskfs_selftest(void)
 /* disktest=cdrom: files of the test ISO (tools/qemutest.py) read back through /cdrom */
 void diskfs_cdtest(void)
 {
-    static const char *const files[] = { "/cdrom/readme.txt", "/cdrom/data/Long File Name.bin", "/cdrom/data/deep/er/big.bin" };
+    static const char *const files[] = { "/cdrom/readme.txt", "/cdrom/data/Long File Name.bin", "/cdrom/data/deep/er/big.bin",
+        "/cdrom/data/J\xc3\xb6liet na\xc3\xafve \xe2\x98\x83 name.txt" };      /* Joliet: Jöliet naïve ☃ name.txt (UTF-8) */
     int bad = 0;
     for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) {
         size_t n = 0;
@@ -864,6 +868,10 @@ static void usbmedia_thread(void *arg)
         if (!usbmedia_present(buf, sizeof buf)) continue;
         kprintf("NTOS: usbmedia ok %d '%s'\n", ++round, buf);
         if (round == 1) {
+            struct file *hold;
+            int bz = vfs_open(0, "/usb/HELLO.TXT", NTOS_O_READ, &hold) == 0 ? media_eject("/usb") : 1;   /* a file is open: refused, nothing changes */
+            kprintf("NTOS: usbmedia busy %d still=%d\n", bz, usbmedia_present(buf, sizeof buf));
+            if (bz != 1) file_unref(hold);
             int r = media_eject("/usb");
             kprintf("NTOS: usbmedia eject %d\n", r);
             sleep_ms(3000);                                           /* quiet: the stick stays plugged in, must not come back */
@@ -1087,6 +1095,28 @@ static void bootback_thread(void *arg)
     if (home) bad += put_file("/home/back1.dat", 52, 20000, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
     for (int i = 0; i < 240; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(500); }
     kprintf("NTOS: bootback ready pending=%u\n", ps.pending);
+    if (cmdline_has("bootejt")) {                         /* "Safely remove" the NTOS disk with saves queued: BUSY, then EJECTED, saves wait */
+        struct file *hold = 0;
+        for (int i = 0; i < 6; i++) {
+            char nm[40];
+            ksnprintf(nm, sizeof nm, "/config/eject%d.txt", i);
+            bad += put_file(nm, 60 + (uint32_t)i, 2000, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
+        }
+        if (home) bad += put_file("/home/eject.dat", 66, 40000, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
+        int r0 = vfs_open(0, "/disk/NTOS.SYS", NTOS_O_READ, &hold) == 0 ? media_eject("/disk") : 1;
+        if (hold) file_unref(hold);
+        kprintf("NTOS: bootback eject-open %d\n", r0);                 /* -16 = refused while a file on /disk is open */
+        int r = media_eject("/disk"), busy = 0, listed = 0, boot = 0;
+        for (int i = 0; i < 2400 && !diskfs_boot_away(); i++) {
+            struct ntos_media_info mi[NTOS_MEDIA_MAX];
+            int n = media_list(mi, NTOS_MEDIA_MAX);
+            for (int k = 0; k < n; k++) if (mi[k].flags & NTOS_MEDIA_BOOT) { listed = 1; boot = 1; busy |= (mi[k].flags & NTOS_MEDIA_BUSY) != 0; }
+            if (i == 0) { int r2 = media_eject("/disk"); kprintf("NTOS: bootback eject-again %d\n", r2); }
+            sleep_ms(50);
+        }
+        persist_status(&ps);
+        kprintf("NTOS: bootback ejected r=%d listed=%d busy=%d state=%u\n", r, listed & boot, busy, ps.state);
+    }
     while (!diskfs_boot_away()) sleep_ms(100);
     kprintf("NTOS: bootback away\n");
     bad += put_file("/config/back2.txt", 53, 64, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;

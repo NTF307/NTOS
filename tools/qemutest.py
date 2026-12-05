@@ -1461,21 +1461,23 @@ def main():
             missing = [w for s, w in need if s not in text]
             m_pend = re.search(r"floppytest away pending=(\d+)", text)
             if m_pend and int(m_pend.group(1)) == 0: missing.append("pending count was 0 while away")
+            if text.count("(the NTOS disk)") < 2: missing.append("the NTOS disk listed in the media table at start and again when it came back")
             report("floppy swap bios-floppy", not missing and "PANIC" not in text, "boot floppy swapped for an add-on floppy and back: /floppy mounted, saves queued and then written to /disk" if not missing else "missing: " + ", ".join(missing), text, err)
         if want("cdrom"):                        # ATAPI CD-ROM (QEMU ide-cd) with an ISO 9660 image, read-only at /cdrom
             import zlib
             sys.path.insert(0, str(ROOT / "tools"))
             import mkiso
             files = {"readme.txt": b"hello from the cd\n" * 50, "data/Long File Name.bin": bytes(range(256)) * 37,
-                     "data/deep/er/big.bin": bytes((i * 7 + i // 251) & 255 for i in range(300000))}
+                     "data/deep/er/big.bin": bytes((i * 7 + i // 251) & 255 for i in range(300000)),
+                     "data/Jöliet naïve ☃ name.txt": b"joliet name\n" * 20}          # long Unicode name: only the Joliet tree has it (no Rock Ridge)
             iso = Path(tmp) / "test.iso"
-            iso.write_bytes(mkiso.make(files))
+            iso.write_bytes(mkiso.make(files, joliet=True, rock=False))
             cimg = Path(tmp) / "ntos-cdrom.img"
             with_cmdline(IMG, "disktest=cdrom", cimg)
             for kind in ("bios-hdd", "bios-q35"):         # legacy IDE (PIIX) and AHCI (ICH9): both ATAPI paths
                 text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
                                  extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
-                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD mounted at /cdrom; 3 files (Rock Ridge name, nested dir, 300 kB) read back with the right size and CRC32"
+                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD with a Joliet tree mounted at /cdrom; 4 files (long names, a Unicode name, nested dir, 300 kB) read back with the right size and CRC32"
                 for path, data in files.items():
                     want_line = f"cdtest file /cdrom/{path} size={len(data)} crc={zlib.crc32(data):08x}"
                     if ok and want_line not in text:

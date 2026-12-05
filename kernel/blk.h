@@ -63,6 +63,7 @@ int  diskfs_boot_removed(struct blkdev *b);  /* the boot volume's device is gone
 void diskfs_disk_changed(struct blkdev *b);  /* a floppy disk was swapped: remount /disk or /floppy */
 int  diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);   /* /usb, /usb2, ...: 0 = mounted */
 void diskfs_media_unmount(struct blkdev *dev, int flush);
+struct blkdev *diskfs_boot_device(char *label, size_t lsz);   /* removable device of the boot volume, else NULL */
 /* kernel/media.c: removable media table (SYS_MEDIA_LIST), mounts and the shell event */
 void media_inserted(struct blkdev *b);       /* a removable blk was registered: mount it, tell the shell */
 void media_start(void);                     /* VFS + boot volume are up: pick up sticks found during enumeration */

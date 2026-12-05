@@ -34,7 +34,7 @@ def main():
         env.setdefault("ASAN_OPTIONS", "detect_leaks=0")
 
         def run(*a):
-            return subprocess.run([str(exe), *map(str, a)], capture_output=True, text=True, timeout=600, env=env)
+            return subprocess.run([str(exe), *map(str, a)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, env=env)
 
         def check(ok, what, out=""):
             nonlocal passed, failed
@@ -50,10 +50,15 @@ def main():
             "many": {f"dir/file{i:04d}.txt": bytes([i & 255]) * (i % 700) for i in range(180)},          # a directory spanning several blocks
             "big": {"big.bin": bytes(rng.randrange(256) for _ in range(300000)), "z/zero.bin": bytes(70000)},
             "names": {"MiXeD Case.Name.With.Dots.TXT": b"a", "a" * 100 + ".txt": b"b", "UPPER.TXT": b"c", "lower.txt": b"d", "x": b"e"},
+            # Joliet (no Rock Ridge): long, mixed-case, non-ASCII names come from the UCS-2 tree; "joliet+rr" has both and must list the same
+            "joliet": {"Ein sehr langer Dateiname mit Leerzeichen.Und.Punkten.txt": b"j1", "Ünïcode Fïle ☃.txt": b"j2", "日本語/テスト ファイル.txt": b"j3" * 700,
+                       "emoji 😀 name.dat": b"j4", "Mixed CASE/Sub Dir/deep file.bin": bytes(range(256)) * 9, "README": b"j5"},
+            "joliet+rr": {"Long Name With Spaces And More Than Eight Chars.Dat": b"k1", "dir one/Fichier été.txt": b"k2" * 900},
         }
+        opts = {"joliet": {"joliet": True, "rock": False}, "joliet+rr": {"joliet": True, "rock": True}}
         for tag, files in trees.items():
             img = td / f"{tag}.iso"
-            img.write_bytes(mkiso.make(files, label="TEST " + tag.upper()))
+            img.write_bytes(mkiso.make(files, label="TEST " + tag.upper(), **opts.get(tag, {})))
             res = run("list", img)
             got = {}
             label = ""
