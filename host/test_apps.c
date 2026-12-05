@@ -1397,6 +1397,69 @@ static void test_screenshot(void)
 }
 
 /* Task manager: CPU and memory from the (fake) process list, sorting, End task with confirmation, protected processes */
+/* Calculator: decimal arithmetic (no binary rounding), pocket-calculator order, keys, errors, copy */
+static int calc_is(struct app *a, const char *keys, const char *want)
+{
+    char got[64];
+    hostwm_press(&H, 0x29, 0);                                   /* Escape: C */
+    hostwm_type(&H, keys);
+    hostwm_step(&H);
+    calc_display(a, got, sizeof got);
+    if (strcmp(got, want)) { printf("    calc \"%s\": got \"%s\", want \"%s\"\n", keys, got, want); return 0; }
+    return 1;
+}
+
+static void test_calc(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "calc", NULL);
+    hostwm_settle(&H);
+    CHECK(calc_is(a, "12+7=", "19"));
+    CHECK(calc_is(a, "0.1+0.2=", "0.3"));                         /* decimal: exact */
+    CHECK(calc_is(a, "1/3=", "0.3333333333333333"));
+    CHECK(calc_is(a, "2/3=", "0.6666666666666667"));              /* rounded half up in the last digit */
+    CHECK(calc_is(a, "2+3*4=", "20"));                            /* pocket calculator: left to right */
+    CHECK(calc_is(a, "99999999*99999999=", "9,999,999,800,000,001"));   /* exact 16-digit product */
+    CHECK(calc_is(a, "1234567.5", "1,234,567.5"));                /* while typing */
+    CHECK(calc_is(a, "5-8=", "-3"));
+    CHECK(calc_is(a, "2+3==", "8"));                              /* = again repeats + 3 */
+    CHECK(calc_is(a, "50+10%=", "55"));
+    CHECK(calc_is(a, "50*10%=", "5"));
+    CHECK(calc_is(a, "9r", "3"));                                 /* r = square root key */
+    CHECK(calc_is(a, "2r", "1.414213562373095"));
+    CHECK(calc_is(a, "5/0=", "Cannot divide by zero"));
+    CHECK(calc_is(a, "7", "7"));                                  /* a digit after an error starts afresh */
+    CHECK(calc_is(a, "10000000000*10000000000=", "1e+20"));
+    CHECK(calc_is(a, "0.000001/1000=", "1e-9"));
+    CHECK(calc_is(a, "1.5*2=", "3"));
+    char got[64];
+    hostwm_press(&H, 0x29, 0);
+    hostwm_type(&H, "123");
+    hostwm_press(&H, 0x2A, 0);                                    /* Backspace */
+    hostwm_step(&H);
+    calc_display(a, got, sizeof got);
+    CHECK(!strcmp(got, "12"));
+    hostwm_type(&H, "*1000=");
+    hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 1); hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 0);   /* Ctrl+C: plain number */
+    hostwm_step(&H);
+    char clip[32] = "";
+    size_t cn = H.env.clip->get(H.env.clip->ctx, clip, sizeof clip - 1);
+    clip[cn < sizeof clip ? cn : sizeof clip - 1] = 0;
+    CHECK(!strcmp(clip, "12000"));
+    /* the buttons: 7 x 6 = by mouse */
+    hostwm_press(&H, 0x29, 0);
+    struct ntos_rect m = a->content;
+    int gw = m.w - 16, gh = m.h - 84 - 16, kw = (gw - 12) / 4, kh = (gh - 20) / 6;
+#define KEY(col, row) hostwm_app_click(&H, a, m.x + 8 + (col) * (kw + 4) + kw / 2, m.y + 84 + 8 + (row) * (kh + 4) + kh / 2, NTOS_BTN_LEFT)
+    KEY(0, 2); KEY(3, 2); KEY(2, 3); KEY(3, 5);                   /* 7 × 6 = */
+#undef KEY
+    hostwm_step(&H);
+    calc_display(a, got, sizeof got);
+    CHECK(!strcmp(got, "42"));
+    CHECK(hostwm_verify_full(&H) == 0);
+    shot("calc");
+}
+
 static void test_taskmgr(void)
 {
     fresh(&ntos_theme_light);
@@ -2416,9 +2479,9 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 10 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
-          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "claude-gui") &&
-          !strcmp(shell_apps[7].id, "video") && !strcmp(shell_apps[8].id, "about") && !strcmp(shell_apps[9].id, "power"));
+    CHECK(shell_app_count == 11 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "calc") && !strcmp(shell_apps[7].id, "claude-gui") &&
+          !strcmp(shell_apps[8].id, "video") && !strcmp(shell_apps[9].id, "about") && !strcmp(shell_apps[10].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -2978,6 +3041,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_wallpaper();
     test_screenshot();
     test_taskmgr();
+    test_calc();
     test_netconf();
     test_settings_display();
     test_prefs();
