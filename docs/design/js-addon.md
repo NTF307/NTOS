@@ -43,6 +43,11 @@ Browser -> qjs:
 - `x <id> <code>`: run a classic script in global scope (`<id>` = the `<script>` element).
 - `L`: DOMContentLoaded, then load.
 - `c <id>`: a click on element `<id>` (bubbles to document and window).
+- `i <id> <value>` / `g <id> <value>`: input / change on a form control (value; "1"/"0" for check boxes and radios).
+  Fast typing is coalesced: only the latest queued `i` for the same control is sent.
+- `K <id> <key>` / `k <id> <key>`: keydown / keyup on the focused element (`<id>` 0 = body).
+- `s <id>`: a form is about to be submitted (answered like a click: `.` bit 0 = prevented).
+- `f <id> <status> <content-type> <body>`: the answer to an `F` request; status 0 = failed, the body is then the message (M3).
 
 qjs -> browser:
 - `R`: ready (once, first).
@@ -53,7 +58,15 @@ qjs -> browser:
 - `D <id>`: remove the node (never html, head or body).
 - `H <id> <html>`: innerHTML set. The browser parses the fragment, copies it into the page and sends the new children
   back as `e`/`t` lines (so they appear in qjs after the current run). Scripts inserted this way do not run.
-- `h`: a click listener exists; the UI now sends clicks.
+- `h [<mask>]`: listeners exist; the UI now sends those events. Mask bits: 1 click, 2 input/change, 4 keys,
+  8 submit (no mask = 1, the M2 form).
+- `F <id> <method> <url> <content-type> <body>`: fetch()/XMLHttpRequest. GET or POST, same origin only (scheme, host and
+  port of the page). The browser makes the request with its own HTTP stack (cookies of the page's site) and answers
+  `f`. Request body at most 64 KB, response at most 256 KB (larger = status 0). The content type must pass
+  `b_js_ctype_ok` (token/token[;param=value], printable, <= 95 bytes) and the HTTP layer refuses control bytes and
+  space/colon in header names and percent-encodes bytes <= 0x20 and 0x7f in the path, so a script cannot add
+  headers or split the request (decision 67).
+- `V <id> <value>` / `C <id> <0|1>`: a script set a control's value (text, or the option with that value) / checked.
 - `l <msg>` / `E <msg>`: console output / uncaught error, to the serial log as `NTOS: js ...`.
 - `. <flags>`: end of a batch; bit 0 = the click's default action was prevented.
 
@@ -92,8 +105,14 @@ M2 adds: createElement, createTextNode, createDocumentFragment, appendChild, ins
 remove, append/prepend/before/after/replaceWith, cloneNode, Text.data/nodeValue, innerHTML (set and get), outerHTML (get).
 `<noscript>` gets `hidden` when the script process starts (UA rule `[hidden]{display:none}`).
 
-Not yet (logged once as "not supported yet: ..."): fetch/XHR, forms, input and keyboard events, layout reads
-(offsetWidth etc. are 0); innerHTML children are not readable in the same run.
+M3 adds: fetch() (Response.text/json/status/ok/headers.get('content-type')) and XMLHttpRequest (open/send,
+onload/onreadystatechange, responseText, status); form controls' value and checked (read and write);
+input, change, keydown, keyup and submit events with preventDefault. Queued DOM changes are flushed after the
+promise jobs of each run, so `fetch(...).then(...)` updates show without waiting for a timer.
+
+Not yet (logged once as "not supported yet: ..."): layout reads (offsetWidth etc. are 0), cross-origin fetch,
+URLSearchParams/FormData/Headers objects, form.elements/form.submit(), history/location changes, key modifiers;
+innerHTML children are not readable in the same run.
 
 ## Settings switch (M2)
 `/config/browser.conf`: plain text, one `key=value` per line; `js=1` or `js=0` (hidden test key: `js_budget_ms=N`, passed
