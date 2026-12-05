@@ -41,7 +41,7 @@ static void uop_vol(struct ntos_audiodev *dev, uint8_t percent)
     struct uac *u = dev->priv;
     if (u && u->dev) uac_hw_volume(u, percent);
 }
-static const struct ntos_audiodev_ops uac_ops = { uop_start, uop_stop, uop_vol };
+static const struct ntos_audiodev_ops uac_ops = { uop_start, uop_stop, uop_vol, 0, 0 };
 
 /* ---- descriptors ---------------------------------------------------------------------------------------------------- */
 /* 16-bit PCM format descriptor of the alternate setting that lists 48 kHz; returns the channel count or 0 */

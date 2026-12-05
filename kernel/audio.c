@@ -4,7 +4,10 @@
  * (s16le, 8-48 kHz, 1 or 2 channels). The sound driver asks for a period of 48 kHz stereo through
  * audiodev_fill(), from its deferred-work handler (never from the interrupt itself); the mixer resamples each stream
  * linearly, applies per-stream and master volume, sums with saturation and wakes blocked writers. An empty stream
- * contributes silence. The device is started on the first open and left running (it plays silence when idle). */
+ * contributes silence. The device is started on the first open and left running (it plays silence when idle).
+ * Capture (SYS_AUDIO_CAPTURE/READ): one reader at a time; the driver pushes 48 kHz stereo into a 100 ms ring with
+ * audiodev_capture() while the capture fd is open, a mono reader gets the channels averaged. `micsim` on the kernel command line
+ * replaces the device by a built-in 440 Hz source (tests). */
 #include "proc.h"
 #include "vfs.h"
 #include <ntos/audio.h>
@@ -122,8 +125,11 @@ static int stream_new(struct proc *p, uint32_t rate, uint32_t ch)
     return fd;
 }
 
+static void cap_release(void);
+
 void audiofile_close(int slot)                                  /* last reference: let the mixer drain what is queued */
 {
+    if (slot == MAX_STREAMS) { cap_release(); return; }          /* the capture fd */
     spin_lock(&amx);
     struct astream *s = &st[slot];
     if (s->wr == s->rd) { s->used = 0; int16_t *b = s->buf; s->buf = 0; kfree(b); }
@@ -133,6 +139,7 @@ void audiofile_close(int slot)                                  /* last referenc
 
 ssize_t audiofile_write(struct file *f, const void *ubuf, size_t n, int user)
 {
+    if (f->aud - 1 == MAX_STREAMS) return -NTOS_EBADF;           /* a capture fd cannot be written */
     struct astream *s = &st[f->aud - 1];
     uint32_t fsz = s->ch * 2;
     n -= n % fsz;
@@ -169,10 +176,144 @@ ssize_t audiofile_write(struct file *f, const void *ubuf, size_t n, int user)
     return (ssize_t)done;
 }
 
+/* ---- capture ---------------------------------------------------------------------------------------------- */
+#define CAP_FRAMES 4800                  /* 100 ms at 48 kHz */
+static struct {
+    int open, started, sim;
+    uint32_t ch, rd, wr;                 /* monotonic frame counters; wr - rd = frames waiting */
+    int16_t *buf;                        /* stereo */
+    uint64_t captured, nread, sim_t0, sim_gen;
+    uint32_t sim_phase;
+    struct waitq wq;
+} cp;
+
+void audiodev_capture(struct ntos_audiodev *dev, const int16_t *buf, uint32_t frames)
+{
+    (void)dev;
+    spin_lock(&amx);
+    if (cp.open && cp.buf) {
+        for (uint32_t i = 0; i < frames; i++) {
+            if (cp.wr - cp.rd >= CAP_FRAMES) cp.rd++;                   /* overflow: drop the oldest frame */
+            uint32_t fi = cp.wr % CAP_FRAMES;
+            cp.buf[2 * fi] = buf[2 * i]; cp.buf[2 * fi + 1] = buf[2 * i + 1];
+            cp.wr++; cp.captured++;
+        }
+        spin_lock(&cp.wq.lock);
+        waitq_wake_all(&cp.wq);
+        spin_unlock(&cp.wq.lock);
+    }
+    spin_unlock(&amx);
+}
+
+static void sim_pump(void)               /* micsim: the frames due since the last call, a 440 Hz tone at 48 kHz */
+{
+    uint64_t due = (time_ms() - cp.sim_t0) * 48 - cp.sim_gen;
+    if (due > CAP_FRAMES) { cp.sim_gen += due - CAP_FRAMES; due = CAP_FRAMES; }
+    while (due) {
+        int16_t b[128];
+        uint32_t n = due > 64 ? 64 : (uint32_t)due;
+        for (uint32_t i = 0; i < n; i++) {
+            int32_t x = (int32_t)(cp.sim_phase & 0x7FFF), v = ((x * (32768 - x)) >> 14) * 16000 / 16384;
+            b[2 * i] = b[2 * i + 1] = (int16_t)((cp.sim_phase & 0x8000) ? -v : v);
+            cp.sim_phase += 601;                                        /* 440 Hz */
+        }
+        audiodev_capture(0, b, n);
+        cp.sim_gen += n; due -= n;
+    }
+}
+
+static void cap_release(void)
+{
+    spin_lock(&amx);
+    int started = cp.started;
+    int16_t *b = cp.buf;
+    cp.open = cp.started = 0; cp.buf = 0;
+    spin_unlock(&amx);
+    if (started && adev && adev->ops->capture_stop) adev->ops->capture_stop(adev);
+    kfree(b);
+}
+
+static int capture_new(struct proc *p, uint32_t rate, uint32_t ch)
+{
+    if (rate != NTOS_AUDIO_RATE || (ch != 1 && ch != 2)) return -NTOS_EINVAL;
+    int sim = cmdline_has("micsim");
+    if (!sim && (!adev || !adev->ops->capture_start)) return -NTOS_ENODEV;
+    int16_t *buf = kmalloc((size_t)CAP_FRAMES * 4);
+    struct file *f = kzalloc(sizeof *f);
+    if (!buf || !f) { kfree(buf); kfree(f); return -NTOS_ENOMEM; }
+    mutex_lock(&open_mx);
+    spin_lock(&amx);
+    int busy = cp.open;
+    if (!busy) {
+        cp.open = 1; cp.started = 0; cp.sim = sim; cp.ch = ch; cp.buf = buf; cp.rd = cp.wr = 0;
+        cp.captured = cp.nread = 0; cp.sim_t0 = time_ms(); cp.sim_gen = 0; cp.sim_phase = 0;
+        cp.wq = (struct waitq)WAITQ_INIT;
+    }
+    spin_unlock(&amx);
+    if (busy) { mutex_unlock(&open_mx); kfree(buf); kfree(f); return -NTOS_EBUSY; }
+    f->refs = 1;
+    f->flags = NTOS_O_READ;
+    f->aud = MAX_STREAMS + 1;
+    int fd = fd_alloc(p, f);
+    if (fd < 0) { cap_release(); kfree(f); mutex_unlock(&open_mx); return fd; }
+    if (!sim) {
+        int rc = adev->ops->capture_start(adev);
+        if (rc < 0) {
+            kprintf("NTOS: audio: %s capture start failed (%d)\n", adev->name, rc);
+            fd_close(p, fd);                                            /* releases the capture slot */
+            mutex_unlock(&open_mx);
+            return -NTOS_EIO;
+        }
+        cp.started = 1;
+    }
+    mutex_unlock(&open_mx);
+    return fd;
+}
+
+static int64_t capture_read(struct proc *p, int fd, void *ubuf, size_t n)
+{
+    struct file *f = fd_get(p, fd);
+    if (!f) return -NTOS_EBADF;
+    if (f->aud != MAX_STREAMS + 1) { file_unref(f); return -NTOS_EBADF; }
+    uint32_t fsz = cp.ch * 2;
+    n -= n % fsz;
+    size_t done = 0;
+    uint8_t tmp[512];
+    while (n && done < n) {
+        if (cp.sim) sim_pump();
+        size_t c = 0;
+        spin_lock(&amx);
+        uint32_t avail = cp.wr - cp.rd, fr = (uint32_t)((n - done < sizeof tmp ? n - done : sizeof tmp) / fsz);
+        if (fr > avail) fr = avail;
+        for (uint32_t i = 0; i < fr; i++, cp.rd++, cp.nread++) {
+            uint32_t fi = cp.rd % CAP_FRAMES;
+            int16_t l = cp.buf[2 * fi], r = cp.buf[2 * fi + 1];
+            if (cp.ch == 2) { ((int16_t *)tmp)[2 * i] = l; ((int16_t *)tmp)[2 * i + 1] = r; }
+            else ((int16_t *)tmp)[i] = (int16_t)(((int32_t)l + r) / 2);
+        }
+        c = (size_t)fr * fsz;
+        spin_unlock(&amx);
+        if (c) {
+            if (copy_to_user((uint8_t *)ubuf + done, tmp, c)) { file_unref(f); return done ? (int64_t)done : -NTOS_EFAULT; }
+            done += c;
+        } else if (done) break;                                         /* got something: do not block for more */
+        else {
+            spin_lock(&cp.wq.lock);
+            waitq_wait_timeout(&cp.wq, 20);
+            spin_unlock(&cp.wq.lock);
+            if (p && p->killed) { file_unref(f); return -NTOS_EAGAIN; }
+        }
+    }
+    file_unref(f);
+    return (int64_t)done;
+}
+
 int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2)
 {
     switch (nr) {
     case SYS_AUDIO_OPEN: return stream_new(p, (uint32_t)a0, (uint32_t)(a1 & 0xFF));
+    case SYS_AUDIO_CAPTURE: return capture_new(p, (uint32_t)a0, (uint32_t)(a1 & 0xFF));
+    case SYS_AUDIO_READ: return capture_read(p, (int)a0, (void *)a1, a2);
     case SYS_AUDIO_WRITE: {
         struct file *f = fd_get(p, (int)a0);
         if (!f) return -NTOS_EBADF;
@@ -187,6 +328,7 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
             struct file *f = fd_get(p, (int)a0);
             if (!f) return -NTOS_EBADF;
             if (!f->aud) { file_unref(f); return -NTOS_EBADF; }
+            if (f->aud - 1 == MAX_STREAMS) { file_unref(f); return -NTOS_EINVAL; }
             int64_t v = st[f->aud - 1].vol;
             file_unref(f);
             return v;
@@ -200,6 +342,7 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
         struct file *f = fd_get(p, (int)a0);
         if (!f) return -NTOS_EBADF;
         if (!f->aud) { file_unref(f); return -NTOS_EBADF; }
+        if (f->aud - 1 == MAX_STREAMS) { file_unref(f); return -NTOS_EINVAL; }
         spin_lock(&amx); st[f->aud - 1].vol = v; spin_unlock(&amx);
         file_unref(f);
         return 0;
@@ -210,6 +353,13 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
         if (!f->aud) { file_unref(f); return -NTOS_EBADF; }
         struct ntos_audio_status o;
         memset(&o, 0, sizeof o);
+        if (f->aud - 1 == MAX_STREAMS) {                              /* capture fd */
+            spin_lock(&amx);
+            o.played = cp.nread; o.written = cp.captured; o.queued = cp.wr - cp.rd; o.room = 0; o.capacity = CAP_FRAMES; o.rate = NTOS_AUDIO_RATE;
+            spin_unlock(&amx);
+            file_unref(f);
+            return copy_to_user((void *)a1, &o, sizeof o) ? -NTOS_EFAULT : 0;
+        }
         spin_lock(&amx);
         struct astream *s = &st[f->aud - 1];
         o.played = s->played; o.written = s->written;

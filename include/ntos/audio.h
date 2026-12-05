@@ -21,6 +21,10 @@ struct ntos_audiodev_ops {
     int  (*start)(struct ntos_audiodev *dev);
     void (*stop)(struct ntos_audiodev *dev);
     void (*set_volume)(struct ntos_audiodev *dev, uint8_t percent);
+    /* Optional microphone (NULL = the device has none). capture_start is called when the first capture stream opens and the driver
+     * then feeds audiodev_capture() until capture_stop, called when it closes. */
+    int  (*capture_start)(struct ntos_audiodev *dev);
+    void (*capture_stop)(struct ntos_audiodev *dev);
 };
 
 struct ntos_audiodev {
@@ -34,6 +38,10 @@ struct ntos_audiodev {
 };
 
 int audiodev_register(struct ntos_audiodev *dev);
+
+/* Called by a driver with a microphone while capture is running: `frames` frames of s16le stereo at 48000 Hz (a mono mic is
+ * duplicated by the driver). The kernel keeps about 100 ms for the reader and drops the oldest frames on overflow. */
+void audiodev_capture(struct ntos_audiodev *dev, const int16_t *buf, uint32_t frames);
 
 /* Called by the driver from its IRQ/work handler when a period is free:
  * the mixer writes `frames` frames of s16le stereo into buf. */

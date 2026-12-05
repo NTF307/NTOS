@@ -1920,6 +1920,26 @@ def main():
                     elif int(m.group(1)) != min(int(m.group(3)), 0): ok, info = False, f"100% should be unity (0 dB) or the range maximum, got {m.group(1)} of {m.group(2)}..{m.group(3)}"
                     else: info += f"; hardware volume 100% = {m.group(1)}/256 dB (range {m.group(2)}..{m.group(3)}, step {m.group(4)})"
                 report(f"audio {card} {kind} {what}", ok, info, text, err)
+        if want("audio"):                                       # microphone path through the kernel: SYS_AUDIO_CAPTURE/READ with the built-in micsim source
+            for kind in ("bios-floppy", "uefi"):
+                rimg = Path(tmp) / f"ntos-rec-{kind}.img"
+                with_cmdline(IMG, "micsim playtest=rec", rimg)
+                text, err = boot(kind, rimg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or "NTOS: rec ok" in t, a.verbose, f"rec-{kind}")
+                m = re.search(r"NTOS: rec ok frames=(\d+) ms=(\d+) hz=(\d+) peak=(\d+)", text)
+                if not m:
+                    ok, info = False, "rec did not finish: " + ("; ".join(l for l in text.splitlines() if "rec" in l or "audio" in l) or "no rec lines")
+                else:
+                    fr, ms, hz, pk = (int(x) for x in m.groups())
+                    ok = 43200 <= fr <= 52800 and 900 <= ms <= 1300 and 430 <= hz <= 450 and pk > 10000
+                    info = f"1 s recorded from micsim: {fr} frames in {ms} ms (wanted 48000 +-10%), {hz} Hz (440), peak {pk}; transport, timing and content only: no real input device"
+                report(f"audio capture {kind} micsim", ok, info, text, err)
+            nimg = Path(tmp) / "ntos-rec-nodev.img"                    # no micsim and a sound card without a microphone: -ENODEV, clean failure
+            with_cmdline(IMG, "playtest=rec", nimg)
+            text, err = boot("bios-floppy", nimg, 2, a.timeout or 150, tmp, lambda t: "NTOS: rec" in t or "PANIC" in t, a.verbose, "rec-nodev",
+                             extra=audio_args("intel-hda", Path(tmp) / "cap-nodev.wav"))
+            ok = "NTOS: rec FAIL no device" in text and "PANIC" not in text
+            report("audio capture bios-floppy no input device", ok, "SYS_AUDIO_CAPTURE gave -ENODEV and rec failed cleanly" if ok else "unexpected result", text, err)
         if want("mediakeys"):                                   # volume keys work globally; PS/2 5-button mouse found
             wav = Path(tmp) / "cap-media.wav"
 

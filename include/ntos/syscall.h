@@ -163,11 +163,19 @@ enum ntos_syscall {
     SYS_AUDIO_VOLUME  = 0xA2,  /* (fd or -1 for master, percent 0..100) -> 0; percent NTOS_AUDIO_VOLUME_GET -> the
                                   current percent. -ENODEV: no sound device (master) */
     SYS_AUDIO_STATUS  = 0xA3,  /* (fd, struct ntos_audio_status *out) -> 0. For A/V sync and non-blocking feeding */
+    SYS_AUDIO_CAPTURE = 0xA4,  /* (uint32 rate, uint8 channels) -> fd, s16le PCM from the default input. rate must be 48000,
+                                  channels 1/2: else -EINVAL. -ENODEV: no capture device; -EBUSY: a capture fd is already
+                                  open. The device records while the fd is open */
+    SYS_AUDIO_READ    = 0xA5,  /* (fd, buf, bytes) -> bytes (whole frames). Blocks until at least one frame is there; the
+                                  kernel keeps ~100 ms and drops the oldest on overflow. Capture fds only (-EBADF) */
 };
 
 /* SYS_AUDIO_STATUS. Frames are in the stream's own rate. The stream position (what is audible now, give or take
  * one device period, ~10 ms) is played; written - played - queued = 0 always holds. A stream below 48 kHz keeps its
- * last frame queued (the resampler needs the next one to interpolate) until more data arrives or it is closed. */
+ * last frame queued (the resampler needs the next one to interpolate) until more data arrives or it is closed.
+ * On a capture fd: written = frames captured, played = frames read by the app, queued = waiting to be read, room = 0,
+ * capacity = ring size (4800), rate = 48000. (A count of frames dropped on overflow is future work.)
+ * SYS_AUDIO_VOLUME on a capture fd returns -EINVAL for now. */
 struct ntos_audio_status {
     uint64_t played;      /* frames the mixer has consumed since open */
     uint64_t written;     /* frames queued by the app since open */

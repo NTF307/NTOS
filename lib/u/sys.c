@@ -116,6 +116,8 @@ int  sys_audio_open(uint32_t rate, int channels) { return (int)S2(SYS_AUDIO_OPEN
 long sys_audio_write(int fd, const void *buf, size_t n) { return (long)S3(SYS_AUDIO_WRITE, fd, buf, n); }
 int  sys_audio_volume(int fd, int percent) { return (int)S2(SYS_AUDIO_VOLUME, fd, percent); }   /* fd -1 = master */
 int  sys_audio_status(int fd, struct ntos_audio_status *st) { return (int)S2(SYS_AUDIO_STATUS, fd, st); }
+int  sys_audio_capture(uint32_t rate, int channels) { return (int)S2(SYS_AUDIO_CAPTURE, rate, channels); }
+long sys_audio_read(int fd, void *buf, size_t n) { return (long)S3(SYS_AUDIO_READ, fd, buf, n); }
 int  sys_audio_volume_get(int fd) { return (int)S2(SYS_AUDIO_VOLUME, fd, NTOS_AUDIO_VOLUME_GET); }
 int  sys_net_config(const struct ntos_net_config *c) { return (int)S1(SYS_NET_CONFIG, c); }
 int  sys_time_config(const struct ntos_time_config *set, struct ntos_time_config *get) { return (int)S2(SYS_TIME_CONFIG, set, get); }

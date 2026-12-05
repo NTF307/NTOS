@@ -176,7 +176,7 @@ static void vs_stop(struct ntos_audiodev *dev)
 
 static void vs_set_volume(struct ntos_audiodev *dev, uint8_t percent) { (void)dev; (void)percent; }   /* the mixer scales */
 
-static const struct ntos_audiodev_ops vs_ops = { vs_start, vs_stop, vs_set_volume };
+static const struct ntos_audiodev_ops vs_ops = { vs_start, vs_stop, vs_set_volume, 0, 0 };
 
 static int vs_probe(struct ntos_pci_dev *pd)
 {
