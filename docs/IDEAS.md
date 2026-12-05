@@ -32,9 +32,13 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,
   appendChild, innerHTML...), <noscript> hidden, on/off switch (Settings > Add-ons), kill-path test. **done** M3: fetch/XHR
   through the browser (same origin, GET/POST, 256 KB cap), form values, input/change/key/submit events, header-injection
-  hardening (decision 67). **planned** URLSearchParams/FormData/Headers, longer script-set values, key modifiers,
-  form.elements/submit(), history/location. **idea** cross-origin fetch with CORS; cancelable key events (stop the
-  browser's own shortcut); layout reads via a round trip; synchronous innerHTML (JS-side parser); id->node index;
+  hardening (decision 67). **done** M4: URLSearchParams/FormData/Headers, key modifiers, form.elements/submit/
+  requestSubmit/reset, select options, location + history with popstate (same-origin, decision 69), "JavaScript is
+  off" hint (ntos-e1). **planned** script-set values over 127 bytes; radio groups unchecked by `.checked`; same-origin rule for
+  script-submitted forms (form.submit/requestSubmit to another site).
+  **idea** cross-origin fetch with CORS and cross-site navigation by scripts; Request object, multipart FormData and
+  files; keyCode and cancelable key events (stop the browser's own shortcut); hashchange; relative links after
+  pushState; document.cookie; layout reads via a round trip; synchronous innerHTML (JS-side parser); id->node index;
   "JavaScript is off/missing" hint on pages with scripts; Settings hint "install JavaScript". Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
   LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
   lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still

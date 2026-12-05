@@ -45,7 +45,10 @@ Browser -> qjs:
 - `c <id>`: a click on element `<id>` (bubbles to document and window).
 - `i <id> <value>` / `g <id> <value>`: input / change on a form control (value; "1"/"0" for check boxes and radios).
   Fast typing is coalesced: only the latest queued `i` for the same control is sent.
-- `K <id> <key>` / `k <id> <key>`: keydown / keyup on the focused element (`<id>` 0 = body).
+- `K <id> <key> <mods>` / `k <id> <key> <mods>`: keydown / keyup on the focused element (`<id>` 0 = body); mods bits
+  1 shift, 2 ctrl, 4 alt, 8 meta (M4).
+- `u <url>`: the page's URL, sent before the tree (location.*) (M4).
+- `p <seq> <url>`: popstate after back/forward between entries of the same document (M4).
 - `s <id>`: a form is about to be submitted (answered like a click: `.` bit 0 = prevented).
 - `f <id> <status> <content-type> <body>`: the answer to an `F` request; status 0 = failed, the body is then the message (M3).
 
@@ -66,6 +69,10 @@ qjs -> browser:
   `b_js_ctype_ok` (token/token[;param=value], printable, <= 95 bytes) and the HTTP layer refuses control bytes and
   space/colon in header names and percent-encodes bytes <= 0x20 and 0x7f in the path, so a script cannot add
   headers or split the request (decision 67).
+- `N <mode> <url>`: location: 0 assign, 1 replace, 2 reload, 3 history.go (the delta in the url field). (M4)
+- `P <mode> <url> <seq>`: history.pushState (0) / replaceState (1): the address bar changes, no reload. (M4)
+- `W <id>`: form.submit() (no submit event, as in other browsers). (M4)
+- `h` mask bit 16: popstate listeners. (M4)
 - `V <id> <value>` / `C <id> <0|1>`: a script set a control's value (text, or the option with that value) / checked.
 - `l <msg>` / `E <msg>`: console output / uncaught error, to the serial log as `NTOS: js ...`.
 - `. <flags>`: end of a batch; bit 0 = the click's default action was prevented.
@@ -110,9 +117,18 @@ onload/onreadystatechange, responseText, status); form controls' value and check
 input, change, keydown, keyup and submit events with preventDefault. Queued DOM changes are flushed after the
 promise jobs of each run, so `fetch(...).then(...)` updates show without waiting for a timer.
 
-Not yet (logged once as "not supported yet: ..."): layout reads (offsetWidth etc. are 0), cross-origin fetch,
-URLSearchParams/FormData/Headers objects, form.elements/form.submit(), history/location changes, key modifiers;
-innerHTML children are not readable in the same run.
+M4 adds: URLSearchParams, FormData (from a form, with submitter; sent urlencoded), Headers; key modifiers;
+form.elements/length/submit()/requestSubmit()/reset(), element.form/name/type, select options/selectedIndex/
+selectedOptions, option.selected; location (href/assign/replace/reload and the URL parts) and history
+(pushState/replaceState/back/forward/go/state/length, popstate). Navigation and pushState are same-origin only, checked in
+qjs (SecurityError) and again in the browser ("Blocked: a script tried to leave this site"; decision 69). Back/forward
+between entries of one document does not reload. When a page has scripts but js=0 or the add-on is missing or does not
+start, the status line says so ("JavaScript is off" / "JavaScript add-on not available").
+
+Not yet: layout reads (offsetWidth etc. are 0), cross-origin fetch and navigation, multipart FormData and files,
+Request, keyCode and cancelable key events, hashchange, document.cookie; relative links keep resolving against the
+original URL after pushState; script-set values are cut at 127 bytes; `.checked` from a script does not uncheck the
+rest of a radio group; innerHTML children are not readable in the same run.
 
 ## Settings switch (M2)
 `/config/browser.conf`: plain text, one `key=value` per line; `js=1` or `js=0` (hidden test key: `js_budget_ms=N`, passed

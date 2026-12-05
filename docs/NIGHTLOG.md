@@ -53,6 +53,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 26 | feat/persist2 (ntos-51) + feat/apps7 (ntos-f1) | NTOS-disk eject **Cancel** + 60 s give-up (Files "Cancel eject", toast), dir handles no longer block eject, **El Torito** info, contiguous **multi-extent** CD files | qemutest 196/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1603), browser 1163/0, js 30/0, fat 44/0, ntlz 76/0, iso 16/0 | 815,616 |
 | 27 | feat/js3 (ntos-e1) + feat/apps8 (ntos-f1) | **JavaScript M3**: fetch/XHR through the browser (same origin), form values, input/change/key/submit events, request header-injection hardening; **Paint zoom** 100-800% (Ctrl+wheel, View menu) | qemutest 200/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1611), browser 1190/0, js 44/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 812,032 |
 | 28 | feat/storage3 (ntos-51) | CD files in **scattered extents**, exact "Saving N" count, eject-cancel race closed, **AHCI hot-plug** (simulated test) | qemutest 201/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1190/0, js 44/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 809,472 |
+| 29 | feat/js4 (ntos-e1) | **JavaScript M4**: URLSearchParams/FormData/Headers, key modifiers, form API (elements, submit, select options), **location + history** with popstate (same-origin only), "JavaScript is off" hint | qemutest 203/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1201/0, js 56/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 807,936 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -283,6 +284,12 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 68. **Paint zoom is whole steps (1, 2, 4, 8x)** with nearest-neighbour scaling (ntos_blit_scaled), anchored at the mouse
     for Ctrl+wheel and at the view centre for the menu: exact pixel editing, no smoothing code, and the tools keep
     working because every screen point maps to one picture pixel.
+69. **Scripts may only navigate within the page's own site** (location.* and pushState, checked in
+    the browser too), stricter than other browsers, which let location go anywhere. A script-driven jump to another
+    site is a common trick of bad pages, and a link the user clicks still goes anywhere. The status line says
+    "Blocked: a script tried to leave this site", so a broken site is explained rather than silent. Can be relaxed later.
+    Gap found in review: form.submit()/requestSubmit() still follow a cross-site `action`; planned for js5 so the rule
+    has no side door (a form the user submits is not affected).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -308,7 +315,6 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/storage4 (ntos-51) | virtio-blk + NVMe interrupts, throughput numbers | starting |
-| feat/js4 (ntos-e1) | URLSearchParams/FormData/Headers, key modifiers, form.elements/submit, location/history, "JavaScript is off" hint | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
