@@ -36,6 +36,8 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 9 | feat/browser4 (ntos-e1) | **Browser forms**: text inputs, checkboxes, radio buttons, select, GET/POST submit, DuckDuckGo start page | qemutest 115/0, usbtest 14/0, vmware 6/0, host 357/0, browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 930,304 |
 | 10 | feat/accent (ntos-f1) | **Accent colours + wallpaper styles**, **your own picture as wallpaper**, summer time, USB devices in Settings, **Intel igb** and **vmxnet3** network drivers | qemutest 120/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 919,552 |
 | 11 | feat/persist (ntos-51) | **virtio-blk**, **SD card readers** (SDHCI), CD drives on AHCI, crash log saved to disk, USB stick unplug/replug, background saving on every disk | qemutest 143/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 914,944 |
+| 12 | feat/uhci + feat/shots (ntos-f1) | **UHCI + OHCI** (USB 1.1) and **EHCI** (USB 2.0) controller drivers, **Screenshots** (PrtSc), **Task Manager**, window clipping fix | qemutest 143/0, usbtest 27/0, vmware 7/0, host 357/0 (apps 1122), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | - |
+| 13 | feat/browser5 + feat/usbaudio + feat/usbnet (ntos-e1) | browser: grid, calc(), positioning, bookmarks, back/forward, downloads, error pages; **USB audio** (class 1 speakers/headsets); **USB Ethernet** (CDC-ECM) with NIC hot-unplug | qemutest 146/0, usbtest 29/0, vmware 7/0, host 357/0 (apps 1122), browser 1038/0, fat 44/0, ntlz 76/0, iso 8/0 | 886,272 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -137,6 +139,22 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     fresh prompt. When the shell exits, the window closes. ANSI colour codes are skipped for now (IDEAS: idea).
     Costs ~6 KB. Settings is still at the same Start menu position, so the boot tests' clicks did not change.
 
+33. **The lock screen is a window manager feature, not just a big window.** A new window flag (NTOS_WIN_LOCK, only
+    the desktop process may use it) puts the lock above every other window, sends it every key and click, keeps
+    the focus on it (new windows open behind it) and Alt+F4 cannot close it. Without that, an app opening a
+    window would steal the keyboard from the lock. The password is never stored: /config/lock.conf keeps a random
+    salt and a SHA-256 hash iterated 20,000 times (our own ~2 KB SHA-256, tested against the FIPS examples). It
+    is a privacy lock, not encryption: the files on the disk stay readable, and the Settings page says so.
+    Only ASCII passwords, because the lock screen's key handling and Settings must agree byte for byte.
+    "Lock" sits on the left of the Shut down window so the existing buttons did not move.
+
+34. **QuickJS (JavaScript) stays an idea, and if it comes it goes on an add-on disk.** e1's size test: ~250-330 KB
+    compressed, a third of the free floppy space, plus libc pieces and floating point in user programs. The main
+    floppy keeps room for drivers and apps; a "JavaScript" add-on disk can come later.
+
+35. **No CDC-NCM driver for now.** QEMU has no NCM device, and we do not ship drivers we cannot test. ECM covers
+    most USB Ethernet adapters' fallback mode.
+
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
 | Page | What you can do | Saved in |
@@ -160,8 +178,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/shots + feat/uhci (ntos-f1) | **UHCI + OHCI USB 1.1 drivers** (10 new usbtest cases), **Screenshots** (PrtSc → PNG in /pictures), **Task Manager** (CPU, memory, processes, End task; `ps`/`kill`), **EHCI USB 2.0 driver**, window clipping fix | host 357/0 (apps 1122), qemutest shell/theme pass, usbtest 16/1 then fixed; full suite next. Floppy free 908,800 |
-| feat/browser5 (ntos-e1) | grid, calc(), positioning, bookmarks, back/forward buttons, downloads, error pages (host browser 1032/0, qemutest 114/0) | waiting for its merge of main |
+| feat/apps3 (ntos-f1) | **Double-click speed** (Settings > Mouse), **Calculator**, **Mines**, **Terminal** (the shell in a window), **Settings: wallpaper picture tile**, **Lock screen** (Win+L, password, lock at start) | host 357/0 (apps 1232, wm 140), qemutest lock 1/0; full suite running |
+| feat/browser5 (ntos-e1) | position:fixed while scrolling, text-overflow: ellipsis (e1e0198, 777d66d) | next review batch |
+| feat/persist (ntos-51) | multi-LUN, READ/WRITE(16), media polling with back-off (2aa47fc) | next review batch |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

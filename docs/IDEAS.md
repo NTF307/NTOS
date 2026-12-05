@@ -155,7 +155,10 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Picture wallpaper: Settings > Appearance "Picture" tile and Image Viewer "File > Set as wallpaper";
   the picture is remembered (desktop.conf picture=) and made again at boot.
 - **done** Picture tile in Settings shows the chosen picture (follows Image Viewer's Set as wallpaper too).
-- **idea** Users/password lock screen; default apps; notifications settings.
+- **done** Lock screen: Win+L or Shut down > Lock; password set/changed/removed in Settings > Lock screen (salted,
+  iterated SHA-256 in /config/lock.conf, never the password); optional lock when NTOS starts (ntos-f1).
+- **idea** Lock after N minutes idle; several user accounts; a picture on the lock screen.
+- **idea** Default apps; notifications settings.
 
 ## System / power
 - **idea** ACPI interpreter: power button, battery, AC, lid; then sleep (S3).
