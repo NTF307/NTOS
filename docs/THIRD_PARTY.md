@@ -9,6 +9,8 @@ GPL-3.0-or-later (see `LICENSE` and `NOTICE`).
 | JetBrains Mono | JetBrains/JetBrainsMono, TTF | SIL OFL 1.1 | `third_party/fonts/jetbrains-mono/` | Build time only: rasterised into `gui/fontdata.c` (13 px, Latin-1) |
 | Space Grotesk (Bold) | floriankarsten/space-grotesk, TTF | SIL OFL 1.1 | `third_party/fonts/space-grotesk/` | Build time only: the "NTOS" wordmark glyph outlines, converted to polygons in `gui/wordmark_data.c` |
 | BearSSL | bearssl.org/git, commit 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f | MIT | `third_party/bearssl/` | TLS 1.2 client, linked into apps via `tls/`; pruned to the 57 .c files the link uses (see `README.ntos`) |
+| QuickJS-ng | quickjs-ng/quickjs, commit 6ec23107805f2bec02cd06d70eceee037c6095b9 (2026-12-03) | MIT | `third_party/quickjs-ng/` | JavaScript engine of the "javascript" add-on only (`python build.py addons`), never on the main floppy; engine files unchanged, no quickjs-libc (see `README.ntos`) |
+| musl libm (double precision) | musl, commit 7813e9119eb5fe681b6750b8a033a0490bca0941 (2026-10-14) | MIT | `third_party/musl-math/` | `sin`, `exp`, `pow`, `floor` and the rest of what QuickJS's `Math` needs; linked only into the add-on's `qjs`; files unchanged (see `README.ntos`) |
 | Root CA certificates (20) | Each CA's own published repository, verified by pinned SHA-256 | Public certificate data (no licence) | `tls/roots/` → `tls/trust_anchors.c` | Trust store; regenerate and verify with `python tls/gen_anchors.py --check` |
 
 ### Trust store
