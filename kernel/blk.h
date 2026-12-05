@@ -68,6 +68,7 @@ void media_start(void);                     /* VFS + boot volume are up: pick up
 void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
 int  media_list(struct ntos_media_info *out, int max);
 int  media_eject(const char *mount);
+void diskfs_home_test(int full);              /* disktest=home / homefull */
 void diskfs_floppytest_start(void);          /* disktest=floppy */
 void diskfs_floppy_start(void);              /* the disk-change poller, if there is a floppy drive */
 void persist_kick(void);                     /* the boot disk is back: queued /config saves go on */

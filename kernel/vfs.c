@@ -313,7 +313,7 @@ void file_unref(struct file *f)
     char cfg[PATH_MAX];
     int mirror = 0;
     mutex_lock(&vfs_mx);
-    if (wr && v->type == VN_FILE && !v->unlinked && !v->fs) mirror = node_path(v, cfg, sizeof cfg) == 0 && !strncmp(cfg, "/config/", 8);
+    if (wr && v->type == VN_FILE && !v->unlinked && !v->fs) mirror = node_path(v, cfg, sizeof cfg) == 0 && (!strncmp(cfg, "/config/", 8) || !strncmp(cfg, "/home/", 6));
     int vi = v->vol;
     vols[vi].open--;
     if (--v->refs == 0 && v->unlinked) node_free(v);
@@ -326,7 +326,7 @@ void file_unref(struct file *f)
     }
     mutex_unlock(&vfs_mx);
     if (zfs) diskfs_release(zfs);
-    if (mirror) persist_file_closed(cfg);                    /* /config is saved to the boot medium as it is written */
+    if (mirror) persist_file_closed(cfg);                    /* /config (and /home, when saving it is on) is saved to the boot medium as it is written */
 }
 
 int vfs_open(const char *cwd, const char *path, int flags, struct file **out)

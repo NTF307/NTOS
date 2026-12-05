@@ -226,11 +226,16 @@ struct ntos_stat {
 
 /* SYS_PERSIST_STATUS */
 enum { NTOS_PERSIST_NONE = 0, NTOS_PERSIST_OK = 1, NTOS_PERSIST_RO = 2, NTOS_PERSIST_ERROR = 3 };
+enum { NTOS_HOME_OFF = 0, NTOS_HOME_ON = 1, NTOS_HOME_RESTORING = 2, NTOS_HOME_FULL = 3, NTOS_HOME_ERROR = 4 };
 struct ntos_persist_status {
     uint32_t state;        /* NTOS_PERSIST_*: NONE = no boot volume found, /config is RAM only */
-    uint32_t pending;      /* /config changes queued but not on the disk yet (write-behind); 0 = everything is saved */
+    uint32_t pending;      /* /config and /home changes queued but not on the disk yet (write-behind); 0 = everything is saved */
     uint64_t bytes_free;   /* on the volume that holds /config */
     char     dev_name[16]; /* e.g. "fd0", "ata0", "ahci0p1" */
+    uint32_t home_state;   /* NTOS_HOME_*: saving /home needs "home=1" in /config/storage.conf (cap=<KiB> limits it) */
+    uint32_t home_files;   /* files saved under /disk/HOME (while RESTORING: counted so far) */
+    uint64_t home_bytes;   /* bytes saved under /disk/HOME */
+    uint64_t home_cap;     /* effective limit in bytes (the cap, or less when the disk is nearly full; 0 = off) */
 };
 
 struct ntos_statfs {

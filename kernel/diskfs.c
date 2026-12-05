@@ -937,6 +937,93 @@ static void floppy_test_thread(void *arg)
 
 void diskfs_floppytest_start(void) { thread_create("floppytest", floppy_test_thread, 0); }
 
+/* disktest=home / homefull (boot with "homesave", homefull also "homecap=300"): boot 1 fills /home and waits until it is on the disk, boot 2
+ * (the power was cut in between) waits for the restore and checks the tree. homefull: the third file does not fit under the cap. */
+static int home_wait(int want_idle, int secs)
+{
+    struct ntos_persist_status ps;
+    for (int i = 0; i < secs * 2; i++) {
+        persist_status(&ps);
+        if (ps.home_state != NTOS_HOME_RESTORING && (!want_idle || ps.pending == 0)) return 1;
+        sleep_ms(500);
+    }
+    return 0;
+}
+
+static void home_test_thread(void *arg)
+{
+    int full = (int)(uintptr_t)arg, bad = 0;
+    struct ntos_stat st;
+    struct ntos_persist_status ps;
+    if (!home_wait(0, 300)) { kprintf("NTOS: home FAIL restore did not finish\n"); return; }
+    if (vfs_stat(0, "/home/DONE.TXT", &st) == 0) {                    /* second boot */
+        if (!full) {
+            bad += expect_file("/home/small.txt", 21, 100);
+            bad += expect_file("/home/Long Name.dat", 22, 70000);
+            bad += expect_file("/home/Docs/Sub Dir/deep.bin", 23, 5000);
+            bad += expect_file("/home/Renamed.tmp", 24, 3000);
+            bad += expect_file("/home/over.txt", 25, 40);
+            bad += expect_file("/home/big.bin", 27, 120000);
+            if (vfs_stat(0, "/home/gone.txt", &st) == 0) { kprintf("NTOS: home FAIL deleted file is back\n"); bad++; }
+            if (vfs_stat(0, "/home/old.tmp", &st) == 0) { kprintf("NTOS: home FAIL renamed file kept its old name\n"); bad++; }
+        } else if (full == 2) {                                           /* disk space ran out (no cap): what was saved is intact, /config survived */
+            int saved = 0;
+            for (int i = 0; i < 4; i++) {
+                char nm[32];
+                ksnprintf(nm, sizeof nm, "/home/e%d.bin", i);
+                if (vfs_stat(0, nm, &st) == 0) { saved++; bad += expect_file(nm, 41 + (uint32_t)i, 250 * 1024); }
+            }
+            if (saved < 1 || saved > 3) { kprintf("NTOS: home FAIL %d of 4 big files saved\n", saved); bad++; }
+            bad += expect_file("/config/homefull.txt", 7, 16);
+        } else {
+            bad += expect_file("/home/a.bin", 31, 100 * 1024);
+            bad += expect_file("/home/b.bin", 32, 100 * 1024);
+            if (vfs_stat(0, "/home/c.bin", &st) == 0) { kprintf("NTOS: home FAIL the file that did not fit is there\n"); bad++; }
+            bad += expect_file("/config/homefull.txt", 7, 16);               /* the /config save made while /home was full survived */
+        }
+        persist_status(&ps);
+        kprintf(bad ? "NTOS: home verify FAIL\n" : "NTOS: home verify ok files=%u\n", ps.home_files);
+        return;
+    }
+    if (!full) {
+        bad += vfs_mkdir(0, "/home/Docs") != 0;
+        bad += vfs_mkdir(0, "/home/Docs/Sub Dir") != 0;
+        bad += put_file("/home/small.txt", 21, 100, NTOS_O_CREATE) != 0;
+        bad += put_file("/home/Long Name.dat", 22, 70000, NTOS_O_CREATE) != 0;
+        bad += put_file("/home/Docs/Sub Dir/deep.bin", 23, 5000, NTOS_O_CREATE) != 0;
+        bad += put_file("/home/old.tmp", 24, 3000, NTOS_O_CREATE) != 0;
+        bad += vfs_rename(0, "/home/old.tmp", "/home/Renamed.tmp") != 0;
+        bad += put_file("/home/gone.txt", 26, 777, NTOS_O_CREATE) != 0;
+        bad += vfs_unlink(0, "/home/gone.txt") != 0;
+        bad += put_file("/home/over.txt", 99, 5000, NTOS_O_CREATE) != 0;
+        bad += put_file("/home/over.txt", 25, 40, NTOS_O_TRUNC) != 0;
+        bad += put_file("/home/big.bin", 27, 120000, NTOS_O_CREATE) != 0;
+        bad += put_file("/home/DONE.TXT", 1, 4, NTOS_O_CREATE) != 0;
+    } else if (full == 2) {
+        for (int i = 0; i < 4; i++) {
+            char nm[32];
+            ksnprintf(nm, sizeof nm, "/home/e%d.bin", i);
+            bad += put_file(nm, 41 + (uint32_t)i, 250 * 1024, NTOS_O_CREATE) != 0;     /* 4 x 250 KiB do not fit the ~840 KB free */
+        }
+        bad += put_file("/home/DONE.TXT", 1, 4, NTOS_O_CREATE) != 0;
+        bad += put_file("/config/homefull.txt", 7, 16, NTOS_O_CREATE) != 0;
+    } else {
+        bad += put_file("/home/a.bin", 31, 100 * 1024, NTOS_O_CREATE) != 0;
+        bad += put_file("/home/b.bin", 32, 100 * 1024, NTOS_O_CREATE) != 0;
+        bad += put_file("/home/c.bin", 33, 200 * 1024, NTOS_O_CREATE) != 0;      /* over the 300 KiB cap */
+        bad += put_file("/home/DONE.TXT", 1, 4, NTOS_O_CREATE) != 0;
+        bad += put_file("/config/homefull.txt", 7, 16, NTOS_O_CREATE) != 0;        /* /config still saves */
+    }
+    int idle = home_wait(1, 800);
+    persist_status(&ps);
+    if (full && ps.home_state != NTOS_HOME_FULL) { kprintf("NTOS: home FAIL state %u, want FULL\n", ps.home_state); bad++; }
+    if (!full && ps.home_state != NTOS_HOME_ON) { kprintf("NTOS: home FAIL state %u, want ON\n", ps.home_state); bad++; }
+    if (bad || !idle) kprintf("NTOS: home write FAIL (%d)\n", bad);
+    else kprintf("NTOS: home write ok pending=0 files=%u\n", ps.home_files);
+}
+
+void diskfs_home_test(int full) { thread_create("hometest", home_test_thread, (void *)(uintptr_t)full); }
+
 void diskfs_usbhot_start(void) { thread_create("usbhot", usbhot_thread, 0); }
 void diskfs_usbmulti_start(void) { thread_create("usbmulti", usbmulti_thread, 0); }
 void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, "usb"); }
