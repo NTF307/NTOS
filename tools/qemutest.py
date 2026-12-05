@@ -1595,7 +1595,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                for k in ("up", "up", "up", "ret"):                     # Shut Down, About NTOS, Snake (the add-on's app)
+                for k in ("up", "up", "up", "up", "ret"):               # Shut Down, About NTOS, Solitaire, Snake (add-on apps)
                     m.cmd("sendkey " + k, 0.4)
                 time.sleep(2.5)
                 m.cmd("sendkey up", 0.3)                                 # go: straight up into the wall
