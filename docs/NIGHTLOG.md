@@ -208,6 +208,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 52. **No USB mic driver yet: QEMU's usb-audio has no input endpoint**, so it could only be written blind, and
     untested drivers do not ship (same rule as NCM). The kernel recording path comes first with a `micsim` test
     source (tone checked end to end), then HDA capture, which QEMU's hda-duplex can exercise.
+53. **Idle lock measures input in the kernel (SYS_INPUT_IDLE)**: the shell only sees events for its own windows, so
+    it cannot tell when you last typed in an app. One timestamp in input_post costs a few bytes. The time is stored
+    in seconds (`idle=300`) so a test can use 5 s, while Settings offers minute choices. It also works without a
+    password (it then hides the screen, like a screen saver). Known gap, written in IDEAS: it can lock during a video.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
