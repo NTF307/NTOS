@@ -217,6 +217,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     colours, a landing outline) and rules picked for a small window (a seven-piece bag so no piece is starved, simple
     wall nudges, one fall interval of sliding time before a piece sticks). It joins the Games add-on (+2.3 KB packed),
     which goes to version 1.1.
+55. **Saving user files: /home only, opt-in, capped, copied into RAM at boot** (ntos-51's design, approved). Opt-in
+    because a floppy is small and writes are slow; a cap (1 MiB floppy / 64 MiB other disks) and a 128 KiB reserve
+    so settings can always be saved; copy-in rather than mount-through so apps keep RAM speed and pulling a disk
+    cannot pull files out from under them. Same write-behind queue as /config, settings saves always go first.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
