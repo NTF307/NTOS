@@ -48,6 +48,9 @@ struct b_fixed { struct b_box *box; int32_t x0, y0; struct b_fixed *next; };   /
  * selection and form control positions all see the scrolled coordinates. */
 struct b_scroller { struct b_box *box; int32_t content_h, view_h, scroll; struct b_scroller *next; };
 
+/* position:sticky block: page position (at scroll 0) and the lowest page y its top may reach (bottom of its parent). */
+struct b_sticky { struct b_box *box; int32_t y0, abs0, lim, top; struct b_sticky *next; };
+
 struct b_layout {
     struct b_arena arena;
     struct b_box *root;                     /* box of <html> (NULL for an empty document) */
@@ -55,6 +58,7 @@ struct b_layout {
     int32_t width;                          /* widest extent in px (>= viewport when content overflows) */
     int viewport_w, viewport_h;
     struct b_fixed *fixed;                  /* every position:fixed box, see b_layout_scroll */
+    struct b_sticky *sticky;                /* position:sticky boxes with a top offset, see b_layout_scroll */
     struct b_scroller *scrollers;           /* scrollable inner boxes, see b_scroller_set */
 };
 
