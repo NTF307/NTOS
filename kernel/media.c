@@ -95,8 +95,9 @@ void media_start(void)
     ready = 1;
     for (int i = 0; i < blk_count(); i++) {
         struct blkdev *b = blk_get(i);
-        if (b && b->removable && b->eject) media_inserted(b);
+        if (b && b->removable && (b->eject || b->changed) && !b->nomedia) media_inserted(b);
     }
+    diskfs_floppy_start();
 }
 
 void media_removed(struct blkdev *b) { gone(b, NTOS_MEDIA_REMOVED, 0); }

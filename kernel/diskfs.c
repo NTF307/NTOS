@@ -19,6 +19,12 @@ struct diskvol {
 };
 
 static struct diskvol *boot_vol;                 /* the volume mounted at /disk */
+static struct blkdev *boot_dev;                  /* the floppy the boot volume lives on, if it is removable (swap detection) */
+static uint32_t boot_serial;
+static char boot_label[16];
+static volatile int boot_away;                   /* the boot floppy was taken out: /disk is unmounted until it comes back */
+static struct diskvol *prescan;                  /* a floppy volume already scanned by diskfs_disk_changed */
+static struct blkdev *prescan_dev;
 uint64_t rtc_unix_time(void);
 static uint64_t t_base, t_ms0;
 static uint64_t io_now(void) { return t_base + (time_ms() - t_ms0) / 1000; }
@@ -123,7 +129,7 @@ static int mount_pass(int match_only, int from)
 {
     for (int i = from; i < blk_count(); i++) {
         struct blkdev *dev = blk_get(i);
-        if (!dev || blk_pin(dev)) continue;
+        if (!dev || dev->nomedia || blk_pin(dev)) continue;
         struct diskvol *dv = scan_device(dev, 1);
         if (!dv) { blk_unpin(dev); continue; }
         if (match_only && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); blk_unpin(dev); continue; }
@@ -134,6 +140,7 @@ static int mount_pass(int match_only, int from)
             return 1;
         }
         boot_vol = dv;
+        if (dev->changed) { boot_dev = dev; boot_serial = dv->fat.serial; strncpy(boot_label, dv->fat.label, sizeof boot_label - 1); }
         kprintf("NTOS: disk: /disk = %s FAT%u label='%s' serial=%08x %llu KiB free\n", dev->name, dv->fat.type, dv->fat.label,
                 dv->fat.serial, (unsigned long long)(fat_free_bytes(&dv->fat) >> 10));
         return 1;
@@ -310,17 +317,24 @@ static struct mutex rv_mx = MUTEX_INIT;
 int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
 {
     if (boot_vol && boot_vol->dev == dev) return 1;                      /* the boot stick is /disk */
-    if (blk_pin(dev)) return -1;
-    struct diskvol *dv = scan_device(dev, 0);
+    int floppy = dev->changed != 0;                                      /* floppy drive: /floppy, read-only, one at a time */
+    struct diskvol *dv;
+    if (prescan_dev == dev && prescan) { dv = prescan; prescan = 0; }
+    else {
+        if (blk_pin(dev)) return -1;
+        dv = scan_device(dev, 0);
+    }
     if (!dv) { blk_unpin(dev); return -1; }
+    if (floppy) dv->fat.ro = 1;
     mutex_lock(&rv_mx);
     int slot = -1;
     for (int i = 0; i < MAX_RVOLS && slot < 0; i++) if (!rvols[i]) slot = i;
     struct vnode *root = 0;
     if (slot >= 0) {
-        for (int k = 1; k <= 9 && !root; k++) {
+        for (int k = 1; k <= (floppy ? 1 : 9) && !root; k++) {
             char name[8] = "usb";
-            if (k > 1) { name[3] = (char)('0' + k); name[4] = 0; }
+            if (floppy) strcpy(name, "floppy");
+            else if (k > 1) { name[3] = (char)('0' + k); name[4] = 0; }
             root = vfs_disk_mount(name, dv, (dev->ro || dv->fat.ro) ? NTOS_FS_RO : 0);
             if (root) { strncpy(dv->mnt, name, sizeof dv->mnt - 1); }
         }
@@ -352,6 +366,64 @@ void diskfs_media_unmount(struct blkdev *dev, int flush)
     void *fs = 0;
     int r = vfs_disk_unmount(dv->mnt, &fs);
     if (r == 1) diskfs_release(fs);                                      /* nothing open: free now; else the last close frees it */
+}
+
+/* A floppy disk was swapped or removed (blk_changed). The old volume (/disk when it was the boot floppy, else /floppy) is dropped; the
+ * new disk is mounted at /disk when it is the boot floppy again (same serial and label), else read-only at /floppy. */
+void diskfs_disk_changed(struct blkdev *b)
+{
+    if (boot_vol && boot_vol->dev == b) {
+        struct diskvol *dv = boot_vol;
+        boot_vol = 0;
+        boot_away = 1;                                                   /* /config saves wait in their queue until it is back */
+        dv->gone = 1;
+        void *fs = 0;
+        if (vfs_disk_unmount("disk", &fs) == 1) diskfs_release(fs);
+        kprintf("NTOS: disk: the boot floppy was taken out (%s)\n", b->name);
+    } else {
+        media_removed(b);
+    }
+    blk_ack_change(b);
+    if (b->nomedia) { kprintf("NTOS: disk: %s is empty\n", b->name); return; }
+    if (blk_pin(b)) return;
+    struct diskvol *dv = scan_device(b, 0);
+    if (!dv) { blk_unpin(b); media_inserted(b); return; }                 /* not FAT: announced, not mounted */
+    if (boot_away && boot_dev == b && dv->fat.serial == boot_serial && !strcmp(dv->fat.label, boot_label)) {
+        if (vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
+            boot_vol = dv;
+            boot_away = 0;
+            kprintf("NTOS: disk: the boot floppy is back, /disk mounted (%s)\n", b->name);
+            persist_kick();
+            return;
+        }
+        fat_unmount(&dv->fat); kfree(dv); blk_unpin(b);
+        return;
+    }
+    prescan = dv; prescan_dev = b;
+    media_inserted(b);
+    if (prescan) { fat_unmount(&prescan->fat); kfree(prescan); prescan = 0; blk_unpin(b); }   /* media_inserted did not take it */
+    prescan_dev = 0;
+}
+
+/* floppy disk-change line, once a second */
+static void floppy_poller(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sleep_ms(1000);
+        for (int i = 0; i < blk_count(); i++) {
+            struct blkdev *b = blk_get(i);
+            if (b && b->changed && blk_changed(b)) diskfs_disk_changed(b);
+        }
+    }
+}
+
+void diskfs_floppy_start(void)
+{
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *b = blk_get(i);
+        if (b && b->changed) { thread_create("floppy-poll", floppy_poller, 0); return; }
+    }
 }
 
 void diskfs_release(void *fs)
@@ -389,11 +461,14 @@ int diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uin
 
 int diskfs_boot_panic_ok(void) { return boot_vol && !boot_vol->iso && !boot_vol->fat.ro && boot_vol->dev->panic_ok; }
 
-int diskfs_boot_slow(void) { return boot_vol && boot_vol->dev->slow; }
+int diskfs_boot_slow(void) { return (boot_vol && boot_vol->dev->slow) || boot_away; }
+
+int diskfs_boot_away(void) { return boot_away; }
 
 void diskfs_persist_status(struct ntos_persist_status *out)
 {
     memset(out, 0, sizeof *out);
+    if (boot_away && boot_dev) { out->state = NTOS_PERSIST_ERROR; strncpy(out->dev_name, boot_dev->name, sizeof out->dev_name - 1); return; }   /* saves wait for the boot disk */
     if (!boot_vol) { out->state = NTOS_PERSIST_NONE; return; }
     out->state = boot_vol->fat.ro ? NTOS_PERSIST_RO : NTOS_PERSIST_OK;
     out->bytes_free = fat_free_bytes(&boot_vol->fat);
@@ -781,6 +856,53 @@ static void usbmedia_thread(void *arg)
 }
 
 void diskfs_usbmedia_start(void) { thread_create("usbmedia", usbmedia_thread, 0); }
+/* disktest=floppy: a data floppy appears at /floppy (HELLO.TXT readable). When the boot floppy was swapped for it, a /config save made
+ * meanwhile must stay queued (never land on the add-on disk) and reach /disk once the boot floppy is back. */
+static void floppy_test_thread(void *arg)
+{
+    (void)arg;
+    char buf[64];
+    int round = 0, was_away = 0, shown = 0;
+    for (;;) {
+        sleep_ms(250);
+        struct file *f;
+        int have = 0;
+        if (vfs_open(0, "/floppy/HELLO.TXT", NTOS_O_READ, &f) == 0) {
+            ssize_t r = file_read(f, buf, sizeof buf - 1, 0);
+            file_unref(f);
+            if (r > 0) { buf[r] = 0; have = 1; }
+        }
+        if (have && !shown) {
+            shown = 1;
+            kprintf("NTOS: floppytest ok %d '%s'\n", ++round, buf);
+            if (diskfs_boot_away()) {
+                struct file *w;
+                if (vfs_open(0, "/config/swap.txt", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &w) == 0) {
+                    file_write(w, "saved-while-away", 16, 0);
+                    file_unref(w);
+                }
+                sleep_ms(3000);
+                struct ntos_persist_status ps;
+                persist_status(&ps);
+                struct ntos_stat st;
+                kprintf("NTOS: floppytest away pending=%u addon-clean=%d\n", ps.pending, vfs_stat(0, "/floppy/CONFIG", &st) != 0);
+                was_away = 1;
+            }
+        }
+        if (!have && shown) { shown = 0; kprintf("NTOS: floppytest gone\n"); }
+        if (was_away && !diskfs_boot_away()) {
+            struct ntos_persist_status ps;
+            struct ntos_stat st;
+            for (int i = 0; i < 240; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(500); }
+            int there = vfs_stat(0, "/disk/CONFIG/SWAP.TXT", &st) == 0;
+            kprintf("NTOS: floppytest %s pending=%u\n", there && !ps.pending ? "restored" : "FAIL not saved", ps.pending);
+            was_away = 0;
+        }
+    }
+}
+
+void diskfs_floppytest_start(void) { thread_create("floppytest", floppy_test_thread, 0); }
+
 void diskfs_usbhot_start(void) { thread_create("usbhot", usbhot_thread, 0); }
 void diskfs_usbmulti_start(void) { thread_create("usbmulti", usbmulti_thread, 0); }
 void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, "usb"); }

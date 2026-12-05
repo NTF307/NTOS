@@ -145,7 +145,7 @@ static void result(int r, const char *what, const char *abs)
 static void do_file(const char *abs)
 {
     const char *rel = rel_of(abs);
-    if (!rel || !enabled || is_excluded(rel)) return;
+    if (!rel || !enabled || is_excluded(rel) || diskfs_boot_away()) return;
     mutex_lock(&pmx);
     result(mirror_file(abs, rel), "file", abs);
     mutex_unlock(&pmx);
@@ -154,7 +154,7 @@ static void do_file(const char *abs)
 static void do_mkdir(const char *abs)
 {
     const char *rel = rel_of(abs);
-    if (!rel || !enabled || is_excluded(rel)) return;
+    if (!rel || !enabled || is_excluded(rel) || diskfs_boot_away()) return;
     mutex_lock(&pmx);
     result(mirror_dir(abs, rel, 5), "directory", abs);
     mutex_unlock(&pmx);
@@ -186,7 +186,7 @@ static int remove_tree(const char *p, int depth)         /* on the disk side */
 static void do_removed(const char *abs)
 {
     const char *rel = rel_of(abs);
-    if (!rel || !enabled) return;
+    if (!rel || !enabled || diskfs_boot_away()) return;
     char p[PBUF];
     ksnprintf(p, sizeof p, DISK_CFG "/%s", rel);
     mutex_lock(&pmx);
@@ -249,6 +249,13 @@ static void worker(void *arg)
             waitq_wake_all(&qwq);                        /* flushers: idle now */
             waitq_wait(&qwq);
         }
+        if (diskfs_boot_away()) {                        /* the boot floppy is out: saves stay queued until it is back */
+            busy = 0;
+            waitq_wake_all(&qwq);
+            spin_unlock(&qwq.lock);
+            sleep_ms(500);
+            continue;
+        }
         struct qop *o = qhead;
         qhead = o->next;
         if (!qhead) qtail = 0;
@@ -268,12 +275,19 @@ static void worker(void *arg)
     }
 }
 
+void persist_kick(void)                                  /* the boot disk is back */
+{
+    spin_lock(&qwq.lock);
+    waitq_wake_all(&qwq);
+    spin_unlock(&qwq.lock);
+}
+
 /* returns when everything queued so far is on the medium (the persist thread itself never waits for itself) */
 void persist_flush(void)
 {
     if (!async || current() == worker_thr) return;
     spin_lock(&qwq.lock);
-    while (qhead || busy) waitq_wait_timeout(&qwq, 1000);
+    while ((qhead || busy) && !diskfs_boot_away()) waitq_wait_timeout(&qwq, 1000);     /* boot disk out: nothing can be written */
     spin_unlock(&qwq.lock);
 }
 
