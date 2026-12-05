@@ -769,6 +769,17 @@ class MockWeb:
                             b"<script>document.addEventListener('DOMContentLoaded',function(){document.getElementById('box').style.backgroundColor='rgb(0,255,0)';});</script>"
                             b"<script>while(true){}</script><script src=\"/ext.js\"></script></body></html>")
                     return
+                if h.path == "/jsdom.html":                     # DOM mutation: createElement+insertBefore (green), innerHTML (blue, later cyan), remove (yellow gone), noscript (magenta hidden)
+                    h.reply(b"<html><body style=\"margin:0\"><div id=box style=\"width:300px;height:40px;background:rgb(255,0,0)\">box</div><div id=host style=\"width:300px\"></div>"
+                            b"<div id=gone style=\"width:300px;height:40px;background:rgb(255,255,0)\">gone</div>"
+                            b"<noscript><div style=\"width:300px;height:40px;background:rgb(255,0,255)\">ns</div></noscript>"
+                            b"<script>var g=document.createElement('div');g.style.cssText='width:300px;height:40px;background:rgb(0,255,0)';g.appendChild(document.createTextNode('made'));"
+                            b"document.body.insertBefore(g,document.getElementById('host'));"
+                            b"document.getElementById('host').innerHTML='<div id=inner style=\"height:40px;background:rgb(0,0,255)\">h</div>';"
+                            b"document.getElementById('gone').remove();document.getElementById('box').firstChild.data='new';"
+                            b"setTimeout(function(){var i=document.getElementById('inner');console.log('inner '+(i?i.localName:'none'));if(i)i.style.backgroundColor='rgb(0,255,255)';},600);"
+                            b"</script></body></html>")
+                    return
                 if h.path == "/ext.js":
                     h.send_response(200)
                     h.send_header("Content-Type", "application/javascript")
@@ -1232,7 +1243,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2341,6 +2352,78 @@ def main():
                     report(f"browser JavaScript watchdog {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
+
+        def js_case(name, page, conf, wait_for, wait_s, check, with_addon=True):    # one page with the add-on installed (conf = /config/browser.conf or None)
+            subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
+            npk = (ROOT / "build" / "addons" / "JAVASCRI.NPK").read_bytes()
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / f"ntos-{name}.img"
+                files = {"ADDONS/JAVASCRI.NPK": npk, "CONFIG/addons.conf": b"javascript=/disk/ADDONS/JAVASCRI.NPK\n"}
+                if conf:
+                    files["CONFIG/browser.conf"] = conf
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/{page}", bimg, files)
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"{name}-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"{name}-{kind}.log"
+
+                    def drive(m, shot=shot, state=state, logp=logp, kind=kind):
+                        end = time.time() + wait_s * (2 if kind == "uefi" else 1)
+                        while time.time() < end and wait_for not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        else:
+                            if wait_for not in logp.read_text(errors="replace"):
+                                state["timeout"] = True
+                        time.sleep(1.5)
+                        m.screendump(shot)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 200, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"{name}-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        if state.get("timeout"):
+                            ok, info = False, f"timed out waiting for {wait_for!r} in the serial log"
+                        else:
+                            ok, info = check(text, read_ppm(shot))
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser JavaScript {name} {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserjsdom"):                        # M2: createElement/insertBefore, innerHTML, remove, noscript hidden
+            def chk(text, img):
+                C = lambda c: find_color(img, c, min_run=40)
+                if "NTOS: js start" not in text: return False, "the script process did not start (add-on not installed?)"
+                if not C((0, 255, 0)): return False, "the element created with createElement and inserted with insertBefore is missing (green)"
+                if not C((0, 255, 255)): return False, "the innerHTML child was not mirrored or its later style change was not applied (cyan)"
+                if C((0, 0, 255)): return False, "the innerHTML child should have turned from blue to cyan"
+                if C((255, 255, 0)): return False, "remove() should have taken the yellow block away"
+                if C((255, 0, 255)): return False, "<noscript> content should be hidden when scripts run"
+                if not C((255, 0, 0)): return False, "the untouched red box is gone"
+                return True, "createElement+insertBefore, innerHTML (children mirrored, later change applied), remove and Text.data work; noscript hidden"
+            js_case("browserjsdom", "jsdom.html", None, "NTOS: js inner div", 40, chk)
+
+        if want("browserjsconf"):                       # /config/browser.conf js=0: the add-on is installed but nothing starts; noscript content shows
+            def chk(text, img):
+                C = lambda c: find_color(img, c, min_run=40)
+                if "NTOS: js start" in text: return False, "js=0 but the script process started"
+                if C((0, 255, 0)) or C((0, 255, 255)): return False, "no script should have run"
+                if not C((255, 0, 255)): return False, "without scripts the <noscript> content should be shown"
+                if not C((255, 255, 0)) or not C((255, 0, 0)): return False, "the page should be shown as loaded"
+                return True, "js=0: no process, page as loaded, noscript shown"
+            js_case("browserjsconf", "jsdom.html", b"# browser settings" + bytes([10]) + b"js=0" + bytes([10]), "NTOS: browser navigate", 20, chk)
+
+        if want("browserjskill"):                       # a script that ignores the interrupt for longer than 5 s: the browser kills the process and shows the page
+            def chk(text, img):
+                C = lambda c: find_color(img, c, min_run=40)
+                if "NTOS: js unresponsive, killed" not in text: return False, "the browser did not kill the unresponsive script process"
+                if "NTOS: js stopped" not in text: return False, "no 'js stopped' after the kill"
+                if not C((255, 0, 0)) or not C((0, 0, 255)): return False, "the page should still be shown (red box, blue block) after the kill"
+                return True, "unresponsive script process killed after ~5 s, page still shown"
+            js_case("browserjskill", "jsloop.html", b"js_budget_ms=60000" + bytes([10]), "NTOS: js stopped", 40, chk)
 
         if want("browserjsoff"):                        # without the add-on a page with scripts just loads: nothing starts, the box stays red
             mock = MockWeb()

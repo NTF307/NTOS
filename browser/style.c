@@ -28,7 +28,7 @@ static const char ua_css[] =
     "details>summary{display:list-item;list-style-type:disclosure-closed;margin-left:16px;cursor:pointer}details[open]>summary{list-style-type:disclosure-open}"
     "details:not([open])>:not(summary){display:none}"
     "button,input,select,textarea{display:inline-block;border:2px solid #767676;padding:1px 6px;background-color:#efefef;color:#000}"
-    "input[type=hidden]{display:none}input[type=checkbox],input[type=radio]{padding:0}"
+    "[hidden],input[type=hidden]{display:none}input[type=checkbox],input[type=radio]{padding:0}"
     "fieldset{border:2px groove #c0c0c0;padding:7px 12px 10px;margin:0 2px}legend{padding:0 2px}"
     "img{display:inline}";
 

@@ -108,16 +108,9 @@ static struct b_node *find(struct b_node *n, unsigned id)
     return 0;
 }
 
-static int set_text(struct b_doc *d, struct b_node *e, const char *v)
+static int set_data(struct b_doc *d, struct b_node *t, const char *v)    /* the text of a text node, in place when it fits */
 {
     size_t n = strlen(v);
-    struct b_node *t = e->first;
-    if (!(t && t->type == B_NODE_TEXT && !t->next)) {                   /* replace all children by one text node */
-        t = b_alloc(&d->arena, sizeof *t);
-        if (!t) return 0;
-        t->type = B_NODE_TEXT; t->name = "#text"; t->parent = e; t->id = ++d->nnodes;
-        e->first = e->last = t;
-    }
     if (t->tcap && n < t->tcap) { memcpy((char *)t->text, v, n + 1); t->len = (uint32_t)n; return 1; }
     size_t cap = n + 1 < 32 ? 32 : n + 1;
     char *p = b_alloc(&d->arena, cap);
@@ -125,6 +118,50 @@ static int set_text(struct b_doc *d, struct b_node *e, const char *v)
     memcpy(p, v, n + 1);
     t->text = p; t->len = (uint32_t)n; t->tcap = (uint32_t)cap;
     return 1;
+}
+
+static void link_child(struct b_node *p, struct b_node *c, struct b_node *before)
+{
+    c->parent = p;
+    if (before) {
+        c->next = before; c->prev = before->prev;
+        if (before->prev) before->prev->next = c; else p->first = c;
+        before->prev = c;
+    } else {
+        c->prev = p->last; c->next = 0;
+        if (p->last) p->last->next = c; else p->first = c;
+        p->last = c;
+    }
+}
+
+static void unlink_node(struct b_node *c)
+{
+    struct b_node *p = c->parent;
+    if (!p) return;
+    if (c->prev) c->prev->next = c->next; else p->first = c->next;
+    if (c->next) c->next->prev = c->prev; else p->last = c->prev;
+    c->parent = c->next = c->prev = 0;
+}
+
+static struct b_node *new_text(struct b_doc *d, uint32_t id, const char *v)
+{
+    struct b_node *t = b_alloc(&d->arena, sizeof *t);
+    if (!t) return 0;
+    t->type = B_NODE_TEXT; t->name = "#text"; t->id = id;
+    if (!set_data(d, t, v)) return 0;
+    return t;
+}
+
+static int set_text(struct b_doc *d, struct b_node *e, const char *v, uint32_t tid)
+{
+    struct b_node *t = e->first;
+    if (!(t && t->type == B_NODE_TEXT && !t->next)) {                   /* replace all children by one text node */
+        t = new_text(d, tid ? tid : ++d->nnodes, "");
+        if (!t) return 0;
+        e->first = e->last = 0;
+        link_child(e, t, 0);
+    } else if (tid) t->id = tid;
+    return set_data(d, t, v);
 }
 
 static int set_attr(struct b_doc *d, struct b_node *e, const char *name, const char *v)
@@ -149,11 +186,105 @@ static int set_attr(struct b_doc *d, struct b_node *e, const char *name, const c
     return 1;
 }
 
+/* Elements and text the script creates are given ids by the script process (from 1<<24 up, so they never clash with ours); the
+ * nodes the browser creates itself (innerHTML) take the next document-order id and are sent back to the process. */
+static struct b_node *make_element(struct b_doc *d, uint32_t id, const char *name)
+{
+    struct b_node *e = b_alloc(&d->arena, sizeof *e);
+    if (!e) return 0;
+    e->type = B_NODE_ELEMENT; e->id = id;
+    e->tag = (uint8_t)b_tag_by_name(name);
+    e->name = e->tag != B_T_OTHER ? b_tag_name(e->tag) : b_strdup(&d->arena, name);
+    return e->name ? e : 0;
+}
+
+static int copy_tree(struct b_doc *d, const struct b_node *src, struct b_node *parent)       /* a node of another document, deep */
+{
+    if (d->nnodes >= 60000) return 0;
+    struct b_node *c;
+    if (src->type == B_NODE_TEXT) {
+        c = new_text(d, ++d->nnodes, src->text);
+        if (!c) return 0;
+        link_child(parent, c, 0);
+        return 1;
+    }
+    if (src->type != B_NODE_ELEMENT) return 1;
+    c = make_element(d, ++d->nnodes, src->name);
+    if (!c) return 0;
+    struct b_attr **pp = &c->attrs;
+    for (const struct b_attr *a = src->attrs; a; a = a->next) {
+        struct b_attr *na = b_alloc(&d->arena, sizeof *na);
+        if (!na) return 0;
+        na->name = b_strdup(&d->arena, a->name); na->value = b_strdup(&d->arena, a->value);
+        if (!na->name || !na->value) return 0;
+        *pp = na; pp = &na->next;
+    }
+    link_child(parent, c, 0);
+    for (const struct b_node *k = src->first; k; k = k->next) if (!copy_tree(d, k, c)) return 0;
+    return 1;
+}
+
+static int set_inner_html(struct b_doc *d, struct b_node *e, const char *html)
+{
+    struct b_doc *t = b_html_parse(d->arena.mem, (const uint8_t *)html, strlen(html), "utf-8", 4u << 20);
+    if (!t) return 0;
+    e->first = e->last = 0;
+    int ok = 1;
+    if (t->head) for (const struct b_node *k = t->head->first; ok && k; k = k->next) ok = copy_tree(d, k, e);
+    if (t->body) for (const struct b_node *k = t->body->first; ok && k; k = k->next) ok = copy_tree(d, k, e);
+    b_doc_free(t);
+    return ok;
+}
+
+int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void *user)
+{
+    const struct b_node *e = find((struct b_node *)d->root, id);
+    if (!e) return 0;
+    char tmp[1024];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    int count = 0;
+    for (const struct b_node *c = e->first; c; c = c->next) send_node(&b, c, e->id, &count);
+    flushb(&b);
+    return count;
+}
+
+void b_js_hide_noscript(struct b_doc *d)
+{
+    for (struct b_node *n = d->root; n; ) {
+        if (n->type == B_NODE_ELEMENT && n->tag == B_T_noscript) set_attr(d, n, "hidden", "");
+        if (n->first) { n = n->first; continue; }
+        while (n && !n->next) n = n->parent;
+        if (!n) break;
+        n = n->next;
+    }
+}
+
+static int insert_line(struct b_doc *d, char **tok, int n)             /* A parent before id tag [name value]... / S parent before id text */
+{
+    if (n < 5) return 0;
+    struct b_node *p = find(d->root, (unsigned)strtoul(tok[1], 0, 10));
+    if (!p || p->type != B_NODE_ELEMENT) return 0;
+    unsigned bid = (unsigned)strtoul(tok[2], 0, 10);
+    struct b_node *before = 0;
+    if (bid) for (before = p->first; before && before->id != bid; ) before = before->next;
+    uint32_t id = (uint32_t)strtoul(tok[3], 0, 10);
+    struct b_node *c;
+    if (tok[0][0] == 'S') c = new_text(d, id, tok[4]);
+    else {
+        c = make_element(d, id, tok[4]);
+        for (int i = 5; c && i + 1 < n; i += 2) if (!set_attr(d, c, tok[i], tok[i + 1])) c = 0;
+    }
+    if (!c) return 0;
+    link_child(p, c, before);
+    return 1;
+}
+
 int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
 {
-    char *tok[4];
-    int n = 0;
-    for (char *p = line; n < 4; ) {                                     /* up to 4 tokens at single spaces (id, name, value) */
+    char *tok[40];
+    int n = 0, maxt = line[0] == 'A' || line[0] == 'S' ? 40 : 4;
+    m->reply = 0;
+    for (char *p = line; n < maxt; ) {                                     /* up to 4 tokens at single spaces (id, name, value) */
         tok[n++] = p;
         char *sp = strchr(p, ' ');
         if (!sp) break;
@@ -164,13 +295,29 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
     case 'a': case 'r': case 'T': {
         if (n < 3 && tok[0][0] != 'T') return B_JS_NONE;
         struct b_node *e = find(d->root, (unsigned)strtoul(n > 1 ? tok[1] : "0", 0, 10));
-        if (!e || e->type != B_NODE_ELEMENT) return B_JS_NONE;
-        if (tok[0][0] == 'T') return set_text(d, e, n > 2 ? tok[2] : "") ? B_JS_CHANGED : B_JS_NONE;
+        if (!e) return B_JS_NONE;
+        if (tok[0][0] == 'T' && e->type == B_NODE_TEXT) return set_data(d, e, n > 2 ? tok[2] : "") ? B_JS_CHANGED : B_JS_NONE;
+        if (e->type != B_NODE_ELEMENT) return B_JS_NONE;
+        if (tok[0][0] == 'T') return set_text(d, e, n > 2 ? tok[2] : "", n > 3 ? (uint32_t)strtoul(tok[3], 0, 10) : 0) ? B_JS_CHANGED : B_JS_NONE;
         if (tok[0][0] == 'r') {
             for (struct b_attr **pp = &e->attrs; *pp; pp = &(*pp)->next) if (!strcmp((*pp)->name, tok[2])) { *pp = (*pp)->next; return B_JS_CHANGED; }
             return B_JS_NONE;
         }
         return set_attr(d, e, tok[2], n > 3 ? tok[3] : "") ? B_JS_CHANGED : B_JS_NONE;
+    }
+    case 'A': case 'S': return insert_line(d, tok, n) ? B_JS_CHANGED : B_JS_NONE;
+    case 'D': {
+        struct b_node *e = n > 1 ? find(d->root, (unsigned)strtoul(tok[1], 0, 10)) : 0;
+        if (!e || !e->parent || e == d->html || e == d->head || e == d->body) return B_JS_NONE;
+        unlink_node(e);
+        return B_JS_CHANGED;
+    }
+    case 'H': {
+        struct b_node *e = n > 1 ? find(d->root, (unsigned)strtoul(tok[1], 0, 10)) : 0;
+        if (!e || e->type != B_NODE_ELEMENT) return B_JS_NONE;
+        if (!set_inner_html(d, e, n > 2 ? tok[2] : "")) return B_JS_NONE;
+        m->reply = e->id;
+        return B_JS_CHANGED;
     }
     case 'l': case 'E': {
         snprintf(m->text, sizeof m->text, "%s", n > 1 ? tok[1] : "");

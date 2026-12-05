@@ -23,6 +23,8 @@ static int waiting;                                      /* replies ("." lines) 
 static int dirty;                                        /* the document changed since the last layout */
 static int clicking;                                     /* a click was sent and the UI waits for its answer */
 static uint64_t sent_at;
+static unsigned rep[16];                                 /* elements whose new children (innerHTML) are still to be sent back */
+static int nrep;
 static char rb[8192];
 static size_t rn;
 static struct b_load *cld;                               /* the page being served (valid while a pump runs) */
@@ -50,7 +52,7 @@ void js_stop(void)
     sys_wait_ex(pid, &st, 500);
     if (fdw >= 0) sys_close(fdw);
     if (fdr >= 0) sys_close(fdr);
-    pid = fdw = fdr = -1; rn = 0; waiting = dirty = 0;
+    pid = fdw = fdr = -1; rn = 0; waiting = dirty = nrep = 0;
     if (clicking) { clicking = 0; event(BRE_CLICK, 0); }
     event(BRE_JS, 0);
     br_log("NTOS: js stopped");
@@ -61,7 +63,10 @@ static void apply(char *line)
     struct b_js_msg m;
     memset(&m, 0, sizeof m);
     switch (b_js_line(cpg->doc, line, &m)) {
-    case B_JS_CHANGED: dirty = 1; break;
+    case B_JS_CHANGED:
+        dirty = 1;
+        if (m.reply && nrep < 16) rep[nrep++] = m.reply;     /* answered from js_service: writing here could re-enter the pump */
+        break;
     case B_JS_LOG: case B_JS_ERROR: {
         char t[300];
         for (char *q = m.text; *q; q++) if (*q == 10 || *q == 13) *q = 32;     /* one serial line per message */
@@ -114,17 +119,64 @@ static void jwrite(void *u, const char *s, size_t n)    /* writes to the process
     }
 }
 
+/* /config/browser.conf: "js=0" turns scripts off (anything else, no file or no key: on). The hidden key "js_budget_ms=N" sets how long
+ * the script process lets one script run (the kill-path test makes it longer than REPLY_MS). Other lines are ignored. */
+static int read_conf(long *budget)
+{
+    char b[1024];
+    int on = 1;
+    *budget = 0;
+    int fd = sys_open("/config/browser.conf", NTOS_O_READ);
+    if (fd < 0) return 1;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    if (n <= 0) return 1;
+    b[n] = 0;
+    for (char *l = b; *l; ) {
+        char *e = l;
+        while (*e && *e != '\n') e++;
+        char save = *e;
+        *e = 0;
+        if (l[0] == 'j' && l[1] == 's' && l[2] == '=') on = !(l[3] == '0');
+        else if (!strncmp(l, "js_budget_ms=", 13)) *budget = atol(l + 13);
+        *e = save;
+        l = save ? e + 1 : e;
+    }
+    return on;
+}
+
+/* /config/addons.conf lists the JavaScript add-on (it is being installed by the desktop's start-up) */
+static int conf_lists_js(void)
+{
+    char b[512];
+    int fd = sys_open("/config/addons.conf", NTOS_O_READ);
+    if (fd < 0) return 0;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    if (n <= 0) return 0;
+    b[n] = 0;
+    return strstr(b, "javascript=") != 0;
+}
+
 void js_page_loaded(struct b_load *ld, struct b_page *pg)
 {
     js_stop();
+    long budget;
+    if (!read_conf(&budget)) return;                     /* scripts are switched off: nothing starts, the page is shown as loaded */
     struct ntos_stat st;
     const struct b_node *sc[MAX_SCRIPT];
     int n = pg->doc ? b_js_scripts(pg->doc, sc, MAX_SCRIPT) : 0;
-    if (!n || sys_stat(QJS, &st) != 0) return;
+    if (!n) return;
+    if (sys_stat(QJS, &st) != 0 && sys_time_ms() < 90000 && conf_lists_js()) {      /* add-ons are installed at boot, in parallel with a first page */
+        for (uint64_t t = sys_time_ms(); sys_time_ms() - t < 8000 && sys_stat(QJS, &st) != 0; ) sys_sleep_ms(100);
+    }
+    if (sys_stat(QJS, &st) != 0) return;
     int in[2], out[2];
     if (sys_pipe(in) < 0) return;
     if (sys_pipe(out) < 0) { sys_close(in[0]); sys_close(in[1]); return; }
-    const char *argv[2] = { QJS, 0 };
+    char barg[32];
+    const char *argv[4] = { QJS, "/addons/javascript/dom.js", 0, 0 };
+    if (budget > 0) { snprintf(barg, sizeof barg, "--budget=%ld", budget); argv[2] = barg; }
     int fds[3] = { in[0], out[1], out[1] };
     pid = sys_spawn_ex(QJS, argv, fds);
     sys_close(in[0]); sys_close(out[1]);
@@ -146,6 +198,8 @@ void js_page_loaded(struct b_load *ld, struct b_page *pg)
     if (got_ready && sys_read(fdr, &nl, 1) < 0) got_ready = 0;           /* the newline after R */
     if (!got_ready) { js_stop(); return; }
     sent_at = sys_time_ms();
+    b_js_hide_noscript(pg->doc);                         /* scripts run: what is inside <noscript> is not shown */
+    dirty = 1;
     b_js_send_dom(pg->doc, jwrite, 0);
     for (int i = 0; i < n && pid > 0; i++) {
         size_t len = 0;
@@ -164,6 +218,10 @@ void js_service(struct b_load *ld, struct b_page *pg)
     if (pid <= 0 || !pg) return;
     cld = ld; cpg = pg;
     if (pump_read() < 0) { js_stop(); return; }
+    while (nrep > 0 && pid > 0) {
+        unsigned id = rep[--nrep];
+        b_js_send_children(cpg->doc, id, jwrite, 0);
+    }
     uint32_t c[8];
     int k;
     ntos_mutex_lock(&cmx);

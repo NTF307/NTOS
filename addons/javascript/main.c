@@ -34,6 +34,7 @@ static long in_read(char *buf, size_t n, int64_t wait_ms)       /* -1: nothing w
 #endif
 
 #define BUDGET_MS    1500                                       /* one script, handler or timer may run this long */
+static int64_t budget_ms = BUDGET_MS;                           /* "--budget=N" (hidden, for the kill-path test) overrides it */
 #define MAX_TIMEOUTS 3                                          /* after this many interrupted runs the process gives up */
 #define MEM_LIMIT    (24u << 20)
 #define STACK_LIMIT  (96u << 10)                                /* the main thread has 128 KiB */
@@ -48,7 +49,7 @@ static int interrupt(JSContext *c, void *op)
     (void)c; (void)op;
     if (++calls < 16) return 0;                                 /* look at the clock every ~16 callbacks (~160k bytecodes) */
     calls = 0;
-    return now_ms() - run_start > BUDGET_MS;
+    return (int64_t)(now_ms() - run_start) > budget_ms;
 }
 
 static void arm(void) { run_start = now_ms(); calls = 0; }
@@ -157,6 +158,7 @@ static char *slurp(const char *path, size_t *len)
 int main(int argc, char **argv)
 {
     const char *domjs = argc > 1 ? argv[1] : "/addons/javascript/dom.js";
+    for (int i = 2; i < argc; i++) if (!strncmp(argv[i], "--budget=", 9)) budget_ms = atol(argv[i] + 9);
     JSRuntime *rt = JS_NewRuntime();
     if (!rt) return 1;
     JS_SetMemoryLimit(rt, MEM_LIMIT);

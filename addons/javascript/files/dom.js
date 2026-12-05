@@ -52,8 +52,14 @@ class EventTarget {
 
 // ---- tree --------------------------------------------------------------------------------------------------------
 const byId = new Map();
+let jid = 1 << 24;                                // ids for the nodes scripts create (the browser's own are below this)
+const conn = n => { for (; n; n = n.parentNode) if (n === document.documentElement) return true; return false; };
+const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+const escText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escAttr = s => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+const ser = n => n instanceof Text ? escText(n.data) : '<' + n.localName + [...n._attrs].map(([k, v]) => ' ' + k + '="' + escAttr(v) + '"').join('') + '>' + (VOID.test(n.localName) ? '' : n.childNodes.map(ser).join('') + '</' + n.localName + '>');
 class Node extends EventTarget {
-  constructor(id, parent) { super(); this._id = id; this.parentNode = parent || null; this.childNodes = []; if (parent) parent.childNodes.push(this); if (id > 0) byId.set(id, this); }
+  constructor(id, parent) { super(); this._id = id; this.parentNode = parent || null; this.childNodes = []; if (parent) parent.childNodes.push(this); byId.set(id, this); }
   get firstChild() { return this.childNodes[0] || null; }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
   get nextSibling() { const p = this.parentNode; if (!p) return null; return p.childNodes[p.childNodes.indexOf(this) + 1] || null; }
@@ -62,15 +68,55 @@ class Node extends EventTarget {
   contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
   get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
   _up() { return this.parentNode || (this._doc ? document : null); }
-  appendChild() { unsupported('appendChild'); return null; }
-  insertBefore() { unsupported('insertBefore'); return null; }
-  removeChild() { unsupported('removeChild'); return null; }
-  remove() { unsupported('remove'); }
+  hasChildNodes() { return this.childNodes.length > 0; }
+  _announce(c, before) {                          // tell the browser about a node that was just put under a connected parent
+    const bid = before ? before._id : 0;
+    if (c instanceof Text) emit('S', this._id, bid, c._id, c.data);
+    else {
+      emit('A', this._id, bid, c._id, c.localName, ...[...c._attrs].flat());
+      if (c._html !== undefined) { emit('H', c._id, c._html); c._html = undefined; }
+      else for (const k of c.childNodes) c._announce(k, null);
+    }
+  }
+  insertBefore(c, ref) {
+    if (c instanceof DocumentFragment) { for (const k of c.childNodes.slice()) this.insertBefore(k, ref); return c; }
+    if (!(c instanceof Node) || c.contains(this)) throw new Error('HierarchyRequestError');
+    if (ref && ref.parentNode !== this) throw new Error('NotFoundError');
+    if (c === ref) return c;
+    if (c.parentNode) c.parentNode.removeChild(c);
+    const i = ref ? this.childNodes.indexOf(ref) : this.childNodes.length;
+    this.childNodes.splice(i, 0, c); c.parentNode = this;
+    const reg = n => { byId.set(n._id, n); if (n.childNodes) n.childNodes.forEach(reg); }; reg(c);
+    if (conn(this)) this._announce(c, ref || null);
+    return c;
+  }
+  appendChild(c) { return this.insertBefore(c, null); }
+  removeChild(c) {
+    const i = this.childNodes.indexOf(c);
+    if (i < 0) throw new Error('NotFoundError');
+    if (conn(this)) emit('D', c._id);
+    this.childNodes.splice(i, 1); c.parentNode = null;
+    return c;
+  }
+  replaceChild(n, old) { this.insertBefore(n, old); this.removeChild(old); return old; }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  append(...a) { for (const x of a) this.appendChild(x instanceof Node ? x : new Text(++jid, null, String(x))); }
+  prepend(...a) { const f = this.firstChild; for (const x of a) this.insertBefore(x instanceof Node ? x : new Text(++jid, null, String(x)), f); }
+  before(...a) { const p = this.parentNode; if (p) for (const x of a) p.insertBefore(x instanceof Node ? x : new Text(++jid, null, String(x)), this); }
+  after(...a) { const p = this.parentNode, n = this.nextSibling; if (p) for (const x of a) p.insertBefore(x instanceof Node ? x : new Text(++jid, null, String(x)), n); }
+  replaceWith(...a) { const p = this.parentNode; if (!p) return; const n = this.nextSibling; p.removeChild(this); for (const x of a) p.insertBefore(x instanceof Node ? x : new Text(++jid, null, String(x)), n); }
+  cloneNode(deep) {
+    const c = this instanceof Text ? new Text(++jid, null, this.data) : new Element(++jid, null, this.localName);
+    if (this instanceof Element) { for (const [k, v] of this._attrs) c._attrs.set(k, v); if (deep) for (const k of this.childNodes) c.appendChild(k.cloneNode(true)); }
+    return c;
+  }
 }
+class DocumentFragment extends Node { constructor() { super(++jid, null); this.nodeType = 11; this.nodeName = '#document-fragment'; } }
 class Text extends Node {
-  constructor(id, parent, text) { super(id, parent); this.data = text; this.nodeType = 3; this.nodeName = '#text'; }
-  get textContent() { return this.data; }
-  set textContent(v) { this.data = String(v); if (this._id > 0) emit('T', this.parentNode ? this.parentNode._id : 0, this.data); }
+  constructor(id, parent, text) { super(id, parent); this._d = text; this.nodeType = 3; this.nodeName = '#text'; }
+  get data() { return this._d; } set data(v) { this._d = String(v); if (conn(this)) emit('T', this._id, this._d); }
+  get nodeValue() { return this._d; } set nodeValue(v) { this.data = v; }
+  get textContent() { return this._d; } set textContent(v) { this.data = v; }
 }
 
 // ---- selectors: tag, #id, .class, [attr], [attr=v], :first-child, combinators ' ' '>' '+' and commas ----------------
@@ -156,19 +202,26 @@ class Element extends Node {
   setAttribute(n, v, fromStyle) {
     n = String(n).toLowerCase(); v = String(v); this._attrs.set(n, v);
     if (n === 'style' && !fromStyle) this._sm = null;
-    if (this._id > 0) emit('a', this._id, n, v);
+    if (conn(this)) emit('a', this._id, n, v);
   }
-  removeAttribute(n) { n = String(n).toLowerCase(); if (!this._attrs.delete(n)) return; if (n === 'style') this._sm = null; if (this._id > 0) emit('r', this._id, n); }
+  removeAttribute(n) { n = String(n).toLowerCase(); if (!this._attrs.delete(n)) return; if (n === 'style') this._sm = null; if (conn(this)) emit('r', this._id, n); }
   toggleAttribute(n, f) { const has = this.hasAttribute(n), want = f === undefined ? !has : !!f; if (want && !has) this.setAttribute(n, ''); else if (!want && has) this.removeAttribute(n); return want; }
   get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
   set textContent(v) {
     v = String(v);
     for (const c of this.childNodes) { c.parentNode = null; byId.delete(c._id); }
-    this.childNodes = []; const t = new Text(-1, this, v);
-    if (this._id > 0) emit('T', this._id, v); void t;
+    this.childNodes = []; this._html = undefined;
+    const t = new Text(++jid, this, v);
+    if (conn(this)) emit('T', this._id, v, t._id);
   }
   get innerText() { return this.textContent; } set innerText(v) { this.textContent = v; }
-  get innerHTML() { return ''; } set innerHTML(v) { unsupported('innerHTML'); }
+  get innerHTML() { return this.childNodes.map(ser).join(''); }
+  get outerHTML() { return ser(this); }
+  set innerHTML(v) {                              // the browser parses it and sends the new children back; they appear after this run
+    for (const c of this.childNodes) { c.parentNode = null; byId.delete(c._id); }
+    this.childNodes = []; v = String(v);
+    if (conn(this)) emit('H', this._id, v); else this._html = v;
+  }
   get children() { return this.childNodes.filter(c => c instanceof Element); }
   get childElementCount() { return this.children.length; }
   get firstElementChild() { return this.children[0] || null; } get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
@@ -196,8 +249,9 @@ class Document extends EventTarget {
   querySelector(s) { return this.documentElement ? (matches(this.documentElement, s) ? this.documentElement : queryAll(this.documentElement, s, true)[0] || null) : null; }
   querySelectorAll(s) { return this.documentElement ? queryAll({ childNodes: [this.documentElement] }, s, false) : []; }
   getElementsByClassName(c) { return this.querySelectorAll('.' + c); } getElementsByTagName(t) { return this.querySelectorAll(t); }
-  createElement(t) { return new Element(-1, null, String(t)); }
-  createTextNode(t) { return new Text(-1, null, String(t)); }
+  createElement(t) { return new Element(++jid, null, String(t)); }
+  createTextNode(t) { return new Text(++jid, null, String(t)); }
+  createDocumentFragment() { return new DocumentFragment(); }
   get location() { return g.location; } get cookie() { return ''; } set cookie(v) {}
 }
 const document = new Document();
@@ -224,7 +278,7 @@ g.__run = () => {
 };
 const fmt = a => a.map(x => { try { return typeof x === 'string' ? x : typeof x === 'object' && x !== null ? JSON.stringify(x) : String(x); } catch (e) { return String(x); } }).join(' ');
 g.console = { log: (...a) => emit('l', fmt(a)), info: (...a) => emit('l', fmt(a)), debug: (...a) => emit('l', fmt(a)), warn: (...a) => emit('l', 'warn: ' + fmt(a)), error: (...a) => emit('l', 'error: ' + fmt(a)), assert: (c, ...a) => { if (!c) emit('l', 'assert: ' + fmt(a)); } };
-g.window = g.self = g.globalThis = g; g.document = document; g.Event = Event; g.EventTarget = EventTarget; g.Node = Node; g.Element = Element; g.HTMLElement = Element;
+g.window = g.self = g.globalThis = g; g.document = document; g.Event = Event; g.EventTarget = EventTarget; g.Node = Node; g.Text = Text; g.DocumentFragment = DocumentFragment; g.Element = Element; g.HTMLElement = Element;
 g.location = { href: '', origin: '', pathname: '', search: '', hash: '', host: '', hostname: '', protocol: 'http:', reload() {}, assign() {}, replace() {} };
 g.navigator = { userAgent: 'NTOS-Browser/1.0', language: 'en', languages: ['en'], platform: 'NTOS', onLine: true };
 g.performance = { now: () => __now(), timeOrigin: 0 };

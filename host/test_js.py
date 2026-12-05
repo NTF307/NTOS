@@ -78,7 +78,7 @@ def main():
     check("attributes", "a 4 data-n 5" in out and "r 4 class" in out and "a 4 data-foo-bar q" in out and logs(out) == ["5 null true 5"], out)
 
     out, _ = run("document.getElementById('box').textContent = 'new text'; var s = document.getElementById('box'); console.log(s.textContent, s.childNodes.length)")
-    check("textContent", "T 4 new%20text" in out and logs(out) == ["new text 1"], out)
+    check("textContent", any(l.startswith("T 4 new%20text ") for l in out) and logs(out) == ["new text 1"], out)
 
     out, _ = run("console.log(document.querySelectorAll('li').length, document.querySelector('li.sel').textContent, document.querySelectorAll('ul > li.it').length, "
                  "document.querySelector('#list li:first-child').textContent, document.querySelector('[href]').id, document.querySelector('div, a').id, "
@@ -122,8 +122,27 @@ def main():
     out, _ = run("setTimeout(function(){ nope(); }, 1); document.addEventListener('DOMContentLoaded', function(){ console.log('still'); });")
     check("handler errors do not stop", "still" in logs(out) and any(l.startswith("E ") and "nope" in l for l in out), out)
 
-    out, _ = run("document.createElement('p'); document.body.appendChild(document.createElement('p')); document.getElementById('box').innerHTML = '<b>x</b>';")
-    check("unsupported is logged once", logs(out).count("not supported yet: appendChild") == 1 and "not supported yet: innerHTML" in logs(out), out)
+    # M2: structure changes go back as A/S/D/H lines with the script's own ids (from 1<<24)
+    out, _ = run("var p=document.createElement('p'); p.className='n'; p.textContent='hey'; document.body.appendChild(p);")
+    A = [l.split(" ") for l in out if l.startswith("A ")]
+    check("createElement+appendChild", len(A) == 1 and A[0][1] == "3" and A[0][2] == "0" and int(A[0][3]) >= 1 << 24 and A[0][4:] == ["p", "class", "n"] and any(l.startswith("S ") and l.endswith(" hey") for l in out), out)
+    out, _ = run("var b=document.getElementById('box'), d=document.createElement('i'); document.getElementById('list').insertBefore(d, document.getElementById('list').children[1]);")
+    A = [l.split(" ") for l in out if l.startswith("A ")]
+    check("insertBefore names the sibling", len(A) == 1 and A[0][1] == "6" and A[0][2] == "9" and A[0][4] == "i", out)
+    out, _ = run("var t=document.createTextNode('x'); document.getElementById('box').appendChild(t); t.data='y'; document.getElementById('lnk').remove(); document.getElementById('list').removeChild(document.getElementById('list').firstElementChild);")
+    check("text data, remove, removeChild", any(l.startswith("S 4 0 ") and l.endswith(" x") for l in out) and any(l.startswith("T 16") and l.endswith(" y") for l in out) and "D 11" in out and "D 7" in out, out)
+    out, _ = run("var d=document.createElement('div'); var s=document.createElement('span'); d.appendChild(s); s.textContent='q'; document.body.appendChild(d); console.log(d.innerHTML)")
+    check("detached subtree is announced whole", [l.split(" ")[4] for l in out if l.startswith("A ")] == ["div", "span"] and logs(out) == ["<span>q</span>"], out)
+    out, _ = run("var b=document.getElementById('box'); b.innerHTML='<b>x</b> &amp; y'; console.log(b.childNodes.length, b.innerHTML)")
+    check("innerHTML set goes to the browser", "H 4 <b>x</b>%20&amp;%20y" in out and logs(out) == ["0 "], out)
+    out, _ = run("var d=document.createElement('div'); d.innerHTML='<b>x</b>'; document.body.appendChild(d);")
+    check("innerHTML on a detached element is sent when it is attached", [l.split(" ")[0] for l in out if l[:2] in ("A ", "H ")] == ["A", "H"], out)
+    out, _ = run("var f=document.createDocumentFragment(); f.append(document.createElement('a'), 'text'); document.body.append(f); var c=document.getElementById('list').cloneNode(true); console.log(c.children.length, c.id, f.childNodes.length)")
+    check("fragment, append, cloneNode", logs(out) == ["2 list 0"] and len([l for l in out if l.startswith("A ")]) == 1 and len([l for l in out if l.startswith("S ")]) == 1, out)
+    # the reply to an H line: new children arrive as e/t lines and are mirrored (ids below 1<<24)
+    out, _ = run("var b=document.getElementById('box'); b.innerHTML='z'; setTimeout(function(){ console.log(b.childNodes.length, b.firstChild && b.firstChild.data, b.firstElementChild && b.firstElementChild.localName); }, 50);",
+                 events=["t 500 4 fresh"])
+    check("children sent back after innerHTML", logs(out) == ["1 fresh null"], out)
 
     out, _ = run("var s='\\u00e9\\u4e2d %x\\n'; document.getElementById('box').setAttribute('title', s); console.log(s.length)")
     check("escaping and unicode", "a 4 title é中%20%25x%0a" in out, out)

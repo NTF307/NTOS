@@ -44,7 +44,7 @@ void test_js(void)
         CHECK(!strncmp(x.out, "x ", 2) && strstr(x.out, " a%20b%0a%25\n"));
     }
 
-    struct b_js_msg m = { {0}, 0 };
+    struct b_js_msg m = { {0}, 0, 0 };
     struct b_node *a = by_id(d->root, "a"), *p = by_id(d->root, "b");
     char buf[64];
     snprintf(buf, sizeof buf, "a %u class x%%20z", a->id);
@@ -74,5 +74,50 @@ void test_js(void)
     CHECK(line(d, "h", &m) == B_JS_HANDLER && line(d, "R", &m) == B_JS_READY);
     CHECK(line(d, ". 1", &m) == B_JS_FLUSH && m.flags == 1 && line(d, ". 0", &m) == B_JS_FLUSH && m.flags == 0);
     CHECK(line(d, "zzz", &m) == B_JS_NONE && line(d, "", &m) == B_JS_NONE);
+    b_doc_free(d);
+
+    /* DOM mutation: A (element), S (text), D (remove), H (innerHTML), T on a text node, <noscript> hiding */
+    d = parse("<body><ul id=l><li id=x>1</li><li id=y>2</li></ul><div id=e></div><noscript><p>ns</p></noscript></body>");
+    struct b_node *ul = by_id(d->root, "l"), *x = by_id(d->root, "x"), *y = by_id(d->root, "y"), *e = by_id(d->root, "e");
+    snprintf(buf, sizeof buf, "A %u %u 16777217 li class z id new", ul->id, y->id);
+    CHECK(b_js_line(d, buf, &m) == B_JS_CHANGED && ul->first == x && x->next->id == 16777217 && x->next->next == y && y->prev == x->next);
+    CHECK(!strcmp(b_attr(x->next, "class"), "z") && !strcmp(b_attr(x->next, "id"), "new") && x->next->tag == B_T_li && x->next->parent == ul);
+    snprintf(buf, sizeof buf, "S 16777217 0 16777218 hello%%20there");
+    CHECK(b_js_line(d, buf, &m) == B_JS_CHANGED && x->next->first->type == B_NODE_TEXT && !strcmp(x->next->first->text, "hello there") && x->next->first->id == 16777218);
+    snprintf(buf, sizeof buf, "A %u 0 16777219 my-tag", ul->id);                 /* unknown tag name is kept, appended last */
+    CHECK(b_js_line(d, buf, &m) == B_JS_CHANGED && ul->last->id == 16777219 && !strcmp(ul->last->name, "my-tag") && ul->last->tag == B_T_OTHER);
+    CHECK(line(d, "A 99999 0 16777220 p", &m) == B_JS_NONE && line(d, "A 1", &m) == B_JS_NONE);   /* unknown parent, short line */
+    snprintf(buf, sizeof buf, "T 16777218 changed");                              /* a text node by its own id */
+    CHECK(b_js_line(d, buf, &m) == B_JS_CHANGED && !strcmp(x->next->first->text, "changed"));
+    snprintf(buf, sizeof buf, "D %u", x->next->id);
+    CHECK(b_js_line(d, buf, &m) == B_JS_CHANGED && ul->first == x && x->next == y && y->prev == x);
+    CHECK(line(d, "D 16777217", &m) == B_JS_NONE);                                /* already gone */
+    snprintf(buf, sizeof buf, "D %u", d->body->id);
+    CHECK(b_js_line(d, buf, &m) == B_JS_NONE && d->body->parent);                 /* the structure of the document stays */
+    unsigned nn = d->nnodes;
+    snprintf(buf, sizeof buf, "H %u <b>bold</b>%%20and%%20<i%%20title=t>it</i><my-el>", e->id);
+    CHECK(b_js_line(d, buf, &m) == B_JS_CHANGED && m.reply == e->id && e->first && e->first->tag == B_T_b && e->first->id == nn + 1);
+    CHECK(e->first->next->type == B_NODE_TEXT && !strcmp(e->first->next->text, " and ") && e->first->next->next->tag == B_T_i && !strcmp(b_attr(e->first->next->next, "title"), "t"));
+    CHECK(!strcmp(e->last->name, "my-el") && e->last->tag == B_T_OTHER && e->last->parent == e);
+    {
+        struct sink r = { {0}, 0 };
+        CHECK(b_js_send_children(d, e->id, collect, &r) >= 5 && strstr(r.out, "e ") == r.out && strstr(r.out, " b\n") && strstr(r.out, "bold") && strstr(r.out, " i title t\n"));
+    }
+    snprintf(buf, sizeof buf, "H %u", e->id);                                     /* empty: clears */
+    CHECK(b_js_line(d, buf, &m) == B_JS_CHANGED && !e->first && !e->last);
+    struct b_node *ns = by_id(d->root, "zz");
+    CHECK(ns == 0);
+    b_js_hide_noscript(d);
+    {
+        int hidden = 0;
+        for (struct b_node *n = d->root; n; ) {
+            if (n->type == B_NODE_ELEMENT && n->tag == B_T_noscript && b_attr(n, "hidden")) hidden++;
+            if (n->first) { n = n->first; continue; }
+            while (n && !n->next) n = n->parent;
+            if (!n) break;
+            n = n->next;
+        }
+        CHECK(hidden == 1);
+    }
     b_doc_free(d);
 }
