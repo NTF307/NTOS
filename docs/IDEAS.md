@@ -83,7 +83,11 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **doing** (ntos-51, feat/persist, rebasing onto the USB core): blk unregister + pinning (USB stick replug reuses the
   name), panic dump to PANIC.LOG with log=disk (ATA/AHCI/NVMe), AHCI ATAPI, virtio-blk (modern + legacy), SD host
   controller (SDHCI, PIO), write-behind /config on every medium by default (`persist-sync` turns it off).
-- **idea** Panic dump on USB/floppy boots too; also dump registers + screen text, and show "log saved to disk".
+- **done** Panic dump on floppy and USB-stick boots (log=disk; 18 KiB PANIC.LOG on a floppy) with screen text,
+  registers and trace; the panic screen says "log saved to disk" (ntos-51, in review). Re-queue of a /config save
+  interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
+- **idea** Panic dump without log=disk; USB panic path for EHCI/UHCI/OHCI (xHCI only so far); lock-free xHCI event
+  poll for the panic path.
 - **idea** virtio-blk: interrupts, multiqueue, 4K sectors, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
@@ -109,7 +113,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
-- **idea** Save /home and RAM drives to disk, not only /config.
+- **planned** Save user files to disk, not only /config (ntos-51: design proposal first; Settings part ntos-f1).
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
 ## Networking
