@@ -113,6 +113,8 @@ struct ntos_dev_info {
 #define NTOS_MEDIA_INSERTED 1          /* ntos_event.button */
 #define NTOS_MEDIA_REMOVED  2
 #define NTOS_MEDIA_EJECTED  3
+#define NTOS_MEDIA_EJECT_FAILED 4      /* the NTOS disk eject was cancelled or gave up (no progress); /disk is still mounted and saved as usual */
+#define NTOS_MEDIA_EJECT_CANCEL 1      /* SYS_MEDIA_EJECT flags: cancel a running eject of the NTOS disk */
 #define NTOS_MEDIA_MOUNTED  0x1        /* ntos_media_info.flags */
 #define NTOS_MEDIA_RO       0x2
 #define NTOS_MEDIA_GONE     0x4        /* pulled or ejected: listed for ~30 s more */
