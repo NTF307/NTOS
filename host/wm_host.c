@@ -82,6 +82,8 @@ static void *env_realloc(void *ctx, void *p, size_t n)
 static int fa_open(void *ctx, uint32_t rate, int ch);
 static int fa_status(void *ctx, int hd, struct app_audio_status *st);
 static long fa_write(void *ctx, int hd, const void *pcm, size_t n);
+static int fa_capture(void *ctx, int ch);
+static long fa_read(void *ctx, int hd, void *pcm, size_t n);
 static void fa_close(void *ctx, int hd);
 static void fa_volume(void *ctx, int hd, int pct);
 static void env_log(void *ctx, const char *line);
@@ -334,7 +336,8 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     if (hostfs_reset(&h->fs, hostwm_fsroot()) < 0) return -3;
     h->env.ctx = h; h->env.wm = h->cl; h->env.fs = &h->fs; h->env.clip = &h->clip; h->env.settings = &h->settings;
     h->env.realloc = env_realloc; h->env.now_ms = env_now; h->env.sleep_ms = env_sleep;
-    h->audio = (struct app_audio){ h, fa_open, fa_status, fa_write, fa_close, fa_volume };
+    h->audio = (struct app_audio){ h, fa_open, fa_status, fa_write, fa_close, fa_volume, fa_capture, fa_read };
+    h->au.mic_amp = 8000;
     h->env.audio = &h->audio; h->env.log = env_log; h->env.kbd_layout = env_kbd;
     h->env.net_info = env_net_info; h->env.net_config = env_net_config; h->env.master_volume = env_master_volume;
     h->env.display_modes = env_display_modes; h->env.display_set = env_display_set;
@@ -673,6 +676,36 @@ static long fa_write(void *ctx, int hd, const void *pcm, size_t n)
     return (long)(frames * fsz);
 }
 
+static int fa_capture(void *ctx, int ch)
+{
+    struct hostwm *h = ctx;
+    struct hostaudio *a = &h->au;
+    if (a->no_device || a->no_mic) return -NTOS_ENODEV;
+    if (a->mic_open) return -NTOS_EBUSY;
+    if (ch != 1 && ch != 2) return -NTOS_EINVAL;
+    a->mic_open = 1; a->mic_opens++; a->mic_ch = ch; a->mic_last_ms = au_now(h); a->mic_read = 0;
+    return 8;
+}
+
+static long fa_read(void *ctx, int hd, void *pcm, size_t n)
+{
+    struct hostwm *h = ctx;
+    struct hostaudio *a = &h->au;
+    if (hd != 8 || !a->mic_open) return -NTOS_EBADF;
+    uint64_t now = au_now(h), have = (now - a->mic_last_ms) * 48;
+    if (have > 4800) have = 4800;                                 /* the kernel keeps 100 ms */
+    size_t fsz = (size_t)a->mic_ch * 2, frames = n / fsz;
+    if (frames > have) frames = (size_t)have;
+    int16_t *o = pcm;
+    for (size_t i = 0; i < frames; i++, a->mic_pos++) {
+        int16_t v = (int16_t)((a->mic_pos % 109) < 55 ? a->mic_amp : -a->mic_amp);
+        for (int c = 0; c < a->mic_ch; c++) o[i * a->mic_ch + c] = v;
+    }
+    if (frames < have) a->mic_last_ms += frames / 48; else a->mic_last_ms = now;
+    a->mic_read += frames;
+    return (long)(frames * fsz);
+}
+
 static int env_kbd(void *ctx, const char *set, char *cur, size_t n)
 {
     struct hostwm *h = ctx;
@@ -804,7 +837,7 @@ static void env_log(void *ctx, const char *line)
     if (h->nlog < 8) snprintf(h->logs[h->nlog++], sizeof h->logs[0], "%s", line);
 }
 
-static void fa_close(void *ctx, int hd) { struct hostwm *h = ctx; if (hd == 7 && h->au.open) { h->au.open = 0; h->au.closes++; } }
+static void fa_close(void *ctx, int hd) { struct hostwm *h = ctx; if (hd == 7 && h->au.open) { h->au.open = 0; h->au.closes++; } if (hd == 8) h->au.mic_open = 0; }
 static void fa_volume(void *ctx, int hd, int pct) { struct hostwm *h = ctx; if (hd == 7) h->au.vol = pct; }
 
 void hostwm_settle(struct hostwm *h) { h->now_ms += 700; for (int i = 0; i < 3; i++) hostwm_step(h); }

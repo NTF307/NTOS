@@ -37,6 +37,9 @@ struct hostaudio {
     uint32_t crc;
     int16_t first[8];
     int stalled;                                      /* 1: the mixer stops consuming */
+    /* fake microphone: a square-ish 440 Hz wave of mic_amp at 48 kHz, as fast as the fake clock runs */
+    int no_mic, mic_open, mic_opens, mic_amp, mic_ch;
+    uint64_t mic_last_ms, mic_pos, mic_read;
 };
 
 struct hostwm {

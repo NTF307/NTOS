@@ -2227,6 +2227,39 @@ static void test_home_settings(void)
     CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "0"));
 }
 
+/* Settings > Sound > Test microphone: 3 s recorded (mono 48 kHz), then played back whole; no microphone: a message */
+static void test_mic_settings(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Sound");
+    hostwm_settle(&H);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);
+    int nlog = H.nlog;
+    hostwm_app_click(&H, a, m.x + 60, m.y + 300 + 16, NTOS_BTN_LEFT); hostwm_step(&H);
+    CHECK(H.au.mic_open && H.au.mic_opens == 1 && H.au.mic_ch == 1 && !H.au.open);
+    for (int t = 0; t < 1500; t += 20) { H.now_ms += 20; hostwm_step(&H); }
+    shot("settings_mic_rec");
+    CHECK(H.au.mic_open && H.au.mic_read > 60000 && H.au.mic_read < 80000);           /* half way */
+    for (int t = 0; t < 1700; t += 20) { H.now_ms += 20; hostwm_step(&H); }
+    CHECK(!H.au.mic_open && H.au.open && H.au.rate == 48000 && H.au.ch == 1);          /* playing back */
+    {
+        int found = 0;
+        for (int i = nlog; i < H.nlog; i++) if (strstr(H.logs[i], "mic test recorded 144000 frames, peak 8000")) found = 1;
+        CHECK(found);
+    }
+    for (int t = 0; t < 3500; t += 20) { H.now_ms += 20; hostwm_step(&H); }
+    hostwm_settle(&H);
+    CHECK(!H.au.open && H.au.total_bytes == 144000u * 2 && H.au.over_room == 0);
+    shot("settings_mic_done");
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* no microphone */
+    H.au.no_mic = 1;
+    int opens = H.au.mic_opens;
+    hostwm_app_click(&H, a, m.x + 60, m.y + 300 + 16, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(H.au.mic_opens == opens && !H.au.mic_open && !H.au.open);
+    shot("settings_mic_none");
+}
+
 /* lock screen: Win+L, nothing reaches the apps while locked, wrong / right password, the Shut down sheet's Lock */
 static void test_lock(void)
 {
@@ -4186,6 +4219,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_screenshot();
     test_lock();
     test_lock_settings();
+    test_mic_settings();
     test_home_settings();
     test_taskmgr();
     test_calc();

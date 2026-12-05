@@ -49,6 +49,7 @@ struct st {
     char nmsg[80];
     /* sound: master volume percent, or -errno; dragging the slider; the test chime (stream, frames written) */
     int vol, vol_drag, tone_h, tone_pos;
+    int mic_state, mic_h, mic_n, mic_pos, mic_peak, mic_max; int16_t *mic_buf; uint64_t mic_t0; const char *mic_msg; int mic_err;
     /* display: modes the driver can switch to live (count, or -errno), a result line */
     struct ntos_display_mode dm[NTOS_DISPLAY_MODES_MAX]; int ndm;
     char dmsg[80];
@@ -1212,6 +1213,93 @@ static void tone_play(struct app *a)
     app_invalidate(a);
 }
 
+/* "Test microphone": records 3 s from the default input (mono, 48 kHz), shows the level, then plays it back */
+#define MIC_RATE 48000
+#define MIC_LEN  (MIC_RATE * 3)
+enum { MIC_IDLE, MIC_REC, MIC_PLAY };
+static struct ntos_rect mic_rect(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 300, 170, 32); }
+static struct ntos_rect mic_bar(struct app *a) { struct ntos_rect r = mic_rect(a); return ntos_rect_make(r.x + r.w + 20, r.y + (r.h - NTOS_PROGRESS_H) / 2, 200, NTOS_PROGRESS_H); }
+
+static void mic_stop(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_audio *au = a->env->audio;
+    if (s->mic_h >= 0 && au) au->close(au->ctx, s->mic_h);
+    s->mic_h = -1;
+    if (s->mic_buf) { app_free(a, s->mic_buf); s->mic_buf = NULL; }
+    s->mic_state = MIC_IDLE;
+    a->wants_fast = 0;
+}
+
+static void mic_say(struct app *a, const char *msg, int err) { ST(a)->mic_msg = msg; ST(a)->mic_err = err; app_invalidate(a); }
+
+static void mic_start(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_audio *au = a->env->audio;
+    if (!au || !au->capture || s->mic_state != MIC_IDLE) return;
+    s->mic_buf = app_alloc(a, (size_t)MIC_LEN * 2);
+    if (!s->mic_buf) { mic_say(a, "Not enough memory for the test.", 1); return; }
+    int h = au->capture(au->ctx, 1);
+    if (h < 0) {
+        app_free(a, s->mic_buf); s->mic_buf = NULL;
+        mic_say(a, h == -NTOS_ENODEV ? "No microphone was found." : h == -NTOS_EBUSY ? "Another app is recording." : "The microphone could not be opened.", 1);
+        return;
+    }
+    s->mic_h = h; s->mic_n = s->mic_pos = s->mic_peak = s->mic_max = 0; s->mic_t0 = a->now;
+    s->mic_state = MIC_REC; a->wants_fast = 1;
+    mic_say(a, "Recording 3 seconds: say something.", 0);
+}
+
+static void mic_feed(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_audio *au = a->env->audio;
+    if (s->mic_state == MIC_IDLE || !au) return;
+    if (s->mic_state == MIC_REC) {
+        int peak = 0;
+        for (int k = 0; k < 16 && s->mic_n < MIC_LEN; k++) {
+            int want = MIC_LEN - s->mic_n;
+            if (want > 4096) want = 4096;
+            long r = au->read(au->ctx, s->mic_h, s->mic_buf + s->mic_n, (size_t)want * 2);
+            if (r <= 0) { if (r < 0) { mic_stop(a); mic_say(a, "Recording stopped: the microphone went away.", 1); return; } break; }
+            int got = (int)(r / 2);
+            for (int i = 0; i < got; i++) { int v = s->mic_buf[s->mic_n + i]; if (v < 0) v = -v; if (v > peak) peak = v; }
+            s->mic_n += got;
+        }
+        s->mic_peak = peak;
+        if (peak > s->mic_max) s->mic_max = peak;
+        app_invalidate(a);
+        if (s->mic_n >= MIC_LEN || a->now - s->mic_t0 >= 4000) {             /* done (or the input stalled) */
+            au->close(au->ctx, s->mic_h); s->mic_h = -1;
+            if (a->env->log) {
+                char line[96] = "NTOS: settings: mic test recorded ";
+                app_cat_u(line, sizeof line, (unsigned)s->mic_n); app_cat(line, sizeof line, " frames, peak ");
+                app_cat_u(line, sizeof line, (unsigned)s->mic_max);
+                a->env->log(a->env->ctx, line);
+            }
+            int h = s->mic_n ? au->open(au->ctx, MIC_RATE, 1) : -1;
+            if (h < 0) { int n = s->mic_n; mic_stop(a); mic_say(a, n ? "Recorded, but it could not be played back." : "Nothing was recorded.", 1); return; }
+            s->mic_h = h; s->mic_pos = 0; s->mic_peak = 0; s->mic_state = MIC_PLAY;
+            mic_say(a, "Playing it back...", 0);
+        }
+        return;
+    }
+    struct app_audio_status st;                                                 /* MIC_PLAY */
+    if (au->status(au->ctx, s->mic_h, &st)) { mic_stop(a); return; }
+    if (s->mic_pos >= s->mic_n) {
+        if (st.played >= st.written) {
+            int lv = s->mic_max * 100 / 32767;
+            mic_stop(a);
+            mic_say(a, lv < 2 ? "Done, but it was silent: check the microphone or its volume." : "Done. You should have heard your recording.", lv < 2);
+        }
+        return;
+    }
+    int n = (int)st.room;
+    if (n > s->mic_n - s->mic_pos) n = s->mic_n - s->mic_pos;
+    if (n > 0) { au->write(au->ctx, s->mic_h, s->mic_buf + s->mic_pos, (size_t)n * 2); s->mic_pos += n; }
+}
+
 static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
 {
     struct st *s = ST(a);
@@ -1236,6 +1324,18 @@ static void paint_sound(struct app *a, struct ntos_gc *gc, const struct ntos_the
     struct ntos_rect tb = tone_rect(a);
     app_button(a, gc, th, &tb, s->tone_h >= 0 ? "Playing..." : "Play test sound", a->env->audio ? 0 : NTOS_UI_DISABLED);
     note(gc, th, m->x, tb.y + tb.h + 16, m->w > 460 ? 460 : m->w, "The volume keys on the keyboard change the master volume too.");
+    struct ntos_rect mr = mic_rect(a), mb = mic_bar(a);
+    ntos_font_draw(gc, f, m->x, mr.y - 28, "Microphone", -1, th->text);
+    int can = a->env->audio && a->env->audio->capture;
+    app_button(a, gc, th, &mr, s->mic_state == MIC_REC ? "Recording..." : s->mic_state == MIC_PLAY ? "Playing..." : "Test microphone",
+               can && s->mic_state == MIC_IDLE ? 0 : NTOS_UI_DISABLED);
+    ntos_ui_progress(gc, th, &mb, s->mic_state == MIC_REC ? s->mic_peak * 100 / 32767 : 0, 100);
+    if (s->mic_state == MIC_REC) {
+        char t[16] = ""; int left = (int)((MIC_LEN - s->mic_n) / MIC_RATE) + 1;
+        app_cat_u(t, sizeof t, (unsigned)(left > 3 ? 3 : left)); app_cat(t, sizeof t, " s");
+        ntos_font_draw(gc, f, mb.x + mb.w + 12, mr.y + (mr.h - ntos_font_height(f)) / 2, t, -1, th->text_dim);
+    }
+    if (s->mic_msg) ntos_font_draw(gc, f, m->x, mr.y + mr.h + 12, s->mic_msg, -1, s->mic_err ? th->danger : th->text_dim);
 }
 
 /* ---- Display ---- */
@@ -1798,6 +1898,7 @@ static void tick(struct app *a, uint64_t now)
         else if (left != s->dk_left) { char msg[APP_RESULT_TEXT]; s->dk_left = left; dk_text(a, msg, sizeof msg); app_dialog_text(a, D_DKEEP, msg); }
     }
     tone_feed(a);
+    mic_feed(a);
 }
 
 static int event(struct app *a, const struct ntos_event *e)
@@ -1821,6 +1922,8 @@ static int event(struct app *a, const struct ntos_event *e)
         if (s->page == P_SOUND && s->vol >= 0) {
             struct ntos_rect tb = tone_rect(a);
             if (ntos_rect_contains(&tb, e->x, e->y)) { tone_play(a); return 1; }
+            struct ntos_rect mr = mic_rect(a);
+            if (ntos_rect_contains(&mr, e->x, e->y)) { mic_start(a); return 1; }
             struct ntos_rect r = ntos_rect_inset(vol_rect(a), -6);
             if (ntos_rect_contains(&r, e->x, e->y)) { s->vol_drag = 1; vol_at(a, e->x); return 1; }
         }
@@ -1906,7 +2009,7 @@ static int init(struct app *a, const char *arg)
     if (arg) for (int i = 0; i < P_COUNT; i++) if (!strcmp(arg, PAGES[i])) s->page = i;
     if (arg && !strcmp(arg, "about")) s->page = P_ABOUT;
     s->sel = -1;
-    s->tone_h = -1;
+    s->tone_h = -1; s->mic_h = -1;
     page_enter(a, s->page);
     return 0;
 }
@@ -1915,6 +2018,7 @@ static void done(struct app *a)
 {
     struct st *s = ST(a);
     if (s->tone_h >= 0 && a->env->audio) a->env->audio->close(a->env->audio->ctx, s->tone_h);
+    mic_stop(a);
     lk_wipe(s);
 }
 

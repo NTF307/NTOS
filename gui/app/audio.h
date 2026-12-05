@@ -19,6 +19,10 @@ struct app_audio {
     long (*write)(void *ctx, int h, const void *pcm, size_t bytes);         /* s16le; at most room frames to stay non-blocking */
     void (*close)(void *ctx, int h);
     void (*volume)(void *ctx, int h, int percent);
+    /* optional: recording from the default input (SYS_AUDIO_CAPTURE), always 48000 Hz. capture -> handle (close it with
+     * close), -NTOS_ENODEV (no microphone) or -NTOS_EBUSY. read never blocks: bytes of whole s16le frames, 0 = none yet. */
+    int  (*capture)(void *ctx, int channels);
+    long (*read)(void *ctx, int h, void *pcm, size_t bytes);
 };
 
 #endif

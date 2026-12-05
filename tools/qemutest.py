@@ -1180,7 +1180,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1683,6 +1683,33 @@ def main():
             report("Settings > Storage > Save my files (storage.conf reaches the kernel)", ok,
                    "box ticked; /config/storage.conf home=1; kernel: /home saving is on" if ok else
                    f"log: {[l for l in text.splitlines() if 'home' in l or 'settings' in l][-5:]}", text, err)
+        if want("micui"):                        # Settings > Sound > Test microphone: records 3 s from micsim through SYS_AUDIO_CAPTURE/READ
+            mimg = Path(tmp) / "ntos-micui.img"
+            with_cmdline(IMG, "micsim", mimg)
+            def mic(m):
+                time.sleep(1.5)
+                m.move_abs(34, 742)                                      # start button
+                time.sleep(0.3)
+                m.click()
+                time.sleep(1.0)
+                m.move_abs(94, 402)                                      # "Settings"
+                m.click()
+                time.sleep(2.5)
+                for _ in range(5):                                       # Appearance ... Network > Sound
+                    m.cmd("sendkey down", 0.3)
+                time.sleep(1.0)
+                m.move_abs(305, 405)                                     # "Test microphone" (first window: client at 41,69)
+                time.sleep(0.3)
+                m.click()
+            text, err = boot("bios-floppy", mimg, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: settings: mic test recorded" in t, a.verbose, "micui",
+                             script=("NTOS: desktop ok", mic), cpu="max",
+                             extra=["-audiodev", "none,id=snd0,in.frequency=48000,out.frequency=48000"] + AUDIO_CARDS["hda-duplex"])
+            mm = re.search(r"NTOS: settings: mic test recorded (\d+) frames, peak (\d+)", text)
+            ok = mm is not None and 129600 <= int(mm.group(1)) <= 144000 and int(mm.group(2)) > 10000
+            report("Settings > Sound > Test microphone (micsim)", ok,
+                   f"recorded {mm.group(1)} frames, peak {mm.group(2)}" if ok else
+                   f"log: {[l for l in text.splitlines() if 'mic' in l or 'settings' in l or 'audio' in l][-5:]}", text, err)
         if want("paint"):                        # Paint from the start menu: draw with the mouse, Ctrl+S + Enter saves /home/picture.png
             def draw(m):
                 time.sleep(1.5)

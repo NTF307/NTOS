@@ -120,6 +120,16 @@ static int au_status(void *ctx, int h, struct app_audio_status *st)
 static long au_write(void *ctx, int h, const void *pcm, size_t n) { (void)ctx; return sys_audio_write(h, pcm, n); }
 static void au_close(void *ctx, int h) { (void)ctx; sys_close(h); }
 static void au_volume(void *ctx, int h, int pct) { (void)ctx; sys_audio_volume(h, pct); }
+static int au_capture(void *ctx, int ch) { (void)ctx; return sys_audio_capture(48000, ch); }
+static long au_read(void *ctx, int h, void *pcm, size_t n)
+{
+    (void)ctx;
+    struct ntos_audio_status s;
+    int r = sys_audio_status(h, &s);
+    if (r < 0) return r;
+    if (!s.queued) return 0;                                   /* SYS_AUDIO_READ would wait; with frames queued it returns at once */
+    return sys_audio_read(h, pcm, n);
+}
 static void e_log(void *ctx, const char *line) { (void)ctx; sys_debug_log(line); }
 static int e_kbd_layout(void *ctx, const char *set, char *cur, size_t n)
 {
@@ -249,7 +259,7 @@ static int e_persist_status(void *ctx, struct app_persist *out)
 static int e_sync(void *ctx) { (void)ctx; return sys_sync(); }
 static int e_dev_list(void *ctx, struct ntos_dev_info *out, int max) { (void)ctx; return sys_dev_list(out, max); }
 
-static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
+static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume, au_capture, au_read };
 
 static int e_proc_list(void *ctx, struct ntos_proc_info *out, int max) { (void)ctx; return sys_proc_list(out, max); }
 static int e_proc_kill(void *ctx, int pid) { (void)ctx; return sys_kill(pid); }

@@ -354,6 +354,7 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
         struct ntos_audio_status o;
         memset(&o, 0, sizeof o);
         if (f->aud - 1 == MAX_STREAMS) {                              /* capture fd */
+            if (cp.sim) sim_pump();                                     /* micsim makes frames on demand: count the ones due by now */
             spin_lock(&amx);
             o.played = cp.nread; o.written = cp.captured; o.queued = cp.wr - cp.rd; o.room = 0; o.capacity = CAP_FRAMES; o.rate = NTOS_AUDIO_RATE;
             spin_unlock(&amx);
