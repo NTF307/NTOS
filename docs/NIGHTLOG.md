@@ -40,6 +40,8 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 13 | feat/browser5 + feat/usbaudio + feat/usbnet (ntos-e1) | browser: grid, calc(), positioning, bookmarks, back/forward, downloads, error pages; **USB audio** (class 1 speakers/headsets); **USB Ethernet** (CDC-ECM) with NIC hot-unplug | qemutest 146/0, usbtest 29/0, vmware 7/0, host 357/0 (apps 1122), browser 1038/0, fat 44/0, ntlz 76/0, iso 8/0 | 886,272 |
 | 14 | feat/apps3 + feat/zip (ntos-f1) + feat/browser5 (ntos-e1) | **Terminal**, **Calculator**, **Mines** (best times), **Lock screen**, double-click speed, wallpaper picture tile, **ZIP** extract/compress in Files, **virtio-gpu** + **virtio-sound** drivers, "Keep this resolution?"; browser: position:fixed/sticky, text-overflow ellipsis, overflow:auto/scroll inner scrolling | qemutest 152/0, usbtest 29/0, vmware 7/0, host 357/0 (apps 1280), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 863,232 |
 | 15 | feat/addons (ntos-f1) + feat/persist (ntos-51) | **Add-on disks** (packages, Settings > Add-ons, Start menu, reinstall at start), **Games add-on** (Snake, Solitaire), **Alt+PrtSc** one-window screenshots, **USB stick toast** + Files **Eject**, **calendar** from the clock; storage: **removable USB auto-mount at /usb**, multi-LUN, READ/WRITE(16), **floppy drive B + /floppy + boot-floppy swap** with queued /config saves | qemutest 155/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1493), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 845,824 |
+| 16 | feat/idlelock (ntos-f1) | **Idle lock** (Settings > Lock screen > Lock after; SYS_INPUT_IDLE), videos keep the screen awake, **Blocks** in the Games add-on (1.1) | qemutest 155/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1530), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 845,312 |
+| 17 | feat/usbaudio (ntos-e1) + feat/persist (ntos-51) | **Hardware master volume** for USB speakers, **recording** (SYS_AUDIO_CAPTURE/READ, `play rec`, micsim) and **HDA microphone capture**; storage: **panic dump on floppy/USB boots**, interrupted /config save re-queued, **writable /floppy** (floppyrw=1) | qemutest 165/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1530), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 841,216 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -221,6 +223,19 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     because a floppy is small and writes are slow; a cap (1 MiB floppy / 64 MiB other disks) and a 128 KiB reserve
     so settings can always be saved; copy-in rather than mount-through so apps keep RAM speed and pulling a disk
     cannot pull files out from under them. Same write-behind queue as /config, settings saves always go first.
+56. **Paint is a built-in app on the main floppy (~5 KB)**, not an add-on: it is small and opens the screenshots and
+    pictures the system already makes. The colours you paint with are picture content but still live in
+    gui/theme.h (`ntos_paint_palette`), so the "colours only in the theme" rule keeps holding without an exemption.
+57. **e1 next: the planned browser items before JavaScript.** Global z-order painting, overflow-x, details/summary,
+    long select popups, bookmarks on the start page and download progress make everyday pages work better now;
+    JavaScript needs a plug-in design first (an add-on cannot load code into the browser today), so e1 writes a
+    one-page design note and the decision waits for it.
+58. **JavaScript: a separate qjs process on an add-on disk, talking to the browser over pipes** (e1's option a, over
+    linking QuickJS into a bigger browser binary). The script process holds no cookies, TLS state or sockets, so
+    an engine bug cannot leak logins and a runaway script only kills that process; the browser stays one build
+    and the main floppy only gets the small protocol side. Cost: a mirror DOM in JS and round trips for layout
+    reads. First milestone: menus/tabs/show-hide scripts (classes, attributes, clicks, timers), with a watchdog.
+    Scheduled after the browser6 bundle; it replaces decision 34's "stays an idea".
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -245,8 +260,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/usbaudio (ntos-e1) | **hardware master volume** for USB speakers (b35e2f3); next: recording path + micsim, then HDA capture | next review |
-| feat/persist (ntos-51) | re-queue the in-flight save, panic dump on USB/floppy boots, optional writable /floppy | working |
+| feat/browser6 (ntos-e1) | global z-order painting, overflow-x, details/summary, long select popups, bookmarks on the start page, download progress | working |
+| feat/persist (ntos-51) | **saving /home to disk** (opt-in, capped; decision 55) | working |
+| feat/paint (ntos-f1) | **Paint** | in review (batch 18) |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

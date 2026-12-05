@@ -4,7 +4,7 @@
 #include "apps.h"
 #include "../../apps/netbox/claude_gui.h"
 
-static const struct app_def *const ALL[] = { &app_files, &app_editor, &app_imgview, &app_settings, &app_claude, &app_video, &app_taskmgr, &app_calc, &app_mines, &app_term };
+static const struct app_def *const ALL[] = { &app_files, &app_editor, &app_imgview, &app_settings, &app_claude, &app_video, &app_taskmgr, &app_calc, &app_mines, &app_term, &app_paint };
 
 const struct app_def *app_find(const char *id)
 {
