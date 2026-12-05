@@ -54,6 +54,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 27 | feat/js3 (ntos-e1) + feat/apps8 (ntos-f1) | **JavaScript M3**: fetch/XHR through the browser (same origin), form values, input/change/key/submit events, request header-injection hardening; **Paint zoom** 100-800% (Ctrl+wheel, View menu) | qemutest 200/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1611), browser 1190/0, js 44/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 812,032 |
 | 28 | feat/storage3 (ntos-51) | CD files in **scattered extents**, exact "Saving N" count, eject-cancel race closed, **AHCI hot-plug** (simulated test) | qemutest 201/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1190/0, js 44/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 809,472 |
 | 29 | feat/js4 (ntos-e1) | **JavaScript M4**: URLSearchParams/FormData/Headers, key modifiers, form API (elements, submit, select options), **location + history** with popstate (same-origin only), "JavaScript is off" hint | qemutest 203/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1201/0, js 56/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 807,936 |
+| 30 | feat/storage4 (ntos-51) | **virtio-blk + NVMe completion interrupts** (polling fallback; ~180 MiB/s with the CPU ~87% idle in QEMU), idle loop reschedules after hlt (decision 70), virtio-blk **4K blocks** | qemutest 208/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1201/0, js 56/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 806,400 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -290,6 +291,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     "Blocked: a script tried to leave this site", so a broken site is explained rather than silent. Can be relaxed later.
     Gap found in review: form.submit()/requestSubmit() still follow a cross-site `action`; planned for js5 so the rule
     has no side door (a form the user submits is not affected).
+70. **The idle loop reschedules right after `hlt`** (kernel/sched.c, found by ntos-51 while adding disk interrupts). Before
+    it, a thread woken by an interrupt on an idle CPU waited for the next timer tick, so interrupt-driven disks were
+    *slower* than polling (34 MiB/s). Kept because schedule() already treats the idle thread specially and saves its own
+    interrupt state; the cost is one run-queue check per interrupt on an idle CPU. Every boot test passed with it.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -314,7 +319,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage4 (ntos-51) | virtio-blk + NVMe interrupts, throughput numbers | starting |
+| feat/js5 (ntos-e1) | script form.submit same-origin, long values, radio groups, hashchange, keyCode | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight

@@ -103,7 +103,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
 - **idea** Panic dump without log=disk; USB panic path for EHCI/UHCI/OHCI (xHCI only so far); lock-free xHCI event
   poll for the panic path.
-- **idea** virtio-blk: interrupts, multiqueue, 4K sectors, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
+- **done** virtio-blk: completion interrupts (MSI-X/MSI/INTx, polling fallback), 4K logical blocks. **idea** virtio-blk:
+  legacy-device interrupts, multiqueue, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
 - **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
@@ -125,14 +126,17 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** USB audio Feature Unit volume/mute (ntos-e1). **done** the master volume drives devices with a hardware volume
   control (`hw_volume`). **done** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1, in review). **idea** `play rec` saves a WAV file; a dropped-frame counter on capture status. **done** HDA capture (hda-duplex; ntos-e1, in review). **idea** AC'97 and virtio-snd capture; mic gain and mute. **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
-- **idea** NVMe: more namespaces, 4K-native, interrupts.
+- **done** NVMe completion interrupts (polling fallback). **idea** NVMe: more namespaces, 4K-native, several queues and
+  requests in flight. **idea** a request queue in blk.c so a device can have several requests outstanding.
 - **done** CD Joliet names (UCS-2 to UTF-8; Rock Ridge preferred when both); El Torito boot catalogue read and logged
   (information only); multi-extent files, contiguous or scattered (up to 8 extents after merging; ntos-51).
   **idea** booting from a CD; CD hot insertion. **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
   tested with a simulated unplug only: QEMU cannot hot-plug AHCI, the interrupt path is untested on real hardware).
   **no** hot-plug for ATAPI drives and port multipliers. **done** "Saving N" counts save operations exactly (a /home
   mirror counts as 1). **idea** count files in "Saving N" (per-tree file count for the /home op).
-- **doing** virtio-blk and NVMe completion interrupts instead of polling, with throughput/idle numbers (ntos-51, feat/storage4).
+- **done** virtio-blk and NVMe completion interrupts (ntos-51): in QEMU (TCG, 1 CPU) sequential reads went from 36-39 to
+  164-181 MiB/s (virtio) and 125-134 to 162-187 MiB/s (NVMe), with the CPU 85-90% idle instead of 100% busy. `blkpoll` on
+  the command line forces polling.
 - **no** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety): analysed by ntos-51,
   ~4 KiB / 0.3% of a floppy; a fix would reorder FAT flushes and leave non-standard disks after a crash. Not worth it.
 - **done** Save user files (/home) to disk: opt-in in Settings > Storage ("Save my files"), 1 MiB cap on a floppy /
