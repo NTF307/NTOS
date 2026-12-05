@@ -87,8 +87,9 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
 - **doing** USB storage (ntos-51, feat/persist in review): READ/WRITE(16) for disks over 2 TB, card insertion polling
   (TEST UNIT READY) with back-off, multi-LUN.
-- **planned** Media change events (SYS_MEDIA_LIST / SYS_MEDIA_EJECT, NTOS_EV_MEDIA): a desktop toast and a Files
-  drive entry when a card or stick goes in; auto-mount. A quirks table for odd readers.
+- **done** Removable USB sticks mount at /usb, /usb2... with media events, SYS_MEDIA_LIST / SYS_MEDIA_EJECT (ntos-51);
+  a desktop toast (ready / can be taken out / removed; click opens it in Files; "it has add-ons") (ntos-f1).
+  **idea** an Eject button in Files and in the toast; Files drive list entries for media.
 - **idea** UASP (USB Attached SCSI) for fast USB 3 disks; UEFI multi-LUN test.
 - **done** EHCI (USB 2.0) controller driver (ntos-f1): high-speed devices on old PCs and on QEMU's usb-ehci, hubs
   with split transactions; full/low-speed devices handed to the companion UHCI/OHCI (no driver yet).
@@ -99,7 +100,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** ECM link-state notifications; RTL8152 / ASIX USB Ethernet chips. **no** (for now) CDC-NCM: QEMU has no
   NCM device to test against, and we do not ship untested drivers.
 - **done** virtio-sound playback driver for QEMU/KVM guests (ntos-f1). **idea** virtio-sound capture.
-- **planned** USB audio: Feature Unit volume/mute, microphone input.
+- **done** USB audio Feature Unit volume/mute (ntos-e1). **doing** the master volume reaches devices with a hardware volume
+  control (`hw_volume`). **planned** microphone input (UAC). **idea** UAC2, per-channel balance.
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
@@ -135,7 +137,7 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Calculator (ntos-f1): decimal arithmetic (16 digits, 0.1+0.2=0.3), %, sqrt, x², 1/x, keyboard, Ctrl+C/V; ~3.5 KB.
 - **idea** Clock/calendar, notes, paint, ~5-20 KB each; scientific calculator mode.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
-  **idea** Alt+PrtSc for one window, a snipping tool, dynamic-Huffman PNG (~20% smaller files).
+  **done** Alt+PrtSc for one window. **idea** a snipping tool, dynamic-Huffman PNG (~20% smaller files).
 - **done** ZIP in Files: extract (double-click / Extract here) and Compress to ZIP; hostile archives refused.
 - **idea** GZIP/TAR, ZIP64, an archive icon in Files.
 - **idea** Music player: MP3 + OGG, ~30-50 KB.
