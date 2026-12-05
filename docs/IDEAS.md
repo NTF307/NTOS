@@ -154,7 +154,7 @@ Candidates discussed (sizes are compressed estimates):
 - **done** USB devices in the Devices page and `devices`: port, vendor:product, vendor name, kind, speed, driver.
 - **done** Picture wallpaper: Settings > Appearance "Picture" tile and Image Viewer "File > Set as wallpaper";
   the picture is remembered (desktop.conf picture=) and made again at boot.
-- **idea** Picture tile in Settings showing the chosen picture instead of a drawn landscape.
+- **done** Picture tile in Settings shows the chosen picture (follows Image Viewer's Set as wallpaper too).
 - **idea** Users/password lock screen; default apps; notifications settings.
 
 ## System / power

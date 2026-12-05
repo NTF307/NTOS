@@ -11,6 +11,7 @@
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
 #include "../../gui/logo.h"
+#include "../../gui/app/wallpaper.h"
 
 enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_ABOUT, P_COUNT };
 static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
@@ -29,8 +30,11 @@ enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WA
 #define SIDE_W 184
 #define SIDE_ROW 38
 
+#define THUMB_W 88
+#define THUMB_H 50
 struct st {
     int page;
+    uint32_t thumb[THUMB_W * THUMB_H], thumb_serial; int thumb_state;   /* the chosen picture, small: 0 not read, 1 ok, -1 none */
     struct fs_drive drv[FS_DRIVES_MAX]; int ndrv, sel, scroll, reserve, resizing;
     char pname[FS_NAME_MAX];
     uint64_t ram_total, ram_free;
@@ -140,8 +144,44 @@ static void set_theme_part(struct app *a, int accent, int wall)    /* -1 = keep 
     app_invalidate(a);
 }
 
+/* the Picture tile shows the picture itself: read the desktop's wallpaper file once and shrink its middle */
+static void thumb_load(struct app *a)
+{
+    struct st *s = ST(a);
+    char *d = NULL; size_t n = 0;
+    s->thumb_state = -1;
+    if (!a->env->fs || fs_read_file(a->env->fs, a->env->realloc, a->env->ctx, NTOS_WALLPAPER_FILE, &d, &n) < 0) return;
+    const struct ntos_wall_hdr *h = (const struct ntos_wall_hdr *)d;
+    s->thumb_serial = n >= sizeof *h ? h->serial : 0;
+    if (n >= sizeof *h && h->magic == NTOS_WALLPAPER_MAGIC && h->width > 0 && h->height > 0 &&
+        h->width <= 8192 && h->height <= 8192 && (n - sizeof *h) / 4 / h->width >= h->height) {
+        const uint32_t *px = (const uint32_t *)(d + sizeof *h);
+        uint32_t cw = h->width, ch = h->width * THUMB_H / THUMB_W;          /* crop to the tile's shape, centred */
+        if (ch > h->height) { ch = h->height; cw = h->height * THUMB_W / THUMB_H; }
+        uint32_t x0 = (h->width - cw) / 2, y0 = (h->height - ch) / 2;
+        for (int y = 0; y < THUMB_H; y++)
+            for (int x = 0; x < THUMB_W; x++)
+                s->thumb[y * THUMB_W + x] = px[(y0 + (uint32_t)y * ch / THUMB_H) * h->width + x0 + (uint32_t)x * cw / THUMB_W];
+        s->thumb_state = 1;
+    }
+    a->env->realloc(a->env->ctx, d, 0);
+}
+
+/* re-read the picture when the desktop's file changed (Settings or Image Viewer set a new one): its header has a serial */
+static void thumb_check(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_fs *fs = a->env->fs;
+    struct ntos_wall_hdr h; memset(&h, 0, sizeof h);
+    int fd = fs ? fs->open(fs->ctx, NTOS_WALLPAPER_FILE, FS_READ) : -1;
+    long k = fd >= 0 ? fs->read(fs->ctx, fd, &h, sizeof h) : -1;
+    if (fd >= 0) fs->close(fs->ctx, fd);
+    if (k != (long)sizeof h || h.magic != NTOS_WALLPAPER_MAGIC) { s->thumb_state = -1; s->thumb_serial = 0; return; }
+    if (s->thumb_state == 0 || h.serial != s->thumb_serial) thumb_load(a);
+}
+
 /* a small picture of each wallpaper style in the current theme (the shell draws the real one) */
-static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r, int style)
+static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r, int style, const uint32_t *thumb)
 {
     struct ntos_rect old = ntos_gc_push_clip(gc, r);
     if (style == NTOS_WALL_SOLID) ntos_fill_rect(gc, r, th->desktop_bottom);
@@ -156,7 +196,10 @@ static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const 
         struct ntos_rect g = ntos_rect_make(r->x + r->w / 2 - lh, r->y + r->h / 2 - lh, lh * 2, lh * 2);
         ntos_round_rect(gc, &g, g.w / 2, ntos_scale_alpha(th->accent_soft, 110), 0);
         ntos_logo_draw(gc, th, th->is_dark ? NTOS_LOGO_DARK : NTOS_LOGO_LIGHT, r->x + r->w / 2 - lw / 2, r->y + r->h / 2 - lh / 2, lh);
-    } else if (style == NTOS_WALL_PICTURE) {                     /* a little landscape: sun and two hills */
+    } else if (style == NTOS_WALL_PICTURE && thumb) {
+        struct ntos_surface t = { (uint32_t *)thumb, THUMB_W, THUMB_H, THUMB_W, 0 };
+        ntos_blit(gc, r->x, r->y, &t, NULL);                      /* the tile is THUMB_W x THUMB_H */
+    } else if (style == NTOS_WALL_PICTURE) {                     /* none chosen yet: a little landscape, sun and two hills */
         struct ntos_rect sun = ntos_rect_make(r->x + r->w * 68 / 100, r->y + r->h / 6, r->h / 4, r->h / 4);
         struct ntos_rect h1 = ntos_rect_make(r->x - r->w / 4, r->y + r->h * 55 / 100, r->w * 3 / 4, r->h);
         struct ntos_rect h2 = ntos_rect_make(r->x + r->w * 35 / 100, r->y + r->h * 62 / 100, r->w * 4 / 5, r->h);
@@ -1180,6 +1223,7 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
         if (r < 0) storage_error(a, s->resizing ? "Could not resize the drive." : "Could not create the drive.", r);
     } else if (id == D_WALL_PICK && result == 1) {
         int r = app_set_wallpaper(a, text);
+        s->thumb_state = 0;                                       /* read the new picture at the next paint */
         if (r < 0) {
             char msg[FS_PATH_MAX + 64];
             app_copy(msg, sizeof msg, "Could not use \"");
@@ -1239,13 +1283,14 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
             if (sel) circle(gc, cx, cy, 4, v->accent_text, 0);
         }
         ntos_font_draw(gc, bold, m.x, m.y + 74 + CARD_H + 118, "Wallpaper", -1, th->text);
+        thumb_check(a);
         for (int i = 0; i < NTOS_WALL_COUNT; i++) {
             struct ntos_rect r = wall_rect(a, i);
             int sel = (int)NTOS_THEME_WALL(code) == i;
             struct ntos_rect outer = ntos_rect_inset(r, -3);
             if (sel) ntos_round_rect(gc, &outer, 8, 0, th->accent);
             else if (app_hot(a, &r)) ntos_round_rect(gc, &outer, 8, 0, th->border);
-            wall_preview(gc, th, &r, i);
+            wall_preview(gc, th, &r, i, s->thumb_state > 0 ? s->thumb : NULL);
             const struct ntos_font *cf = ntos_font_get(NTOS_FONT_CAPTION);
             ntos_font_draw(gc, cf, r.x, r.y + r.h + 6, ntos_wall_names[i], -1, sel ? th->text : th->text_dim);
         }
@@ -1296,6 +1341,7 @@ static void page_enter(struct app *a, int page)
 {
     struct st *s = ST(a);
     s->page = page;
+    if (page == P_APPEARANCE) s->thumb_state = 0;
     if (page == P_STORAGE) { refresh_drives(a); persist_load(a); }
     if (page == P_TIME) time_load(a);
     if (page == P_MOUSE) mouse_load(a);

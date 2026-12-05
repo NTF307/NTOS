@@ -1324,6 +1324,14 @@ static void test_wallpaper(void)
     for (int i = 0; i < 5; i++) hostwm_step(&H);
     CHECK(H.wall_reads == reads);                                     /* unchanged serial: no reload, no redraw */
     shot("desktop_picture");
+    /* Settings' Picture tile shows the picture: 1536 x 768 cropped to the tile's shape, red left, blue right */
+    app_invalidate(a); hostwm_settle(&H);
+    {
+        int tx, ty;
+        hostwm_app_pos(&H, a, m.x + 4 * 100, m.y + 74 + 128 + 144, &tx, &ty);
+        CHECK((H.screen.pixels[(ty + 20) * H.screen.stride + tx + 10] & 0xFFFFFFu) == 0xFF0000u && (H.screen.pixels[(ty + 20) * H.screen.stride + tx + 78] & 0xFFFFFFu) == 0x0000FFu);
+    }
+    shot("settings_wallpaper_thumb");
 
     /* a small picture is kept at its size and stretched by the shell; the new serial redraws the desktop */
     H.now_ms += 1000;
