@@ -28,7 +28,7 @@ static const char *const excluded[] = { 0 };
 static struct mutex pmx = MUTEX_INIT;
 static int enabled;                     /* /disk is mounted read-write */
 static int last_err;                    /* the last mirror attempt failed */
-static int async;                       /* write-behind thread in use (slow boot medium) */
+static int async;                       /* write-behind thread in use (default; "persist-sync" turns it off) */
 
 static int ci_eq(const char *a, const char *b)
 {
@@ -356,7 +356,7 @@ void persist_restore(void)
     if (ps.state == NTOS_PERSIST_NONE) { kprintf("NTOS: persist: no boot volume, /config is RAM only\n"); return; }
     restore_dir(DISK_CFG, "/config", "", 0);
     enabled = ps.state == NTOS_PERSIST_OK;                 /* only now: the copies above must not be written back */
-    if (enabled && (diskfs_boot_slow() || cmdline_has("persist-async"))) {      /* write-behind for slow media (the floppy) */
+    if (enabled && !cmdline_has("persist-sync")) {      /* write-behind everywhere (persist-sync on the command line: synchronous saves) */
         worker_thr = thread_create("persist", worker, 0);
         async = worker_thr != 0;
     }

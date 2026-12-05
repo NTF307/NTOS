@@ -143,10 +143,23 @@ def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", 
             "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
             "-drive", f"if=none,id=nv,format=raw,file={img},snapshot={SNAPSHOT}",
             "-device", "nvme,serial=ntos0,drive=nv,bootindex=0"]
+    if kind in ("bios-virtio", "bios-virtio-legacy"):             # SeaBIOS booting from virtio-blk (modern, or legacy I/O-port only)
+        return base + ["-drive", f"if=none,id=vd,format=raw,file={img},snapshot={SNAPSHOT}",
+                       "-device", "virtio-blk-pci,drive=vd,bootindex=0" + (",disable-modern=on" if kind.endswith("legacy") else "")]
+    if kind == "uefi-virtio":
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-drive", f"if=none,id=vd,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "virtio-blk-pci,drive=vd,bootindex=0"]
     raise ValueError(kind)
 
 
-DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme")   # ATA PIO, AHCI, USB stick on xHCI, NVMe: BIOS and UEFI
+DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme",
+              "bios-virtio", "bios-virtio-legacy", "uefi-virtio")   # ATA PIO, AHCI, USB stick on xHCI, NVMe, virtio-blk (modern, legacy): BIOS and UEFI
 LAST_REASON = ""                                                 # why the last boot() stopped: done / exited / stalled / timeout
 
 
@@ -1137,7 +1150,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1299,7 +1312,7 @@ def main():
             iso.write_bytes(mkiso.make(files))
             cimg = Path(tmp) / "ntos-cdrom.img"
             with_cmdline(IMG, "disktest=cdrom", cimg)
-            for kind in ("bios-hdd",):                   # legacy IDE channel only (the q35 board has AHCI: no ATAPI there)
+            for kind in ("bios-hdd", "bios-q35"):         # legacy IDE (PIIX) and AHCI (ICH9): both ATAPI paths
                 text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
                                  extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
                 ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD mounted at /cdrom; 3 files (Rock Ridge name, nested dir, 300 kB) read back with the right size and CRC32"
@@ -1310,6 +1323,17 @@ def main():
                 if not ok and "NTOS: cdtest ok" not in text:
                     info = "no 'NTOS: cdtest ok' / no /cdrom mount"
                 report(f"cdrom {kind}", ok, info, text, err)
+        if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
+            scratch = Path(tmp) / "sd.img"
+            scratch.write_bytes(bytes(16 * 1024 * 1024))
+            cimg = Path(tmp) / "ntos-sdio.img"
+            with_cmdline(IMG, "disktest=mmcio", cimg)
+            for kind in ("bios-hdd", "uefi"):
+                text, err = boot(kind, cimg, 2, a.timeout or (180 if kind == "uefi" else 100), tmp,
+                                 lambda t: "NTOS: mmcio" in t or "PANIC" in t, a.verbose, f"sdcard-{kind}",
+                                 extra=["-drive", f"if=none,id=sd0,format=raw,file={scratch},snapshot=on", "-device", "sdhci-pci", "-device", "sd-card,drive=sd0"])
+                ok = "NTOS: mmcio ok mmc0 2048 sectors written and verified (32768 sectors on the device)" in text
+                report(f"sdcard {kind}", ok, "SD card initialised (SDHC, 16 MiB), 2048 sectors written and read back identical" if ok else "no 'mmcio ok' (card init or I/O failed)", text, err)
         if want("logdisk"):                      # log=disk: the boot log is written to /disk/LOG.TXT as it happens; the previous one is kept as LOG.OLD
             import fatcheck
             for kind in ("bios-hdd", "uefi-usb", "bios-floppy"):
@@ -1336,9 +1360,30 @@ def main():
                         f"and wrote a fresh LOG.TXT ({len(log2)} bytes)") if ok else \
                        f"missing in LOG.TXT: {miss1} | LOG.TXT {len(log1)} B, after boot 2: LOG.TXT {len(log2)} B LOG.OLD {len(old2)} B | fatcheck {errs1[:1]} {errs2[:1]}"
                 report(f"log=disk {kind}", ok, info, t1 + t2, e1 + e2)
+        if want("panicdump"):                    # log=disk + a kernel panic: the panic handler writes the log tail into /disk/PANIC.LOG
+            import fatcheck
+            for kind in ("bios-hdd", "bios-q35", "bios-nvme"):
+                pimg = Path(tmp) / f"ntos-pdump-{kind}.img"
+                with_cmdline(IMG, "log=disk latepanic=1", pimg)
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, pimg, 2, a.timeout or 120, tmp, lambda t: "system halted" in t and "panic log saved" in t or "panic dump write failed" in t,
+                                     a.verbose, f"pdump-{kind}")
+                    time.sleep(0.5)
+                    errs, tree, _ = fatcheck.check(pimg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+                pl = next((v for k, v in tree.items() if k.upper() == "PANIC.LOG"), b"").decode("utf-8", "replace")
+                lt = next((v for k, v in tree.items() if k.upper() == "LOG.TXT"), b"").decode("utf-8", "replace")
+                need = ["NTOS: PANIC: page fault", "stack trace:", "system halted"]
+                miss = [n for n in need if n not in pl]
+                ok = not errs and not miss
+                ok = bool(ok) and "armed" in text
+                info = (f"panic at boot: PANIC.LOG holds the last {len(pl.rstrip(chr(0)))} bytes of log incl. the register dump and 'system halted' (LOG.TXT has {len(lt)}); fatcheck clean") if ok else                        f"PANIC.LOG missing {miss} | armed={'armed' in text} | fatcheck {errs[:2]} | tail: {pl.rstrip(chr(0))[-120:]!r}"
+                report(f"panic dump {kind}", ok, info, text, err)
         if want("configq"):                      # /config saves still queued in the write-behind thread when the power goes
             import fatcheck
-            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", " persist-async")):
+            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", ""), ("bios-q35", ""), ("bios-nvme", "")):
                 cimg = Path(tmp) / f"ntos-configq-{kind}.img"
                 with_cmdline(IMG, "disktest=configq" + extra_cmd, cimg)
                 SNAPSHOT = "off"
