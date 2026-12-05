@@ -1270,6 +1270,98 @@ static void test_calendar(void)
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
 }
 
+/* Solitaire (Games add-on): the deal, the rules (colours, ranks, Kings on empty columns, foundations by suit), the
+ * stock and its recycling, dragging a card with the mouse, double-click to the foundation, winning */
+extern const struct app_def app_solitaire;
+void sol_seed(struct app *a, uint32_t seed);
+int  sol_pile(struct app *a, int p, uint8_t *cards, uint8_t *up);
+int  sol_move(struct app *a, int from, int i, int to);
+void sol_stock(struct app *a);
+void sol_card_center(struct app *a, int p, int i, int *x, int *y);
+int  sol_state(struct app *a, int *moves);
+void sol_set(struct app *a, int p, const uint8_t *cards, const uint8_t *up, int n);
+enum { SP_STOCK, SP_WASTE, SP_F0, SP_T0 = 6 };
+
+static void test_solitaire(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = app_create(&H.env, &app_solitaire, NULL);
+    CHECK(a != NULL);
+    if (!a) return;
+    H.real[H.nreal++] = a;
+    hostwm_settle(&H);
+    sol_seed(a, 2026);
+    uint8_t c[52], u[52], seen[52] = { 0 };
+    int total = 0;
+    for (int p = 0; p < 13; p++) {                                       /* every card once; columns 1..7, only tops face up */
+        int n = sol_pile(a, p, c, u);
+        total += n;
+        for (int i = 0; i < n; i++) { CHECK(c[i] < 52 && !seen[c[i]]); seen[c[i]] = 1; }
+        if (p >= SP_T0) { CHECK(n == p - SP_T0 + 1 && u[n - 1] == 1 && (n == 1 || u[n - 2] == 0)); }
+    }
+    CHECK(total == 52 && sol_pile(a, SP_STOCK, 0, 0) == 24);
+    shot("solitaire");
+    /* rules on an arranged position: K/Q/... (suits: 0 spades, 1 hearts, 2 diamonds, 3 clubs; card = suit * 13 + rank) */
+    const uint8_t up1[3] = { 1, 1, 1 }, dn2[2] = { 0, 1 };
+    uint8_t col0[2] = { 0 * 13 + 4, 0 * 13 + 12 };                      /* 5 of spades face down, King of spades */
+    uint8_t col1[1] = { 1 * 13 + 11 };                                   /* Queen of hearts */
+    uint8_t col2[1] = { 3 * 13 + 11 };                                   /* Queen of clubs */
+    sol_set(a, SP_T0 + 0, col0, dn2, 2); sol_set(a, SP_T0 + 1, col1, up1, 1); sol_set(a, SP_T0 + 2, col2, up1, 1);
+    uint8_t none[1] = { 0 };
+    sol_set(a, SP_T0 + 3, none, up1, 0);
+    CHECK(sol_move(a, SP_T0 + 2, 0, SP_T0 + 0) == 0);                     /* black on black: no */
+    CHECK(sol_move(a, SP_T0 + 1, 0, SP_T0 + 0) == 1);                     /* red Queen on black King */
+    CHECK(sol_move(a, SP_T0 + 2, 0, SP_T0 + 3) == 0);                     /* only a King on an empty column */
+    CHECK(sol_move(a, SP_T0 + 0, 1, SP_T0 + 3) == 1);                     /* King + Queen move together; the 5 turns up */
+    CHECK(sol_pile(a, SP_T0 + 3, c, u) == 2 && c[0] == 12 && c[1] == 24 && sol_pile(a, SP_T0 + 0, c, u) == 1 && u[0] == 1);
+    uint8_t ace[1] = { 2 * 13 + 0 }, two[1] = { 2 * 13 + 1 }, twoh[1] = { 1 * 13 + 1 };
+    sol_set(a, SP_T0 + 4, ace, up1, 1); sol_set(a, SP_T0 + 5, twoh, up1, 1); sol_set(a, SP_T0 + 6, two, up1, 1);
+    CHECK(sol_move(a, SP_T0 + 5, 0, SP_F0) == 0);                         /* a 2 cannot start a foundation */
+    CHECK(sol_move(a, SP_T0 + 4, 0, SP_F0) == 1);                         /* Ace of diamonds */
+    CHECK(sol_move(a, SP_T0 + 5, 0, SP_F0) == 0);                         /* 2 of hearts: wrong suit */
+    /* double-click the 2 of diamonds: it goes up by itself */
+    int x, y;
+    sol_card_center(a, SP_T0 + 6, 0, &x, &y);
+    hostwm_app_click(&H, a, x, y, NTOS_BTN_LEFT); hostwm_app_click(&H, a, x, y, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(sol_pile(a, SP_F0, c, 0) == 2 && c[1] == 2 * 13 + 1 && sol_pile(a, SP_T0 + 6, 0, 0) == 0);
+    /* drag the 2 of hearts onto the 3 of spades (put on column 7, empty now) */
+    uint8_t three[1] = { 0 * 13 + 2 };
+    sol_set(a, SP_T0 + 6, three, up1, 1);
+    int x0, y0, x1, y1;
+    sol_card_center(a, SP_T0 + 5, 0, &x0, &y0);
+    sol_card_center(a, SP_T0 + 6, 0, &x1, &y1);
+    H.now_ms += 2000; hostwm_settle(&H);                                 /* not a double-click */
+    hostwm_app_move(&H, a, x0, y0); hostwm_button(&H, NTOS_BTN_LEFT, 1); hostwm_step(&H);
+    hostwm_app_move(&H, a, (x0 + x1) / 2, (y0 + y1) / 2); hostwm_step(&H);
+    shot("solitaire_drag");
+    hostwm_app_move(&H, a, x1, y1); hostwm_step(&H);
+    hostwm_button(&H, NTOS_BTN_LEFT, 0); hostwm_settle(&H);
+    CHECK(sol_pile(a, SP_T0 + 6, c, 0) == 2 && c[1] == 1 * 13 + 1 && sol_pile(a, SP_T0 + 5, 0, 0) == 0);
+    /* the stock: turns one card at a time, then the waste goes back */
+    int ns = sol_pile(a, SP_STOCK, 0, 0), nw = sol_pile(a, SP_WASTE, 0, 0);
+    for (int i = 0; i < ns; i++) sol_stock(a);
+    CHECK(sol_pile(a, SP_STOCK, 0, 0) == 0 && sol_pile(a, SP_WASTE, 0, 0) == nw + ns);
+    sol_stock(a);
+    CHECK(sol_pile(a, SP_STOCK, c, u) == nw + ns && u[0] == 0 && sol_pile(a, SP_WASTE, 0, 0) == 0);
+    sol_card_center(a, SP_STOCK, -1, &x, &y);                            /* and by clicking it */
+    hostwm_app_click(&H, a, x, y, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(sol_pile(a, SP_WASTE, c, u) == 1 && u[0] == 1);
+    /* winning: everything on the foundations but one King */
+    for (int f = 0; f < 4; f++) {
+        uint8_t fc[13], fu[13];
+        for (int r = 0; r < 13; r++) { fc[r] = (uint8_t)(f * 13 + r); fu[r] = 1; }
+        sol_set(a, SP_F0 + f, fc, fu, f == 3 ? 12 : 13);
+    }
+    for (int p = SP_STOCK; p < 13; p++) if (p < SP_F0 || p >= SP_T0) sol_set(a, p, none, up1, 0);
+    uint8_t kc[1] = { 3 * 13 + 12 };
+    sol_set(a, SP_T0, kc, up1, 1);
+    int moves;
+    CHECK(sol_move(a, SP_T0, 0, SP_F0 + 3) == 1 && sol_state(a, &moves) == 1 && moves > 3);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "solitaire: won"));
+    shot("solitaire_won");
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+}
+
 static void test_zip(void)
 {
     fresh(&ntos_theme_light);
@@ -3782,6 +3874,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_media_toast();
     test_files_eject();
     test_calendar();
+    test_solitaire();
     test_settings();
     test_wallpaper();
     test_screenshot();
