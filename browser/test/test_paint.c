@@ -146,6 +146,22 @@ void test_paint(void)
     L = run("<div style='width:30px;height:30px;background:rgb(255,0,0);visibility:hidden'></div>", "");
     render(L, &v);
     CHECK(pix[10 * SW + 10] == white);
+    {   /* text-overflow: ellipsis cuts the line at the box edge and draws "..." there; clip just cuts */
+        static uint32_t keep[SW * SH];
+        const char *txt = "<div style='width:60px;overflow:hidden;white-space:nowrap%s'>Overflowing text line</div>";
+        char html[256];
+        snprintf(html, sizeof html, txt, ";text-overflow:ellipsis");
+        L = run(html, "");
+        render(L, &v);
+        memcpy(keep, pix, sizeof keep);
+        int ink_in = count_not(0, 0, 60, 20, white), ink_out = count_not(60, 0, SW - 60, 20, white);
+        snprintf(html, sizeof html, txt, "");
+        L = run(html, "");
+        render(L, &v);
+        int diff = 0;
+        for (int j = 0; j < 20; j++) for (int i = 0; i < 60; i++) if (keep[j * SW + i] != pix[j * SW + i]) diff++;
+        CHECK(ink_in > 20 && ink_out == 0 && diff > 4);
+    }
 
     /* text and decoration */
     L = run("<p style='margin:0'>Hello</p>", "");
