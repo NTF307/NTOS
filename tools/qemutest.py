@@ -2178,7 +2178,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                m.move_abs(94, 436)                                      # "Settings": five above Video Player (Task Manager, Calculator, Mines between)
+                m.move_abs(94, 402)                                      # "Settings": six above Video Player (Task Manager, Calculator, Mines, Paint, Claude between)
                 m.click()
                 time.sleep(2.0)
                 for k in ("down", "down", "right", "right"):             # Appearance > Date & time > Keyboard; US > UK > German
