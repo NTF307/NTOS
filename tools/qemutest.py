@@ -1880,6 +1880,12 @@ def main():
                     ok, info = checker(wav) if wav.exists() else (False, "no capture file")
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
+                if ok and card == "usb-audio":              # the feature unit's GET_MIN/MAX/RES and SET_CUR went out and were accepted
+                    m = re.search(r"NTOS: usb audio: hardware volume 100% -> (-?\d+)/256 dB \(range (-?\d+)\.\.(-?\d+) step (\d+)\)(.*)", text)
+                    if not m: ok, info = False, "no 'hardware volume' line: the feature unit was not driven"
+                    elif m.group(5).strip(): ok, info = False, "device refused the volume control: " + m.group(5)
+                    elif int(m.group(1)) != min(int(m.group(3)), 0): ok, info = False, f"100% should be unity (0 dB) or the range maximum, got {m.group(1)} of {m.group(2)}..{m.group(3)}"
+                    else: info += f"; hardware volume 100% = {m.group(1)}/256 dB (range {m.group(2)}..{m.group(3)}, step {m.group(4)})"
                 report(f"audio {card} {kind} {what}", ok, info, text, err)
         if want("mediakeys"):                                   # volume keys work globally; PS/2 5-button mouse found
             wav = Path(tmp) / "cap-media.wav"
