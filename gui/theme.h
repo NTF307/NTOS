@@ -78,6 +78,7 @@ struct ntos_theme {
     ntos_color splash_bg;
     ntos_color wordmark_nt, wordmark_os;       /* "NT" and "OS" of the wordmark */
     ntos_color tile_fox, tile_nose;            /* icon tile: fox and nose */
+    ntos_color count[8];                       /* the numbers 1-8 in games (Mines), distinct and readable on surface_alt */
     int is_dark;
 };
 
@@ -120,7 +121,7 @@ extern const char *const ntos_wall_names[NTOS_WALL_COUNT];          /* "Shapes",
     .cursor_fill = 0xFFFBF9F6,      .cursor_edge = BRAND_INK, \
     .menu_bg = 0xF6FBF9F6,          .menu_border = 0xFFD2CCC2, \
     .track = 0xFFD9D4CC,            .splash_bg = BRAND_CREAM, \
-    .wordmark_nt = BRAND_INK,       .wordmark_os = BRAND_DEEP_RED
+    .wordmark_nt = BRAND_INK,       .wordmark_os = BRAND_DEEP_RED,     .count = { 0xFF1F5FAD, 0xFF2E7D32, 0xFFB02228, 0xFF3B2A8F, 0xFF8F1A20, 0xFF00695C, BRAND_INK, 0xFF55555A }
 
 #define DARK_BASE \
     .name = "dark", .is_dark = 1, \
@@ -139,7 +140,7 @@ extern const char *const ntos_wall_names[NTOS_WALL_COUNT];          /* "Shapes",
     .cursor_fill = BRAND_CREAM,     .cursor_edge = BRAND_INK, \
     .menu_bg = 0xF61D1D1F,          .menu_border = 0xFF34322F, \
     .track = 0xFF2E2D2B,            .splash_bg = BRAND_INK, \
-    .wordmark_nt = BRAND_CREAM,     .wordmark_os = BRAND_RED
+    .wordmark_nt = BRAND_CREAM,     .wordmark_os = BRAND_RED,     .count = { 0xFF7FB2F0, 0xFF7BC67E, 0xFFF07B7F, 0xFFB4A7F5, 0xFFE8A07A, 0xFF6FD3C5, BRAND_CREAM, 0xFFA9A59D }
 
 /* accent, hover, press, soft (selected rows, tints), link (accent as small text: AA on the surfaces) */
 #define ACC(a, h, p, s, l) .accent = a, .accent_hover = h, .accent_press = p, .accent_text = BRAND_CREAM, .accent_soft = s, .link = l

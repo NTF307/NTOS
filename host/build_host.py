@@ -19,7 +19,7 @@ from toolchain import tool  # noqa: E402
 
 OUT = ROOT / "build" / "host"
 OS_ONLY = ("fs_ntos.c", "ntos_app.c")                 # need the NTOS user runtime
-HOST_APPS = ("editor", "imgview", "files", "settings", "video", "taskmgr", "calc")   # apps/guibox/<name>.c; guibox/main.c is the OS entry point
+HOST_APPS = ("editor", "imgview", "files", "settings", "video", "taskmgr", "calc", "mines")   # apps/guibox/<name>.c; guibox/main.c is the OS entry point
 GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) + sorted((ROOT / "gui" / "video").glob("*.c")) + [ROOT / "kernel" / "power.c", ROOT / "kernel" / "keymap.c", ROOT / "kernel" / "usb" / "hid.c", ROOT / "lib" / "netconf.c", ROOT / "lib" / "prefs.c", ROOT / "lib" / "sntp.c", ROOT / "lib" / "devnames.c"] +
        sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
        [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +

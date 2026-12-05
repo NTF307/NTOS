@@ -1460,6 +1460,63 @@ static void test_calc(void)
     shot("calc");
 }
 
+/* Mines: first click safe and opens an area, flags, win by clearing every safe cell, loss on a mine, sizes */
+static void mines_click(struct app *a, int x, int y, int button)
+{
+    int px, py;
+    mines_cell_center(a, x, y, &px, &py);
+    hostwm_app_click(&H, a, px, py, button);
+}
+
+static void test_mines(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "mines", NULL);
+    hostwm_settle(&H);
+    int st, opened, flags, left;
+    for (uint32_t seed = 1; seed <= 20; seed++) {               /* the first click is never a mine, and opens its area */
+        a->def->command(a, 2); hostwm_step(&H);                                      /* Game > Beginner: a new game */
+        mines_seed(a, seed * 7919);
+        mines_click(a, 4, 4, NTOS_BTN_LEFT);
+        mines_info(a, &st, &opened, NULL, NULL);
+        if (st != 1 && st != 2) { CHECK(0); break; }
+        CHECK(opened >= 9);
+    }
+    a->def->command(a, 2); hostwm_step(&H);
+    mines_seed(a, 12345);
+    mines_click(a, 0, 0, NTOS_BTN_LEFT);
+    int mx = -1, my = -1;
+    for (int y = 0; y < 9 && mx < 0; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) < 0) { mx = x; my = y; break; }
+    CHECK(mx >= 0);
+    mines_click(a, mx, my, NTOS_BTN_RIGHT);                     /* mark it */
+    mines_info(a, &st, NULL, &flags, NULL);
+    CHECK(st == 1 && flags == 1);
+    mines_click(a, mx, my, NTOS_BTN_LEFT);                      /* a marked cell cannot be uncovered */
+    mines_info(a, &st, NULL, NULL, NULL);
+    CHECK(st == 1);
+    for (int y = 0; y < 9; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) >= 0) mines_click(a, x, y, NTOS_BTN_LEFT);
+    mines_info(a, &st, NULL, &flags, &left);
+    CHECK(st == 2 && left == 0 && flags == 10);                 /* won: every mine marked */
+    hostwm_step(&H);
+    shot("mines-won");
+    a->def->command(a, 2); hostwm_step(&H);                                          /* lose */
+    mines_seed(a, 999);
+    mines_click(a, 8, 8, NTOS_BTN_LEFT);
+    for (int y = 0; y < 9 && mx >= 0; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) < 0) { mines_click(a, x, y, NTOS_BTN_LEFT); mx = -1; break; }
+    mines_info(a, &st, NULL, NULL, NULL);
+    CHECK(st == 3);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "mines: lost"));
+    hostwm_step(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    shot("mines-lost");
+    a->def->command(a, 4); hostwm_step(&H);                                          /* Expert: 30 x 16 */
+    mines_seed(a, 4242);
+    mines_click(a, 29, 15, NTOS_BTN_LEFT);
+    mines_info(a, &st, &opened, NULL, &left);
+    CHECK((st == 1 || st == 2) && opened >= 4 && opened + left == 30 * 16 - 99);
+    CHECK(hostwm_verify_full(&H) == 0);
+}
+
 static void test_taskmgr(void)
 {
     fresh(&ntos_theme_light);
@@ -2479,9 +2536,9 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 11 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
-          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "calc") && !strcmp(shell_apps[7].id, "claude-gui") &&
-          !strcmp(shell_apps[8].id, "video") && !strcmp(shell_apps[9].id, "about") && !strcmp(shell_apps[10].id, "power"));
+    CHECK(shell_app_count == 12 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "calc") && !strcmp(shell_apps[7].id, "mines") && !strcmp(shell_apps[8].id, "claude-gui") &&
+          !strcmp(shell_apps[9].id, "video") && !strcmp(shell_apps[10].id, "about") && !strcmp(shell_apps[11].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -3042,6 +3099,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_screenshot();
     test_taskmgr();
     test_calc();
+    test_mines();
     test_netconf();
     test_settings_display();
     test_prefs();

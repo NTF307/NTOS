@@ -7,7 +7,7 @@
 
 #include "app.h"
 
-extern const struct app_def app_editor, app_imgview, app_files, app_settings, app_video, app_taskmgr, app_calc;
+extern const struct app_def app_editor, app_imgview, app_files, app_settings, app_video, app_taskmgr, app_calc, app_mines;
 
 /* Introspection hooks (tests, automation). Each takes an app created from the matching definition. */
 /* text of the buffer (valid until the next edit), dirty flag, current path ("" if none) */
@@ -26,6 +26,10 @@ void files_info(struct app *a, char *dir, size_t cap, int *nitems, int *sel, int
 /* task manager: processes shown, selected pid (-1 none), total CPU percent, memory used percent */
 void taskmgr_info(struct app *a, int *nprocs, int *sel_pid, int *cpu_pct, int *mem_pct);
 void calc_display(struct app *a, char *out, size_t cap);              /* what the calculator shows */
+void mines_seed(struct app *a, uint32_t seed);
+void mines_info(struct app *a, int *state, int *opened, int *flags, int *cells_left);   /* state: 0 ready, 1 playing, 2 won, 3 lost */
+int  mines_cell(struct app *a, int x, int y);                         /* -1 mine, else the neighbour count */
+void mines_cell_center(struct app *a, int x, int y, int *px, int *py);
 
 /* id ("editor", "imgview", "files", "settings") -> definition, NULL if unknown */
 const struct app_def *app_find(const char *id);

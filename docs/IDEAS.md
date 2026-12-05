@@ -123,7 +123,8 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** Music player: MP3 + OGG, ~30-50 KB.
 - **idea** MPEG-1 video, ~30-40 KB (was on hold).
 - **idea** PDF viewer (text + images), ~60-100 KB.
-- **idea** Games: minesweeper, solitaire, snake, falling blocks, ~5-15 KB each.
+- **done** Mines (ntos-f1): 3 board sizes, safe first click, marks, chording; ~3 KB.
+- **idea** More games: solitaire, snake, falling blocks, ~5-15 KB each; best times for Mines.
 - **done** Picture wallpapers: any PNG/JPEG/BMP from Settings or Image Viewer (ntos-f1). Bundled pictures on the
   add-on disk: **idea**.
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
