@@ -15,11 +15,14 @@ struct blkdev {
     uint8_t  removable;
     uint8_t  pinned;                    /* a mounted volume points at this structure: the driver must not reuse it (blk_pin) */
     uint8_t  panic_ok;                  /* write() is polled and takes no lock: usable with interrupts off after a panic */
+    uint8_t  nomedia;                   /* removable drive with no medium in it right now (floppy) */
     uint8_t  slow;                      /* about a second per write (floppy): /config is saved by a background thread */
     void    *drv;                       /* driver private */
     int  (*read)(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);          /* 0 = ok, <0 = error */
     int  (*write)(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);   /* NULL if ro */
     int  (*flush)(struct blkdev *d);                                              /* may be NULL */
+    int  (*changed)(struct blkdev *d);                                            /* floppy: 1 = the disk was swapped or removed since the last call; I/O fails until ack_change */
+    void (*ack_change)(struct blkdev *d);                                         /* the new disk has been looked at: I/O may go on */
     void (*eject)(struct blkdev *d);                                              /* removable media: release after an orderly eject (may be NULL) */
 };
 
@@ -51,6 +54,10 @@ int  usb_probing(void);                 /* kernel/usb/xhci.c: USB ports are stil
 int  diskfs_boot_panic_ok(void);         /* the boot volume is writable and its driver supports panic-time writes */
 int  diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uint32_t *nsect);
 void logdisk_panic(void);               /* kernel/logdisk.c: called by the panic handler, interrupts off */
+int  blk_changed(struct blkdev *d);          /* 0 = no, 1 = disk changed (see struct blkdev) */
+void blk_ack_change(struct blkdev *d);
+int  diskfs_boot_away(void);                 /* the boot floppy was taken out: /disk is gone until it comes back */
+void diskfs_disk_changed(struct blkdev *b);  /* a floppy disk was swapped: remount /disk or /floppy */
 int  diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);   /* /usb, /usb2, ...: 0 = mounted */
 void diskfs_media_unmount(struct blkdev *dev, int flush);
 /* kernel/media.c: removable media table (SYS_MEDIA_LIST), mounts and the shell event */
@@ -59,6 +66,9 @@ void media_start(void);                     /* VFS + boot volume are up: pick up
 void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
 int  media_list(struct ntos_media_info *out, int max);
 int  media_eject(const char *mount);
+void diskfs_floppytest_start(void);          /* disktest=floppy */
+void diskfs_floppy_start(void);              /* the disk-change poller, if there is a floppy drive */
+void persist_kick(void);                     /* the boot disk is back: queued /config saves go on */
 void diskfs_usbmedia_start(void);
 void diskfs_mount_cdrom(void);          /* /cdrom: the first CD-ROM with an ISO 9660 disc, read only */
 void diskfs_mount_boot(void);

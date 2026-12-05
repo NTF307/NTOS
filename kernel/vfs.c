@@ -955,7 +955,7 @@ int vfs_disk_unmount(const char *name, void **fs)
     int r = -NTOS_ENOENT;
     mutex_lock(&vfs_mx);
     int i = vol_find(name);
-    if (i >= 0 && (vols[i].flags & NTOS_FS_DISK) && !strncmp(name, "usb", 3)) {
+    if (i >= 0 && (vols[i].flags & NTOS_FS_DISK) && (!strncmp(name, "usb", 3) || !strcmp(name, "floppy") || !strcmp(name, "disk"))) {
         struct volume *d = &vols[i];
         struct vnode *mnt = d->root;
         *fs = mnt->fs;

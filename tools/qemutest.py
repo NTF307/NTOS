@@ -1176,7 +1176,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1328,6 +1328,38 @@ def main():
                         if "NTOS: disk: /disk = " not in t2:
                             bad.append("the volume after the last power cut does not mount")
                 report(f"churn power cuts {kind}", not bad, f"{len(cut_points)} power cuts at different moments: no cross-links, chains valid, boot files intact, volume mounts again" if not bad else "; ".join(bad), "", "")
+        if want("floppy"):                       # non-boot floppies: a data floppy in drive B at /floppy; the boot floppy swapped for one
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkfat
+            addon = Path(tmp) / "addon.img"
+            addon.write_bytes(mkfat.make({"HELLO.TXT": b"hello-from-addon"}, fat=12, sectors=2880, spc=1, label="ADDON"))
+            fimg = Path(tmp) / "ntos-floppytest.img"
+            with_cmdline(IMG, "console=1 disktest=floppy", fimg)
+            text, err = boot("bios-hdd", fimg, 2, a.timeout or 100, tmp, lambda t: "floppytest ok" in t or "PANIC" in t, a.verbose, "floppy-b",
+                             extra=["-drive", f"if=floppy,index=1,format=raw,file={addon},snapshot=on"])
+            ok = "NTOS: floppytest ok 1 'hello-from-addon'" in text and "NTOS: disk: /disk = " in text
+            report("floppy B: at /floppy bios-hdd", ok, "data floppy in drive B mounted at /floppy, HELLO.TXT readable" if ok else "no floppytest ok / no /floppy mount", text, err)
+            bootcopy = Path(tmp) / "ntos-floppyswap.img"
+            with_cmdline(IMG, "console=1 disktest=floppy", bootcopy)
+            keep = Path(tmp) / "ntos-floppyswap-keep.img"
+            keep.write_bytes(bootcopy.read_bytes())
+
+            def swap_script(m):
+                time.sleep(3.0)
+                m.cmd(f"change floppy0 {addon} raw", 1.0)                 # take the NTOS floppy out, put the add-on floppy in
+                time.sleep(14.0)
+                m.cmd(f"change floppy0 {keep} raw", 1.0)                  # and the NTOS floppy back
+                time.sleep(2.0)
+
+            text, err = boot("bios-floppy", bootcopy, 2, a.timeout or 600, tmp, lambda t: "floppytest restored" in t or "floppytest FAIL" in t or "PANIC" in t, a.verbose,
+                             "floppy-swap", script=(r"NTOS: persist: /config", swap_script), stall=300)
+            need = [("NTOS: disk: the boot floppy was taken out", "swap seen"), ("NTOS: floppytest ok 1 'hello-from-addon'", "/floppy/HELLO.TXT readable after the swap"),
+                    ("floppytest away pending=", "a save was queued while away"), ("addon-clean=1", "nothing written to the add-on disk"),
+                    ("NTOS: disk: the boot floppy is back", "boot floppy recognised"), ("floppytest restored pending=0", "queued /config save reached /disk")]
+            missing = [w for s, w in need if s not in text]
+            m_pend = re.search(r"floppytest away pending=(\d+)", text)
+            if m_pend and int(m_pend.group(1)) == 0: missing.append("pending count was 0 while away")
+            report("floppy swap bios-floppy", not missing and "PANIC" not in text, "boot floppy swapped for an add-on floppy and back: /floppy mounted, saves queued and then written to /disk" if not missing else "missing: " + ", ".join(missing), text, err)
         if want("cdrom"):                        # ATAPI CD-ROM (QEMU ide-cd) with an ISO 9660 image, read-only at /cdrom
             import zlib
             sys.path.insert(0, str(ROOT / "tools"))

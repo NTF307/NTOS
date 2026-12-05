@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Floppy disk controller (Intel 82077 / PC standard, ports 0x3F0..0x3F7): drive A only, 1.44 MB 3.5" (CMOS type 4),
+/* Floppy disk controller (Intel 82077 / PC standard, ports 0x3F0..0x3F7): drives A and B, 1.44 MB 3.5" (CMOS type 4),
  * polled (no IRQ 6), ISA DMA channel 2 through a 16 KiB bounce buffer below 16 MiB. One command moves up to the end
  * of a track so sequential sectors cost one revolution, not one each. The motor is kept on while the driver is in
- * use and stopped by flush (the VFS sync path calls it). Serialised by blk.c's mutex. */
+ * use and stopped by flush (the VFS sync path calls it). Serialised by blk.c's mutex.
+ * Disk change: the DIR register's bit 7 (the drive's disk-change line) is watched by changed(): a swapped or removed disk makes
+ * every transfer fail ("stale") until the VFS has dropped the old volume and called ack_change, so a write can never land on
+ * another disk through the old volume's cached FAT. An empty drive is probed (recalibrate + step) every few seconds. */
 #include <ntos/driver.h>
 #include <string.h>
 #include "../../kernel/blk.h"
@@ -24,10 +27,24 @@
 #define NSECT (SPT * HEADS * CYLS)
 #define BUFSZ (SPT * 512)
 
-static struct blkdev fd;
+struct fdd {
+    struct blkdev blk;
+    int unit, cyl, motor;
+    int empty;                      /* no disk in the drive (last probe) */
+    int stale;                      /* the disk changed: refuse I/O until ack_change */
+    int wp;
+    uint64_t probe_at;              /* empty drive: next probe */
+};
+static struct fdd fds[2];
+static struct fdd *cur = &fds[0];   /* the drive the next command is for (set under blk.c's mutex) */
 static uint8_t *buf;
 static paddr_t buf_p;
-static int motor, cur_cyl = -1;
+
+
+static void dor_apply(void)
+{
+    outb(DOR, (uint8_t)(0x0C | cur->unit | (fds[0].motor ? 0x10 : 0) | (fds[1].motor ? 0x20 : 0)));
+}
 
 static int wr(uint8_t b)
 {
@@ -61,8 +78,8 @@ static int reset(void)
 {
     outb(DOR, 0x00);
     wait_ms(2);
-    outb(DOR, 0x0C);                                                         /* controller enabled, DMA on, drive A selected, motor off */
-    motor = 0; cur_cyl = -1;
+    outb(DOR, 0x0C);                                                         /* controller enabled, DMA on, drive A selected, motors off */
+    for (int i = 0; i < 2; i++) { fds[i].motor = 0; fds[i].cyl = -1; }
     uint64_t t0 = time_ms();
     while (!(inb(MSR) & MSR_RQM)) if (time_ms() - t0 > 500) return -1;
     for (int i = 0; i < 4; i++) { int a, b; if (sense_int(&a, &b)) return -1; }
@@ -73,9 +90,9 @@ static int reset(void)
 
 static void motor_on(void)
 {
-    if (!motor) {
-        outb(DOR, 0x1C);
-        motor = 1;
+    if (!cur->motor) {
+        cur->motor = 1;
+        dor_apply();
         wait_ms(500);                                                        /* spin-up */
     }
 }
@@ -98,21 +115,21 @@ static int wait_seek(int cyl)
 static int recalibrate(void)
 {
     for (int i = 0; i < 2; i++) {                                            /* the first can stop 77 steps short on a dirty disk */
-        if (wr(0x07) || wr(0x00)) return -1;
-        if (wait_seek(0) == 0) { cur_cyl = 0; return 0; }
+        if (wr(0x07) || wr((uint8_t)cur->unit)) return -1;
+        if (wait_seek(0) == 0) { cur->cyl = 0; return 0; }
     }
-    cur_cyl = -1;
+    cur->cyl = -1;
     return -1;
 }
 
 static int seek(int cyl)
 {
-    if (cur_cyl == cyl) return 0;
-    if (cur_cyl < 0 && recalibrate()) return -1;
-    if (cur_cyl == cyl) return 0;
-    if (wr(0x0F) || wr(0x00) || wr((uint8_t)cyl)) return -1;
-    if (wait_seek(cyl)) { cur_cyl = -1; return -1; }
-    cur_cyl = cyl;
+    if (cur->cyl == cyl) return 0;
+    if (cur->cyl < 0 && recalibrate()) return -1;
+    if (cur->cyl == cyl) return 0;
+    if (wr(0x0F) || wr((uint8_t)cur->unit) || wr((uint8_t)cyl)) return -1;
+    if (wait_seek(cyl)) { cur->cyl = -1; return -1; }
+    cur->cyl = cyl;
     wait_ms(15);                                                             /* head settle */
     return 0;
 }
@@ -135,7 +152,7 @@ static int xfer(int cyl, int head, int s, int n, int write)
 {
     if (seek(cyl)) return -1;
     dma_setup((uint32_t)n * 512, write);
-    uint8_t c[9] = { write ? 0x45 : 0x46, (uint8_t)(head << 2), (uint8_t)cyl, (uint8_t)head, (uint8_t)(s + 1), 2,
+    uint8_t c[9] = { write ? 0x45 : 0x46, (uint8_t)(head << 2 | cur->unit), (uint8_t)cyl, (uint8_t)head, (uint8_t)(s + 1), 2,
                      (uint8_t)(s + n), 0x1B, 0xFF };                         /* MFM, no multi-track, no skip; EOT = last sector of the run */
     for (int i = 0; i < 9; i++) if (wr(c[i])) return -1;
     int r[7];
@@ -144,15 +161,18 @@ static int xfer(int cyl, int head, int s, int n, int write)
     return 0;
 }
 
-static int run(uint64_t lba, uint32_t n, uint8_t *data, int write)
+static int run(struct fdd *f, uint64_t lba, uint32_t n, uint8_t *data, int write)
 {
+    cur = f;
+    if (f->stale || f->empty) return -1;
     motor_on();
+    if (inb(DIR_R) & 0x80) { f->stale = 1; return -1; }                      /* the disk was changed behind our back */
     while (n) {
         int cyl = (int)(lba / (SPT * HEADS)), head = (int)(lba / SPT) % HEADS, s = (int)(lba % SPT);
         int c = SPT - s < (int)n ? SPT - s : (int)n;
         int r = -1;
         for (int tries = 0; tries < 4 && r; tries++) {
-            if (tries) { cur_cyl = -1; if (tries == 3) reset(); motor_on(); }
+            if (tries) { cur->cyl = -1; if (tries == 3) reset(); motor_on(); }
             if (write) memcpy(buf, data, (size_t)c * 512);
             r = xfer(cyl, head, s, c, write);
             if (r == -2) return -1;
@@ -164,32 +184,95 @@ static int run(uint64_t lba, uint32_t n, uint8_t *data, int write)
     return 0;
 }
 
-static int fd_read(struct blkdev *b, uint64_t lba, uint32_t n, void *p) { (void)b; return run(lba, n, p, 0); }
-static int fd_write(struct blkdev *b, uint64_t lba, uint32_t n, const void *p) { (void)b; return run(lba, n, (uint8_t *)(uintptr_t)p, 1); }
+static int fd_read(struct blkdev *b, uint64_t lba, uint32_t n, void *p) { return run(b->drv, lba, n, p, 0); }
+static int fd_write(struct blkdev *b, uint64_t lba, uint32_t n, const void *p) { return run(b->drv, lba, n, (uint8_t *)(uintptr_t)p, 1); }
 
 static int fd_flush(struct blkdev *b)                                         /* writes are synchronous: all that is left is to stop the motor */
 {
-    (void)b;
-    if (motor) { outb(DOR, 0x0C); motor = 0; }
+    cur = b->drv;
+    if (cur->motor) { cur->motor = 0; dor_apply(); }
     return 0;
+}
+
+static int dsk_line(void) { return inb(DIR_R) & 0x80; }
+
+static void select_cur(void) { dor_apply(); }
+
+/* look at the drive's disk-change line; if it is set, step the head to clear it and see whether a disk is in there.
+ * 1 = something changed (disk swapped, removed, or inserted) */
+static int fd_changed(struct blkdev *b)
+{
+    struct fdd *f = b->drv;
+    cur = f;
+    if (f->stale) return 0;                                                  /* already reported, waiting for ack_change */
+    select_cur();
+    int line = dsk_line();
+    if (!line && !f->empty) return 0;                                        /* same disk */
+    if (f->empty && time_ms() < f->probe_at) return 0;
+    if (!line) {                                                             /* the line is clear but we thought it empty */
+        f->empty = 0; f->stale = 1; return 1;
+    }
+    motor_on();
+    cur->cyl = -1;
+    int ok = recalibrate() == 0 && seek(1) == 0;
+    if (ok) ok = recalibrate() == 0;
+    int still = dsk_line();
+    fd_flush(b);
+    f->probe_at = time_ms() + 3000;
+    if (!ok || still) {                                                      /* no disk (the line stays up without one) */
+        if (f->empty) return 0;
+        f->empty = 1; f->blk.nomedia = 1; f->stale = 1;
+        return 1;
+    }
+    f->empty = 0; f->blk.nomedia = 0; f->stale = 1;
+    return 1;
+}
+
+static void fd_ack(struct blkdev *b)
+{
+    struct fdd *f = b->drv;
+    f->stale = 0;
+    b->nomedia = (uint8_t)f->empty;
+    /* write protect of the (new) disk */
+    if (!f->empty) {
+        cur = f; motor_on();
+        int wp = 0;
+        if (!wr(0x04) && !wr((uint8_t)f->unit)) { int st3 = rd(500); wp = st3 >= 0 && (st3 & 0x40); }
+        fd_flush(b);
+        b->ro = (uint8_t)wp; b->write = wp ? 0 : fd_write;
+    }
+}
+
+static void probe_drive(int u)
+{
+    struct fdd *f = &fds[u];
+    memset(f, 0, sizeof *f);
+    f->unit = u; f->cyl = -1;
+    cur = f;
+    motor_on();
+    if (recalibrate()) { fd_flush(&f->blk); f->blk.drv = 0; kprintf("NTOS: fdc: no usable drive %c\n", 'A' + u); return; }
+    int wp = 0;
+    if (!wr(0x04) && !wr((uint8_t)u)) { int st3 = rd(500); wp = st3 >= 0 && (st3 & 0x40); }   /* SENSE DRIVE STATUS: write protect */
+    f->empty = dsk_line() != 0;                                                              /* the line stays up in an empty drive */
+    if (f->empty) { seek(1); recalibrate(); f->empty = dsk_line() != 0; }                    /* a step clears it when there is a disk */
+    f->blk.drv = f;
+    fd_flush(&f->blk);
+    strcpy(f->blk.name, u ? "fd1" : "fd0");
+    f->blk.nsect = NSECT; f->blk.removable = 1; f->blk.slow = 1; f->blk.ro = (uint8_t)wp; f->blk.nomedia = (uint8_t)f->empty;
+    f->blk.read = fd_read; f->blk.write = wp ? 0 : fd_write; f->blk.flush = fd_flush;
+    f->blk.changed = fd_changed; f->blk.ack_change = fd_ack;
+    blk_register(&f->blk);
 }
 
 void fdc_probe(void)
 {
     outb(0x70, 0x10);
-    if ((inb(0x71) >> 4) != 4) return;                                       /* CMOS: no 1.44 MB drive A */
+    uint8_t types = inb(0x71);
+    if ((types >> 4) != 4 && (types & 15) != 4) return;                      /* CMOS: no 1.44 MB drive */
     if (inb(MSR) == 0xFF) return;                                            /* no controller */
     buf = blk_dma_low(BUFSZ, &buf_p);
     if (!buf) return;
     if (reset()) { kprintf("NTOS: fdc: controller reset failed\n"); return; }
-    motor_on();
-    if (recalibrate()) { fd_flush(0); kprintf("NTOS: fdc: no usable drive\n"); return; }
-    int wp = 0;
-    if (!wr(0x04) && !wr(0x00)) { int st3 = rd(500); wp = st3 >= 0 && (st3 & 0x40); }   /* SENSE DRIVE STATUS: write protect */
-    fd_flush(0);
-    memset(&fd, 0, sizeof fd);
-    strcpy(fd.name, "fd0");
-    fd.nsect = NSECT; fd.removable = 1; fd.slow = 1; fd.ro = (uint8_t)wp;
-    fd.read = fd_read; fd.write = wp ? 0 : fd_write; fd.flush = fd_flush;
-    blk_register(&fd);
+    if ((types >> 4) == 4) probe_drive(0);
+    if ((types & 15) == 4) probe_drive(1);
 }

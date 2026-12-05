@@ -66,6 +66,23 @@ int blk_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf)
     return r;
 }
 
+int blk_changed(struct blkdev *d)
+{
+    if (!d->changed) return 0;
+    mutex_lock(&blk_mx);
+    int r = d->changed(d);
+    mutex_unlock(&blk_mx);
+    return r;
+}
+
+void blk_ack_change(struct blkdev *d)
+{
+    if (!d->ack_change) return;
+    mutex_lock(&blk_mx);
+    d->ack_change(d);
+    mutex_unlock(&blk_mx);
+}
+
 int blk_flush(struct blkdev *d)
 {
     if (!d->flush) return 0;
