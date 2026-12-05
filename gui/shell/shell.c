@@ -901,13 +901,14 @@ void shell_lock(struct shell *s)
     struct ntos_win_desc d = { "Locked", 0, 0, s->w, s->h, NTOS_WIN_LOCK, 0 };
     int id = s->wm.create(s->wm.ctx, &d);
     if (id <= 0) return;
-    s->lock_win = id;
+    s->lock_win = id; s->locked_idle = 0;
     s->lock_len = 0; s->lock_pw[0] = 0; s->lock_err = 0;
     s->lock_haspw = s->env.lock_has_password ? s->env.lock_has_password(s->env.ctx) : 0;
     draw_lock(s);
 }
 
 int shell_locked(const struct shell *s) { return s->lock_win != 0; }
+void shell_set_idle_lock(struct shell *s, int seconds) { s->lock_idle_s = seconds > 0 ? seconds : 0; }
 
 static void lock_try(struct shell *s)
 {
@@ -987,6 +988,8 @@ void shell_poll(struct shell *s)
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == 0x0F && (e.mods & NTOS_MOD_SUPER)) shell_lock(s);   /* Win+L */
         else if (e.type == NTOS_EV_MEDIA) media_event(s, &e);
     if (s->toast_win && s->env.now_ms && s->env.now_ms(s->env.ctx) >= s->toast_until) close_toast(s);
+    if (s->lock_idle_s > 0 && !s->lock_win && !s->power_action && s->env.idle_ms &&
+        s->env.idle_ms(s->env.ctx) >= (uint64_t)s->lock_idle_s * 1000) { shell_lock(s); s->locked_idle = 1; }
 
     if (s->wm.get_theme) {                                /* system theme changed (Settings) */
         uint32_t code = s->wm.get_theme(s->wm.ctx);

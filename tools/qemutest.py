@@ -1566,7 +1566,7 @@ def main():
             d = bytes(32)
             for _ in range(20000):                # lib/pwhash.c: SHA-256 over (previous, salt, password), 20000 times
                 d = hashlib.sha256(d + salt.encode() + b"fox").digest()
-            with_cmdline(IMG, "", lk_img, {"CONFIG/lock.conf": f"salt={salt}\nhash={d.hex()}\natstart=1\n".encode()})
+            with_cmdline(IMG, "", lk_img, {"CONFIG/lock.conf": f"salt={salt}\nhash={d.hex()}\natstart=1\nidle=5\n".encode()})
 
             def unlock(m):
                 time.sleep(1.0)
@@ -1576,12 +1576,14 @@ def main():
                 for k in ("f", "o", "x", "ret"):
                     m.cmd("sendkey " + k, 0.3)
             text, err = boot("bios-floppy", lk_img, 2, a.timeout or 120, tmp,
-                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: unlocked" in t, a.verbose, "lock",
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: locked after idle" in t, a.verbose, "lock",
                              script=(r"NTOS: desktop: locked at start", unlock))
             ok = ("NTOS: desktop: locked at start" in text and "NTOS: desktop: wrong password" in text
-                  and "NTOS: desktop: unlocked" in text and text.index("wrong password") < text.index("unlocked"))
-            report("lock screen at start (wrong password refused, right one unlocks)", ok,
-                   "locked at start; 'z' refused; 'fox' unlocked" if ok else
+                  and "NTOS: desktop: unlocked" in text and text.index("wrong password") < text.index("unlocked")
+                  and "NTOS: desktop: lock after 5 s idle" in text and "NTOS: desktop: locked after idle" in text
+                  and text.index("unlocked") < text.index("locked after idle"))
+            report("lock screen at start (wrong password refused, right one unlocks) + idle lock", ok,
+                   "locked at start; 'z' refused; 'fox' unlocked; locked again after 5 s idle" if ok else
                    f"log: {[l for l in text.splitlines() if 'desktop' in l][-5:]}", text, err)
         if want("addons"):                       # add-on package on the boot disk + /config/addons.conf: installed at start, Snake from the start menu
             subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)

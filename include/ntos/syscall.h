@@ -112,6 +112,8 @@ enum ntos_syscall {
                                   unplugged and plugged in again */
     SYS_INPUT_CONFIG  = 0x47,  /* (const struct ntos_input_config *set or NULL, struct ntos_input_config *get or NULL)
                                   -> 0: pointer speed, acceleration, left-handed buttons, scroll direction */
+    SYS_INPUT_IDLE    = 0x4C,  /* () -> ms since the last keyboard or mouse event from any device (or since boot). The
+                                  desktop locks the screen after the idle time set in Settings > Lock screen */
 
     /* GUI: 0x60 (see gfx.h) */
     SYS_WIN_CREATE    = 0x60,  /* (const struct ntos_win_desc *) -> window id */

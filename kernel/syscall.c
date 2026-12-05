@@ -387,6 +387,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         if (a1 && copy_to_user((void *)a1, &out, sizeof out)) return -NTOS_EFAULT;
         return 0;
     }
+    case SYS_INPUT_IDLE: return (int64_t)input_idle_ms();
     case SYS_DEBUG_LOG: return sys_debug_log(a0, a1);
     case SYS_SYSINFO: return sys_sysinfo(a0);
     case SYS_RANDOM: return sys_random(a0, a1);

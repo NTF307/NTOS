@@ -87,6 +87,7 @@ int  sys_net_config(const struct ntos_net_config *c);              /* DHCP or st
 int  sys_time_config(const struct ntos_time_config *set, struct ntos_time_config *get);   /* time zone, RTC in local time */
 int  sys_rtc_set(uint64_t utc, int flags);                          /* NTOS_RTC_HW: also write the hardware clock */
 int  sys_input_config(const struct ntos_input_config *set, struct ntos_input_config *get); /* mouse speed, buttons, wheel */
+uint64_t sys_input_idle(void);       /* ms since the last key/mouse input */
 int  sys_sync(void);                                                /* flush disks (and pending /config writes) */
 int  sys_persist_status(struct ntos_persist_status *st);
 /* lib/u/timesync.c: SNTP query (server NULL = pool.ntp.org), corrects NTOS's clock only. 0 or -errno; *delta = s moved */

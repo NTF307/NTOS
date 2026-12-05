@@ -1940,6 +1940,12 @@ static void test_lock_settings(void)
     CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
     LCLICK(m.x + 20, m.y + 346 + 12); hostwm_settle(&H);           /* no password: the box cannot be ticked */
     CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v) != 0 || !strcmp(v, "0"));
+    LCLICK(m.x + 96 + 2 * 66 + 30, m.y + 380 + 14); hostwm_settle(&H);   /* Lock after: 5 min */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v) == 0 && !strcmp(v, "300"));
+    shot("settings_lock_idle");
+    LCLICK(m.x + 96 + 30, m.y + 380 + 14); hostwm_settle(&H);           /* Never */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v) == 0 && !strcmp(v, "0"));
 #undef LCLICK
 }
 
@@ -1998,6 +2004,22 @@ static void test_lock(void)
     shot("lock");
     hostwm_type(&H, "x\n"); hostwm_settle(&H);
     CHECK(!shell_locked(&H.sh));
+    /* idle lock: nothing below the limit, locks at it, an unlock clears the flag, 0 = never */
+    shell_set_idle_lock(&H.sh, 60);
+    H.idle_ms = 59999; hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    H.idle_ms = 60000; hostwm_settle(&H);
+    CHECK(shell_locked(&H.sh) && H.sh.locked_idle);
+    H.idle_ms = 0;
+    hostwm_type(&H, "x\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    shell_lock(&H.sh); hostwm_settle(&H);                               /* a manual lock is not an idle lock */
+    CHECK(shell_locked(&H.sh) && !H.sh.locked_idle);
+    hostwm_type(&H, "x\n"); hostwm_settle(&H);
+    shell_set_idle_lock(&H.sh, 0);
+    H.idle_ms = 10000000; hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    H.idle_ms = 0;
     H.lock_pw[0] = 0;
 }
 

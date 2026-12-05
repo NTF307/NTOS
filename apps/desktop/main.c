@@ -199,6 +199,19 @@ static int lock_check(void *ctx, const char *pw)
 }
 
 /* /etc/clock24 ("12" or "24") is written by Settings; the shell shows the clock accordingly */
+/* Settings > Lock screen > "Lock after": idle= seconds in /config/lock.conf (0 or missing = never) */
+static int read_lock_idle(void)
+{
+    char b[NTOS_PREFS_MAX];
+    int fd = sys_open("/config/lock.conf", NTOS_O_READ);
+    if (fd < 0) return 0;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    b[n > 0 ? n : 0] = 0;
+    return ntos_pref_int(b, "idle", 0, 86400, 0);
+}
+static uint64_t idle_ms(void *ctx) { (void)ctx; return sys_input_idle(); }
+
 static int read_clock24(void)
 {
     char b[8] = "";
@@ -324,7 +337,7 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps, media_text, open_path };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps, media_text, open_path, idle_ms };
     afs_ok = ntos_fs_backend_init(&afs) == 0;
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
@@ -355,14 +368,25 @@ int main(int argc, char **argv)
         char ls[40], lh[72]; int atstart = 0;
         if (lock_conf(ls, lh, &atstart) == 0 && atstart) { shell_lock(&shell); sys_debug_log("NTOS: desktop: locked at start"); }
     }
-    uint64_t t0 = sys_time_ms();
+    uint64_t t0 = sys_time_ms(), idle_read = 0;
     for (;;) {
+        if (sys_time_ms() - idle_read >= 2000) {                         /* Settings may change it at any time */
+            int sec = read_lock_idle();
+            if (sec != shell.lock_idle_s) {
+                snprintf(msg, sizeof msg, "NTOS: desktop: lock after %d s idle", sec);
+                sys_debug_log(msg);
+            }
+            shell_set_idle_lock(&shell, sec);
+            idle_read = sys_time_ms();
+        }
         if (powertest >= 0 && sys_time_ms() - t0 > 2500) {               /* a moment after the desktop is up */
             shell_power(&shell, powertest);
             powertest = -1;
         }
         shell_set_clock24(&shell, read_clock24());
+        int was_locked = shell_locked(&shell);
         shell_poll(&shell);
+        if (!was_locked && shell_locked(&shell) && shell.locked_idle) sys_debug_log("NTOS: desktop: locked after idle");
         ntos_wm_wait(shell.power_action || powertest >= 0 ? 50 : 1000);                    /* blocks in the kernel until an event arrives (or the clock needs a look) */
     }
 }
