@@ -21,8 +21,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
 - **done** position:fixed stays put while the page scrolls; text-overflow:ellipsis (ntos-e1, feat/browser5).
 - **planned** Positioned boxes painted by global z-order across stacking contexts (dropdowns over later siblings).
-- **doing** overflow:auto/scroll scrollbars with per-box scroll state, wheel + drag (ntos-e1).
-- **planned** position:sticky (on top of the position:fixed mechanism). **idea** line-clamp (multi-line ellipsis).
+- **done** position:sticky for block boxes with `top` (ntos-e1). **idea** sticky bottom/left/right; sticky inside an inner scroll box; inline sticky.
+- **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **planned** overflow-x scrolling. **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
 - **idea** multi-column, inline SVG, real gradients, details/summary toggle.
 - **idea** Bookmarks on the start page; bookmark import/export; download progress/cancel; Content-Disposition names.
 - **idea** JavaScript: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
