@@ -89,6 +89,9 @@ extern const struct ntos_theme ntos_theme_light, ntos_theme_dark;   /* the brand
 enum { NTOS_ACCENT_RED, NTOS_ACCENT_BLUE, NTOS_ACCENT_GREEN, NTOS_ACCENT_PURPLE, NTOS_ACCENT_ORANGE,
        NTOS_ACCENT_TEAL, NTOS_ACCENT_GRAPHITE, NTOS_ACCENT_COUNT };
 extern const char *const ntos_accent_names[NTOS_ACCENT_COUNT];      /* "red", "blue", ... (saved in desktop.conf) */
+/* Paint: the colours you paint with (picture content, the same in every theme). 0 black, 1 white (a new canvas). */
+#define NTOS_PAINT_COLORS 16
+extern const ntos_color ntos_paint_palette[NTOS_PAINT_COLORS];
 const struct ntos_theme *ntos_theme_get(int dark, int accent);     /* out-of-range accent = red */
 const struct ntos_theme *ntos_theme_for_code(uint32_t code);       /* NTOS_THEME_CODE value */
 
@@ -170,6 +173,10 @@ static const struct ntos_theme k_variants[2][NTOS_ACCENT_COUNT - 1] = {
       { DARK_BASE, D_TEAL }, { DARK_BASE, D_GRAPHITE } },
 };
 const char *const ntos_accent_names[NTOS_ACCENT_COUNT] = { "red", "blue", "green", "purple", "orange", "teal", "graphite" };
+const ntos_color ntos_paint_palette[NTOS_PAINT_COLORS] = {
+    0xFF000000, 0xFFFFFFFF, 0xFF7F7F7F, 0xFFC3C3C3, 0xFF8B1A1A, 0xFFE53935, 0xFFF57C00, 0xFFFDD835,
+    0xFF2E7D32, 0xFF7CB342, 0xFF00897B, 0xFF4FC3F7, 0xFF1E3A8A, 0xFF3949AB, 0xFF8E24AA, 0xFFF48FB1,
+};
 const char *const ntos_wall_names[NTOS_WALL_COUNT] = { "Shapes", "Gradient", "Plain", "Fox", "Picture" };
 
 const struct ntos_theme *ntos_theme_get(int dark, int accent)

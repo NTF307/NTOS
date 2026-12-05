@@ -221,6 +221,19 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     because a floppy is small and writes are slow; a cap (1 MiB floppy / 64 MiB other disks) and a 128 KiB reserve
     so settings can always be saved; copy-in rather than mount-through so apps keep RAM speed and pulling a disk
     cannot pull files out from under them. Same write-behind queue as /config, settings saves always go first.
+56. **Paint is a built-in app on the main floppy (~5 KB)**, not an add-on: it is small and opens the screenshots and
+    pictures the system already makes. The colours you paint with are picture content but still live in
+    gui/theme.h (`ntos_paint_palette`), so the "colours only in the theme" rule keeps holding without an exemption.
+57. **e1 next: the planned browser items before JavaScript.** Global z-order painting, overflow-x, details/summary,
+    long select popups, bookmarks on the start page and download progress make everyday pages work better now;
+    JavaScript needs a plug-in design first (an add-on cannot load code into the browser today), so e1 writes a
+    one-page design note and the decision waits for it.
+58. **JavaScript: a separate qjs process on an add-on disk, talking to the browser over pipes** (e1's option a, over
+    linking QuickJS into a bigger browser binary). The script process holds no cookies, TLS state or sockets, so
+    an engine bug cannot leak logins and a runaway script only kills that process; the browser stays one build
+    and the main floppy only gets the small protocol side. Cost: a mirror DOM in JS and round trips for layout
+    reads. First milestone: menus/tabs/show-hide scripts (classes, attributes, clicks, timers), with a watchdog.
+    Scheduled after the browser6 bundle; it replaces decision 34's "stays an idea".
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
