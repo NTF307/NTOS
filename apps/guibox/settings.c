@@ -14,6 +14,7 @@
 #include "../../gui/app/wallpaper.h"
 #include "../../lib/include/pwhash.h"
 #include "../../gui/app/addon.h"
+#include <ntos/syscall.h>
 
 enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_LOCK, P_ADDONS, P_ABOUT, P_COUNT };
 static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
@@ -58,7 +59,7 @@ struct st {
     struct ntos_input_config ic; int ic_ok, spd_drag, dbl_drag;
     uint64_t dbl_last, dbl_ok_until;   /* the double-click test box */
     /* storage: where /config is saved */
-    struct app_persist ps; int ps_ok;
+    struct app_persist ps; int ps_ok, home_on; uint64_t ps_at;
     /* devices: the hardware list, display rows (group headers are rows too), scroll, a result line */
     struct ntos_dev_info dev[NTOS_DEV_MAX]; int ndev;
     int16_t drow[NTOS_DEV_MAX + NTOS_DEVGRP_COUNT]; int ndrow, dscroll;
@@ -1440,7 +1441,8 @@ static void refresh_drives(struct app *a)
     if (s->sel >= s->ndrv) s->sel = s->ndrv - 1;
 }
 
-static int srows(struct app *a) { struct ntos_rect m = main_rect(a); int r = (m.h - 66 - 96) / SROW; return r < 1 ? 1 : r; }
+static int srows(struct app *a) { struct ntos_rect m = main_rect(a); int r = (m.h - 66 - 136) / SROW; return r < 1 ? 1 : r; }
+static struct ntos_rect shome_rect(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + m.h - 124, 300, 28); }
 static struct ntos_rect srow_rect(struct app *a, int i)
 {
     struct ntos_rect m = main_rect(a);
@@ -1469,6 +1471,40 @@ static void persist_load(struct app *a)
 {
     struct st *s = ST(a);
     s->ps_ok = a->env->persist_status && a->env->persist_status(a->env->ctx, &s->ps) == 0;
+    s->ps_at = a->now;
+    char v[8];
+    s->home_on = a->env->pref_get && !a->env->pref_get(a->env->ctx, "storage", "home", v, sizeof v) ? v[0] == '1'
+               : s->ps_ok && s->ps.home_state != NTOS_HOME_OFF;
+}
+
+static void home_status(struct app *a, char *line, size_t n)       /* the text next to "Save my files" */
+{
+    struct st *s = ST(a);
+    char b[24];
+    line[0] = 0;
+    if (!s->ps_ok || s->ps.state != 1) { app_cat(line, n, "Needs a writable NTOS disk."); return; }
+    if (!s->home_on) { app_cat(line, n, "Off: files in /home are lost at power-off."); return; }
+    switch (s->ps.home_state) {
+    case NTOS_HOME_RESTORING:
+        app_cat(line, n, "Bringing your files back: ");
+        app_cat_u(line, n, (unsigned)s->ps.home_files);
+        app_cat(line, n, " so far...");
+        return;
+    case NTOS_HOME_FULL:
+        app_cat(line, n, "Full: the limit of ");
+        fs_format_size(s->ps.home_cap, b, sizeof b); app_cat(line, n, b);
+        app_cat(line, n, " is reached.");
+        return;
+    case NTOS_HOME_ERROR: app_cat(line, n, "Saving files failed: the disk reported an error."); return;
+    case NTOS_HOME_OFF: app_cat(line, n, "Switching on..."); return;
+    default: break;
+    }
+    app_cat_u(line, n, (unsigned)s->ps.home_files);
+    app_cat(line, n, s->ps.home_files == 1 ? " file, " : " files, ");
+    fs_format_size(s->ps.home_bytes, b, sizeof b); app_cat(line, n, b);
+    app_cat(line, n, " of ");
+    fs_format_size(s->ps.home_cap, b, sizeof b); app_cat(line, n, b);
+    app_cat(line, n, s->ps.pending ? "  \xC2\xB7  saving..." : "  \xC2\xB7  all saved");
 }
 static unsigned sbtn_state(struct app *a, int i)
 {
@@ -1525,6 +1561,12 @@ static void paint_storage(struct app *a, struct ntos_gc *gc, const struct ntos_t
         struct ntos_rect r = sbtn_rect(a, i);
         app_button(a, gc, th, &r, L[i], sbtn_state(a, i));
     }
+    struct ntos_rect hr = shome_rect(a);
+    int can_home = s->ps_ok && s->ps.state == 1 && a->env->pref_set;
+    ntos_ui_checkbox(gc, th, hr.x, hr.y, "Save my files (/home) on the disk", (s->home_on ? NTOS_UI_CHECKED : 0) | (can_home ? 0 : NTOS_UI_DISABLED));
+    home_status(a, line, sizeof line);
+    ntos_font_draw(gc, f, hr.x + hr.w + 10, hr.y + (hr.h - ntos_font_height(f)) / 2, line, -1,
+                   s->ps_ok && (s->ps.home_state == NTOS_HOME_FULL || s->ps.home_state == NTOS_HOME_ERROR) && s->home_on ? th->danger : th->text_dim);
     struct ntos_rect rr = sreserve_rect(a);
     ntos_ui_checkbox(gc, th, rr.x, rr.y, "Reserve RAM now", s->reserve ? NTOS_UI_CHECKED : 0);
     if (s->ps_ok) {                                       /* where settings and /config files go */
@@ -1744,7 +1786,7 @@ static void tick(struct app *a, uint64_t now)
         uint64_t t = a->env->utc_now ? a->env->utc_now(a->env->ctx) : 0;
         if (t != s->shown_s) { s->shown_s = t; app_invalidate(a); }         /* the seconds tick */
     }
-    if (s->page == P_STORAGE && s->ps_ok && s->ps.pending) { persist_load(a); app_invalidate(a); }
+    if (s->page == P_STORAGE && s->ps_ok && (s->ps.pending || s->ps.home_state == NTOS_HOME_RESTORING || now - s->ps_at >= 1000)) { persist_load(a); app_invalidate(a); }
     if (s->page == P_ADDONS) {
         if (s->a_pending > 0) s->a_pending = -s->a_pending;                         /* paint "Installing..." first */
         else if (s->a_pending < 0) { int i = -s->a_pending - 1; s->a_pending = 0; if (i < s->nad) addon_do_install(a, i); }
@@ -1788,6 +1830,14 @@ static int event(struct app *a, const struct ntos_event *e)
             for (int i = 0; i < 3; i++) { struct ntos_rect r = sbtn_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { storage_action(a, i); return 1; } }
             struct ntos_rect rr = sreserve_rect(a);
             if (ntos_rect_contains(&rr, e->x, e->y)) { s->reserve = !s->reserve; return 1; }
+            struct ntos_rect hr = shome_rect(a);
+            if (ntos_rect_contains(&hr, e->x, e->y) && s->ps_ok && s->ps.state == 1 && a->env->pref_set) {
+                int on = !s->home_on;
+                if (a->env->pref_set(a->env->ctx, "storage", "home", on ? "1" : "0")) storage_error(a, "Could not save the setting.", -NTOS_EIO);
+                else { s->home_on = on; if (a->env->log) a->env->log(a->env->ctx, on ? "NTOS: settings: saving /home on" : "NTOS: settings: saving /home off"); }
+                persist_load(a); s->home_on = on; app_invalidate(a);
+                return 1;
+            }
             struct ntos_rect sb = ssave_rect(a);
             if (s->ps_ok && s->ps.state == 1 && ntos_rect_contains(&sb, e->x, e->y) && a->env->sync) {
                 a->env->sync(a->env->ctx); persist_load(a); app_invalidate(a); return 1;

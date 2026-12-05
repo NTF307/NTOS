@@ -42,6 +42,8 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 15 | feat/addons (ntos-f1) + feat/persist (ntos-51) | **Add-on disks** (packages, Settings > Add-ons, Start menu, reinstall at start), **Games add-on** (Snake, Solitaire), **Alt+PrtSc** one-window screenshots, **USB stick toast** + Files **Eject**, **calendar** from the clock; storage: **removable USB auto-mount at /usb**, multi-LUN, READ/WRITE(16), **floppy drive B + /floppy + boot-floppy swap** with queued /config saves | qemutest 155/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1493), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 845,824 |
 | 16 | feat/idlelock (ntos-f1) | **Idle lock** (Settings > Lock screen > Lock after; SYS_INPUT_IDLE), videos keep the screen awake, **Blocks** in the Games add-on (1.1) | qemutest 155/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1530), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 845,312 |
 | 17 | feat/usbaudio (ntos-e1) + feat/persist (ntos-51) | **Hardware master volume** for USB speakers, **recording** (SYS_AUDIO_CAPTURE/READ, `play rec`, micsim) and **HDA microphone capture**; storage: **panic dump on floppy/USB boots**, interrupted /config save re-queued, **writable /floppy** (floppyrw=1) | qemutest 165/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1530), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 841,216 |
+| 18 | feat/paint (ntos-f1) | **Paint** (pen, line, box, oval, fill, eraser, palette, undo, PNG) | qemutest 166/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1562), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 836,608 |
+| 19 | feat/persist (ntos-51) + feat/storageui (ntos-f1) | **Save my files**: /home saved to the boot disk (opt-in, capped, restored at boot, full-disk safe) + the Settings > Storage switch and status | qemutest 173/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1569), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 832,512 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -261,8 +263,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/browser6 (ntos-e1) | global z-order painting, overflow-x, details/summary, long select popups, bookmarks on the start page, download progress | working |
-| feat/persist (ntos-51) | **saving /home to disk** (opt-in, capped; decision 55) | working |
-| feat/paint (ntos-f1) | **Paint** | in review (batch 18) |
+| feat/persist (ntos-51) | /home in the floppy-swap test, deleted-during-restore fix, re-queue after a USB stick returns | working |
+| feat/apps4 (ntos-f1) | Image Viewer > Edit in Paint | next batch |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

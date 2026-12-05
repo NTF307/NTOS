@@ -98,6 +98,7 @@ static void kmain(void)
     if (dt && !strncmp(dt, "usbio", 5)) diskfs_usbio_start();
     else if (dt && !strncmp(dt, "mmcio", 5)) diskfs_mmcio_start();
     else if (dt && !strncmp(dt, "usbmulti", 8)) diskfs_usbmulti_start();
+    else if (dt && !strncmp(dt, "home", 4)) diskfs_home_test(!strcmp(dt, "homefull") ? 1 : !strcmp(dt, "homedisk") ? 2 : 0);
     else if (dt && !strncmp(dt, "floppy", 6)) diskfs_floppytest_start();
     else if (dt && !strncmp(dt, "usbmedia", 8)) diskfs_usbmedia_start();
     else if (dt && !strncmp(dt, "usbhot", 6)) diskfs_usbhot_start();

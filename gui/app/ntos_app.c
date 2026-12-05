@@ -242,6 +242,8 @@ static int e_persist_status(void *ctx, struct app_persist *out)
     out->pending = (int)ps.pending;
     out->bytes_free = ps.bytes_free;
     memcpy(out->dev, ps.dev_name, sizeof out->dev - 1);
+    out->home_state = (int)ps.home_state; out->home_files = (int)ps.home_files;
+    out->home_bytes = ps.home_bytes; out->home_cap = ps.home_cap;
     return 0;
 }
 static int e_sync(void *ctx) { (void)ctx; return sys_sync(); }

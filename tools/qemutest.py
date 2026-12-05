@@ -1180,7 +1180,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1284,6 +1284,33 @@ def main():
                     if ok and want_line not in text:
                         ok, info = False, "missing/different: " + want_line
                 report(f"disk {kind}", ok, info, text, err)
+        if want("homesave"):                     # /home saved to /disk/HOME (opt-in), restored by the next boot; and a full disk / cap
+            import fatcheck
+            def home_case(kind, mode, extra_cmd, name, info_ok, conf=False):
+                global SNAPSHOT
+                himg = Path(tmp) / f"ntos-home-{mode}-{kind}.img"
+                if conf:                                                                   # saving switched on by /config/storage.conf, as Settings does
+                    with_cmdline(IMG, f"disktest={mode}", himg, extra_files={"CONFIG/storage.conf": b"home=1" + bytes([10]) + b"cap=2048" + bytes([10])})
+                else:
+                    with_cmdline(IMG, f"disktest={mode} homesave{extra_cmd}", himg)
+                slow = kind == "bios-floppy"
+                tmo = a.timeout or (900 if slow else 180 if kind.startswith("uefi") else 120)
+                SNAPSHOT = "off"
+                try:
+                    t1, e1 = boot(kind, himg, 2, tmo, tmp, lambda t: "home write" in t or "PANIC" in t, a.verbose, f"home1-{mode}", stall=300 if slow else None)
+                    errs, tree, _ = fatcheck.check(himg.read_bytes(), strict=False)           # the image as the power cut left it
+                    t2, e2 = boot(kind, himg, 2, tmo, tmp, lambda t: "home verify" in t or "PANIC" in t, a.verbose, f"home2-{mode}", stall=300 if slow else None)
+                finally:
+                    SNAPSHOT = "on"
+                left = [k for k in tree if k.upper().endswith(".NEW")]
+                ok = "NTOS: home write ok" in t1 and "NTOS: home verify ok" in t2 and "NTOS: persist: home restored" in t2 and not errs and not left
+                info = info_ok if ok else ("write: " + ([l for l in t1.splitlines() if "home" in l] or ["no result"])[-1] + " | verify: " + ([l for l in t2.splitlines() if "home" in l] or ["no result"])[-1] + f" | fatcheck {errs[:2]} | leftovers {left[:2]}")
+                report(name, ok, info, t1 + t2, e1 + e2)
+            for kind in ("bios-floppy", "bios-q35", "bios-usb"):
+                home_case(kind, "home", "", f"home save {kind}", "boot 1 filled /home (dirs, 120 KB file, rename, delete, truncate) and waited for pending=0, power cut; boot 2 restored every file byte for byte; fatcheck clean")
+            home_case("bios-hdd", "home", "", "home save via storage.conf bios-hdd", "home=1 / cap=2048 in /config/storage.conf (no command-line flag) switched /home saving on; boot 2 restored every file; fatcheck clean", conf=True)
+            home_case("bios-hdd", "homedisk", "", "home save disk space runs out bios-hdd", "4 x 250 KiB into ~840 KB free (no cap): the 128 KiB /config reserve held, the files that did not fit were refused (state FULL), a /config save still landed; boot 2 restored what was saved; fatcheck clean")
+            home_case("bios-hdd", "homefull", " homecap=300", "home save full disk bios-hdd", "300 KiB cap: two 100 KiB files saved, the 200 KiB one refused (state FULL), a /config save still landed; boot 2 restored exactly those; fatcheck clean")
         if want("persist"):                      # data written by one boot is there after the next one (disk image NOT in snapshot mode)
             global SNAPSHOT
             for kind in DISK_KINDS + ("bios-floppy",):
@@ -1633,6 +1660,29 @@ def main():
             report("add-ons (installed at start from /disk/ADDONS, Snake from the start menu) + Alt+PrtSc", ok,
                    f"GAMES.NPK {len(npk)} bytes; installed at start; Snake started from the start menu and played; Alt+PrtSc {shot.group(1)}x{shot.group(2)}" if ok else
                    f"log: {[l for l in text.splitlines() if 'addons' in l or 'snake' in l or 'add-on' in l][-6:]}", text, err)
+        if want("homeui"):                       # Settings > Storage > "Save my files": storage.conf home=1 reaches the kernel
+            def tick(m):
+                time.sleep(1.5)
+                m.move_abs(34, 742)                                      # start button
+                time.sleep(0.3)
+                m.click()
+                time.sleep(1.0)
+                m.move_abs(94, 402)                                      # "Settings"
+                m.click()
+                time.sleep(2.5)
+                for _ in range(7):                                       # Appearance ... Display > Storage
+                    m.cmd("sendkey down", 0.3)
+                time.sleep(1.0)
+                m.move_abs(256, 454)                                     # the "Save my files" box (first window: top left)
+                time.sleep(0.3)
+                m.click()
+            text, err = boot("bios-floppy", IMG, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: persist: /home saving is on" in t, a.verbose, "homeui",
+                             script=("NTOS: desktop ok", tick))
+            ok = "NTOS: settings: saving /home on" in text and "NTOS: persist: /home saving is on" in text
+            report("Settings > Storage > Save my files (storage.conf reaches the kernel)", ok,
+                   "box ticked; /config/storage.conf home=1; kernel: /home saving is on" if ok else
+                   f"log: {[l for l in text.splitlines() if 'home' in l or 'settings' in l][-5:]}", text, err)
         if want("paint"):                        # Paint from the start menu: draw with the mouse, Ctrl+S + Enter saves /home/picture.png
             def draw(m):
                 time.sleep(1.5)
