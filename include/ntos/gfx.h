@@ -91,7 +91,9 @@ enum ntos_event_type {
     NTOS_EV_REDRAW,        /* compositor lost contents, present everything */
     NTOS_EV_TIMER,
     NTOS_EV_MEDIA,         /* desktop shell only: a removable medium came or went. button = NTOS_MEDIA_INSERTED / _REMOVED / _EJECTED,
-                              key = media id (SYS_MEDIA_LIST; the entry of a removed medium stays listed with NTOS_MEDIA_GONE for ~30 s). window = -1 */
+                              key = media id (SYS_MEDIA_LIST; the entry of a removed medium stays listed with NTOS_MEDIA_GONE for ~30 s). window = -1.
+                              An entry with NTOS_MEDIA_BOOT: REMOVED/EJECTED = "NTOS disk removed, saves are waiting"
+                              (SYS_PERSIST_STATUS.pending), INSERTED = "NTOS disk is back" (a new entry id) */
 };
 
 #define NTOS_MOD_SHIFT 0x1
