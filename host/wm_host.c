@@ -262,6 +262,14 @@ static long env_io_write(void *ctx, int hd, const char *buf, size_t n)
 }
 static int env_io_pid(void *ctx, int hd) { (void)ctx; return hd == 3 ? 77 : -1; }
 static void env_io_stop(void *ctx, int hd) { struct hostwm *h = ctx; if (hd == 3) h->io.stops++; }
+static int env_media_eject(void *ctx, const char *mount)
+{
+    struct hostwm *h = ctx;
+    snprintf(h->ejected, sizeof h->ejected, "%s", mount);
+    if (strcmp(mount, "/usb")) return -NTOS_ENOENT;
+    hostfs_remove_disk(mount);                       /* as the kernel unmounts it */
+    return 0;
+}
 
 static int env_proc_list(void *ctx, struct ntos_proc_info *out, int max)
 {
@@ -334,6 +342,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.dev_list = env_dev_list;
     h->env.proc_list = env_proc_list; h->env.proc_kill = env_proc_kill; h->env.mem_info = env_mem_info;
     h->env.io_start = env_io_start; h->env.io_read = env_io_read; h->env.io_write = env_io_write; h->env.io_pid = env_io_pid; h->env.io_stop = env_io_stop;
+    h->env.media_eject = env_media_eject;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
     h->icfg.speed = 5; h->icfg.accel = 1; h->icfg.dblclick_ms = NTOS_DBLCLICK_DEFAULT;

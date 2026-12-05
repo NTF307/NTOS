@@ -205,6 +205,25 @@ static void drv_init(void)
     strcpy(d->name, "home"); strcpy(d->path, "/home"); d->total = g_ram_total / 4; d->used_slot = 1;
 }
 
+/* a disk volume (a USB stick at /usb in the tests): listed with FS_DRV_DISK, not part of the RAM budget */
+int hostfs_add_disk(const char *name, const char *path, uint64_t total)
+{
+    for (int i = 0; i < FS_DRIVES_MAX; i++)
+        if (!g_drv[i].used_slot) {
+            memset(&g_drv[i], 0, sizeof g_drv[i]);
+            snprintf(g_drv[i].name, sizeof g_drv[i].name, "%s", name); snprintf(g_drv[i].path, sizeof g_drv[i].path, "%s", path);
+            g_drv[i].total = total; g_drv[i].flags = FS_DRV_DISK; g_drv[i].used_slot = 1;
+            return 0;
+        }
+    return -1;
+}
+int hostfs_remove_disk(const char *path)
+{
+    for (int i = 0; i < FS_DRIVES_MAX; i++)
+        if (g_drv[i].used_slot && (g_drv[i].flags & FS_DRV_DISK) && !strcmp(g_drv[i].path, path)) { g_drv[i].used_slot = 0; return 0; }
+    return -1;
+}
+
 static int drv_find(const char *name)
 {
     for (int i = 0; i < FS_DRIVES_MAX; i++) if (g_drv[i].used_slot && !strcmp(g_drv[i].name, name)) return i;
@@ -230,7 +249,7 @@ static int h_drives(void *c, struct fs_drive *out, int max)
         o->used = drv_used(c, &g_drv[i]);
         if (o->used > o->total) o->used = o->total;
         o->free = o->total - o->used;
-        if (!(o->flags & FS_DRV_RESERVED) && !(o->flags & FS_DRV_RO) && o->free > g_ram_free) o->free = g_ram_free;
+        if (!(o->flags & (FS_DRV_RESERVED | FS_DRV_RO | FS_DRV_DISK)) && o->free > g_ram_free) o->free = g_ram_free;
     }
     return n;
 }
@@ -238,7 +257,7 @@ static int h_drives(void *c, struct fs_drive *out, int max)
 static uint64_t drv_limits(int skip)
 {
     uint64_t t = 0;
-    for (int i = 0; i < FS_DRIVES_MAX; i++) if (i != skip && g_drv[i].used_slot && !(g_drv[i].flags & FS_DRV_RO)) t += g_drv[i].total;
+    for (int i = 0; i < FS_DRIVES_MAX; i++) if (i != skip && g_drv[i].used_slot && !(g_drv[i].flags & (FS_DRV_RO | FS_DRV_DISK))) t += g_drv[i].total;
     return t;
 }
 

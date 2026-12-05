@@ -119,6 +119,8 @@ struct app_env {
     long (*io_write)(void *ctx, int h, const char *buf, size_t n);
     int  (*io_pid)(void *ctx, int h);
     void (*io_stop)(void *ctx, int h);
+    /* optional: "safe to remove" for a USB stick mounted at mount ("/usb"): flush, unmount (SYS_MEDIA_EJECT). 0 or -NTOS_E* */
+    int  (*media_eject)(void *ctx, const char *mount);
 };
 
 /* menu bar / popup menu items */

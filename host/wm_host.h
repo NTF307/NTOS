@@ -55,6 +55,7 @@ struct hostwm {
     char last_launch[112];
     char media_text[80], media_path[24], opened_path[64];    /* fake media toast text; the folder a toast click opened */
     uint32_t media_id;
+    char ejected[24];                                 /* last media_eject mount */
     struct ntos_rect shot_area;                       /* last screenshot: 0 x 0 = whole screen */
     struct fakeapp apps[HOSTWM_MAX_APPS];
     int napps;

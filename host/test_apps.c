@@ -1214,6 +1214,31 @@ static void test_media_toast(void)
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
 }
 
+/* Files > This PC: a USB stick (a disk volume at /usb) has Open / Eject on right-click; RAM drives and /disk have no menu */
+static void test_files_eject(void)
+{
+    fresh(&ntos_theme_light);
+    H.fs.mkdir(H.fs.ctx, "/usb");
+    CHECK(hostfs_add_disk("usb", "/usb", 8u << 20) == 0);
+    struct app *a = hostwm_launch_app(&H, "files", "/");
+    hostwm_settle(&H);
+    hostwm_press(&H, 0x2A, 0); hostwm_settle(&H);                                        /* This PC */
+    CHECK(title_is(a, "This PC - Files"));
+    int y0 = APP_MENUBAR_H + 44 + 38;
+    hostwm_app_click(&H, a, 200, y0 + 0 * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);   /* root: no menu */
+    CHECK(a->nov == 0);
+    hostwm_app_click(&H, a, 200, y0 + 3 * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);   /* usb: Open / Eject */
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MENU);
+    shot("files_eject_menu");
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && !strcmp(H.ejected, "/usb"));
+    char dir[FS_PATH_MAX]; int cnt, sel, ro;
+    files_info(a, dir, sizeof dir, &cnt, &sel, &ro);
+    CHECK(cnt == 3);                                                                      /* the stick is gone from the list */
+    hostwm_app_click(&H, a, 200, y0 + 3 * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);   /* below the last row: nothing */
+    CHECK(a->nov == 0);
+}
+
 static void test_zip(void)
 {
     fresh(&ntos_theme_light);
@@ -3724,6 +3749,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_addon_settings();
     test_snake();
     test_media_toast();
+    test_files_eject();
     test_settings();
     test_wallpaper();
     test_screenshot();
