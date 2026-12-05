@@ -43,7 +43,6 @@ static inline int16_t sat(int32_t v) { return v > 32767 ? 32767 : v < -32768 ? -
 
 void audiodev_fill(struct ntos_audiodev *dev, int16_t *buf, uint32_t frames)
 {
-    (void)dev;
     spin_lock(&amx);
 
     for (uint32_t i = 0; i < frames; i++) {
@@ -68,8 +67,9 @@ void audiodev_fill(struct ntos_audiodev *dev, int16_t *buf, uint32_t frames)
             uint32_t adv = s->pos >> 16;
             if (adv) { uint32_t a = adv > avail ? avail : adv; s->pos &= 0xFFFF; s->rd += a; s->played += a; }
         }
-        buf[2 * i] = sat(l * (int32_t)master / 100);
-        buf[2 * i + 1] = sat(r * (int32_t)master / 100);
+        uint32_t mv = dev && dev->hw_volume ? 100 : master;                 /* a device with hardware volume applies the master itself */
+        buf[2 * i] = sat(l * (int32_t)mv / 100);
+        buf[2 * i + 1] = sat(r * (int32_t)mv / 100);
     }
     for (int k = 0; k < MAX_STREAMS; k++) {
         struct astream *s = &st[k];
@@ -194,7 +194,7 @@ int64_t audio_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uin
         uint32_t v = a1 > 100 ? 100 : (uint32_t)a1;
         if ((int)a0 < 0) {
             spin_lock(&amx); master = v; spin_unlock(&amx);
-            if (adev && adev->ops->set_volume) adev->ops->set_volume(adev, 100);   /* hardware stays at unity: the mixer scales */
+            if (adev && adev->ops->set_volume) adev->ops->set_volume(adev, adev->hw_volume ? (uint8_t)v : 100);   /* else hardware stays at unity: the mixer scales */
             return 0;
         }
         struct file *f = fd_get(p, (int)a0);
@@ -237,4 +237,14 @@ void audio_media_key(uint8_t usage)
     uint32_t v = master;
     spin_unlock(&amx);
     kprintf("NTOS: audio: volume %u%%\n", v);
+    if (adev->hw_volume && adev->ops->set_volume) adev->ops->set_volume(adev, (uint8_t)v);
+}
+
+/* A driver with hw_volume calls this once its device is ready: sends the current master volume to it. */
+void audio_sync_volume(struct ntos_audiodev *dev)
+{
+    spin_lock(&amx);
+    uint32_t v = master;
+    spin_unlock(&amx);
+    if (dev->hw_volume && dev->ops->set_volume) dev->ops->set_volume(dev, (uint8_t)v);
 }

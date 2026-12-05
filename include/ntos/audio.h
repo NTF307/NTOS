@@ -28,6 +28,9 @@ struct ntos_audiodev {
     const struct ntos_audiodev_ops *ops;
     void *priv;
     uint32_t period_frames;   /* frames per period the driver requests */
+    uint8_t  hw_volume;       /* set: the device applies the master volume itself (set_volume gets the master percent, mute = 0)
+                                 and the mixer skips its own master scaling; per-stream volume still applies. Clear: the mixer scales
+                                 and set_volume is only told 100 (unity). */
 };
 
 int audiodev_register(struct ntos_audiodev *dev);

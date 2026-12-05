@@ -10,6 +10,7 @@
  * GET_RES; 0% mutes). The ops run in the caller's thread: control transfers on endpoint 0 do not touch the isochronous ring. */
 #include "usb.h"
 #include <ntos/audio.h>
+#include "../vfs.h"
 
 #define NSLOTS 96                                  /* 1 ms packets in flight: the output latency, and how long the controller thread may stall (it shares the CPU with busy threads: gaps of 30 ms were seen) */
 #define FRAMES 48                                  /* frames per packet at 48 kHz */
@@ -226,7 +227,8 @@ static void uac_start(struct usb_dev *d, const struct usb_iface *ifc, void *priv
     }
     adev.priv = u;
     read_volume_range(u);
-    uac_hw_volume(u, 100);                                                  /* the mixer scales: the device starts at its loudest, unmuted */
+    adev.hw_volume = u->unit != 0;                                          /* the device applies the master volume (else the mixer scales) */
+    audio_sync_volume(&adev);
     u->running = 1;
     u->pipe->defer_kick = 1;                                                /* fill the whole ring first: the controller must never find it empty */
     for (int i = 0; i < NSLOTS; i++) queue_slot(u);
@@ -244,7 +246,7 @@ static void uac_disconnect(struct usb_dev *d, void *priv)
     u->dev = 0;
     if (u->pipe) u->pipe->done = 0;
     if (u->pcm) dma_free(u->pcm, u->pcm_size);
-    if (registered && adev.priv == u) adev.priv = 0;                        /* the mixer keeps the (dead) device: there is no unregister */
+    if (registered && adev.priv == u) { adev.priv = 0; adev.hw_volume = 0; }                        /* the mixer keeps the (dead) device: there is no unregister */
     kfree(u);
 }
 

@@ -1936,6 +1936,25 @@ def main():
             report("mediakeys bios-floppy", ok,
                    "Volume -/-/Mute/Mute/+ gave 95 90 0 90 95 %; PS/2 IntelliMouse Explorer (back/forward buttons) detected"
                    if ok else f"volumes {vols}, 5-button mouse {'5-button' in text}", text, err)
+        if want("mediakeys"):                                   # USB audio with hardware volume: the master reaches the feature unit
+            wav = Path(tmp) / "cap-media-usb.wav"
+
+            def ukeys(m):
+                time.sleep(1.0)
+                for k in ["volumedown"] * 10 + ["audiomute", "audiomute"]:
+                    m.cmd("sendkey " + k, 0.3)
+                time.sleep(1.5)
+            text, err = boot("bios-floppy", IMG, 1, a.timeout or 90, tmp,
+                             lambda t: "PANIC" in t or t.count("NTOS: audio: volume") >= 12, a.verbose, "mediakeys-usb",
+                             extra=audio_args("usb-audio", wav), script=(r"NTOS: desktop ok", ukeys))
+            hw = re.findall(r"NTOS: usb audio: hardware volume (\d+)% -> (-?\d+)/256 dB \(range (-?\d+)\.\.(-?\d+) step (\d+)\)(.*)", text)
+            pcts = [int(x[0]) for x in hw]
+            h50 = [x for x in hw if x[0] == "50"]
+            want_seq = [100] + list(range(95, 49, -5)) + [0, 50]
+            ok = pcts == want_seq and not any(x[5].strip() for x in hw) and h50 and int(h50[0][2]) < int(h50[0][1]) < min(int(h50[0][3]), 0)
+            report("mediakeys usb-audio bios-floppy", bool(ok),
+                   f"master 100 -> 50 (10 steps), mute, unmute: {len(hw)} hardware volume requests, 50% = {h50[0][1]}/256 dB inside {h50[0][2]}..0"
+                   if ok else f"hardware volume lines {pcts} (wanted {want_seq}); refusals {[x[5] for x in hw if x[5].strip()]}", text, err)
         if want("tls"):
             if not internet_up():
                 print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")
