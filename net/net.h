@@ -82,6 +82,9 @@ typedef struct net_stack net_t;
 /* ---- lifecycle ---- */
 net_t *net_create(const struct net_backend *be, struct ntos_netdev *dev, const struct net_config *cfg);
 void   net_destroy(net_t *n);
+/* Move the stack to another NIC (hot-unplug / replug): sockets stay, the address is dropped, the ARP cache and queued frames are
+ * flushed. The caller restarts configuration (net_use_dhcp or net_set_static). */
+void   net_set_dev(net_t *n, struct ntos_netdev *dev);
 /* Start DHCP (unless cfg.no_dhcp). Call once the link is up. */
 void   net_up(net_t *n);
 /* Static configuration (host-order-agnostic: *_be values). dns2 may be 0. */

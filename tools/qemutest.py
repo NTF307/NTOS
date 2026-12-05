@@ -728,6 +728,14 @@ class MockWeb:
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
                     return
+                if h.path == "/blob.bin":                       # not displayable: the error page offers Save to /disk
+                    body = b"NTOSBLOB" * 375
+                    h.send_response(200)
+                    h.send_header("Content-Type", "application/octet-stream")
+                    h.send_header("Content-Length", str(len(body)))
+                    h.end_headers()
+                    h.wfile.write(body)
+                    return
                 if h.path == "/secret":
                     ok = "login=tok123" in h.headers.get("Cookie", "")
                     h.reply(b"<html><body><h1>" + (b"Secret page for alice" if ok else b"Not logged in") + b"</h1></body></html>")
@@ -807,14 +815,23 @@ def check_browserforms(text, mock, shots):
         return False, "/secret got cookies %r, expected the login cookie" % sec
     if "s3cret" in text:
         return False, "the password appeared in the serial output"
-    if "NTOS: browser error" in text:
-        return False, "browser reported an error: " + re.search(r"^NTOS: browser error.*$", text, re.M).group(0)
+    errs = re.findall(r"^NTOS: browser error (.*)$", text, re.M)
+    if len(errs) != 1 or "cannot display" not in errs[0]:
+        return False, "expected exactly one browser error (the octet-stream), got %r" % errs
+    saved = text.count("NTOS: browser download saved")
+    nodisk = text.count("NTOS: browser download Not saved: no /disk")          # a machine without /disk: the browser refuses (never writes /config)
+    if saved + nodisk != 1:
+        return False, "download of /blob.bin: saved %d, refused for lack of /disk %d" % (saved, nodisk)
+    if mock.hits.count("/blob.bin") != 1 + saved:
+        return False, "/blob.bin should be requested %d time(s) (view attempt, then Save when /disk exists), got %d" % (1 + saved, mock.hits.count("/blob.bin"))
     if text.count("NTOS: browser form post") != 1 or text.count("NTOS: browser form get") != 1:
         return False, "expected one form get and one form post log line"
     t = read_ppm(shots["typed"])
     if count_color(t, (0, 0, 0), 60, (0, 0, t[0], t[1] - 60)) < 100:
         return False, "typed page: no dark text on screen"
-    return True, "search field typed + Enter -> GET /html/?q=ntos+kernel; login POST (urlencoded) set a cookie used by /secret; back did not resend; password not in serial"
+    if text.count("NTOS: browser bookmark added") != 2 or text.count("NTOS: browser bookmark removed") != 1:
+        return False, "Ctrl+D x3 should add, remove, add: got %d added, %d removed" % (text.count("NTOS: browser bookmark added"), text.count("NTOS: browser bookmark removed"))
+    return True, "bookmarks add/remove; search field typed + Enter -> GET /html/?q=ntos+kernel; login POST (urlencoded) set a cookie used by /secret; back did not resend; password not in serial"
 
 
 def check_browser(text, mock, shots):
@@ -939,6 +956,7 @@ def check_restart(text):
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
+    "usb-audio": ["-device", "qemu-xhci,id=xhci", "-device", "usb-audio,bus=xhci.0,audiodev=snd0"],
 }
 
 
@@ -1781,7 +1799,7 @@ def main():
                     del mock.hits[:]
                     del mock.posts[:]
                     del mock.cookies[:]
-                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin")}
+                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin", "bookmarks", "errpage")}
                     state = {"done": False}
                     logp = Path(tmp) / f"browserforms-{kind}.log"
 
@@ -1790,6 +1808,15 @@ def main():
                         while time.time() < end:
                             if len(re.findall(r"^NTOS: browser page ready$", logp.read_text(errors="replace"), re.M)) >= n:
                                 time.sleep(1.0)
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def waitlog(pat, n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M)) >= n:
+                                time.sleep(0.5)
                                 return True
                             time.sleep(0.25)
                         return False
@@ -1823,6 +1850,18 @@ def main():
                         ready(5)
                         m.cmd("sendkey alt-left", 0.5)                    # back to the POST result: must not be sent again
                         ready(6)
+                        for _ in range(3):                                # Ctrl+D: bookmark added, removed, added again
+                            m.cmd("sendkey ctrl-d", 0.7)
+                        m.cmd("sendkey ctrl-b", 0.5)                      # the list opens
+                        m.screendump(shots["bookmarks"])
+                        m.cmd("sendkey esc", 0.3)
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/blob.bin")
+                        m.cmd("sendkey ret", 0.5)
+                        waitlog("NTOS: browser error", 1)
+                        m.screendump(shots["errpage"])
+                        m.cmd("sendkey ctrl-s", 0.5)                      # Save to /disk
+                        waitlog("NTOS: browser download", 1)
                         time.sleep(1.0)
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
@@ -1841,6 +1880,9 @@ def main():
                 ("intel-hda", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("ac97", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("ac97", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("intel-hda", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "uefi", "wav", lambda w: analyze_wav(w, 800), "WAV file (22.05 kHz mono)"),

@@ -19,7 +19,7 @@ static struct ntos_rect r_reload(void) { return ntos_rect_make(PAD + 154, 6, 72,
 static struct ntos_rect r_addr(const struct app *a)
 {
     int x = PAD + 234;
-    return ntos_rect_make(x, 6, a->content.w - x - PAD, BTN_H);
+    return ntos_rect_make(x, 6, a->content.w - x - 2 * PAD - 96, BTN_H);          /* leaves room for the Bookmarks button */
 }
 static struct ntos_rect r_find_field(void) { return ntos_rect_make(PAD, TB_H + 5, 240, 28); }
 static struct ntos_rect r_find_btn(int i) { return ntos_rect_make(PAD + 248 + i * 74, TB_H + 5, 68, 28); }
@@ -216,6 +216,16 @@ static void take_event(struct app *a, struct br_event *ev)
 {
     struct br *b = B(a);
     const struct b_mem *m = br_backend->mem;
+    if (ev->kind == BRE_DOWNLOAD) {
+        snprintf(b->status, sizeof b->status, "%s", ev->err);
+        {
+            char m[200];
+            snprintf(m, sizeof m, "NTOS: browser download %s", ev->err[0] == 'S' ? "saved" : ev->err);
+            log_msg(m);
+        }
+        app_invalidate(a);
+        return;
+    }
     if (ev->gen != b->gen) {                                        /* stale: release what it carries */
         if (ev->lay) { b_layout_free(ev->lay); m->free(m->ctx, ev->lay); }
         if (ev->pg) b_page_unref(ev->pg);
@@ -224,7 +234,7 @@ static void take_event(struct app *a, struct br_event *ev)
     if (ev->kind == BRE_ERROR) {
         b->loading = 0;
         if (!b->pg) { b->have_err = 1; snprintf(b->err, sizeof b->err, "%s", ev->err); }
-        snprintf(b->status, sizeof b->status, "Failed: %s", ev->err);
+        snprintf(b->status, sizeof b->status, "Failed: %s%s", ev->err, br_backend->download && strstr(ev->err, "cannot display") ? " - Ctrl+S saves it to /disk" : "");
         char msg[200];
         snprintf(msg, sizeof msg, "NTOS: browser error %s", ev->err);
         log_msg(msg);
@@ -336,6 +346,36 @@ static void centered(struct ntos_gc *gc, const struct ntos_rect *r, int dy, cons
     ntos_font_draw(gc, f, r->x + (r->w - w) / 2, r->y + r->h / 2 + dy, s, -1, col);
 }
 
+/* One line of advice for the usual failures (the message itself comes from the fetch layer). */
+static const char *err_hint(const char *e)
+{
+    if (strstr(e, "resolve") || strstr(e, "DNS") || strstr(e, "dns")) return "Check the address for typing mistakes.";
+    if (strstr(e, "connect") || strstr(e, "timed out") || strstr(e, "timeout")) return "Check the network connection (Settings > Network), then try again.";
+    if (strstr(e, "blocked")) return "A web page may not open files on this computer.";
+    if (strstr(e, "too large")) return "The page is bigger than this browser can hold in memory.";
+    if (strstr(e, "cannot display")) return "NTOS cannot show this kind of file.";
+    if (strstr(e, "scheme")) return "Only http, https and file addresses can be opened.";
+    if (strstr(e, "redirect")) return "The site keeps sending the browser in circles.";
+    return "Press F5 or choose Try again.";
+}
+
+/* The error page's two buttons: Try again, and Save to /disk (fetches the address as a file, for what the browser cannot show). */
+static struct ntos_rect err_btn(const struct ntos_rect *pr, int i)
+{
+    int w = 140, gap = 12, x0 = pr->x + (pr->w - (2 * w + gap)) / 2;
+    return ntos_rect_make(x0 + i * (w + gap), pr->y + pr->h / 2 + 44, w, NTOS_CTRL_H);
+}
+
+static int can_save(const struct br *b) { return br_backend->download && (!strncmp(b->want, "http://", 7) || !strncmp(b->want, "https://", 8)); }
+
+static void save_download(struct app *a)
+{
+    struct br *b = B(a);
+    if (!can_save(b)) { br_say(a, "Nothing to save here"); return; }
+    br_backend->download(br_backend->ctx, b->want);
+    br_say(a, "Saving to /disk...");
+}
+
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
 {
     struct br *b = B(a);
@@ -349,6 +389,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     app_button(a, gc, th, &rb, "Back", b->hpos > 0 ? 0 : NTOS_UI_DISABLED);
     app_button(a, gc, th, &rf, "Forward", b->hpos + 1 < b->nhist ? 0 : NTOS_UI_DISABLED);
     app_button(a, gc, th, &rr, b->loading ? "Stop" : "Reload", b->url[0] || b->loading ? 0 : NTOS_UI_DISABLED);
+    bm_paint_button(a, gc, th);
     struct ntos_rect ain = ntos_rect_inset(ra, 2);
     te_set_view(&b->addr, &ain);
     te_paint(&b->addr, gc, th, b->focus == F_ADDR && !a->nov, a->blink_on);
@@ -391,10 +432,13 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     } else {
         ntos_fill_rect(gc, &pr, th->surface);
         if (b->have_err) {
-            centered(gc, &pr, -34, fh, "This page can't be loaded", th->text);
-            centered(gc, &pr, 0, fui, b->err, th->text_dim);
-            struct ntos_rect tr = ntos_rect_make(pr.x + (pr.w - 140) / 2, pr.y + pr.h / 2 + 28, 140, NTOS_CTRL_H);
+            centered(gc, &pr, -62, fh, "This page can't be loaded", th->text);
+            centered(gc, &pr, -26, fui, b->url, th->text_dim);
+            centered(gc, &pr, -4, fui, b->err, th->danger);
+            centered(gc, &pr, 20, fui, err_hint(b->err), th->text_dim);
+            struct ntos_rect tr = err_btn(&pr, 0), sv = err_btn(&pr, 1);
             app_button(a, gc, th, &tr, "Try again", NTOS_UI_DEFAULT);
+            app_button(a, gc, th, &sv, "Save to /disk", can_save(b) ? 0 : NTOS_UI_DISABLED);
         } else if (b->loading) {
             centered(gc, &pr, -8, fui, "Loading...", th->text_dim);
         } else {
@@ -413,6 +457,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     struct ntos_rect sold = ntos_gc_push_clip(gc, &sc);
     ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, sr.w - 20, th->text_dim);
     ntos_gc_restore_clip(gc, sold);
+    bm_paint(a, gc, th);
 }
 
 /* ---- events ------------------------------------------------------------------------------------------------------ */
@@ -551,13 +596,19 @@ static int event(struct app *a, const struct ntos_event *e)
         }
         if (b->have_err && !b->lay) {
             struct ntos_rect pr = r_page(a, b);
-            struct ntos_rect tr = ntos_rect_make(pr.x + (pr.w - 140) / 2, pr.y + pr.h / 2 + 28, 140, NTOS_CTRL_H);
+            struct ntos_rect tr = err_btn(&pr, 0), sv = err_btn(&pr, 1);
             if (ntos_rect_contains(&tr, e->x, e->y) && b->want[0]) { start_nav(a, b->want, 0, -1); return 1; }
+            if (ntos_rect_contains(&sv, e->x, e->y) && can_save(b)) { save_download(a); return 1; }
         }
     }
     if ((e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_UP) && (b->focus == F_ADDR || b->focus == F_FIND) && !b->selecting) {
         struct textedit *t = b->focus == F_ADDR ? &b->addr : &b->find;
         if (t->drag) { te_event(t, e, a->now); app_invalidate(a); return 1; }
+    }
+    if (bm_mouse(a, e)) return 1;
+    if (e->type == NTOS_EV_MOUSE_DOWN && (e->button == NTOS_BTN_BACK || e->button == NTOS_BTN_FORWARD)) {      /* mouse side buttons */
+        go_hist(a, e->button == NTOS_BTN_BACK ? -1 : 1);
+        return 1;
     }
     if (e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_MOUSE_UP || e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_WHEEL) {
         if (bf_mouse(a, e)) return 1;
@@ -575,6 +626,10 @@ static int event(struct app *a, const struct ntos_event *e)
     int ctrl = (e->mods & NTOS_MOD_CTRL) != 0, alt = (e->mods & NTOS_MOD_ALT) != 0, shift = (e->mods & NTOS_MOD_SHIFT) != 0;
     int ch = (int)e->codepoint;
     /* global shortcuts */
+    if (bm_key(a, e)) return 1;
+    if (ctrl && (ch == 's' || ch == 'S' || e->key == 0x16)) { save_download(a); return 1; }                                             /* Ctrl+S */
+    if (ctrl && (ch == 'd' || ch == 'D' || e->key == 0x07)) { bm_toggle_page(a); return 1; }                                          /* Ctrl+D */
+    if (ctrl && (ch == 'b' || ch == 'B' || e->key == 0x05)) { bm_toggle(a); return 1; }                                                                  /* Ctrl+B */
     if (ctrl && (e->key == 0x0F || ch == 'l' || ch == 'L')) { b->focus = F_ADDR; te_select_all(&b->addr); app_invalidate(a); return 1; }   /* Ctrl+L */
     if (ctrl && (e->key == 0x09 || ch == 'f' || ch == 'F')) { open_find(a); return 1; }                                                      /* Ctrl+F */
     if (e->key == KEY_F5 || (ctrl && e->key == 0x15)) { reload(a); return 1; }                                                            /* F5, Ctrl+R */
@@ -676,6 +731,7 @@ static void done(struct app *a)
     if (br_backend) br_backend->cancel(br_backend->ctx);
     drop_page(a);
     bf_free(a);
+    bm_free(a);
     if (b->te_ok) { te_free(&b->addr); te_free(&b->find); }
 }
 
