@@ -127,6 +127,9 @@ struct app_env {
     /* optional: the NTOS_MEDIA_* flags of the medium mounted at mount (SYS_MEDIA_LIST), -NTOS_ENOENT if it is not listed.
      * The NTOS disk ("/disk") is listed (NTOS_MEDIA_BOOT) only on a floppy or USB stick; its eject is asynchronous (BUSY) */
     int  (*media_flags)(void *ctx, const char *mount);
+    /* optional: cancel a running eject of the NTOS disk (SYS_MEDIA_EJECT with NTOS_MEDIA_EJECT_CANCEL). 0, -NTOS_ENOENT (none
+     * running) or -NTOS_EBUSY (already unmounting: too late) */
+    int  (*media_eject_cancel)(void *ctx, const char *mount);
     /* optional: count as user input now, so the screen does not lock while something is being watched (SYS_INPUT_IDLE) */
     void (*keep_awake)(void *ctx);
 };

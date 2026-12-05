@@ -278,6 +278,14 @@ static int env_media_eject(void *ctx, const char *mount)
     return 0;
 }
 
+static int env_media_eject_cancel(void *ctx, const char *mount)
+{
+    struct hostwm *h = ctx;
+    if (strcmp(mount, "/disk") || !h->boot_busy) return -NTOS_ENOENT;
+    h->boot_busy = 0; h->eject_cancels++;
+    return 0;
+}
+
 static int env_media_flags(void *ctx, const char *mount)
 {
     struct hostwm *h = ctx;
@@ -361,6 +369,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.io_start = env_io_start; h->env.io_read = env_io_read; h->env.io_write = env_io_write; h->env.io_pid = env_io_pid; h->env.io_stop = env_io_stop;
     h->env.media_eject = env_media_eject;
     h->env.media_flags = env_media_flags;
+    h->env.media_eject_cancel = env_media_eject_cancel;
     h->env.keep_awake = env_keep_awake;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */

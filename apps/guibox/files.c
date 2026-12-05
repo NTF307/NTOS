@@ -7,7 +7,7 @@
 #include "../../gui/icons.h"
 #include "../../gui/app/zip.h"
 
-enum { C_OPEN = 1, C_UP, C_NEWDIR, C_RENAME, C_DELETE, C_COPY, C_PASTE, C_REFRESH, C_CLOSE, C_PC, C_CUT, C_EXTRACT, C_COMPRESS, C_EJECT };
+enum { C_OPEN = 1, C_UP, C_NEWDIR, C_RENAME, C_DELETE, C_COPY, C_PASTE, C_REFRESH, C_CLOSE, C_PC, C_CUT, C_EXTRACT, C_COMPRESS, C_EJECT, C_EJECT_CANCEL };
 enum { D_NEWDIR = 1, D_RENAME, D_DELETE, D_ERROR };
 
 #define TOOL_H 44
@@ -48,6 +48,7 @@ static const struct app_menu_item CTX_ITEM[] = {
     { "Delete", "Delete", C_DELETE, 0, 0 }, { "Compress to ZIP", 0, C_COMPRESS, 0, 0 },
 };
 static const struct app_menu_item CTX_DRIVE[] = { { "Open", "Enter", C_OPEN, 0, 0 }, { "Eject", 0, C_EJECT, 0, 0 } };
+static const struct app_menu_item CTX_EJECTING[] = { { "Open", "Enter", C_OPEN, 0, 0 }, { "Cancel eject", 0, C_EJECT_CANCEL, 0, 0 } };
 static const struct app_menu_item CTX_ZIP[] = {
     { "Extract here", "Enter", C_EXTRACT, 0, 0 }, { "Rename", "F2", C_RENAME, 0, 0 }, { "Cut", "Ctrl+X", C_CUT, 0, 0 },
     { "Copy", "Ctrl+C", C_COPY, 0, 0 }, { "Delete", "Delete", C_DELETE, 0, 0 },
@@ -83,6 +84,23 @@ static int ejectable(struct app *a, int i)
     if (strcmp(f->drv[i].path, "/disk") || !a->env->media_flags) return 0;
     int fl = a->env->media_flags(a->env->ctx, "/disk");
     return fl >= 0 && (fl & NTOS_MEDIA_BOOT) && !(fl & NTOS_MEDIA_BUSY);
+}
+
+static int ejecting(struct app *a, int i)             /* the NTOS disk, its eject still saving (cancellable) */
+{
+    struct fl *f = FL(a);
+    if (!a->env->media_flags || !a->env->media_eject_cancel || !f->pc || i < 0 || i >= f->ndrv || strcmp(f->drv[i].path, "/disk")) return 0;
+    int fl = a->env->media_flags(a->env->ctx, "/disk");
+    return fl >= 0 && (fl & NTOS_MEDIA_BOOT) && (fl & NTOS_MEDIA_BUSY);
+}
+
+static void eject_cancel(struct app *a, int i)
+{
+    if (!ejecting(a, i)) return;
+    int r = a->env->media_eject_cancel(a->env->ctx, "/disk");
+    if (r == -NTOS_EBUSY) app_msgbox(a, 0, "Eject", "Too late to cancel: the NTOS disk is being closed. Wait for the message that it can be taken out.", "OK", 0, 0);
+    else if (r < 0 && r != -NTOS_ENOENT) app_msgbox(a, 0, "Eject", "Could not cancel the eject.", "OK", 0, 0);
+    load_pc(a);
 }
 
 static void eject(struct app *a, int i)
@@ -325,6 +343,7 @@ static void command(struct app *a, int cmd)
     case C_PC: load_pc(a); break;
     case C_EXTRACT: if (e) extract_entry(a, f->sel); break;
     case C_EJECT: eject(a, f->sel); break;
+    case C_EJECT_CANCEL: eject_cancel(a, f->sel); break;
     case C_COMPRESS: if (e) compress_entry(a, f->sel); break;
     case C_UP: {
         char up[FS_PATH_MAX];
@@ -592,7 +611,7 @@ static int event(struct app *a, const struct ntos_event *e)
                 }
             } else if (e->button == NTOS_BTN_RIGHT) {
                 f->sel = i;
-                if (f->pc) { if (i >= 0 && ejectable(a, i)) app_popup_menu(a, e->x, e->y, CTX_DRIVE, 2); } else if (i >= 0 && fs_ext_is(f->ents[i].name, "zip")) app_popup_menu(a, e->x, e->y, CTX_ZIP, 5);
+                if (f->pc) { if (i >= 0 && ejectable(a, i)) app_popup_menu(a, e->x, e->y, CTX_DRIVE, 2); else if (i >= 0 && ejecting(a, i)) app_popup_menu(a, e->x, e->y, CTX_EJECTING, 2); } else if (i >= 0 && fs_ext_is(f->ents[i].name, "zip")) app_popup_menu(a, e->x, e->y, CTX_ZIP, 5);
                 else if (i >= 0) app_popup_menu(a, e->x, e->y, CTX_ITEM, 6); else app_popup_menu(a, e->x, e->y, CTX_BG, 3);
             }
             return 1;

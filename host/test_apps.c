@@ -1546,7 +1546,13 @@ static void test_files_eject(void)
     CHECK(H.boot_busy && a->nov == 1);                                                    /* "saving your changes first" */
     hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
     hostwm_app_click(&H, a, 200, y0 + ddisk * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
-    CHECK(a->nov == 0);                                                                   /* while it ejects: no second Eject */
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MENU);                                      /* while it ejects: Open / Cancel eject */
+    shot("files_eject_cancel_menu");
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(H.eject_cancels == 1 && !H.boot_busy && a->nov == 0);                          /* cancelled: no message, /disk stays */
+    hostwm_app_click(&H, a, 200, y0 + ddisk * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MENU);                                      /* Eject is offered again */
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
     H.boot_removable = H.boot_busy = 0;
     hostfs_remove_disk("/disk");
 }

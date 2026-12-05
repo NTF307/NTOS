@@ -46,7 +46,10 @@ static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, 
         if (mi[i].flags & NTOS_MEDIA_BOOT) {                     /* the NTOS disk itself: settings and /home saves wait for it */
             struct ntos_persist_status ps;
             int waiting = sys_call6(SYS_PERSIST_STATUS, (long)&ps, 0, 0, 0, 0, 0) == 0 ? (int)ps.pending : 0;
-            if (event == NTOS_MEDIA_INSERTED) {
+            if (event == NTOS_MEDIA_EJECT_FAILED) {
+                snprintf(text, tn, "Could not safely remove the NTOS disk");
+                snprintf(sub, sn, "Leave it in: NTOS keeps saving your changes to it as usual");
+            } else if (event == NTOS_MEDIA_INSERTED) {
                 snprintf(text, tn, "The NTOS disk is back");
                 if (waiting) snprintf(sub, sn, "Saving %d waiting change%s to it", waiting, waiting == 1 ? "" : "s");
             } else {

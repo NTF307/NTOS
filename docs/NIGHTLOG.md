@@ -267,6 +267,11 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     media_flags), so a PC that boots NTOS from a hard disk never shows a button that would fail. The toasts say what
     happens to your changes ("saved when you put it back"), because that is what people worry about when the disk
     NTOS started from goes away.
+65. **FAT12's lost cluster per 341 stays lost** (ntos-51's analysis): about 4 KiB on a floppy. The fix means a fixed write
+    order across two FAT sectors plus a reader that treats impossible links as end-of-chain, in the most delicate code,
+    and a disk other systems call damaged after a crash. 0.3% is cheaper than that risk.
+66. **Cancelling an NTOS-disk eject is a flag on the existing syscall** (NTOS_MEDIA_EJECT_CANCEL), not the magic mount
+    name "!/disk" first proposed: flags are explicit and old callers already pass 0.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
