@@ -197,6 +197,17 @@ static int env_extra_apps(void *ctx, struct shell_extra_app *out, int max)
     return k;
 }
 
+static int env_media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, char *path, size_t pn, char *sub, size_t sn)
+{
+    struct hostwm *h = ctx;
+    (void)sub; (void)sn;
+    if (id != h->media_id || !h->media_text[0]) return -1;
+    snprintf(text, tn, "%s%s", h->media_text, event == NTOS_MEDIA_REMOVED ? " was removed" : "");
+    snprintf(path, pn, "%s", event == NTOS_MEDIA_INSERTED ? h->media_path : "");
+    return 0;
+}
+static void env_open_path(void *ctx, const char *path) { struct hostwm *h = ctx; snprintf(h->opened_path, sizeof h->opened_path, "%s", path); }
+
 static int env_lock_has_password(void *ctx) { return ((struct hostwm *)ctx)->lock_pw[0] != 0; }
 static int env_lock_check(void *ctx, const char *pw) { struct hostwm *h = ctx; h->lock_checks++; return !strcmp(pw, h->lock_pw); }
 
@@ -329,7 +340,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

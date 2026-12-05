@@ -34,6 +34,45 @@ static int extra_apps(void *ctx, struct shell_extra_app *out, int max)
     return k;
 }
 
+/* NTOS_EV_MEDIA: what the toast says (SYS_MEDIA_LIST has the label and the mount point) */
+static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, char *path, size_t pn, char *sub, size_t sn)
+{
+    (void)ctx;
+    struct ntos_media_info mi[NTOS_MEDIA_MAX];
+    long n = sys_call6(SYS_MEDIA_LIST, (long)mi, NTOS_MEDIA_MAX, 0, 0, 0, 0);
+    for (long i = 0; i < n; i++) {
+        if (mi[i].id != id) continue;
+        const char *name = mi[i].label[0] ? mi[i].label : "USB stick";
+        if (event == NTOS_MEDIA_INSERTED && (mi[i].flags & NTOS_MEDIA_MOUNTED)) {
+            snprintf(text, tn, "%s is ready (%s)", name, mi[i].mount);
+            snprintf(path, pn, "%s", mi[i].mount);
+            struct ntos_stat st;
+            char ad[40];
+            snprintf(ad, sizeof ad, "%s/ADDONS", mi[i].mount);
+            if (sys_stat(ad, &st) == 0) snprintf(sub, sn, "It has add-ons: see Settings > Add-ons");
+        } else if (event == NTOS_MEDIA_INSERTED) {
+            snprintf(text, tn, "%s: no FAT volume, not opened", name);
+        } else if (event == NTOS_MEDIA_EJECTED) {
+            snprintf(text, tn, "%s can be taken out now", name);
+        } else {
+            snprintf(text, tn, "%s was removed", name);
+            snprintf(sub, sn, "Eject it first next time, so no write is lost");
+        }
+        char msg[128];
+        snprintf(msg, sizeof msg, "NTOS: desktop: toast: %s", text);
+        sys_debug_log(msg);
+        return 0;
+    }
+    return -1;
+}
+
+static void open_path(void *ctx, const char *path)
+{
+    (void)ctx;
+    const char *argv[3] = { "/sys/bin/files", path, 0 };
+    sys_spawn(argv[0], argv);
+}
+
 static void launch(void *ctx, const char *id)
 {
     if (id[0] == '/') {                                   /* an add-on app: only paths inside /addons */
@@ -284,7 +323,7 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps, media_text, open_path };
     afs_ok = ntos_fs_backend_init(&afs) == 0;
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");

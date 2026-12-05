@@ -42,6 +42,10 @@ struct shell_env {
     /* optional: apps of installed add-ons, asked each time the start menu opens; they are listed above About.
      * The id is passed to launch as it is (the desktop makes it an /addons path). Count. */
     int  (*extra_apps)(void *ctx, struct shell_extra_app *out, int max);
+    /* optional: NTOS_EV_MEDIA (a USB stick came or went): the toast's text, the folder a click opens ("" = none) and
+     * an optional second line. 0 = show a toast. open_path: open that folder (in Files). */
+    int  (*media_text)(void *ctx, uint32_t id, int event, char *text, size_t tn, char *path, size_t pn, char *sub, size_t sn);
+    void (*open_path)(void *ctx, const char *path);
 };
 #define SHELL_PW_MAX 63
 
@@ -67,6 +71,8 @@ struct shell {
     int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
     int lock_win;                          /* the lock screen (0 = unlocked) */
     char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
+    int toast_win; uint64_t toast_until;             /* the media toast (bottom right, 6 s) */
+    char toast_text[80], toast_path[24], toast_sub[64];
     struct shell_extra_app extra[SHELL_EXTRA_MAX];   /* add-on apps in the open start menu */
     int nextra;
     struct { int id; struct ntos_rect r; } task[SHELL_MAX_TASKS];

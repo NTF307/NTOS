@@ -326,6 +326,71 @@ static void menu_event(struct shell *s, const struct ntos_event *e)
     if (old != s->menu_hover || old == -2) draw_menu(s);
 }
 
+/* ------------------------------------------------------------------ toast (a removable medium came or went) */
+#define TOAST_W 340
+#define TOAST_H 68
+#define TOAST_MS 6000
+
+static void draw_toast(struct shell *s)
+{
+    struct ntos_surface surf; struct ntos_gc gc;
+    if (!get_gc(s, s->toast_win, &surf, &gc)) return;
+    const struct ntos_theme *th = s->th;
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cf = ntos_font_get(NTOS_FONT_CAPTION);
+    clear(&surf);
+    struct ntos_rect panel = ntos_rect_make(MENU_MARGIN, MENU_MARGIN, surf.width - 2 * MENU_MARGIN, surf.height - 2 * MENU_MARGIN);
+    ntos_shadow(&gc, &panel, 14, 0, 4, th->shadow, NULL);
+    ntos_round_rect(&gc, &panel, NTOS_WIN_RADIUS, th->menu_bg, th->menu_border);
+    struct ntos_rect bar = ntos_rect_make(panel.x, panel.y + 10, 4, panel.h - 20);
+    ntos_fill_rect(&gc, &bar, th->accent);
+    int w = panel.w - 28;
+    ntos_font_draw(&gc, f, panel.x + 16, panel.y + 12, s->toast_text, ntos_font_fit(f, s->toast_text, -1, w), th->text);
+    const char *sub = s->toast_path[0] ? "Click to open it in Files" : "It is safe to take it out";
+    if (s->toast_sub[0]) sub = s->toast_sub;
+    ntos_font_draw(&gc, cf, panel.x + 16, panel.y + panel.h - ntos_font_height(cf) - 12, sub, ntos_font_fit(cf, sub, -1, w), th->text_dim);
+    present(s, s->toast_win);
+}
+
+static void close_toast(struct shell *s)
+{
+    if (!s->toast_win) return;
+    s->wm.destroy(s->wm.ctx, s->toast_win);
+    s->toast_win = 0;
+}
+
+static void show_toast(struct shell *s)
+{
+    int w = TOAST_W + 2 * MENU_MARGIN, h = TOAST_H + 2 * MENU_MARGIN;
+    if (!s->toast_win) {
+        struct ntos_win_desc d = { "Notification", s->w - w + MENU_MARGIN - NTOS_SPACE_M, s->h - NTOS_TASKBAR_H - h + MENU_MARGIN - 6, w, h,
+                                   NTOS_WIN_TOPMOST | NTOS_WIN_TRANSPARENT | NTOS_WIN_NOFOCUS, 0 };
+        s->toast_win = s->wm.create(s->wm.ctx, &d);
+        if (s->toast_win < 0) { s->toast_win = 0; return; }
+    }
+    s->toast_until = (s->env.now_ms ? s->env.now_ms(s->env.ctx) : 0) + TOAST_MS;
+    draw_toast(s);
+}
+
+static void media_event(struct shell *s, const struct ntos_event *e)
+{
+    if (!s->env.media_text) return;
+    s->toast_text[0] = s->toast_path[0] = s->toast_sub[0] = 0;
+    if (s->env.media_text(s->env.ctx, (uint32_t)e->key, e->button, s->toast_text, sizeof s->toast_text, s->toast_path, sizeof s->toast_path,
+                          s->toast_sub, sizeof s->toast_sub) || !s->toast_text[0]) return;
+    s->toast_text[sizeof s->toast_text - 1] = s->toast_path[sizeof s->toast_path - 1] = s->toast_sub[sizeof s->toast_sub - 1] = 0;
+    show_toast(s);
+}
+
+static void toast_event(struct shell *s, const struct ntos_event *e)
+{
+    if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
+        char path[sizeof s->toast_path];
+        memcpy(path, s->toast_path, sizeof path);
+        close_toast(s);
+        if (path[0] && s->env.open_path) s->env.open_path(s->env.ctx, path);
+    } else if (e->type == NTOS_EV_CLOSE) close_toast(s);
+}
+
 /* ------------------------------------------------------------------ about window */
 static void draw_about(struct shell *s)
 {
@@ -580,6 +645,7 @@ static void screen_resized(struct shell *s)
     s->wm.screen_info(s->wm.ctx, &si);
     if (si.width == s->w && si.height == s->h) return;
     s->w = si.width; s->h = si.height;
+    close_toast(s);                                                    /* it was placed for the old size */
     s->wm.set(s->wm.ctx, s->bar, NTOS_WINP_SIZE, (uint64_t)(uint32_t)s->w | (uint64_t)NTOS_TASKBAR_H << 32);
     s->wm.set(s->wm.ctx, s->bar, NTOS_WINP_POS, (uint64_t)(uint32_t)(s->h - NTOS_TASKBAR_H) << 32);
     struct ntos_rect work = ntos_rect_make(0, 0, s->w, s->h - NTOS_TASKBAR_H);
@@ -733,6 +799,7 @@ void shell_set_theme(struct shell *s, const struct ntos_theme *th)
     if (s->about) draw_about(s);
     if (s->power_win) draw_power(s);
     if (s->lock_win) draw_lock(s);
+    if (s->toast_win) draw_toast(s);
 }
 
 void shell_set_clock24(struct shell *s, int clock24)
@@ -764,10 +831,13 @@ void shell_poll(struct shell *s)
     while (s->about && s->wm.next_event(s->wm.ctx, s->about, &e)) about_event(s, &e);
     while (s->power_win && s->wm.next_event(s->wm.ctx, s->power_win, &e)) power_event(s, &e);
     while (s->lock_win && s->wm.next_event(s->wm.ctx, s->lock_win, &e)) lock_event(s, &e);
+    while (s->toast_win && s->wm.next_event(s->wm.ctx, s->toast_win, &e)) toast_event(s, &e);
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e))
         if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) screenshot(s, (e.mods & NTOS_MOD_ALT) != 0);
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == 0x0F && (e.mods & NTOS_MOD_SUPER)) shell_lock(s);   /* Win+L */
+        else if (e.type == NTOS_EV_MEDIA) media_event(s, &e);
+    if (s->toast_win && s->env.now_ms && s->env.now_ms(s->env.ctx) >= s->toast_until) close_toast(s);
 
     if (s->wm.get_theme) {                                /* system theme changed (Settings) */
         uint32_t code = s->wm.get_theme(s->wm.ctx);

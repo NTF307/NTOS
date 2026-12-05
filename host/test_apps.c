@@ -1177,6 +1177,43 @@ static void test_snake(void)
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
 }
 
+/* the media toast: NTOS_EV_MEDIA reaches the desktop whatever is focused; a toast (no focus taken) bottom right, a click
+ * opens the stick in Files, it goes away by itself after 6 s; an unknown medium shows nothing */
+static void test_media_toast(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", NULL);
+    hostwm_settle(&H);
+    struct ntos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NTOS_EV_MEDIA; e.window = -1; e.button = NTOS_MEDIA_INSERTED; e.key = 7;
+    strcpy(H.media_text, "FOXSTICK is ready (/usb)"); strcpy(H.media_path, "/usb"); H.media_id = 7;
+    CHECK(wm_post_desktop(H.wm, &e) == 0);
+    hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0 && !strcmp(H.sh.toast_text, "FOXSTICK is ready (/usb)"));
+    struct wm_win_info ti, ei;
+    CHECK(wm_window_info(H.wm, H.sh.toast_win, &ti) == 0 && wm_window_info(H.wm, ed->win, &ei) == 0);
+    CHECK((ei.state & WM_WIN_FOCUSED) && !(ti.state & WM_WIN_FOCUSED));            /* typing still goes to the editor */
+    CHECK(ti.rect.x + ti.rect.w - 18 <= 1024 && ti.rect.y + ti.rect.h - 18 <= 768 - NTOS_TASKBAR_H && ti.rect.x > 512);   /* the panel (18 px shadow margin) */
+    shot("media_toast");
+    hostwm_click(&H, ti.rect.x + ti.rect.w / 2, ti.rect.y + ti.rect.h / 2); hostwm_step(&H);
+    CHECK(H.sh.toast_win == 0 && !strcmp(H.opened_path, "/usb"));
+    e.button = NTOS_MEDIA_REMOVED;                                     /* removed: a toast that opens nothing, gone after 6 s */
+    H.opened_path[0] = 0;
+    CHECK(wm_post_desktop(H.wm, &e) == 0);
+    hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0 && strstr(H.sh.toast_text, "was removed") && !H.sh.toast_path[0]);
+    H.now_ms += 3000; hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0);
+    H.now_ms += 3500; hostwm_step(&H);
+    CHECK(H.sh.toast_win == 0 && !H.opened_path[0]);
+    e.key = 99; e.button = NTOS_MEDIA_INSERTED;                        /* not listed: nothing */
+    CHECK(wm_post_desktop(H.wm, &e) == 0);
+    hostwm_step(&H);
+    CHECK(H.sh.toast_win == 0);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+}
+
 static void test_zip(void)
 {
     fresh(&ntos_theme_light);
@@ -3686,6 +3723,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_addon();
     test_addon_settings();
     test_snake();
+    test_media_toast();
     test_settings();
     test_wallpaper();
     test_screenshot();
