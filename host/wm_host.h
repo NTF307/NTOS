@@ -78,6 +78,7 @@ struct hostwm {
     struct app *real[HOSTWM_MAX_REAL]; int nreal;
     size_t mem_live;                                  /* bytes allocated through the apps' allocator */
     int screenshots;                                  /* PrtSc reached the shell */
+    struct { char out[65536]; size_t n, rd; char in[512]; size_t inn; int started, ended, stops, lines; } io;   /* fake shell (Terminal) */
     struct ntos_proc_info procs[24]; int nprocs, proc_kills, proc_fail;   /* fake process table (entry 0 = idle) */
     uint64_t mem_total, mem_free;
     uint32_t *wall_px; int wall_w, wall_h; uint32_t wall_serial, wall_reads;   /* shell picture wallpaper (/etc/wallpaper.bin) */

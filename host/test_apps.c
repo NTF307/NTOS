@@ -1460,6 +1460,58 @@ static void test_calc(void)
     shot("calc");
 }
 
+/* Terminal: a shell in a window (host fake shell: echo, clear, spam, exit); history, Ctrl+C, scrolling, close */
+static int term_is(struct app *a, int from_end, const char *want)
+{
+    char got[256];
+    term_line(a, from_end, got, sizeof got);
+    if (strcmp(got, want)) { printf("  terminal line %d: \"%s\", want \"%s\"\n", from_end, got, want); return 0; }
+    return 1;
+}
+
+static void test_term(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "terminal", NULL);
+    hostwm_settle(&H);
+    CHECK(a && H.io.started);
+    CHECK(term_is(a, 1, "NTOS shell - type help") && term_is(a, 0, "ntos:/> "));
+    hostwm_type(&H, "echo hi\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 2, "ntos:/> echo hi") && term_is(a, 1, "hi") && term_is(a, 0, "ntos:/> "));
+    hostwm_type(&H, "nope\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 1, "nope: not found"));
+    hostwm_press(&H, 0x52, 0); hostwm_press(&H, 0x52, 0); hostwm_step(&H);       /* Up twice: "echo hi" */
+    CHECK(term_is(a, 0, "ntos:/> echo hi"));
+    hostwm_press(&H, 0x51, 0); hostwm_step(&H);                                   /* Down: "nope" */
+    CHECK(term_is(a, 0, "ntos:/> nope"));
+    hostwm_press(&H, 0x2A, 0); hostwm_press(&H, 0x2A, 0); hostwm_step(&H);        /* Backspace */
+    CHECK(term_is(a, 0, "ntos:/> no"));
+    hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 1); hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 0);
+    hostwm_settle(&H);                                                            /* Ctrl+C at the prompt: ^C, a fresh prompt */
+    CHECK(term_is(a, 1, "ntos:/> no^C") && term_is(a, 0, "ntos:/> "));
+    /* Ctrl+C with a program running: its process (a child of the shell) is ended */
+    H.procs[H.nprocs] = H.procs[3]; H.procs[H.nprocs].pid = 78; H.procs[H.nprocs].ppid = 77; H.nprocs++;
+    int kills0 = H.proc_kills, lines0 = H.io.lines;
+    hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 1); hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 0);
+    hostwm_settle(&H);
+    CHECK(H.proc_kills == kills0 + 1 && H.io.lines == lines0);
+    hostwm_type(&H, "\n"); hostwm_settle(&H);
+    hostwm_type(&H, "clear\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 0, "ntos:/> "));
+    char l1[64]; term_line(a, 1, l1, sizeof l1);
+    CHECK(l1[0] == 0);
+    hostwm_type(&H, "spam\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 1, "line 999") && term_is(a, 0, "ntos:/> "));
+    shot("terminal");
+    hostwm_press(&H, 0x4B, 0); hostwm_step(&H);                                   /* PgUp: scrolled back, output stays put */
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x4D, 0); hostwm_step(&H);
+    hostwm_type(&H, "exit\n"); hostwm_settle(&H);                                 /* the shell ends: the window closes */
+    CHECK(hostwm_find_app(&H, "terminal") == NULL);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "terminal: shell ended"));
+    CHECK(H.io.stops == 1);
+}
+
 /* Mines: first click safe and opens an area, flags, win by clearing every safe cell, loss on a mine, sizes */
 static void mines_click(struct app *a, int x, int y, int button)
 {
@@ -2536,11 +2588,12 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 12 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
-          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "calc") && !strcmp(shell_apps[7].id, "mines") && !strcmp(shell_apps[8].id, "claude-gui") &&
-          !strcmp(shell_apps[9].id, "video") && !strcmp(shell_apps[10].id, "about") && !strcmp(shell_apps[11].id, "power"));
+    CHECK(shell_app_count == 13 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "terminal") && !strcmp(shell_apps[5].id, "settings") && !strcmp(shell_apps[6].id, "taskmgr") &&
+          !strcmp(shell_apps[7].id, "calc") && !strcmp(shell_apps[8].id, "mines") && !strcmp(shell_apps[9].id, "claude-gui") &&
+          !strcmp(shell_apps[10].id, "video") && !strcmp(shell_apps[11].id, "about") && !strcmp(shell_apps[12].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
-    static const char *const ids[] = { "files", "editor", "imgview", "settings" };
+    static const char *const ids[] = { "files", "editor", "imgview", "terminal" };
     for (int i = 0; i < 4; i++) {
         hostwm_click(&H, sx, sy); hostwm_settle(&H);
         CHECK(H.sh.menu != 0);
@@ -3100,6 +3153,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_taskmgr();
     test_calc();
     test_mines();
+    test_term();
     test_netconf();
     test_settings_display();
     test_prefs();

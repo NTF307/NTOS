@@ -112,7 +112,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 
 ## Apps
 Candidates discussed (sizes are compressed estimates):
-- **idea** Terminal app in a window (shell + ANSI colours), ~10-15 KB.
+- **done** Terminal app in a window (Start menu): runs /sys/bin/sh over pipes, line editing + history, Ctrl+C ends the running program, Ctrl+L, paste, scrollback 1000 lines; closes on `exit`. ANSI colours: **idea** (escape codes are skipped for now).
 - **done** Task Manager (ntos-f1): CPU graph (last minute), memory, processes with CPU time + memory, End task;
   shell `ps` / `kill`. **idea** per-thread view, priorities, disk/network graphs.
 - **done** Calculator (ntos-f1): decimal arithmetic (16 digits, 0.1+0.2=0.3), %, sqrt, x², 1/x, keyboard, Ctrl+C/V; ~3.5 KB.

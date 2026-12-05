@@ -109,6 +109,14 @@ struct app_env {
     int (*proc_list)(void *ctx, struct ntos_proc_info *out, int max);
     int (*proc_kill)(void *ctx, int pid);
     int (*mem_info)(void *ctx, uint64_t *total, uint64_t *free);
+    /* optional: run a program with stdin/stdout/stderr on pipes (Terminal). io_start returns a handle >= 0 or -errno.
+     * io_read never blocks: bytes read, 0 = nothing yet, -1 = the program has ended and all its output was read.
+     * io_pid gives the program's pid (to find and stop what it runs); io_stop kills it and frees the handle. */
+    int  (*io_start)(void *ctx, const char *path, const char *const *argv);
+    long (*io_read)(void *ctx, int h, char *buf, size_t n);
+    long (*io_write)(void *ctx, int h, const char *buf, size_t n);
+    int  (*io_pid)(void *ctx, int h);
+    void (*io_stop)(void *ctx, int h);
 };
 
 /* menu bar / popup menu items */
