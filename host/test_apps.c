@@ -1375,6 +1375,32 @@ static void test_paint(void)
     hostwm_press(&H, 0x08, 0);                                        /* E */
     pdrag(a, 5, 10, 65, 10);
     CHECK(paint_pixel(a, 35, 10) == white && paint_pixel(a, 10, 11) == white);
+    /* text: T, click, type (tool keys are text now), Enter = second line, Backspace, Esc finishes */
+    hostwm_press(&H, 0x17, 0);                                        /* T */
+    paint_info(a, 0, 0, &tool, &undos, 0);
+    CHECK(tool == 6);
+    int u0 = undos;
+    hostwm_app_click(&H, a, ox + 450, oy + 40, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(paint_typing(a));
+    hostwm_type(&H, "Hello pl"); hostwm_settle(&H);
+    paint_info(a, 0, 0, &tool, &undos, 0);
+    CHECK(tool == 6 && undos == u0 + 1);                              /* 'p' and 'l' were typed, not tool switches */
+    #define INK(x0, y0, x1, y1) ({ int n_ = 0; for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) n_ += paint_pixel(a, xx, yy) != white; n_; })
+    CHECK(INK(450, 40, 530, 58) > 20 && INK(450, 58, 530, 80) == 0 && INK(380, 30, 448, 80) == 0);
+    hostwm_press(&H, 0x28, 0); hostwm_type(&H, "x"); hostwm_settle(&H);
+    CHECK(INK(450, 58, 470, 80) > 3);
+    hostwm_press(&H, 0x2A, 0); hostwm_settle(&H);                    /* Backspace takes the x away */
+    CHECK(INK(450, 58, 470, 80) == 0 && INK(450, 40, 530, 58) > 20);
+    shot("paint_text");
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(!paint_typing(a) && INK(450, 40, 530, 58) > 20);
+    hostwm_app_click(&H, a, ox + 450, oy + 200, NTOS_BTN_LEFT); hostwm_settle(&H);   /* nothing typed: no undo step */
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    paint_info(a, 0, 0, 0, &undos, 0);
+    CHECK(undos == u0 + 1);
+    hostwm_press(&H, KEY_Z, NTOS_MOD_CTRL); hostwm_settle(&H);       /* undo takes the text away */
+    CHECK(INK(450, 40, 530, 58) == 0);
+    #undef INK
     shot("paint");
     CHECK(hostwm_verify_full(&H) == 0);
     /* New with unsaved changes asks; Cancel keeps the picture */
@@ -2495,6 +2521,13 @@ static void test_term(void)
     CHECK(term_is(a, 0, "ntos:/> "));
     char l1[64]; term_line(a, 1, l1, sizeof l1);
     CHECK(l1[0] == 0);
+    /* ANSI colours: SGR fg/bg, bold = bright, reverse, resets (0, empty, 39), ESC [ K */
+    hostwm_type(&H, "colors\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 2, "aRB-WVn") && term_is(a, 1, "Yz"));
+    CHECK(term_cell(a, 2, 0) == 0 && term_cell(a, 2, 1) == 2 && term_cell(a, 2, 2) == 10 && term_cell(a, 2, 3) == 0);
+    CHECK(term_cell(a, 2, 4) == (16 | 5 << 8) && term_cell(a, 2, 5) == (5 | 16 << 8) && term_cell(a, 2, 6) == 0);
+    CHECK(term_cell(a, 1, 0) == 4 && term_cell(a, 1, 1) == 0 && term_cell(a, 1, 2) == -1);
+    shot("terminal_colors");
     hostwm_type(&H, "spam\n"); hostwm_settle(&H);
     CHECK(term_is(a, 1, "line 999") && term_is(a, 0, "ntos:/> "));
     shot("terminal");

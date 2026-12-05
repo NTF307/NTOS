@@ -59,6 +59,7 @@ int  logdisk_panic(void);               /* kernel/logdisk.c: called by the panic
 int  blk_changed(struct blkdev *d);          /* 0 = no, 1 = disk changed (see struct blkdev) */
 void blk_ack_change(struct blkdev *d);
 int  diskfs_boot_away(void);                 /* the boot floppy was taken out: /disk is gone until it comes back */
+int  diskfs_boot_removed(struct blkdev *b);  /* the boot volume's device is gone: unmount /disk, saves wait */
 void diskfs_disk_changed(struct blkdev *b);  /* a floppy disk was swapped: remount /disk or /floppy */
 int  diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);   /* /usb, /usb2, ...: 0 = mounted */
 void diskfs_media_unmount(struct blkdev *dev, int flush);
@@ -68,6 +69,7 @@ void media_start(void);                     /* VFS + boot volume are up: pick up
 void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
 int  media_list(struct ntos_media_info *out, int max);
 int  media_eject(const char *mount);
+void diskfs_bootback_start(void);           /* disktest=bootback */
 void diskfs_home_test(int full);              /* disktest=home / homefull */
 void diskfs_floppytest_start(void);          /* disktest=floppy */
 void diskfs_floppy_start(void);              /* the disk-change poller, if there is a floppy drive */

@@ -49,6 +49,33 @@ static uint64_t home_cap_cfg;           /* bytes */
 static uint64_t home_files, home_bytes; /* saved under /disk/HOME */
 static uint64_t home_need;              /* size of the save that did not fit (FULL clears once there is room for it) */
 static struct thread *volatile restore_thr;
+static uint32_t restore_delay_ms;       /* tests: homerestoredelay=<ms> per restored file */
+
+/* Paths deleted (or renamed away) in RAM while the restore runs: the restore thread must not bring them back */
+#define DEL_MAX 32
+static char del_set[DEL_MAX][128];
+static unsigned del_n;
+static ntos_spinlock del_lock = SPINLOCK_INIT;
+
+static void note_deleted(const char *abs)
+{
+    if (!restoring || strlen(abs) >= sizeof del_set[0]) return;
+    spin_lock(&del_lock);
+    if (del_n < DEL_MAX) strcpy(del_set[del_n++], abs);
+    spin_unlock(&del_lock);
+}
+
+static int was_deleted(const char *ram)               /* the path or one of its parent directories */
+{
+    int hit = 0;
+    spin_lock(&del_lock);
+    for (unsigned i = 0; i < del_n && !hit; i++) {
+        size_t n = strlen(del_set[i]);
+        hit = !strncmp(ram, del_set[i], n) && (ram[n] == 0 || ram[n] == '/');
+    }
+    spin_unlock(&del_lock);
+    return hit;
+}
 
 static int ci_eq(const char *a, const char *b)
 {
@@ -142,7 +169,7 @@ static int copy_stream(const char *src, const char *dst)
 static int mirror_file(const char *abs, const char *rel, int ri, int skip_same)
 {
     struct ntos_stat ss, ds;
-    if (vfs_stat(0, abs, &ss)) return -NTOS_ENOENT;
+    if (vfs_stat(0, abs, &ss)) return 0;                  /* gone again meanwhile: its removal is queued behind this save */
     if (ss.size > roots[ri].maxfile) { kprintf("NTOS: persist: %s is too big to save (%llu bytes)\n", abs, (unsigned long long)ss.size); return 0; }
     char dst[PBUF], tmp[PBUF];
     dpath(dst, sizeof dst, ri, rel, "");
@@ -197,7 +224,7 @@ static int mirror_tree(const char *abs, const char *rel, int ri, int depth, int 
 {
     struct ntos_stat st;
     if (is_excluded(ri, rel)) return 0;
-    if (vfs_stat(0, abs, &st)) return -NTOS_ENOENT;
+    if (vfs_stat(0, abs, &st)) return 0;
     return (st.mode & NTOS_S_DIR) ? mirror_dir(abs, rel, ri, depth, skip_same) : mirror_file(abs, rel, ri, skip_same);
 }
 
@@ -485,6 +512,7 @@ void persist_removed(const char *abs)
     int ri = 0;
     const char *rel;
     if (!hook_ok(abs, &ri, &rel)) return;
+    if (ri == R_HOME) note_deleted(abs);
     if (async) enqueue(Q_REMOVED, abs, 0, ri == R_HOME); else do_removed(abs);
 }
 
@@ -494,6 +522,7 @@ void persist_renamed(const char *from, const char *to)
     const char *ra = rel_of(from, &a), *rb = rel_of(to, &b);
     int use = ra ? a : rb ? b : -1;
     if (use < 0 || !active(use)) return;
+    if (ra && a == R_HOME) note_deleted(from);
     if (async) enqueue(Q_RENAMED, from, to, use == R_HOME); else do_renamed(from, to);
 }
 
@@ -542,7 +571,7 @@ static void restore_dir(const char *dsrc, const char *ram, const char *rel, int 
 }
 
 /* ---- /disk/HOME -> /home (background thread). A file that already exists in RAM is kept (the user wrote it meanwhile). */
-static void restore_home(const char *dsrc, const char *ram, int depth)
+static void restore_home(const char *dsrc, const char *ram, int depth, int skip)     /* skip: only count (the tree was deleted meanwhile) */
 {
     struct file *f;
     if (depth > HOME_DEPTH || vfs_open(0, dsrc, NTOS_O_READ | NTOS_O_DIR, &f)) return;
@@ -564,10 +593,12 @@ static void restore_home(const char *dsrc, const char *ram, int depth)
             ksnprintf(d, sizeof d, "%s/%s", ram, nm);
             struct ntos_stat st;
             if (vfs_stat(0, s, &st)) continue;
-            if (st.mode & NTOS_S_DIR) { vfs_mkdir(0, d); restore_home(s, d, depth + 1); continue; }
+            int gone = skip || was_deleted(d);
+            if (st.mode & NTOS_S_DIR) { if (!gone) vfs_mkdir(0, d); restore_home(s, d, depth + 1, gone); continue; }
             home_files++;
             home_bytes += st.size;
-            if (exists(d, 0)) continue;
+            if (restore_delay_ms) sleep_ms(restore_delay_ms);
+            if (gone || was_deleted(d) || exists(d, 0)) continue;
             int r = copy_stream(s, d);
             if (r) kprintf("NTOS: persist: cannot restore %s (error %d)\n", d, r);
         }
@@ -581,10 +612,16 @@ static void restore_thread(void *arg)
     int then_mirror = arg != 0;
     restore_thr = current();
     home_files = home_bytes = 0;
-    restore_home(roots[R_HOME].disk, "/home", 0);
+    const char *dl = cmdline_get("homerestoredelay");
+    restore_delay_ms = 0;
+    for (; dl && *dl >= '0' && *dl <= '9'; dl++) restore_delay_ms = restore_delay_ms * 10 + (uint32_t)(*dl - '0');
+    restore_home(roots[R_HOME].disk, "/home", 0, 0);
     restore_thr = 0;
     kprintf("NTOS: persist: home restored %llu files\n", (unsigned long long)home_files);
     restoring = 0;
+    spin_lock(&del_lock);
+    del_n = 0;
+    spin_unlock(&del_lock);
     persist_kick();
     if (then_mirror && home_on && !tree_queued) { tree_queued = 1; enqueue(Q_TREE, "/home", 0, 1); }   /* save what was already in RAM */
 }

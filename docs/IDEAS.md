@@ -121,7 +121,12 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** Save user files (/home) to disk: opt-in in Settings > Storage ("Save my files"), 1 MiB cap on a floppy /
   64 MiB elsewhere, restored into RAM at boot, full-disk safe (ntos-51 kernel, ntos-f1 Settings). **idea** a size
   limit chooser in Settings; a per-drive "save this drive" flag for /ram drives; /home saves in persist-sync mode;
-  re-queue saves when a USB boot stick comes back (doing, ntos-51).
+  re-queue saves when a USB boot stick comes back (done: same serial + label remounts /disk and drains the queue).
+- **done** Floppy swap test with /home files; names deleted during the /home restore are not brought back (32-path set).
+- **doing** "Safely remove" (ntos-51, feat/eject): SYS_MEDIA_EJECT refuses with -EBUSY while files are open; the boot disk
+  (floppy/USB) can be ejected: its /config and /home saves are written first (async, NTOS_MEDIA_BUSY), then "safe to
+  remove"; desktop told when the NTOS disk goes and comes back. Files/toast side: ntos-f1. Then CD Joliet names.
+- **idea** Boot-disk identity by serial only for re-formatted sticks.
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
 ## Networking
@@ -146,13 +151,14 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 
 ## Apps
 Candidates discussed (sizes are compressed estimates):
-- **done** Terminal app in a window (Start menu): runs /sys/bin/sh over pipes, line editing + history, Ctrl+C ends the running program, Ctrl+L, paste, scrollback 1000 lines; closes on `exit`. ANSI colours: **idea** (escape codes are skipped for now).
+- **done** Terminal app in a window (Start menu): runs /sys/bin/sh over pipes, line editing + history, Ctrl+C ends the running program, Ctrl+L, paste, scrollback 1000 lines; closes on `exit`. **done** ANSI colours (SGR fg/bg, bright, bold, reverse, ESC [ K; palettes per theme in gui/theme.h). **idea** colour `ls`
+  output and SGR in the text console (it would print the codes today); cursor movement for full-screen programs.
 - **done** Task Manager (ntos-f1): CPU graph (last minute), memory, processes with CPU time + memory, End task;
   shell `ps` / `kill`. **idea** per-thread view, priorities, disk/network graphs.
 - **done** Calculator (ntos-f1): decimal arithmetic (16 digits, 0.1+0.2=0.3), %, sqrt, x², 1/x, keyboard, Ctrl+C/V; ~3.5 KB.
 - **done** Calendar: click the taskbar clock (month view, today marked, < > / arrows / wheel, Home = today) (ntos-f1).
 - **done** Paint (ntos-f1): pen, line, box, oval (Shift: filled), fill, eraser, 4 sizes, 16 colours, right-click
-  picks a colour, undo x8, opens PNG/JPEG/BMP, saves PNG (~5 KB). **idea** Paint: text tool, select/move/crop,
+  picks a colour, undo x8, opens PNG/JPEG/BMP, saves PNG (~5 KB). **done** text tool (T; 4 fonts). **idea** Paint: select/move/crop,
   resize canvas, zoom. **done** Image Viewer > File > Edit in Paint (Ctrl+E).
 - **idea** Notes app; scientific calculator mode; calendar events/reminders.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).

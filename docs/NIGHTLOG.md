@@ -45,6 +45,8 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 18 | feat/paint (ntos-f1) | **Paint** (pen, line, box, oval, fill, eraser, palette, undo, PNG) | qemutest 166/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1562), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 836,608 |
 | 19 | feat/persist (ntos-51) + feat/storageui (ntos-f1) | **Save my files**: /home saved to the boot disk (opt-in, capped, restored at boot, full-disk safe) + the Settings > Storage switch and status | qemutest 173/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1569), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 832,512 |
 | 20 | feat/apps4 (ntos-f1) + feat/browser6 (ntos-e1) | Settings > Sound **Test microphone** (+ micsim status fix), Image Viewer **Edit in Paint**; browser global z-order, overflow-x, details/summary, long select popups, start-page bookmarks, download progress + Cancel | qemutest 184/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1577), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 826,880 |
+| 21 | feat/persist (ntos-51) + include/ntos (ntos-f1) | Storage: **/home in the floppy swap**, deleted-during-restore files stay deleted, vanished files are not save errors, **USB boot stick pulled and plugged back** remounts /disk and the queued saves land; headers for "Safely remove" (NTOS_MEDIA_BOOT/BUSY, async boot-disk eject) | qemutest 185/0, usbtest 34/0, vmware 7/0, host 357/0 (apps 1577), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 825,856 |
+| 22 | feat/apps5 (ntos-f1) | **Terminal ANSI colours** (per-theme palettes), **Paint text tool** | qemutest 185/0, usbtest 34/0, vmware 7/0, host 357/0 (apps 1590), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 824,832 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -248,6 +250,16 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 60. **Browser start page: the bookmark list if you have bookmarks, else DuckDuckGo** (e1 asked). A new install
     has no bookmarks, so search stays the first thing you see; once you save pages, your own list is more useful
     than a search box, and it works offline. `--home=<url>` still wins. A Settings switch can come later (idea).
+61. **Ejecting the NTOS disk is asynchronous** (ntos-51's proposal, approved): the call returns at once, the disk shows
+    "busy" while the queued /config and /home saves are written, then "safe to remove". Writing a full queue to a floppy
+    can take minutes and the desktop must not freeze. Eject refuses (-EBUSY) while a file on the disk is open instead of
+    leaving a half-unmounted volume. No new syscall or event type: two media flags and documented behaviour.
+62. **Terminal colours without colouring the shell yet.** The Terminal window now understands ANSI colour codes, but
+    `ls` stays plain: the text console and the serial log would show the raw codes, and the tests read the serial
+    log. Colour palettes are per theme (dark "black" and light "white" stay readable) and live in gui/theme.h.
+63. **Paint's text tool reuses the UI fonts** (12, 14, 14 bold, 20 px on the four size buttons) instead of shipping
+    a scalable font: no extra bytes on the floppy. Text stays editable until Esc or a click, then it is pixels, like
+    the other tools; an empty text box leaves no undo step.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -272,9 +284,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/js1 (ntos-e1) | bookmark list as default start page, then JavaScript add-on milestone 1 (decision 58) | starts after batch 20 |
-| feat/persist (ntos-51) | /home in the floppy-swap test, deleted-during-restore fix, re-queue after a USB stick returns | working |
-| (ntos-f1) | next IDEAS items | choosing |
+| feat/eject (ntos-51) | "Safely remove" kernel side + boot-disk events (headers approved, decision 61), then CD Joliet names | starts after batch 21 |
+| feat/js1 (ntos-e1) | JavaScript add-on M1 + bookmark start page | reviewed, batch 23 |
+| (ntos-f1) | Settings: JavaScript switch, Eject UI (after feat/eject) | next |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

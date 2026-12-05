@@ -92,6 +92,9 @@ extern const char *const ntos_accent_names[NTOS_ACCENT_COUNT];      /* "red", "b
 /* Paint: the colours you paint with (picture content, the same in every theme). 0 black, 1 white (a new canvas). */
 #define NTOS_PAINT_COLORS 16
 extern const ntos_color ntos_paint_palette[NTOS_PAINT_COLORS];
+/* Terminal ANSI colours (SGR 30-37 / 90-97 and 40-47 / 100-107), one set per theme: [is_dark][index].
+   "White" stays readable on the light theme and "black" on the dark one. */
+extern const ntos_color ntos_term_palette[2][16];
 const struct ntos_theme *ntos_theme_get(int dark, int accent);     /* out-of-range accent = red */
 const struct ntos_theme *ntos_theme_for_code(uint32_t code);       /* NTOS_THEME_CODE value */
 
@@ -176,6 +179,12 @@ const char *const ntos_accent_names[NTOS_ACCENT_COUNT] = { "red", "blue", "green
 const ntos_color ntos_paint_palette[NTOS_PAINT_COLORS] = {
     0xFF000000, 0xFFFFFFFF, 0xFF7F7F7F, 0xFFC3C3C3, 0xFF8B1A1A, 0xFFE53935, 0xFFF57C00, 0xFFFDD835,
     0xFF2E7D32, 0xFF7CB342, 0xFF00897B, 0xFF4FC3F7, 0xFF1E3A8A, 0xFF3949AB, 0xFF8E24AA, 0xFFF48FB1,
+};
+const ntos_color ntos_term_palette[2][16] = {
+    { 0xFF1F1F1F, 0xFFC62828, 0xFF2E7D32, 0xFF9E7C00, 0xFF1565C0, 0xFF8E24AA, 0xFF00838F, 0xFF7A7A7A,     /* light */
+      0xFF5F5F5F, 0xFFE53935, 0xFF43A047, 0xFFB58900, 0xFF1E88E5, 0xFFAB47BC, 0xFF0097A7, 0xFF9E9E9E },
+    { 0xFF4A4A4A, 0xFFEF5350, 0xFF66BB6A, 0xFFFDD835, 0xFF64B5F6, 0xFFCE93D8, 0xFF4DD0E1, 0xFFD0D0D0,     /* dark */
+      0xFF8A8A8A, 0xFFFF8A80, 0xFFB9F6CA, 0xFFFFFF8D, 0xFF82B1FF, 0xFFEA80FC, 0xFF84FFFF, 0xFFFFFFFF },
 };
 const char *const ntos_wall_names[NTOS_WALL_COUNT] = { "Shapes", "Gradient", "Plain", "Fox", "Picture" };
 
