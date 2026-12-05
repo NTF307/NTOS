@@ -38,6 +38,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 11 | feat/persist (ntos-51) | **virtio-blk**, **SD card readers** (SDHCI), CD drives on AHCI, crash log saved to disk, USB stick unplug/replug, background saving on every disk | qemutest 143/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 914,944 |
 | 12 | feat/uhci + feat/shots (ntos-f1) | **UHCI + OHCI** (USB 1.1) and **EHCI** (USB 2.0) controller drivers, **Screenshots** (PrtSc), **Task Manager**, window clipping fix | qemutest 143/0, usbtest 27/0, vmware 7/0, host 357/0 (apps 1122), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | - |
 | 13 | feat/browser5 + feat/usbaudio + feat/usbnet (ntos-e1) | browser: grid, calc(), positioning, bookmarks, back/forward, downloads, error pages; **USB audio** (class 1 speakers/headsets); **USB Ethernet** (CDC-ECM) with NIC hot-unplug | qemutest 146/0, usbtest 29/0, vmware 7/0, host 357/0 (apps 1122), browser 1038/0, fat 44/0, ntlz 76/0, iso 8/0 | 886,272 |
+| 14 | feat/apps3 + feat/zip (ntos-f1) + feat/browser5 (ntos-e1) | **Terminal**, **Calculator**, **Mines** (best times), **Lock screen**, double-click speed, wallpaper picture tile, **ZIP** extract/compress in Files, **virtio-gpu** + **virtio-sound** drivers, "Keep this resolution?"; browser: position:fixed/sticky, text-overflow ellipsis, overflow:auto/scroll inner scrolling | qemutest 152/0, usbtest 29/0, vmware 7/0, host 357/0 (apps 1280), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 863,232 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -193,9 +194,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/apps3 (ntos-f1) | **Double-click speed** (Settings > Mouse), **Calculator**, **Mines**, **Terminal** (the shell in a window), **Settings: wallpaper picture tile**, **Lock screen** (Win+L, password, lock at start) | host 357/0 (apps 1232, wm 140), qemutest lock 1/0; full suite running |
-| feat/browser5 (ntos-e1) | position:fixed while scrolling, text-overflow: ellipsis (e1e0198, 777d66d) | next review batch |
-| feat/persist (ntos-51) | multi-LUN, READ/WRITE(16), media polling with back-off (2aa47fc) | next review batch |
+| feat/persist (ntos-51) | multi-LUN, READ/WRITE(16), media polling back-off, quirk table, **removable USB auto-mount at /usb** + media events (5f52d31) | next review batch |
+| feat/addons (ntos-f1) | **Add-on disks** (packages, Settings > Add-ons, Start menu, reinstall at start), **Games add-on** (Snake), **Alt+PrtSc** one-window screenshots | host 357/0 (apps 1385), qemutest addons 1/0 |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)
