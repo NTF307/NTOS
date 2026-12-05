@@ -154,6 +154,21 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 
 35. **No CDC-NCM driver for now.** QEMU has no NCM device, and we do not ship drivers we cannot test. ECM covers
     most USB Ethernet adapters' fallback mode.
+36. **ZIP is our own code, read and write, with hard limits.** Inflate and deflate already existed (PNG decoder,
+    screenshot PNG encoder), so ZIP is only the container: ~600 lines, no third-party code. Downloaded archives
+    are untrusted, so names with "..", absolute paths, drive letters or control characters are refused, and an
+    archive is capped at 10,000 entries, 64 MB per file and 256 MB in total. CRCs are checked, sizes that lie are
+    caught, and encrypted or bzip2 entries give a clear message instead of garbage. Hostile fixture archives are
+    in the host tests.
+37. **virtio-gpu and virtio-sound drivers.** They are the modern QEMU/KVM/cloud devices, so they get NTOS live
+    resolution and sound in those VMs without emulating old hardware. Both are small (they reuse the virtio PCI
+    code from virtio-blk/net) and both are tested in qemutest on BIOS and UEFI.
+38. **Mines remembers best times per size** in /config/mines.conf. "No best yet" is stored as -1, because a win
+    in 0 s is possible on Easy.
+39. **"Keep this resolution?" with a 15 s automatic revert.** Now that VMware, Bochs and virtio-gpu switch modes
+    live, a mode the monitor cannot show must not stick. If nobody presses Keep, Settings goes back by itself.
+40. **Merged browser5, apps3 and zip as one batch** (one full-suite run instead of three, since zip was branched
+    from apps3 and browser5 merged cleanly on top).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
