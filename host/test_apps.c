@@ -989,6 +989,24 @@ static void test_zip(void)
         CHECK(fails > 100 && !exists_h("/documents/evil.txt"));
         free(good);
     }
+    /* writing: z1 (from good.zip) packed again and read back by the extractor: same files, deflate used */
+    CHECK(zip_create(&H.fs, ra, NULL, "/documents/z1", "/documents/z1.zip", &zr) == 0 && zr.files == 5 && zr.dirs == 3);
+    {
+        size_t zn; char *zd = slurp_h("/documents/z1.zip", &zn);
+        CHECK(zd && zn > 100 && zn < 400 * 19);                          /* long.txt shrank */
+        const char *dump = getenv("NTOS_ZIP_DUMP");                      /* for checking with other zip tools */
+        if (zd && dump) { FILE *df = fopen(dump, "wb"); if (df) { fwrite(zd, 1, zn, df); fclose(df); } }
+        H.fs.mkdir(H.fs.ctx, "/documents/zr");
+        CHECK(zd && zip_extract_mem(&H.fs, ra, NULL, (const uint8_t *)zd, zn, "/documents/zr", &zr) == 0 && zr.files == 5);
+        free(zd);
+        size_t n1, n2; char *f1 = slurp_h("/documents/z1/docs/long.txt", &n1), *f2 = slurp_h("/documents/zr/z1/docs/long.txt", &n2);
+        CHECK(f1 && f2 && n1 == n2 && !memcmp(f1, f2, n1)); free(f1); free(f2);
+        f1 = slurp_h("/documents/z1/docs/deep/x.bin", &n1); f2 = slurp_h("/documents/zr/z1/docs/deep/x.bin", &n2);
+        CHECK(f1 && f2 && n1 == n2 && !memcmp(f1, f2, n1)); free(f1); free(f2);
+        CHECK(exists_h("/documents/zr/z1/empty.txt"));
+    }
+    CHECK(zip_create(&H.fs, ra, NULL, "/documents/z1/readme.txt", "/documents/one.zip", &zr) == 0 && zr.files == 1 && zr.dirs == 0);
+    H.fs.unlink(H.fs.ctx, "/documents/z1.zip"); H.fs.unlink(H.fs.ctx, "/documents/one.zip"); fs_remove_tree(&H.fs, ra, NULL, "/documents/zr");
     /* Files: double-click extracts into "good", then "good 2"; a hostile archive leaves nothing behind */
     size_t n; uint8_t *d = zip_fixture("good.zip", &n);
     CHECK(d && fs_write_file(&H.fs, "/documents/good.zip", d, n) == 0); free(d);
@@ -1021,6 +1039,16 @@ static void test_zip(void)
     shot("files_zip_bad");
     hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
     CHECK(a->nov == 0);
+    /* Compress to ZIP: the folder "good" -> good.zip exists, so "good 2.zip" */
+    {
+        struct fs_dirent *v; int cnt, row = -1;
+        fs_list_dir(&H.fs, ra, NULL, "/documents", &v, &cnt);
+        for (int i = 0; i < cnt; i++) if (!strcmp(v[i].name, "good")) row = i;
+        free(v);
+        click_row(a, row, 0); hostwm_settle(&H);
+        a->def->command(a, 13); hostwm_settle(&H);                      /* C_COMPRESS */
+        CHECK(exists_h("/documents/good 2.zip") && H.nlog > 0 && strstr(H.logs[H.nlog - 1], "Compressed 5 files into good 2.zip"));
+    }
     CHECK(hostwm_verify_full(&H) == 0);
 }
 

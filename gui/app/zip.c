@@ -4,6 +4,7 @@
 #include "zip.h"
 #include <string.h>
 #include "../image/inflate.h"
+#include "../image/image.h"
 
 static uint32_t rd16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static uint32_t rd32(const uint8_t *p) { return rd16(p) | rd16(p + 2) << 16; }
@@ -162,4 +163,126 @@ int zip_extract(const struct app_fs *fs, fs_realloc_fn ra, void *rctx, const cha
     r = zip_extract_mem(fs, ra, rctx, (const uint8_t *)data, n, dst, res);
     ra(rctx, data, 0);
     return r;
+}
+
+/* ---- writing: Files > Compress to ZIP ---- */
+static void app_copy_bad(struct zip_result *r, const char *name)
+{
+    size_t l = strlen(name);
+    if (l > sizeof r->bad - 1) l = sizeof r->bad - 1;
+    memcpy(r->bad, name, l); r->bad[l] = 0;
+}
+struct zbuf { uint8_t *p; size_t n, cap; };
+struct zw { const struct app_fs *fs; fs_realloc_fn ra; void *rctx; struct zbuf o, cd; uint32_t count; uint64_t total; struct zip_result *res; };
+
+static int zput(struct zw *w, struct zbuf *b, const void *d, size_t n)
+{
+    if (b->n + n > b->cap) {
+        size_t nc = b->cap ? b->cap : 4096;
+        while (nc < b->n + n) nc *= 2;
+        uint8_t *q = w->ra(w->rctx, b->p, nc);
+        if (!q) return -NTOS_ENOMEM;
+        b->p = q; b->cap = nc;
+    }
+    memcpy(b->p + b->n, d, n);
+    b->n += n;
+    return 0;
+}
+static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wr32(uint8_t *p, uint32_t v) { wr16(p, v); wr16(p + 2, v >> 16); }
+
+static uint32_t dos_time(uint32_t t)                            /* MS-DOS date << 16 | time, UTC */
+{
+    int64_t days = t / 86400 + 719468, era = days / 146097, doe = days - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, y = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    int d = (int)(doy - (153 * mp + 2) / 5 + 1), m = (int)(mp < 10 ? mp + 3 : mp - 9);
+    if (m <= 2) y++;
+    if (y < 1980) return (1u << 5 | 1u) << 16;                   /* 1980-01-01, the format's first day */
+    uint32_t sod = t % 86400;
+    return (uint32_t)((y - 1980) << 9 | m << 5 | d) << 16 | (sod / 3600) << 11 | (sod / 60 % 60) << 5 | (sod % 60) / 2;
+}
+
+static int zadd(struct zw *w, const char *name, const uint8_t *data, size_t n, uint32_t mtime)
+{
+    size_t nl = strlen(name);
+    if (w->count >= ZIP_MAX_ENTRIES || nl > 0xFFFF) return -NTOS_ENOSPC;
+    if (n > ZIP_MAX_FILE || (w->total += n) > ZIP_MAX_TOTAL || w->o.n > 0xF0000000u) return -NTOS_ENOSPC;
+    uint8_t *packed = NULL; size_t pn = 0;
+    int method = 0;
+    if (n >= 64 && ntos_deflate(data, n, w->ra, w->rctx, &packed, &pn) == 0 && pn < n) method = 8;
+    const uint8_t *body = method ? packed : data;
+    size_t bn = method ? pn : n;
+    uint32_t crc = zip_crc32(0, data, n), dt = dos_time(mtime), off = (uint32_t)w->o.n;
+    uint8_t lh[30], ch[46];
+    memset(lh, 0, sizeof lh); memset(ch, 0, sizeof ch);
+    wr32(lh, 0x04034b50); wr16(lh + 4, 20); wr16(lh + 8, (uint32_t)method); wr32(lh + 10, dt);
+    wr32(lh + 14, crc); wr32(lh + 18, (uint32_t)bn); wr32(lh + 22, (uint32_t)n); wr16(lh + 26, (uint32_t)nl);
+    wr32(ch, 0x02014b50); wr16(ch + 4, 20); wr16(ch + 6, 20); wr16(ch + 10, (uint32_t)method); wr32(ch + 12, dt);
+    wr32(ch + 16, crc); wr32(ch + 20, (uint32_t)bn); wr32(ch + 24, (uint32_t)n); wr16(ch + 28, (uint32_t)nl);
+    if (nl && name[nl - 1] == '/') wr32(ch + 38, 0x10);          /* MS-DOS directory attribute */
+    wr32(ch + 42, off);
+    int r = zput(w, &w->o, lh, 30);
+    if (!r) r = zput(w, &w->o, name, nl);
+    if (!r && bn) r = zput(w, &w->o, body, bn);
+    if (!r) r = zput(w, &w->cd, ch, 46);
+    if (!r) r = zput(w, &w->cd, name, nl);
+    if (packed) w->ra(w->rctx, packed, 0);
+    if (!r) w->count++;
+    return r;
+}
+
+static int zwalk(struct zw *w, const char *path, const char *rel, int depth)
+{
+    struct fs_stat st;
+    int r = w->fs->stat(w->fs->ctx, path, &st);
+    if (r < 0) return r;
+    char name[FS_PATH_MAX + 1];
+    size_t rl = strlen(rel);
+    if (rl + 2 > sizeof name) return -NTOS_EINVAL;
+    memcpy(name, rel, rl + 1);
+    if (!st.is_dir) {
+        char *d = NULL; size_t n = 0;
+        if ((r = fs_read_file(w->fs, w->ra, w->rctx, path, &d, &n)) < 0) { app_copy_bad(w->res, rel); return r; }
+        r = zadd(w, name, (const uint8_t *)d, n, st.mtime);
+        w->ra(w->rctx, d, 0);
+        if (r == 0) w->res->files++;
+        else app_copy_bad(w->res, rel);
+        return r;
+    }
+    if (depth > 32) return -NTOS_EINVAL;
+    name[rl] = '/'; name[rl + 1] = 0;
+    if ((r = zadd(w, name, NULL, 0, st.mtime)) < 0) return r;
+    w->res->dirs++;
+    struct fs_dirent *v = NULL; int cnt = 0;
+    if ((r = fs_list_dir(w->fs, w->ra, w->rctx, path, &v, &cnt)) < 0) return r;
+    for (int i = 0; i < cnt && r >= 0; i++) {
+        char cp[FS_PATH_MAX], cr[FS_PATH_MAX];
+        if (fs_join(cp, sizeof cp, path, v[i].name) || fs_join(cr, sizeof cr, rel, v[i].name)) { r = -NTOS_EINVAL; break; }
+        r = zwalk(w, cp, cr, depth + 1);
+    }
+    if (v) w->ra(w->rctx, v, 0);
+    return r;
+}
+
+int zip_create(const struct app_fs *fs, fs_realloc_fn ra, void *rctx, const char *src, const char *out, struct zip_result *res)
+{
+    struct zip_result dummy;
+    if (!res) res = &dummy;
+    memset(res, 0, sizeof *res);
+    struct zw w = { fs, ra, rctx, { 0, 0, 0 }, { 0, 0, 0 }, 0, 0, res };
+    int r = zwalk(&w, src, fs_base(src), 0);
+    if (r >= 0) {
+        uint8_t e[22];
+        memset(e, 0, sizeof e);
+        wr32(e, 0x06054b50); wr16(e + 8, w.count); wr16(e + 10, w.count);
+        wr32(e + 12, (uint32_t)w.cd.n); wr32(e + 16, (uint32_t)w.o.n);
+        r = zput(&w, &w.o, w.cd.p, w.cd.n);
+        if (!r) r = zput(&w, &w.o, e, sizeof e);
+        if (!r) r = fs_write_file(fs, out, w.o.p, w.o.n);
+    }
+    if (w.o.p) ra(rctx, w.o.p, 0);
+    if (w.cd.p) ra(rctx, w.cd.p, 0);
+    if (r >= 0) res->bad[0] = 0;
+    return r < 0 ? r : 0;
 }

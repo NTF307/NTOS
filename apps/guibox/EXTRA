@@ -22,3 +22,4 @@ gui/video/avi.c
 gui/app/wallpaper.c
 lib/pwhash.c
 gui/app/zip.c
+gui/image/pngenc.c

@@ -87,6 +87,21 @@ static void chunk_crc(uint8_t *start, size_t data_len)           /* start = leng
     be32(start + 8 + data_len, ~crc_upd(0xFFFFFFFFu, start + 4, 4 + data_len));
 }
 
+int ntos_deflate(const uint8_t *s, size_t n, void *(*re)(void *ctx, void *p, size_t n), void *ctx, uint8_t **out, size_t *out_len)
+{
+    *out = 0; *out_len = 0;
+    size_t cap = n + n / 8 + 64;                                  /* fixed codes: at most 9 bits a byte */
+    uint32_t *head = re(ctx, 0, sizeof(uint32_t) << HBITS);
+    uint8_t *o = re(ctx, 0, cap);
+    if (!head || !o) { re(ctx, head, 0); re(ctx, o, 0); return -NTOS_ENOMEM; }
+    struct bw b = { o, 0, cap, 0, 0 };
+    deflate_fixed(&b, s, n, head);
+    re(ctx, head, 0);
+    if (b.n > cap) { re(ctx, o, 0); return -NTOS_ENOMEM; }
+    *out = o; *out_len = b.n;
+    return 0;
+}
+
 int ntos_png_encode(const uint32_t *px, int w, int h, int stride, void *(*re)(void *ctx, void *p, size_t n), void *ctx,
                     uint8_t **out, size_t *out_len)
 {

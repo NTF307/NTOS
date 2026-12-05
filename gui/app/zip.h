@@ -23,5 +23,8 @@ int zip_extract_mem(const struct app_fs *fs, fs_realloc_fn ra, void *rctx, const
 /* Same, reading the archive file src first. */
 int zip_extract(const struct app_fs *fs, fs_realloc_fn ra, void *rctx, const char *src, const char *dst,
                 struct zip_result *res);
+/* Pack the file or folder src (folders with everything in them, names starting with src's own name) into the
+ * new archive out. Entries are deflated when that makes them smaller. 0 or -NTOS_E* (res->bad: what failed). */
+int zip_create(const struct app_fs *fs, fs_realloc_fn ra, void *rctx, const char *src, const char *out, struct zip_result *res);
 uint32_t zip_crc32(uint32_t crc, const void *p, size_t n);   /* start with 0 */
 #endif
