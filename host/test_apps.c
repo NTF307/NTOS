@@ -1888,6 +1888,14 @@ static void test_settings_display(void)
     hostwm_app_click(&H, a, DM(3), NTOS_BTN_LEFT);                                   /* 1280 x 720 */
     hostwm_settle(&H);
     CHECK(H.disp_sets == 1 && H.screen.width == 1280 && H.screen.height == 720);
+    CHECK(a->nov == 1 && strstr(a->ov[0].text, "Keep this resolution?") && strstr(a->ov[0].text, "1024 x 768 in 15 seconds"));
+    shot("settings_display_keep");
+    H.now_ms += 3000; hostwm_settle(&H);                                              /* the countdown runs (settle adds 0.7 s each: 4.4 s gone) */
+    CHECK(a->nov == 1 && strstr(a->ov[0].text, "in 11 seconds"));
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);                                /* Keep */
+    CHECK(a->nov == 0 && H.screen.width == 1280);
+    H.now_ms += 20000; hostwm_settle(&H);
+    CHECK(H.disp_sets == 1 && H.screen.width == 1280);                                /* kept: no revert later */
     CHECK(H.sh.w == 1280 && H.sh.h == 720);                                           /* the shell moved its taskbar */
     struct ntos_screen_info si;
     wm_screen_info(H.wm, &si);
@@ -1897,6 +1905,7 @@ static void test_settings_display(void)
     hostwm_app_click(&H, a, DM(0), NTOS_BTN_LEFT);                                   /* 1920 x 1080: bigger */
     hostwm_settle(&H);
     CHECK(H.disp_sets == 2 && H.screen.width == 1920 && H.sh.w == 1920);
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
     my = a->content.y + 20;
     hostwm_app_click(&H, a, DM(5), NTOS_BTN_LEFT);                                   /* 800 x 600: the window must stay on screen */
@@ -1904,6 +1913,15 @@ static void test_settings_display(void)
     CHECK(H.screen.width == 800 && H.screen.height == 600);
     struct wm_win_info wi;
     CHECK(wm_window_info(H.wm, a->win, &wi) == 0 && wi.rect.x >= 0 && wi.rect.y >= 0 && wi.rect.x + wi.rect.w <= 800 && wi.rect.y + wi.rect.h <= 600);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+    H.now_ms += 16000; hostwm_settle(&H);                                             /* no answer: back to 1920 x 1080 by itself */
+    CHECK(a->nov == 0 && H.disp_sets == 4 && H.screen.width == 1920 && H.screen.height == 1080);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "display mode reverted"));
+    my = a->content.y + 20;
+    hostwm_app_click(&H, a, DM(3), NTOS_BTN_LEFT); hostwm_settle(&H);                /* 1280 x 720, then "Go back" (Esc) */
+    CHECK(H.screen.width == 1280 && a->nov == 1);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && H.screen.width == 1920 && H.disp_sets == 6);
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
     #undef DM
     hostwm_shutdown(&H);

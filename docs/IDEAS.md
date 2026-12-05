@@ -43,7 +43,7 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** VMware SVGA II driver: live modes in VMware and QEMU `-vga vmware`, FIFO UPDATE per blit (tested in
   real VMware Workstation and QEMU, BIOS + UEFI).
 - **idea** VMware SVGA hardware cursor (smoother pointer, no software cursor redraws).
-- **idea** "Keep this resolution?" with a 15 s automatic revert (matters once real-PC drivers can switch modes).
+- **done** "Keep this resolution?": after a mode change Settings asks Keep / Go back and reverts by itself after 15 s.
 - **idea** UEFI: OVMF does not publish EDID to loaders, real firmware usually does; check on the owner's PCs.
 - **idea** VMware "fit guest to window" (needs the VMware tools RPC protocol).
 - **idea** UI scaling 1.5x/2x for high-DPI screens.

@@ -26,7 +26,7 @@ static const struct { const char *id, *label; } KB[] = {
 };
 #define NKB ((int)(sizeof KB / sizeof KB[0]))
 #define KB_ROW 36
-enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_NET_FIELD /* + field index */ };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_DKEEP, D_NET_FIELD /* + field index */ };
 
 #define SIDE_W 184
 #define SIDE_ROW 38
@@ -35,6 +35,7 @@ enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WA
 #define THUMB_H 50
 struct st {
     int page;
+    int dk_left; uint64_t dk_deadline; int dk_old_w, dk_old_h;   /* "Keep this resolution?": seconds shown, revert time */
     char lk_pw[2][NTOS_PW_MAX + 1]; int lk_len[2], lk_focus, lk_has, lk_atstart, lk_err; const char *lk_msg;   /* Lock screen page */
     uint32_t thumb[THUMB_W * THUMB_H], thumb_serial; int thumb_state;   /* the chosen picture, small: 0 not read, 1 ok, -1 none */
     struct fs_drive drv[FS_DRIVES_MAX]; int ndrv, sel, scroll, reserve, resizing;
@@ -1062,10 +1063,31 @@ static void paint_display(struct app *a, struct ntos_gc *gc, const struct ntos_t
     }
 }
 
+#define DKEEP_S 15
+static void dk_text(struct app *a, char *msg, size_t cap)
+{
+    app_copy(msg, cap, "Keep this resolution?\nIt goes back to ");
+    app_cat_u(msg, cap, (unsigned)ST(a)->dk_old_w); app_cat(msg, cap, " x "); app_cat_u(msg, cap, (unsigned)ST(a)->dk_old_h);
+    app_cat(msg, cap, " in "); app_cat_u(msg, cap, (unsigned)ST(a)->dk_left); app_cat(msg, cap, " seconds.");
+}
+
+static void dk_revert(struct app *a)
+{
+    struct st *s = ST(a);
+    s->dk_deadline = 0;
+    int r = a->env->display_set(a->env->ctx, s->dk_old_w, s->dk_old_h);
+    app_copy(s->dmsg, sizeof s->dmsg, r < 0 ? "Could not go back to the old resolution." : "Went back to the old resolution.");
+    if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: display mode reverted");
+    app_invalidate(a);
+}
+
 static void disp_pick(struct app *a, int i)
 {
     struct st *s = ST(a);
-    if (i < 0 || i >= s->ndm || !a->env->display_set) return;
+    if (i < 0 || i >= s->ndm || !a->env->display_set || s->dk_deadline) return;
+    struct ntos_screen_info si;
+    a->env->wm.screen_info(a->env->wm.ctx, &si);
+    if ((int)s->dm[i].width == si.width && (int)s->dm[i].height == si.height) return;
     int r = a->env->display_set(a->env->ctx, s->dm[i].width, s->dm[i].height);
     if (r < 0) {
         char msg[APP_RESULT_TEXT];
@@ -1074,7 +1096,12 @@ static void disp_pick(struct app *a, int i)
         app_msgbox(a, D_ERR, "Display", msg, "OK", 0, 0);
         return;
     }
-    app_copy(s->dmsg, sizeof s->dmsg, "Saved: NTOS starts with this resolution next time.");
+    s->dmsg[0] = 0;
+    s->dk_old_w = si.width; s->dk_old_h = si.height;            /* a mode the monitor cannot show must not stick: */
+    s->dk_left = DKEEP_S; s->dk_deadline = app_now(a) + DKEEP_S * 1000;   /* without "Keep" it goes back by itself */
+    char msg[APP_RESULT_TEXT];
+    dk_text(a, msg, sizeof msg);
+    app_msgbox(a, D_DKEEP, "Display", msg, "Keep", "Go back", 0);
     app_invalidate(a);
 }
 
@@ -1347,6 +1374,9 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
             app_cat(msg, sizeof msg, r == -NTOS_ENOMEM ? "\" as wallpaper: the picture is too big." : "\" as wallpaper: not a PNG, JPEG or BMP picture.");
             app_msgbox(a, D_WALL_ERR, "Wallpaper", msg, "OK", 0, 0);
         }
+    } else if (id == D_DKEEP) {
+        if (result == 0) { s->dk_deadline = 0; app_copy(s->dmsg, sizeof s->dmsg, "Saved: NTOS starts with this resolution next time."); }
+        else dk_revert(a);
     } else if (id == D_TIME_SET) {
         if (result == 1) time_set_done(a, text);
     } else if (id >= D_NET_FIELD && id < D_NET_FIELD + NF_COUNT) {
@@ -1483,6 +1513,11 @@ static void tick(struct app *a, uint64_t now)
         if (t != s->shown_s) { s->shown_s = t; app_invalidate(a); }         /* the seconds tick */
     }
     if (s->page == P_STORAGE && s->ps_ok && s->ps.pending) { persist_load(a); app_invalidate(a); }
+    if (s->dk_deadline) {
+        int left = now >= s->dk_deadline ? 0 : (int)((s->dk_deadline - now + 999) / 1000);
+        if (left == 0) app_dialog_close(a, D_DKEEP, 1);          /* as if "Go back" was chosen */
+        else if (left != s->dk_left) { char msg[APP_RESULT_TEXT]; s->dk_left = left; dk_text(a, msg, sizeof msg); app_dialog_text(a, D_DKEEP, msg); }
+    }
     tone_feed(a);
 }
 

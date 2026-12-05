@@ -379,6 +379,18 @@ void app_msgbox(struct app *a, int id, const char *title, const char *text, cons
     o->cancel_idx = o->nbtn - 1;
 }
 
+void app_dialog_text(struct app *a, int id, const char *text)
+{
+    if (!a->nov || a->ov[a->nov - 1].id != id || a->ov[a->nov - 1].kind != OV_MSG) return;
+    scpy(a->ov[a->nov - 1].text, sizeof a->ov[a->nov - 1].text, text);
+    a->dirty = 1;
+}
+
+void app_dialog_close(struct app *a, int id, int result)
+{
+    if (a->nov && a->ov[a->nov - 1].id == id && a->ov[a->nov - 1].kind == OV_MSG) ov_done(a, result, NULL);
+}
+
 static struct ntos_surface cur_surf(struct app *a)
 {
     struct ntos_surface s;

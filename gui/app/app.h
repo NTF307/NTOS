@@ -224,6 +224,9 @@ const char *app_err_text(int err);                                      /* human
 void app_popup_menu(struct app *a, int x, int y, const struct app_menu_item *items, int n);
 /* result: button index, or -1 (Esc / closed). Up to 3 buttons; the first is the default. */
 void app_msgbox(struct app *a, int id, const char *title, const char *text, const char *b0, const char *b1, const char *b2);
+/* the open message box `id` (the top dialog): change its text, or close it as if button `result` was chosen */
+void app_dialog_text(struct app *a, int id, const char *text);
+void app_dialog_close(struct app *a, int id, int result);
 /* result 1 + text, or 0 */
 void app_prompt(struct app *a, int id, const char *title, const char *label, const char *initial);
 /* result 1 + path in text, or 0. filter: "png,jpg" or "" for all files. */
