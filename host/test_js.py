@@ -6,6 +6,7 @@ clock, timers drained at end of input), feeds it protocol lines (docs/design/js-
 
     python host/test_js.py
 """
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -56,7 +57,7 @@ def check(name, cond, detail=""):
 
 
 def logs(out):
-    return [l[2:].replace("%20", " ") for l in out if l.startswith("l ")]
+    return [re.sub(r"%([0-9a-f]{2})", lambda m: chr(int(m.group(1), 16)), l[2:]) for l in out if l.startswith("l ")]
 
 
 def main():
@@ -195,6 +196,54 @@ def main():
 
     out, _ = run("console.log(typeof localStorage.getItem, localStorage.getItem('k')); localStorage.setItem('k', 5); console.log(localStorage.getItem('k'), navigator.userAgent, typeof getComputedStyle(document.body))")
     check("window bits", logs(out) == ["function null", "5 NTOS-Browser/1.0 object"], out)
+
+
+    # M4: URLSearchParams, FormData, Headers, form.elements/submit, select, key modifiers, location, history
+    out, _ = run("var p=new URLSearchParams('a=1&b=x%20y+z&a=2'); p.append('c','&='); p.set('b','q r'); p.delete('zz');"
+                 "console.log(p.get('a'), p.getAll('a').join('|'), p.has('c'), p.toString(), [...p.keys()].join(), p.size, new URLSearchParams({k:'v w', e:'~!'}).toString(), new URLSearchParams([['x','1']]).get('x'))")
+    check("URLSearchParams", logs(out) == ["1 1|2 true a=1&b=q+r&a=2&c=%26%3D a,b,a,c 4 k=v+w&e=%7E%21 1"], out)
+    FORM2 = DOC + ["e 20 3 form id f action /go method post", "e 21 20 input name q type text value init", "e 22 20 input name cb type checkbox", "e 23 20 input name off type checkbox checked ",
+                   "e 24 20 select name sel", "e 25 24 option value a", "t 26 25 A", "e 27 24 option value b selected ", "t 28 27 B", "e 29 20 textarea name ta", "t 30 29 hi",
+                   "e 31 20 input name dis value x disabled ", "e 32 20 input type submit name go value Go", "e 33 20 input type radio name r value 1 checked ", "e 34 20 input value noname"]
+    out, _ = run("var f=document.getElementById('f'); var d=new FormData(f); f.elements.cb.checked=true;"
+                 "console.log(d.get('q'), d.has('cb'), d.get('off'), d.get('sel'), d.get('ta'), d.has('dis'), d.has('go'), d.get('r'), [...d.keys()].join(), new FormData(f).has('cb'), new URLSearchParams(new FormData(f)).toString());", doc=FORM2)
+    check("FormData from a form", logs(out) == ["init false on b hi false false 1 q,off,sel,ta,r true q=init&cb=on&off=on&sel=b&ta=hi&r=1"], out)
+    out, _ = run("fetch('/api', {method:'POST', body:new URLSearchParams({a:'1 2'})}); var x=new XMLHttpRequest(); x.open('POST','/x'); x.send(new FormData(document.getElementById('f')));"
+                 "var h=new Headers({'Content-Type':'text/plain', 'X-A':'b'}); h.append('x-a','c'); console.log(h.get('content-type'), h.get('x-a'), h.has('nope'), [...h.keys()].join());"
+                 "fetch('/h', {method:'POST', headers:h, body:'hello'}); fetch('/g', {headers:[['content-type','application/json']], method:'POST', body:'{}'});", doc=FORM2)
+    F = [l.split(" ") for l in out if l.startswith("F ")]
+    check("fetch/XHR bodies", [f[3:5] for f in F] == [["/api", "application/x-www-form-urlencoded;charset=UTF-8"], ["/x", "application/x-www-form-urlencoded;charset=UTF-8"], ["/h", "text/plain"], ["/g", "application/json"]]
+          and F[0][5] == "a=1+2" and F[1][5].startswith("q=init&") and F[2][5] == "hello" and logs(out) == ["text/plain b, c false content-type,x-a"], out)
+    out, _ = run("var f=document.getElementById('f'); console.log(f.elements.length, f.elements.q.value, f.elements['sel'].localName, f.elements[0].name, f.length, document.getElementById('q') === null);"
+                 "var s=f.elements.sel; console.log(s.selectedIndex, s.options.length, s.options[1].value, s.options[0].selected, s.options[1].selected); s.selectedIndex=0; console.log(s.value, s.selectedIndex, s.options[0].selected);"
+                 "s.options[1].selected=true; console.log(s.value); s.value='zzz'; console.log(s.selectedIndex)", doc=FORM2)
+    check("form.elements and select", logs(out) == ["9 init select q 9 true", "1 2 b false true", "a 0 true", "b", "-1"], out)
+    out, _ = run("var f=document.getElementById('f'); f.addEventListener('submit', function(e){ console.log('sub', e.submitter && e.submitter.name); }); f.requestSubmit(document.querySelector('[type=submit]')); console.log('after');"
+                 "f.submit(); var g2=document.createElement('form'); g2.submit();", doc=FORM2)
+    check("requestSubmit and submit", logs(out) == ["sub go", "after"] and out.count("W 20") == 2, out)
+    out, _ = run("var f=document.getElementById('f'); f.addEventListener('submit', function(e){ e.preventDefault(); }); f.requestSubmit(); f.submit();", doc=FORM2)
+    check("requestSubmit prevented, submit() is not", out.count("W 20") == 1, out)
+    out, _ = run("var f=document.getElementById('f'); f.elements.q.value='z'; f.elements.cb.checked=true; f.reset(); console.log(f.elements.q.value, f.elements.cb.checked)", doc=FORM2)
+    check("reset", logs(out) == ["init false"], out)
+    out, _ = run("document.addEventListener('keydown', function(e){ console.log(e.key, e.ctrlKey, e.shiftKey, e.altKey, e.metaKey); });", events=["K 0 a 2", "K 0 b 5", "K 0 c", "K 0 d 8"], doc=FORM)
+    check("key modifiers", logs(out) == ["a true false false false", "b false true true false", "c false false false false", "d false false false true"], out)
+    U = ["u http://h.test:8080/a/b?x=1#f"]
+    out, _ = run("console.log(location.href, location.origin, location.host, location.hostname, location.port, location.pathname, location.search, location.hash, document.URL, String(location));", doc=U + DOC)
+    check("location parts", logs(out) == ["http://h.test:8080/a/b?x=1#f http://h.test:8080 h.test:8080 h.test 8080 /a/b ?x=1 #f http://h.test:8080/a/b?x=1#f http://h.test:8080/a/b?x=1#f"], out)
+    out, _ = run("location.href='c'; location.assign('/d?q=1'); location.replace('../e#h'); location.reload(); window.location='//o.test/z'; document.location.href='?y'; location.href='#top';"
+                 "location.href='javascript:alert(1)'; console.log(location.hash)", doc=U + DOC)
+    check("location navigation lines", [l for l in out if l.startswith("N ")] == ["N 0 http://h.test:8080/a/c", "N 0 http://h.test:8080/d?q=1", "N 1 http://h.test:8080/e#h", "N 2 ", "N 0 http://o.test/z",
+                                                                                     "N 0 http://h.test:8080/a/b?y", "N 0 http://h.test:8080/a/b?x=1#top"] and logs(out)[-1] == "#top", out)
+    out, _ = run("window.addEventListener('popstate', function(e){ console.log('pop', JSON.stringify(e.state), location.pathname, history.state && history.state.n); });"
+                 "history.pushState({n:1}, '', '/a/next?z'); console.log(location.pathname, location.search, history.length, history.state.n);"
+                 "history.replaceState({n:2}, '', '#frag'); console.log(location.href, history.length); history.pushState(null, '', '/other');"
+                 "try { history.pushState(1, '', 'http://evil.test/x'); } catch (e) { console.log('blocked', e.message.slice(0, 13)); }"
+                 "history.back(); history.go(-2); history.forward();", events=["p 1 http://h.test:8080/a/next#frag", "p 0 http://h.test:8080/a/b?x=1#f"], doc=U + DOC)
+    P = [l for l in out if l.startswith("P ")]
+    check("pushState lines", P == ["P 0 http://h.test:8080/a/next?z 1", "P 1 http://h.test:8080/a/next?z#frag 2", "P 0 http://h.test:8080/other 3"] and "h 16" in out
+          and [l for l in out if l.startswith("N ")] == ["N 3 -1", "N 3 -2", "N 3 1"], out)
+    check("history state and popstate", logs(out) == ["/a/next ?z 2 1", "http://h.test:8080/a/next?z#frag 2", "blocked SecurityError",
+                                                     "pop {\"n\":1} /a/next 1", "pop null /a/b null"], out)
 
     print(f"js tests: {checks} checks, {fails} failures")
     return 1 if fails else 0

@@ -17,7 +17,7 @@ int b_js_scripts(const struct b_doc *d, const struct b_node **out, int max);
 /* An "x <id> <code>" line for a script's source. */
 void b_js_send_script(const struct b_node *n, const char *code, size_t len, b_js_sink sink, void *user);
 
-enum { B_JS_NONE = 0, B_JS_CHANGED, B_JS_LOG, B_JS_ERROR, B_JS_HANDLER, B_JS_FLUSH, B_JS_READY, B_JS_FETCH, B_JS_VALUE };
+enum { B_JS_NONE = 0, B_JS_CHANGED, B_JS_LOG, B_JS_ERROR, B_JS_HANDLER, B_JS_FLUSH, B_JS_READY, B_JS_FETCH, B_JS_VALUE, B_JS_NAV, B_JS_PUSH, B_JS_FORM };
 /* HANDLER: flags = what the script listens for (1 click, 2 input/change, 4 keys, 8 submit). VALUE: flags = 'V' (set value) or 'C' (set checked), fetch[0] = node id, fetch[1] = value. */
 struct b_js_msg { char text[256]; int flags; unsigned reply; const char *fetch[5]; };      /* FETCH: id, method, url, content type, body (valid until the next line) */          /* LOG / ERROR: the message; FLUSH: bit 0 = the click's default action was prevented */
 /* One line from the script process (modified in place). Changes of attributes ("a", "r"), text ("T") and structure ("A", "S", "D", "H") are applied to d. */
@@ -27,6 +27,10 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m);
 int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void *user);
 /* Lines for the script process about the page: "i id value" (input), "g id value" (change), "K id key" / "k id key" (key down / up), "s id" (submit). */
 void b_js_send_event(int kind, unsigned id, const char *text, b_js_sink sink, void *user);
+/* "K id key mods" / "k id key mods": mods = bits 1 shift, 2 ctrl, 4 alt, 8 meta. */
+void b_js_send_key(int kind, unsigned id, const char *key, unsigned mods, b_js_sink sink, void *user);
+/* "u url": the page's address, sent before the tree. */
+void b_js_send_url(const char *url, b_js_sink sink, void *user);
 /* A Content-Type a script may send: empty, or token/token with optional ";param=value" parts of printable ASCII, at most 95 bytes in all.
  * Anything else (control bytes, CR LF) is refused so a script cannot add headers to the request. */
 int b_js_ctype_ok(const char *ct);

@@ -21,7 +21,7 @@ class Event {
   stopPropagation() { this._stop = true; }
   stopImmediatePropagation() { this._stop = true; this._stopNow = true; }
 }
-const HBIT = { click: 1, input: 2, change: 2, keydown: 4, keyup: 4, submit: 8 };   // what the browser has to forward: bits of "h <mask>"
+const HBIT = { click: 1, input: 2, change: 2, keydown: 4, keyup: 4, submit: 8, popstate: 16 };   // what the browser has to forward: bits of "h <mask>"
 const need = type => { const b = HBIT[type]; if (b && !(hsent & b)) { hsent |= b; emit('h', b); } };
 class EventTarget {
   addEventListener(type, fn, opt) {
@@ -213,6 +213,35 @@ class Element extends Node {
     if (/^(input|textarea|select)$/.test(this.localName)) { this._val = v; if (conn(this)) emit('V', this._id, v); }
     else this.setAttribute('value', v);
   }
+  get name() { return this._attrs.get('name') || ''; } set name(v) { this.setAttribute('name', v); }
+  get type() { const t = this.localName, a = (this._attrs.get('type') || '').toLowerCase(); return t === 'input' ? (a || 'text') : t === 'select' ? 'select-one' : t === 'textarea' ? 'textarea' : t === 'button' ? (a || 'submit') : a; }
+  set type(v) { this.setAttribute('type', v); }
+  get form() { for (let p = this.parentElement; p; p = p.parentElement) if (p.localName === 'form') return p; return null; }
+  get elements() {                                // the form's controls in document order (also by name or id)
+    const a = queryAll(this, 'input,select,textarea,button');
+    return new Proxy(a, { get: (t, k) => { if (typeof k === 'string' && !(k in t)) return t.find(e => e.id === k || e.getAttribute('name') === k) || undefined; return t[k]; } });
+  }
+  get length() { return this.localName === 'form' ? this.elements.length : this.localName === 'select' ? this.options.length : undefined; }
+  submit() { if (this.localName === 'form' && conn(this)) emit('W', this._id); }
+  requestSubmit(sub) {
+    if (this.localName !== 'form') return;
+    const ev = new Event('submit', { bubbles: true }); ev.submitter = sub || null;
+    this.dispatchEvent(ev);
+    if (!ev.defaultPrevented) this.submit();
+  }
+  reset() { if (this.localName !== 'form') return; for (const e of queryAll(this, 'input,select,textarea')) { e._val = undefined; e._chk = undefined; } }
+  get options() { return this.localName === 'select' ? queryAll(this, 'option') : undefined; }
+  get selectedIndex() {
+    if (this.localName !== 'select') return undefined;
+    const o = this.options; if (!o.length) return -1;
+    if (this._val !== undefined) return o.findIndex(x => x.value === this._val);
+    const i = o.findIndex(x => x.hasAttribute('selected')); return i < 0 ? 0 : i;
+  }
+  set selectedIndex(i) { if (this.localName !== 'select') return; const o = this.options[i]; if (o) this.value = o.value; }
+  get selectedOptions() { const o = this.options; return o && o[this.selectedIndex] ? [o[this.selectedIndex]] : []; }
+  get selected() { if (this.localName !== 'option') return undefined; const s = this.closest('select'); return s ? s.options[s.selectedIndex] === this : this.hasAttribute('selected'); }
+  set selected(v) { if (this.localName !== 'option') return; const s = this.closest('select'); if (s && v) s.value = this.value; else if (!s) this.toggleAttribute('selected', !!v); }
+  get text() { return this.localName === 'option' ? this.textContent : undefined; }
   get checked() { return this._chk !== undefined ? this._chk : this.hasAttribute('checked'); }
   set checked(v) { this._chk = !!v; if (conn(this)) emit('C', this._id, v ? 1 : 0); }
   get disabled() { return this.hasAttribute('disabled'); } set disabled(v) { this.toggleAttribute('disabled', !!v); }
@@ -273,7 +302,9 @@ class Document extends EventTarget {
   createElement(t) { return new Element(++jid, null, String(t)); }
   createTextNode(t) { return new Text(++jid, null, String(t)); }
   createDocumentFragment() { return new DocumentFragment(); }
-  get location() { return g.location; } get cookie() { return ''; } set cookie(v) {}
+  get URL() { return g.location.href; } get documentURI() { return g.location.href; } get baseURI() { return g.location.href; }
+  get location() { return g.location; } set location(v) { g.location.href = v; }
+  get cookie() { return ''; } set cookie(v) {}
 }
 const document = new Document();
 const timers = []; let tseq = 0, vnow = 0;
@@ -300,7 +331,60 @@ g.__run = () => {
 const fmt = a => a.map(x => { try { return typeof x === 'string' ? x : typeof x === 'object' && x !== null ? JSON.stringify(x) : String(x); } catch (e) { return String(x); } }).join(' ');
 g.console = { log: (...a) => emit('l', fmt(a)), info: (...a) => emit('l', fmt(a)), debug: (...a) => emit('l', fmt(a)), warn: (...a) => emit('l', 'warn: ' + fmt(a)), error: (...a) => emit('l', 'error: ' + fmt(a)), assert: (c, ...a) => { if (!c) emit('l', 'assert: ' + fmt(a)); } };
 g.window = g.self = g.globalThis = g; g.document = document; g.Event = Event; g.EventTarget = EventTarget; g.Node = Node; g.Text = Text; g.DocumentFragment = DocumentFragment; g.Element = Element; g.HTMLElement = Element;
-g.location = { href: '', origin: '', pathname: '', search: '', hash: '', host: '', hostname: '', protocol: 'http:', reload() {}, assign() {}, replace() {} };
+
+// ---- location and history: navigation and pushState go through the browser, which keeps them on the page's own site -------
+const parseURL = u => {
+  const m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(u); if (!m) return null;
+  const h = /^(.*?)(?::(\d+))?$/.exec(m[2]);
+  return { protocol: m[1].toLowerCase(), host: m[2], hostname: h[1], port: h[2] || '', pathname: m[3] || '/', search: m[4] && m[4] !== '?' ? m[4] : '', hash: m[5] && m[5] !== '#' ? m[5] : '' };
+};
+const resolveURL = (rel, base) => {
+  rel = String(rel).trim();
+  const b = parseURL(base); if (!b) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rel)) return parseURL(rel) ? rel : null;
+  let h = '', q = '', hasq = false;
+  const hi = rel.indexOf('#'); if (hi >= 0) { h = rel.slice(hi); rel = rel.slice(0, hi); }
+  const qi = rel.indexOf('?'); if (qi >= 0) { q = rel.slice(qi); rel = rel.slice(0, qi); hasq = true; }
+  if (rel.startsWith('//')) return b.protocol + rel + q + h;
+  let path;
+  if (rel === '') { path = b.pathname; if (!hasq) q = b.search; }
+  else path = rel[0] === '/' ? rel : b.pathname.replace(/[^\/]*$/, '') + rel;
+  const out = [];
+  for (const seg of path.split('/').slice(1)) { if (seg === '..') out.pop(); else if (seg !== '.') out.push(seg); }
+  if (/\/\.\.?$/.test(path)) out.push('');
+  return b.protocol + '//' + b.host + '/' + out.join('/') + q + h;
+};
+let curURL = '', hlen = 1, sseq = 0, hstate = null;
+const states = new Map();
+const sameSite = (a, b) => { const x = parseURL(a), y = parseURL(b); return !!x && !!y && x.protocol === y.protocol && x.host === y.host; };
+const navTo = (u, mode) => {
+  const r = resolveURL(u, curURL);
+  if (!r || /^javascript:/i.test(String(u).trim())) { emit('l', 'navigation to a bad address ignored'); return; }
+  emit('N', mode, r);
+  if (r.split('#')[0] === curURL.split('#')[0] && r.includes('#')) curURL = r;     // the browser just scrolls: same document
+};
+const lget = k => () => { const p = parseURL(curURL); return p ? p[k] : ''; };
+const loc = { get href() { return curURL; }, set href(v) { navTo(v, 0); },
+  get origin() { const p = parseURL(curURL); return p ? p.protocol + '//' + p.host : ''; },
+  get protocol() { return lget('protocol')(); }, get host() { return lget('host')(); }, get hostname() { return lget('hostname')(); }, get port() { return lget('port')(); },
+  get pathname() { return lget('pathname')(); }, get search() { return lget('search')(); }, get hash() { return lget('hash')(); },
+  set hash(v) { navTo('#' + String(v).replace(/^#/, ''), 0); }, set search(v) { navTo('?' + String(v).replace(/^\?/, ''), 0); }, set pathname(v) { navTo(String(v), 0); },
+  reload() { emit('N', 2, ''); }, assign(u) { navTo(u, 0); }, replace(u) { navTo(u, 1); }, toString() { return curURL; } };
+Object.defineProperty(g, 'location', { get: () => loc, set: v => navTo(v, 0), configurable: true });
+const pushRep = (mode, state, title, url) => {
+  let r = curURL;
+  if (url !== undefined && url !== null && url !== '') {
+    r = resolveURL(url, curURL);
+    if (!r || !sameSite(r, curURL)) throw new Error('SecurityError: history.pushState cannot change the site');
+  }
+  const seq = ++sseq; states.set(seq, state);
+  if (states.size > 256) states.delete(states.keys().next().value);
+  curURL = r; hstate = state; if (mode === 0) hlen++;
+  emit('P', mode, r, seq);
+};
+g.history = { get length() { return hlen; }, get state() { return hstate; }, scrollRestoration: 'auto',
+  pushState(st, t, u) { pushRep(0, st, t, u); }, replaceState(st, t, u) { pushRep(1, st, t, u); },
+  back() { emit('N', 3, -1); }, forward() { emit('N', 3, 1); }, go(n) { emit('N', 3, Math.trunc(Number(n)) || 0); } };
 g.navigator = { userAgent: 'NTOS-Browser/1.0', language: 'en', languages: ['en'], platform: 'NTOS', onLine: true };
 g.performance = { now: () => __now(), timeOrigin: 0 };
 g.getComputedStyle = el => el.style;
@@ -308,6 +392,85 @@ g.matchMedia = q => ({ matches: false, media: q, addListener() {}, removeListene
 g.localStorage = g.sessionStorage = (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => { m.set(String(k), String(v)); }, removeItem: k => { m.delete(k); }, clear: () => m.clear(), get length() { return m.size; }, key: i => [...m.keys()][i] || null }; })();
 Object.setPrototypeOf(g, EventTarget.prototype);
 g.addEventListener = EventTarget.prototype.addEventListener; g.removeEventListener = EventTarget.prototype.removeEventListener; g._fire = EventTarget.prototype._fire; g._up = () => null; g.dispatchEvent = EventTarget.prototype.dispatchEvent;
+
+// ---- URLSearchParams, FormData, Headers ----------------------------------------------------------------------------------
+const formEnc = s => encodeURIComponent(String(s)).replace(/%20/g, '+').replace(/[!'()~]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+const formDec = s => { s = s.replace(/\+/g, ' '); try { return decodeURIComponent(s); } catch (e) { return s; } };
+class URLSearchParams {
+  constructor(init) {
+    this._l = [];
+    if (init == null) return;
+    if (init instanceof URLSearchParams || init instanceof FormData) for (const [k, v] of init) this._l.push([k, String(v)]);
+    else if (typeof init === 'object') { if (typeof init[Symbol.iterator] === 'function') for (const p of init) this._l.push([String(p[0]), String(p[1])]); else for (const k of Object.keys(init)) this._l.push([k, String(init[k])]); }
+    else { init = String(init).replace(/^\?/, ''); if (init) for (const part of init.split('&')) { if (!part) continue; const i = part.indexOf('='); this._l.push(i < 0 ? [formDec(part), ''] : [formDec(part.slice(0, i)), formDec(part.slice(i + 1))]); } }
+  }
+  append(k, v) { this._l.push([String(k), String(v)]); }
+  delete(k) { k = String(k); this._l = this._l.filter(p => p[0] !== k); }
+  get(k) { const p = this._l.find(x => x[0] === String(k)); return p ? p[1] : null; }
+  getAll(k) { return this._l.filter(x => x[0] === String(k)).map(x => x[1]); }
+  has(k) { return this._l.some(x => x[0] === String(k)); }
+  set(k, v) { k = String(k); const i = this._l.findIndex(x => x[0] === k); if (i < 0) { this._l.push([k, String(v)]); return; } this._l[i][1] = String(v); this._l = this._l.filter((x, j) => j <= i || x[0] !== k); }
+  sort() { this._l.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); }
+  forEach(fn, t) { for (const [k, v] of this._l.slice()) fn.call(t, v, k, this); }
+  get size() { return this._l.length; }
+  *entries() { yield* this._l.map(p => [p[0], p[1]]); } *keys() { for (const p of this._l) yield p[0]; } *values() { for (const p of this._l) yield p[1]; }
+  [Symbol.iterator]() { return this.entries(); }
+  toString() { return this._l.map(p => formEnc(p[0]) + '=' + formEnc(p[1])).join('&'); }
+}
+const SKIP_TYPES = /^(submit|button|reset|image|file)$/i;
+class FormData {
+  constructor(form, submitter) {
+    this._l = [];
+    if (form == null) return;
+    if (!(form instanceof Element) || form.localName !== 'form') throw new TypeError('FormData needs a form element');
+    for (const e of queryAll(form, 'input,select,textarea,button')) {
+      const n = e.getAttribute('name'); if (!n || e.hasAttribute('disabled')) continue;
+      const t = e.localName;
+      if (t === 'button') { if (e === submitter) this._l.push([n, e.value]); continue; }
+      if (t === 'input') {
+        const ty = (e.getAttribute('type') || 'text').toLowerCase();
+        if (SKIP_TYPES.test(ty)) { if (e === submitter && ty !== 'file') this._l.push([n, e.value]); continue; }
+        if ((ty === 'checkbox' || ty === 'radio') && !e.checked) continue;
+      }
+      if (t === 'select') { const o = e.options[e.selectedIndex]; if (o) this._l.push([n, o.value]); continue; }
+      this._l.push([n, e.value]);
+    }
+  }
+  append(k, v) { this._l.push([String(k), String(v)]); }
+  delete(k) { k = String(k); this._l = this._l.filter(p => p[0] !== k); }
+  get(k) { const p = this._l.find(x => x[0] === String(k)); return p ? p[1] : null; }
+  getAll(k) { return this._l.filter(x => x[0] === String(k)).map(x => x[1]); }
+  has(k) { return this._l.some(x => x[0] === String(k)); }
+  set(k, v) { k = String(k); const i = this._l.findIndex(x => x[0] === k); if (i < 0) { this._l.push([k, String(v)]); return; } this._l[i][1] = String(v); this._l = this._l.filter((x, j) => j <= i || x[0] !== k); }
+  forEach(fn, t) { for (const [k, v] of this._l.slice()) fn.call(t, v, k, this); }
+  *entries() { yield* this._l.map(p => [p[0], p[1]]); } *keys() { for (const p of this._l) yield p[0]; } *values() { for (const p of this._l) yield p[1]; }
+  [Symbol.iterator]() { return this.entries(); }
+}
+class Headers {
+  constructor(init) {
+    this._m = new Map();
+    if (init == null) return;
+    if (init instanceof Headers) for (const [k, v] of init) this.append(k, v);
+    else if (Array.isArray(init)) for (const p of init) this.append(p[0], p[1]);
+    else for (const k of Object.keys(init)) this.append(k, init[k]);
+  }
+  append(k, v) { k = String(k).toLowerCase(); v = String(v).trim(); this._m.set(k, this._m.has(k) ? this._m.get(k) + ', ' + v : v); }
+  set(k, v) { this._m.set(String(k).toLowerCase(), String(v).trim()); }
+  get(k) { const v = this._m.get(String(k).toLowerCase()); return v === undefined ? null : v; }
+  has(k) { return this._m.has(String(k).toLowerCase()); }
+  delete(k) { this._m.delete(String(k).toLowerCase()); }
+  forEach(fn, t) { for (const [k, v] of this._m) fn.call(t, v, k, this); }
+  *entries() { yield* [...this._m].sort((a, b) => a[0] < b[0] ? -1 : 1); } *keys() { for (const p of this.entries()) yield p[0]; } *values() { for (const p of this.entries()) yield p[1]; }
+  [Symbol.iterator]() { return this.entries(); }
+}
+g.URLSearchParams = URLSearchParams; g.FormData = FormData; g.Headers = Headers;
+// A request body: FormData and URLSearchParams go out urlencoded (no multipart); returns [content type, text].
+const bodyOf = (b, ct) => {
+  if (b == null) return [ct, ''];
+  if (b instanceof FormData) return [ct || 'application/x-www-form-urlencoded;charset=UTF-8', new URLSearchParams(b).toString()];
+  if (b instanceof URLSearchParams) return [ct || 'application/x-www-form-urlencoded;charset=UTF-8', b.toString()];
+  return [ct, String(b)];
+};
 
 // ---- fetch and XMLHttpRequest: the browser does the request (same origin only, with the page's cookies) -----------------
 const pending = new Map(); let fseq = 0;
@@ -326,7 +489,7 @@ const hdrOf = (h, name) => {
 class Response {
   constructor(status, ctype, body, url) {
     this.status = status; this.ok = status >= 200 && status < 300; this.statusText = ''; this.url = url; this._b = body; this.type = 'basic';
-    this.headers = { get: n => String(n).toLowerCase() === 'content-type' && ctype ? ctype : null, has: n => String(n).toLowerCase() === 'content-type' && !!ctype };
+    this.headers = new Headers(ctype ? { 'content-type': ctype } : null);
   }
   text() { return Promise.resolve(this._b); }
   json() { return new Promise((res, rej) => { try { res(JSON.parse(this._b)); } catch (e) { rej(e); } }); }
@@ -334,7 +497,8 @@ class Response {
 g.fetch = (input, init) => new Promise((res, rej) => {
   init = init || {};
   const url = typeof input === 'string' ? input : String((input && input.url) || input);
-  netReq(init.method || (input && input.method) || 'GET', url, hdrOf(init.headers, 'content-type'), init.body, (st, ct, body) => {
+  const [ct0, bd] = bodyOf(init.body, hdrOf(init.headers, 'content-type'));
+  netReq(init.method || (input && input.method) || 'GET', url, ct0, bd, (st, ct, body) => {
     if (st === 0) rej(new TypeError('Failed to fetch: ' + body)); else res(new Response(st, ct, body, url));
   });
 });
@@ -347,7 +511,8 @@ class XMLHttpRequest extends EventTarget {
   getAllResponseHeaders() { return this._ct ? 'content-type: ' + this._ct + '\r\n' : ''; }
   abort() { this._dead = true; this.readyState = 0; }
   send(body) {
-    netReq(this._m || 'GET', this._u, this._h['content-type'], body, (st, ct, text) => {
+    const [ct0, bd] = bodyOf(body, this._h['content-type']);
+    netReq(this._m || 'GET', this._u, ct0, bd, (st, ct, text) => {
       if (this._dead) return;
       this.readyState = 4;
       if (st === 0) { this._ev('readystatechange'); this._ev('error'); this._ev('loadend'); return; }
@@ -383,10 +548,17 @@ g.__recv = t => {
       }
       return true;
     }
-    case 'K': case 'k': {                         // K/k id key: key down / up (id 0 = nothing focused)
+    case 'u': curURL = t[1] || ''; break;          // u url: the page's address
+    case 'p': {                                    // p seq url: back/forward to an entry of this document
+      curURL = t[2] || curURL; hstate = states.has(+t[1]) ? states.get(+t[1]) : null;
+      const ev = new Event('popstate', { bubbles: false }); ev.state = hstate; g._fire(ev);
+      return true;
+    }
+    case 'K': case 'k': {                         // K/k id key mods: key down / up (id 0 = nothing focused; mods: 1 shift, 2 ctrl, 4 alt, 8 meta)
       const el = (+t[1] && byId.get(+t[1])) || document.body || document.documentElement;
       const ev = new Event(t[0] === 'K' ? 'keydown' : 'keyup', { bubbles: true });
-      ev.key = t[2] || ''; ev.code = ''; ev.ctrlKey = ev.altKey = ev.shiftKey = ev.metaKey = false; ev.repeat = false;
+      const md = +t[3] || 0;
+      ev.key = t[2] || ''; ev.code = ''; ev.shiftKey = !!(md & 1); ev.ctrlKey = !!(md & 2); ev.altKey = !!(md & 4); ev.metaKey = !!(md & 8); ev.repeat = false;
       if (el) el.dispatchEvent(ev);
       return true;
     }

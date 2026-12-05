@@ -789,6 +789,26 @@ class MockWeb:
                             b"document.getElementById('f').addEventListener('submit',function(ev){if(q.value!=='hi'){console.log('submit allowed');return;}ev.preventDefault();console.log('submit prevented');q.value='sent';e.style.backgroundColor='rgb(0,255,255)';});"
                             b"</script></body></html>")
                     return
+                if h.path == "/jsnav.html":                     # M4: pushState + history.back() = popstate without a reload (green), then form.submit() leaves for /jsnav2.html
+                    h.reply(b"<html><body style=\"margin:0\"><div id=a style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
+                            b"<form id=f action=\"/jsnav2.html\" method=get><input name=q value=hi><input type=checkbox name=c checked><select name=s><option value=x><option value=y selected></select></form>"
+                            b"<script>var a=document.getElementById('a'),f=document.getElementById('f');"
+                            b"var fd=new FormData(f);console.log('fd '+new URLSearchParams(fd).toString()+' '+f.elements.length);"
+                            b"fetch('/api/echo',{method:'POST',body:new URLSearchParams({a:'1 2'})}).then(function(r){return r.text();}).then(function(t){console.log('echo '+t);});"
+                            b"window.addEventListener('popstate',function(e){console.log('popstate '+JSON.stringify(e.state)+' '+location.pathname+location.search);a.style.backgroundColor='rgb(0,255,0)';setTimeout(function(){f.submit();},300);});"
+                            b"document.addEventListener('keydown',function(e){console.log('key '+e.key+' ctrl='+e.ctrlKey+' shift='+e.shiftKey);});"
+                            b"setTimeout(function(){history.pushState({n:1},'','/jsnav.html?pushed=1');console.log('pushed '+location.pathname+location.search+' '+history.length);},300);"
+                            b"setTimeout(function(){history.back();},900);"
+                            b"</script></body></html>")
+                    return
+                if h.path.startswith("/jsnav2.html"):          # reached by form.submit(): the query shows what the form sent; replaces itself with /jsnav3.html
+                    h.reply(b"<html><body style=\"margin:0\"><div style=\"width:300px;height:40px;background:rgb(0,255,255)\">2</div>"
+                            b"<script>console.log('page2 '+location.search);setTimeout(function(){location.replace('/jsnav3.html');},300);</script></body></html>")
+                    return
+                if h.path == "/jsnav3.html":
+                    h.reply(b"<html><body style=\"margin:0\"><div style=\"width:300px;height:40px;background:rgb(255,0,255)\">3</div>"
+                            b"<script>console.log('page3 '+location.pathname);location.href='http://example.invalid/x';</script></body></html>")
+                    return
                 if h.path == "/jsloop.html":                    # a script that never returns is interrupted; later scripts and DOMContentLoaded still run; an external script is fetched
                     h.reply(b"<html><body style=\"margin:0\"><div id=box style=\"width:300px;height:60px;background:rgb(255,0,0)\">box</div><div id=ext style=\"width:300px;height:60px;background:rgb(0,0,255)\">e</div>"
                             b"<script>document.addEventListener('DOMContentLoaded',function(){document.getElementById('box').style.backgroundColor='rgb(0,255,0)';});</script>"
@@ -1268,7 +1288,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2450,6 +2470,7 @@ def main():
             def chk(text, img):
                 C = lambda c: find_color(img, c, min_run=40)
                 if "NTOS: js start" in text: return False, "js=0 but the script process started"
+                if "NTOS: browser scripts off" not in text: return False, "no 'JavaScript is off' hint for a page with scripts"
                 if C((0, 255, 0)) or C((0, 255, 255)): return False, "no script should have run"
                 if not C((255, 0, 255)): return False, "without scripts the <noscript> content should be shown"
                 if not C((255, 255, 0)) or not C((255, 0, 0)): return False, "the page should be shown as loaded"
@@ -2476,6 +2497,24 @@ def main():
                 if C((255, 0, 0)): return False, "a box is still red"
                 return True, "fetch and XHR (GET, POST) answered by the browser, a cross-origin fetch refused"
             js_case("browserjsfetch", "jsfetch.html", None, "NTOS: js blocked TypeError", 40, chk)
+
+        if want("browserjsnav"):                       # M4: FormData/URLSearchParams, pushState and popstate (no reload), form.submit(), location.replace, a script cannot leave the site
+            def chk(text, img):
+                C = lambda c: find_color(img, c, min_run=40)
+                if "NTOS: js fd q=hi&c=on&s=y 3" not in text: return False, "FormData of the form is wrong"
+                if "NTOS: js echo echo:a=1+2" not in text: return False, "a URLSearchParams body should go out urlencoded"
+                if "NTOS: js pushed /jsnav.html?pushed=1 2" not in text: return False, "pushState did not update location/history.length"
+                i = text.find("NTOS: js popstate {\"n\":1}")
+                if i < 0 and "NTOS: js popstate null /jsnav.html" not in text: return False, "history.back() should have fired popstate"
+                if "NTOS: js popstate null /jsnav.html" not in text: return False, "popstate after back should show state null at /jsnav.html"
+                pop = text.find("NTOS: js popstate")
+                if text[:pop].count("NTOS: browser navigate") != 1: return False, "going back over a pushState entry reloaded the page"
+                if "NTOS: js page2 ?q=hi&c=on&s=y" not in text: return False, "form.submit() should have sent the form to /jsnav2.html"
+                if "NTOS: js page3 /jsnav3.html" not in text: return False, "location.replace('/jsnav3.html') did not load page 3"
+                if "NTOS: browser blocked script navigation" not in text: return False, "a script navigating to another site must be blocked"
+                if not C((255, 0, 255)) or C((0, 255, 255)): return False, "the last page (magenta) should be on screen"
+                return True, "FormData, urlencoded bodies, pushState + back (popstate, no reload), form.submit(), location.replace; cross-site navigation blocked"
+            js_case("browserjsnav", "jsnav.html", None, "NTOS: browser blocked script navigation", 60, chk)
 
         if want("browserjsform"):                       # M3: typing fires input events, keys fire keydown, Enter fires submit and preventDefault holds the form back
             subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
@@ -2555,7 +2594,7 @@ def main():
                     state["done"] = True
                 text, err = boot("bios-floppy", bimg, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
                                  a.verbose, "browserjsoff-bios-floppy", script=(r"NTOS: browser navigate", drive), cpu="max")
-                ok = state["done"] and "NTOS: js" not in text and find_color(read_ppm(shot), (255, 0, 0), min_run=40) is not None                     and find_color(read_ppm(shot), (0, 255, 0), min_run=40) is None
+                ok = state["done"] and "NTOS: js" not in text and "NTOS: browser scripts off" in text and find_color(read_ppm(shot), (255, 0, 0), min_run=40) is not None                     and find_color(read_ppm(shot), (0, 255, 0), min_run=40) is None
                 report("browser without the JavaScript add-on: scripts are ignored, nothing starts", ok,
                        "page with scripts loaded, no script process, box still red" if ok else "unexpected: %r" % [l for l in text.splitlines() if "js" in l][:4], text, err)
             finally:

@@ -139,7 +139,33 @@ void test_js(void)
         CHECK(b_js_line(d, l, &fm) == B_JS_FETCH && !b_js_ctype_ok(fm.fetch[3]) && !strcmp(fm.fetch[0], "7"));      /* the unescaped CR LF is what the check sees */
     }
 
-    /* hardening: ids outside the script's range or already used, nodes capped, <html> not emptied */
+    /* M4: navigation, pushState, form.submit, key and url lines */
+    {
+        struct b_js_msg nm;
+        char nb[512];
+#define LN(str, m) (snprintf(nb, sizeof nb, "%s", str), b_js_line(d, nb, m))
+        memset(&nm, 0, sizeof nm);
+        CHECK(LN("N 0 http://h/a%20b?x=1", &nm) == B_JS_NAV && nm.flags == 0 && !strcmp(nm.fetch[0], "http://h/a b?x=1"));
+        CHECK(LN("N 2 ", &nm) == B_JS_NAV && nm.flags == 2 && !strcmp(nm.fetch[0], ""));
+        CHECK(LN("N 3 -1", &nm) == B_JS_NAV && nm.flags == 3 && !strcmp(nm.fetch[0], "-1"));
+        CHECK(LN("N", &nm) == B_JS_NONE);
+        CHECK(LN("P 1 http://h/x#f 7", &nm) == B_JS_PUSH && nm.flags == 1 && !strcmp(nm.fetch[0], "http://h/x#f") && !strcmp(nm.fetch[1], "7"));
+        CHECK(LN("P 0 /x", &nm) == B_JS_PUSH && !strcmp(nm.fetch[1], "0") && LN("P 0", &nm) == B_JS_NONE);
+        CHECK(LN("W 12", &nm) == B_JS_FORM && !strcmp(nm.fetch[0], "12") && LN("W", &nm) == B_JS_NONE);
+        CHECK(LN("h 16", &nm) == B_JS_HANDLER && nm.flags == 16);
+        struct sink k = { {0}, 0 };
+        b_js_send_key('K', 5, "a b", 6, collect, &k);
+        CHECK(!strcmp(k.out, "K 5 a%20b 6\n"));
+        k.n = 0; k.out[0] = 0;
+        b_js_send_key('k', 0, "Enter", 255, collect, &k);
+        CHECK(!strcmp(k.out, "k 0 Enter 15\n"));
+        k.n = 0; k.out[0] = 0;
+        b_js_send_url("http://h/a b?q=%", collect, &k);
+        CHECK(!strcmp(k.out, "u http://h/a%20b?q=%25\n"));
+    #undef LN
+    }
+
+/* hardening: ids outside the script's range or already used, nodes capped, <html> not emptied */
     struct b_node *hf = d->html->first, *hl = d->html->last;
     CHECK(line(d, "A 1 0 5 p", &m) == B_JS_NONE);                                 /* below 1<<24: the browser's own range */
     snprintf(buf, sizeof buf, "A %u 0 %u p", ul->id, 16777219u);
