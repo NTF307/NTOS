@@ -12,7 +12,7 @@
  * USB 2 hub on the companion port, which is where HID devices appear; its
  * SuperSpeed side is left alone. Hot-plug and unplug are handled.
  * Intel 7/8/9-series chipsets route their USB 2.0 ports to EHCI until the OS
- * switches them: probe() does that, as there is no EHCI driver.
+ * switches them: probe() does that (ehci.c then sees those ports empty).
  *
  * Model: probe() takes the controller from the firmware (USB legacy handoff),
  * resets and starts it. Everything after that runs in one kernel thread per
@@ -714,10 +714,11 @@ static struct xhci *xhci_list[4];
 static int nxhci;
 
 /* 1 while a controller is still looking at its ports for the first time (a stick may be about to show up as a block device) */
+int ehci_probing(void);
 int usb_probing(void)
 {
     for (int i = 0; i < nxhci; i++) if (xhci_list[i]->scans < 3) return 1;
-    return 0;
+    return ehci_probing();
 }
 
 static void xhci_thread(void *arg)

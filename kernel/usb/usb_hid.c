@@ -174,9 +174,8 @@ void usb_hid_register(void) { usb_register(&hid_driver); }
 void usb_hid_poll(void)
 {
     if (!rep_usage) return;
-    uint64_t now = time_ms();
-    if (now >= rep_next) {
+    uint64_t now = time_ms(), next = __atomic_load_n(&rep_next, __ATOMIC_RELAXED);
+    /* xHCI and EHCI threads both call this: only one of them sends each repeat */
+    if (now >= next && __atomic_compare_exchange_n(&rep_next, &next, now + 33, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
         input_key(rep_usage, 1);
-        rep_next = now + 33;
-    }
 }
