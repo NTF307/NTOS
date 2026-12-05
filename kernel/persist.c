@@ -446,6 +446,7 @@ static void worker(void *arg)
                 qhead = o;
                 if (!qtail) qtail = o;
                 qlen++;
+                busy = 0;                                /* back on the queue: counted once, not as queued and running */
                 spin_unlock(&qwq.lock);
                 continue;
             }

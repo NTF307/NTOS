@@ -1268,7 +1268,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1505,15 +1505,16 @@ def main():
             import mkiso
             files = {"readme.txt": b"hello from the cd\n" * 50, "data/Long File Name.bin": bytes(range(256)) * 37,
                      "data/deep/er/big.bin": bytes((i * 7 + i // 251) & 255 for i in range(300000)),
+                     "data/scattered.bin": bytes((i * 13 + i // 97) & 255 for i in range(40000)),          # stored as 5 extents in reverse order
                      "data/Jöliet naïve ☃ name.txt": b"joliet name\n" * 20}          # long Unicode name: only the Joliet tree has it (no Rock Ridge)
             iso = Path(tmp) / "test.iso"
-            iso.write_bytes(mkiso.make(dict(files, **{"boot/boot.img": bytes(2048)}), joliet=True, rock=False, boot=[{"file": "boot/boot.img", "platform": 0, "sectors": 4}]))
+            iso.write_bytes(mkiso.make(dict(files, **{"boot/boot.img": bytes(2048)}), joliet=True, rock=False, multi={"scattered.bin": (8192, True)}, boot=[{"file": "boot/boot.img", "platform": 0, "sectors": 4}]))
             cimg = Path(tmp) / "ntos-cdrom.img"
             with_cmdline(IMG, "disktest=cdrom", cimg)
             for kind in ("bios-hdd", "bios-q35"):         # legacy IDE (PIIX) and AHCI (ICH9): both ATAPI paths
                 text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
                                  extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
-                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text and "NTOS: disk: /cdrom is bootable (El Torito): BIOS, no emulation, image at block" in text, "ISO 9660 CD with a Joliet tree mounted at /cdrom; 4 files (long names, a Unicode name, nested dir, 300 kB) read back with the right size and CRC32; the El Torito boot catalog is reported"
+                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text and "NTOS: disk: /cdrom is bootable (El Torito): BIOS, no emulation, image at block" in text, "ISO 9660 CD with a Joliet tree mounted at /cdrom; 5 files (long names, a Unicode name, nested dir, 300 kB, one stored as 5 scattered extents) read back with the right size and CRC32; the El Torito boot catalog is reported"
                 for path, data in files.items():
                     want_line = f"cdtest file /cdrom/{path} size={len(data)} crc={zlib.crc32(data):08x}"
                     if ok and want_line not in text:
@@ -1521,6 +1522,18 @@ def main():
                 if not ok and "NTOS: cdtest ok" not in text:
                     info = "no 'NTOS: cdtest ok' / no /cdrom mount"
                 report(f"cdrom {kind}", ok, info, text, err)
+        if want("ahcihot"):                      # AHCI hot plug: a second SATA disk "unplugged"/"plugged in" through the driver's port-change path
+            hot = Path(tmp) / "ntos-ahcihot.img"
+            with_cmdline(IMG, "disktest=ahcihot", hot)
+            scratch = Path(tmp) / "ahci-scratch.img"
+            scratch.write_bytes(bytes(8 << 20))
+            text, err = boot("bios-q35", hot, 2, a.timeout or 100, tmp, lambda t: "NTOS: ahcihot ok" in t or "NTOS: ahcihot FAIL" in t or "PANIC" in t, a.verbose, "ahcihot",
+                             extra=["-drive", f"if=none,id=sc,format=raw,file={scratch}", "-device", "ide-hd,drive=sc,bus=ide.1"])
+            need = [("NTOS: blk: sata1", "second SATA disk found at start"), ("NTOS: ahci: sata1 unplugged", "unplug seen"), ("NTOS: ahci: sata1 plugged in", "plug seen"),
+                    ("NTOS: media: sata1 inserted", "listed in the media table like a USB stick"), ("NTOS: ahcihot unplug 1: removed=1 media=1 gone=1", "unplugged disk shows as GONE"),
+                    ("NTOS: ahcihot ok", "self-test passed")]
+            missing = [w for s, w in need if s not in text]
+            report("ahcihot bios-q35", not missing and "PANIC" not in text, "SATA disk unplug/plug twice: removed from the block registry, back as a removable medium (media table INSERTED/GONE), readable again" if not missing else "missing: " + ", ".join(missing), text, err)
         if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
             scratch = Path(tmp) / "sd.img"
             scratch.write_bytes(bytes(16 * 1024 * 1024))

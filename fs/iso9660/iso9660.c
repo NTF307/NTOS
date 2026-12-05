@@ -162,7 +162,7 @@ int iso_list(struct iso_vol *v, uint32_t extent, uint32_t size, int (*cb)(void *
             e->is_dir = (r[25] & 2) != 0;
             e->mtime = rec_time(r + 18);
             if (r[25] & 1) continue;                                /* hidden */
-            if (e->extent >= v->blocks || (!e->is_dir && e->size && (uint64_t)e->extent + (e->size + BLK - 1) / BLK > v->blocks)) continue;
+            if (e->extent >= v->blocks || (!e->is_dir && e->size && (uint64_t)e->extent + (e->size + BLK - 1) / BLK > v->blocks)) { if (pend) broken = 1; continue; }
             size_t su_off = 33 + nl + ((nl & 1) ? 0 : 1);           /* the name field is padded to an even record length */
             size_t rn = 0;
             if (v->joliet) {                                        /* UCS-2BE name, ";version" and a trailing dot stripped */
@@ -186,13 +186,17 @@ int iso_list(struct iso_vol *v, uint32_t extent, uint32_t size, int (*cb)(void *
             }
             if (strchr(e->name, '/')) continue;
             if (pend) {                                             /* a further part of a multi-extent file: it must follow the previous one on the disc */
-                if (pe->size % BLK || (uint64_t)pe->extent + pe->size / BLK != e->extent || strcmp(pe->name, e->name)) broken = 1;
+                struct iso_extent *lx = &pe->ext[pe->next - 1];
+                if (strcmp(pe->name, e->name)) broken = 1;
+                else if (lx->size % BLK == 0 && (uint64_t)lx->extent + lx->size / BLK == e->extent && (uint64_t)lx->size + e->size <= 0xFFFFFFFFull) lx->size += e->size;   /* contiguous: one extent */
+                else if (pe->next < ISO_MAXEXT) { pe->ext[pe->next].extent = e->extent; pe->ext[pe->next].size = e->size; pe->next++; }
+                else broken = 1;                                    /* more scattered parts than the list holds */
                 pe->size += e->size;
                 if (r[25] & 0x80) continue;
                 pend = 0;
                 if (broken) continue;
                 *e = *pe;
-            } else if ((r[25] & 0x80) && !e->is_dir) { *pe = *e; pend = 1; broken = 0; continue; }
+            } else if ((r[25] & 0x80) && !e->is_dir) { *pe = *e; pe->next = 1; pe->ext[0].extent = e->extent; pe->ext[0].size = (uint32_t)e->size; pend = 1; broken = 0; continue; }
             ret = cb(arg, e);
             if (ret) break;
         }
@@ -230,6 +234,28 @@ int iso_read(struct iso_vol *v, uint32_t extent, uint64_t size, uint64_t off, vo
         }
     }
     if (sec) v->io.release(sec);
+    return (int)done;
+}
+
+int iso_read_ext(struct iso_vol *v, const struct iso_extent *x, unsigned nx, uint64_t size, uint64_t off, void *buf, size_t n)
+{
+    if (nx <= 1) return nx ? iso_read(v, x[0].extent, size, off, buf, n) : 0;
+    if (off >= size || !n) return 0;
+    if (n > size - off) n = (size_t)(size - off);
+    uint64_t base = 0;
+    size_t done = 0;
+    for (unsigned i = 0; i < nx && done < n; i++) {
+        uint64_t end = base + x[i].size;
+        if (off + done < end) {
+            uint64_t o = off + done - base;
+            size_t c = (size_t)(x[i].size - o) < n - done ? (size_t)(x[i].size - o) : n - done;
+            int r = iso_read(v, x[i].extent, x[i].size, o, (uint8_t *)buf + done, c);
+            if (r < 0) return r;
+            if (r == 0) break;
+            done += (size_t)r;
+        }
+        base = end;
+    }
     return (int)done;
 }
 

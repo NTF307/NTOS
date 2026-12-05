@@ -54,15 +54,16 @@ def main():
             "joliet": {"Ein sehr langer Dateiname mit Leerzeichen.Und.Punkten.txt": b"j1", "Ünïcode Fïle ☃.txt": b"j2", "日本語/テスト ファイル.txt": b"j3" * 700,
                        "emoji 😀 name.dat": b"j4", "Mixed CASE/Sub Dir/deep file.bin": bytes(range(256)) * 9, "README": b"j5"},
             "joliet+rr": {"Long Name With Spaces And More Than Eight Chars.Dat": b"k1", "dir one/Fichier été.txt": b"k2" * 900},
-            # multi-extent files: parts that follow each other on the disc are one file; scattered parts are left out
+            # multi-extent files: contiguous parts are one extent; scattered parts (up to 8 extents) are listed with an extent list, more are left out
             "multi": {"Split file.bin": bytes(rng.randrange(256) for _ in range(50000)), "Scatter file.bin": bytes(rng.randrange(256) for _ in range(30000)),
+                      "Toomany file.bin": bytes(rng.randrange(256) for _ in range(40000)),
                       "plain.txt": b"plain"},
             "boot": {"boot/boot.img": bytes(rng.randrange(256) for _ in range(2048)), "efi/efiboot.img": bytes(rng.randrange(256) for _ in range(4096)), "README": b"r"},
         }
         opts = {"joliet": {"joliet": True, "rock": False}, "joliet+rr": {"joliet": True, "rock": True},
-                "multi": {"multi": {"Split file.bin": (4096, False), "Scatter file.bin": (4096, True)}},
+                "multi": {"multi": {"Split file.bin": (4096, False), "Scatter file.bin": (4096, True), "Toomany file.bin": (4096, True)}},
                 "boot": {"boot": [{"file": "boot/boot.img", "platform": 0, "sectors": 4}, {"file": "efi/efiboot.img", "platform": 0xEF, "sectors": 8}]}}
-        omit = {"multi": {"/Scatter file.bin"}}                  # a file whose parts are not contiguous is not shown
+        omit = {"multi": {"/Toomany file.bin"}}                  # 10 scattered parts: more than the 8 extents a file may have
         for tag, files in trees.items():
             img = td / f"{tag}.iso"
             img.write_bytes(mkiso.make(files, label="TEST " + tag.upper(), **opts.get(tag, {})))
@@ -97,7 +98,7 @@ def main():
                     ok = ok and int(f[0]) == plat and int(f[1]) == 0 and int(f[2]) == secs and int(f[4]) == 0x88 and raw[int(f[3]) * 2048:int(f[3]) * 2048 + len(data)] == data
             elif ok and tag != "boot" and boots != ["none 1"]:
                 ok = False                                        # a disc without a boot record reports "not bootable"
-            check(ok, f"iso tree {tag}", res.stdout[:300] + res.stderr if not ok else "")
+            check(ok, f"iso tree {tag}", f"rc={res.returncode} got={sorted(got.items())[:6]} want={sorted(want.items())[:6]} {res.stderr[:300]}" if not ok else "")
             if ok:
                 print(f"iso {tag}: {len(files)} files listed, names + sizes + CRC32 of every file match, label ok")
         for i, tag in enumerate(trees):

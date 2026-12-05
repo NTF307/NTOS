@@ -572,6 +572,7 @@ def main():
         need = [(r"NTOS: bootback eject-open -16", "eject refused while a file on /disk is open"),
                 (r"NTOS: media: eject /disk refused: /disk/NTOS.SYS is open", "refusal names the open file"),
                 (r"NTOS: bootback eject-again -16", "a second eject while one runs is refused"),
+                (r"NTOS: bootback pending first=[1-9][0-9]* rises=0 end=0", "Saving N: pending starts above 0, never rises while ejecting, ends at 0"),
                 (r"NTOS: bootback ejected r=0 listed=1 busy=1", "eject returned 0 at once, NTOS disk listed with BOOT, BUSY seen while saving"),
                 (r"NTOS: media: the NTOS disk is saved, ejecting", "queue written before the unmount"),
                 (r"NTOS: bootback queued pending=[1-9]", "saves made after the eject wait in the queue"),

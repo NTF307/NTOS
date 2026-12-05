@@ -3,7 +3,7 @@
 /* ISO 9660 reader (CD-ROM / DVD images), read only. Portable: no kernel includes, I/O through callbacks.
  * Plain ISO 9660 names (";1" version and trailing "." stripped), Rock Ridge "NM" long names and Joliet (UCS-2 names, returned as UTF-8;
  * used when the disc has a Joliet tree and no Rock Ridge). Files stored as several extents are returned as one file when the parts
- * are contiguous on the disc (what mastering tools write); a file whose parts are scattered is left out. File sizes are 64 bit.
+ * are contiguous on the disc (what mastering tools write); a file whose parts are scattered over the disc is returned with an extent list of up to ISO_MAXEXT extents (iso_read_ext); more are left out. File sizes are 64 bit.
  * iso_boot_info reads the El Torito boot catalog (information only: nothing is booted from a disc). The device is addressed in 512-byte sectors (an ISO block is 2048 bytes = 4 sectors). */
 #ifndef NTOS_ISO9660_H
 #define NTOS_ISO9660_H
@@ -32,12 +32,20 @@ struct iso_vol {
     uint8_t  joliet;             /* root_extent/root_size are the Joliet tree: names are UCS-2BE */
 };
 
+#define ISO_MAXEXT 8
+struct iso_extent {
+    uint32_t extent;             /* first block */
+    uint32_t size;               /* bytes of this part */
+};
+
 struct iso_dirent {
     char     name[256];
     int      is_dir;
     uint32_t extent;             /* first block */
     uint64_t size;               /* length in bytes */
     uint64_t mtime;              /* unix seconds, 0 if unknown */
+    uint8_t  next;               /* > 1: the file is scattered, its parts are ext[0..next-1] (extent/size above = first part / whole size) */
+    struct iso_extent ext[ISO_MAXEXT];
 };
 
 int iso_mount(struct iso_vol *v, const struct iso_io *io, uint64_t base, uint64_t nsect);
@@ -45,6 +53,8 @@ int iso_mount(struct iso_vol *v, const struct iso_io *io, uint64_t base, uint64_
 int iso_list(struct iso_vol *v, uint32_t extent, uint32_t size, int (*cb)(void *, const struct iso_dirent *), void *arg);
 /* reads up to n bytes of the file (extent, size) at off. Returns the byte count (0 at end of file) or < 0 */
 int iso_read(struct iso_vol *v, uint32_t extent, uint64_t size, uint64_t off, void *buf, size_t n);
+/* the same for a file with an extent list (parts in file order; size = the file's total length) */
+int iso_read_ext(struct iso_vol *v, const struct iso_extent *x, unsigned nx, uint64_t size, uint64_t off, void *buf, size_t n);
 
 /* El Torito: the boot catalog's entries (initial/default entry first, then section entries). */
 #define ISO_BOOT_MAX 8

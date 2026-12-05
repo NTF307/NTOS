@@ -54,7 +54,8 @@ static int walk_cb(void *arg, const struct iso_dirent *e)
         uint8_t buf[3000];
         uint64_t off = 0;
         for (;;) {
-            int r = iso_read(w->v, e->extent, e->size, off, buf, sizeof buf - (off % 7));      /* odd sizes: unaligned reads */
+            int r = e->next > 1 ? iso_read_ext(w->v, e->ext, e->next, e->size, off, buf, sizeof buf - (off % 7))
+                                : iso_read(w->v, e->extent, e->size, off, buf, sizeof buf - (off % 7));      /* odd sizes: unaligned reads */
             if (r < 0) { w->errors++; break; }
             if (r == 0) break;
             crc = crc32(crc, buf, (size_t)r);

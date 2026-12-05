@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* AHCI (SATA) disks: polled, one command slot, DMA through a 64 KiB bounce buffer per port (callers'
- * buffers need not be physically contiguous). 512-byte sectors; LBA48 when the drive has it. Interrupts
- * stay off (GHC.IE clear); every wait has a timeout. Serialised by blk.c's mutex. ATAPI drives (CD/DVD, PACKET command, PIO
+ * buffers need not be physically contiguous). 512-byte sectors; LBA48 when the drive has it. Commands are polled; the only interrupts
+ * are the port-change ones (PxIS.PCS / PRCS): a disk plugged into or pulled out of a hot-plug capable port appears as a removable
+ * "sataN" (in the media table like a USB stick) or goes away. Every wait has a timeout. Serialised by blk.c's mutex. ATAPI drives (CD/DVD, PACKET command, PIO
  * data phase) show up as read-only "cdN" with 512-byte sectors; port multipliers are ignored. */
 #include <ntos/driver.h>
 #include <string.h>
@@ -35,10 +36,25 @@
 #define TFD_DRQ   0x08
 #define TFD_BSY   0x80
 #define IS_TFES   (1u << 30)
+#define IS_PCS    (1u << 6)            /* port connect change */
+#define IS_PRCS   (1u << 22)           /* PhyRdy change */
+#define GHC_IE    (1u << 1)
+#define NPORTS    16
+#define NHBA      4
 #define BOUNCE    (64 * 1024)
+
+struct ahci_hba {
+    volatile uint8_t *abar;
+    uint32_t pi;                       /* implemented ports */
+    uint8_t irq;                       /* port-change interrupts are on */
+};
 
 struct ahci_port {
     struct blkdev blk;
+    struct ahci_hba *h;
+    uint8_t idx;                       /* port number on the HBA */
+    uint8_t state;                     /* 0 free (buffers kept for the next disk), 1 live, 2 dead (a volume still points at blk: never reused), 3 ejected (quiet until unplugged) */
+    volatile uint8_t gone;             /* unplugged / ejected: I/O fails at once */
     volatile uint8_t *regs;            /* this port's registers */
     uint8_t *clb, *fis, *ct, *buf;     /* command list, received FIS, command table, bounce buffer */
     paddr_t clb_p, fis_p, ct_p, buf_p;
@@ -46,8 +62,10 @@ struct ahci_port {
     uint32_t cd_blocks;                /* ATAPI: 2048-byte blocks on the medium */
 };
 
-static struct ahci_port ports[8];
-static int nports;
+static struct ahci_port ports[NPORTS];
+static struct ahci_hba hbas[NHBA];
+static int nhba;
+static volatile uint32_t sim_off;      /* tests: bit i = port i of the first HBA reads as unplugged */
 
 static uint32_t prd(volatile uint8_t *r, uint32_t off) { return mmio_read32(r, off); }
 
@@ -81,6 +99,7 @@ static int issue(struct ahci_port *p, uint32_t flags, uint32_t bytes);
 static int run(struct ahci_port *p, uint8_t cmd, uint64_t lba, uint32_t n, int write, uint32_t bytes)
 {
     volatile uint8_t *r = p->regs;
+    if (p->gone) return -4;
     if (wait_clear(r, PX_TFD, TFD_BSY | TFD_DRQ, 2000)) return -1;
     uint8_t *ct = p->ct;
     memset(ct, 0, 128 + 16);
@@ -110,13 +129,14 @@ static int issue(struct ahci_port *p, uint32_t flags, uint32_t bytes)
     h[0] = 5u | flags | (bytes ? 1u << 16 : 0);                    /* CFL 5 dwords, W/A, PRDTL */
     h[1] = 0;
     h[2] = (uint32_t)p->ct_p; h[3] = (uint32_t)(p->ct_p >> 32);
-    mmio_write32(r, PX_IS, 0xFFFFFFFFu);
+    mmio_write32(r, PX_IS, ~(IS_PCS | IS_PRCS));                   /* a port-change status is the interrupt handler's */
     mmio_write32(r, PX_SERR, 0xFFFFFFFFu);
     __asm__ volatile("" ::: "memory");
     mmio_write32(r, PX_CI, 1);
     uint64_t t0 = time_ms();
     for (;;) {
         if (!(prd(r, PX_CI) & 1)) break;
+        if (p->gone) return -4;
         if (prd(r, PX_IS) & IS_TFES) return -2;
         if (time_ms() - t0 > 8000) return -3;
     }
@@ -164,6 +184,7 @@ static int ahci_flush(struct blkdev *b)
 static int packet(struct ahci_port *p, const uint8_t *cdb, uint32_t bytes, uint32_t *got)
 {
     volatile uint8_t *r = p->regs;
+    if (p->gone) return -4;
     if (wait_clear(r, PX_TFD, TFD_BSY | TFD_DRQ, 2000)) return -1;
     uint8_t *ct = p->ct;
     memset(ct, 0, 128 + 16);
@@ -251,25 +272,47 @@ static int next_cd(void)
     return n;
 }
 
-static int setup_port(volatile uint8_t *abar, int idx, int s64, int atapi)
+static void ahci_eject(struct blkdev *b);
+static int port_present(struct ahci_hba *h, int i);
+
+static int free_slot(struct ahci_hba *h, int idx)               /* a slot of this very port first: its buffers are still allocated */
 {
-    struct ahci_port *p = &ports[nports];
+    for (int s = 0; s < NPORTS; s++) if (ports[s].state == 0 && ports[s].clb && ports[s].h == h && ports[s].idx == idx) return s;
+    for (int s = 0; s < NPORTS; s++) if (ports[s].state == 0) return s;
+    return -1;
+}
+
+/* atapi: 0 = disk, 1 = CD/DVD, -1 = look at the signature once the device is ready (hot plug). hot: show it as a removable medium */
+static int setup_port(struct ahci_hba *h, int idx, int slot, int atapi, int hot)
+{
+    struct ahci_port *p = &ports[slot];
+    uint8_t *clb = p->clb, *fis = p->fis, *ct = p->ct, *buf = p->buf;
+    paddr_t clb_p = p->clb_p, fis_p = p->fis_p, ct_p = p->ct_p, buf_p = p->buf_p;
     memset(p, 0, sizeof *p);
-    p->regs = abar + PX(idx);
+    p->clb = clb; p->fis = fis; p->ct = ct; p->buf = buf;
+    p->clb_p = clb_p; p->fis_p = fis_p; p->ct_p = ct_p; p->buf_p = buf_p;
+    p->h = h; p->idx = (uint8_t)idx;
+    p->regs = h->abar + PX(idx);
     volatile uint8_t *r = p->regs;
     if (engine_stop(r)) return -1;
-    p->clb = dma_alloc(1024, 1024, &p->clb_p);
-    p->fis = dma_alloc(256, 256, &p->fis_p);
-    p->ct = dma_alloc(256, 128, &p->ct_p);
-    p->buf = dma_alloc(BOUNCE, 4096, &p->buf_p);
+    if (!p->clb) p->clb = dma_alloc(1024, 1024, &p->clb_p);
+    if (!p->fis) p->fis = dma_alloc(256, 256, &p->fis_p);
+    if (!p->ct) p->ct = dma_alloc(256, 128, &p->ct_p);
+    if (!p->buf) p->buf = dma_alloc(BOUNCE, 4096, &p->buf_p);
     if (!p->clb || !p->fis || !p->ct || !p->buf) return -1;
-    (void)s64;                                                      /* dma_alloc stays below 4 GiB */
-    mmio_write32(r, PX_CLB, (uint32_t)p->clb_p); mmio_write32(r, PX_CLBU, 0);
+    mmio_write32(r, PX_CLB, (uint32_t)p->clb_p); mmio_write32(r, PX_CLBU, 0);        /* dma_alloc stays below 4 GiB */
     mmio_write32(r, PX_FB, (uint32_t)p->fis_p);  mmio_write32(r, PX_FBU, 0);
     mmio_write32(r, PX_SERR, 0xFFFFFFFFu);
     mmio_write32(r, PX_IS, 0xFFFFFFFFu);
-    mmio_write32(r, PX_IE, 0);
+    mmio_write32(r, PX_IE, h->irq ? IS_PCS | IS_PRCS : 0);
     engine_start(r);
+    if (atapi < 0) {                                                 /* hot plug: the signature is valid once the first FIS came and BSY is clear */
+        if (wait_clear(r, PX_TFD, TFD_BSY | TFD_DRQ, 5000)) { engine_stop(r); return -1; }
+        uint32_t sig = prd(r, PX_SIG);
+        if (sig != 0x00000101 && sig != 0xEB140101) { engine_stop(r); return -1; }
+        atapi = sig == 0xEB140101;
+    }
+    char *nm = p->blk.name;
     if (atapi) {
         int cd = next_cd();
         mmio_write32(r, PX_CMD, prd(r, PX_CMD) | (1u << 24));         /* PxCMD.ATAPI */
@@ -279,22 +322,132 @@ static int setup_port(volatile uint8_t *abar, int idx, int s64, int atapi)
         p->blk.read = atapi_read;
         p->blk.ro = 1;
         p->blk.removable = 1;
-        p->blk.name[0] = 'c'; p->blk.name[1] = 'd'; p->blk.name[2] = (char)('0' + cd); p->blk.name[3] = 0;
-        if (blk_register(&p->blk)) return -1;
-        nports++;
-        return 0;
+        nm[0] = 'c'; nm[1] = 'd'; nm[2] = (char)('0' + cd); nm[3] = 0;
+    } else {
+        if (identify(p)) { engine_stop(r); return -1; }
+        p->blk.drv = p;
+        p->blk.read = ahci_read;
+        p->blk.write = ahci_write;
+        p->blk.panic_ok = 1;
+        p->blk.flush = ahci_flush;
+        if (hot) { p->blk.removable = 1; p->blk.eject = ahci_eject; }  /* a disk that came and goes: listed like a USB stick */
+        nm[0] = 's'; nm[1] = 'a'; nm[2] = 't'; nm[3] = 'a';
+        if (slot >= 10) { nm[4] = (char)('0' + slot / 10); nm[5] = (char)('0' + slot % 10); nm[6] = 0; }
+        else { nm[4] = (char)('0' + slot); nm[5] = 0; }
     }
-    if (identify(p)) { engine_stop(r); return -1; }
-    p->blk.drv = p;
-    p->blk.read = ahci_read;
-    p->blk.write = ahci_write;
-    p->blk.panic_ok = 1;
-    p->blk.flush = ahci_flush;
-    p->blk.name[0] = 's'; p->blk.name[1] = 'a'; p->blk.name[2] = 't'; p->blk.name[3] = 'a';
-    p->blk.name[4] = (char)('0' + nports); p->blk.name[5] = 0;
-    if (blk_register(&p->blk)) return -1;
-    nports++;
+    if (blk_register(&p->blk)) { engine_stop(r); return -1; }
+    p->state = 1;
     return 0;
+}
+
+/* ---- hot plug ---- */
+static int port_present(struct ahci_hba *h, int i)
+{
+    if (h == &hbas[0] && (sim_off >> i & 1)) return 0;
+    uint32_t ssts = prd(h->abar + PX(i), PX_SSTS);
+    return (ssts & 0xF) == 3 && ((ssts >> 8) & 0xF) == 1;            /* device present, phy communication established */
+}
+
+static void port_remove(struct ahci_port *p, const char *what)
+{
+    kprintf("NTOS: ahci: %s %s\n", p->blk.name, what);
+    p->gone = 1;                                                     /* I/O fails at once */
+    media_removed(&p->blk);                                          /* unmount, tell the shell */
+    blk_unregister(&p->blk);
+    engine_stop(p->regs);
+    p->state = p->blk.pinned ? 2 : 0;                                /* a mounted volume still points at the structure: never reused */
+}
+
+static void scan_all(void)
+{
+    for (int hi = 0; hi < nhba; hi++) {
+        struct ahci_hba *h = &hbas[hi];
+        for (int i = 0; i < 32; i++) {
+            if (!(h->pi & (1u << i))) continue;
+            int present = port_present(h, i), live = -1, quiet = -1;
+            for (int s = 0; s < NPORTS; s++) {
+                if (ports[s].h != h || ports[s].idx != i) continue;
+                if (ports[s].state == 1) live = s;
+                if (ports[s].state == 3) quiet = s;
+            }
+            if (quiet >= 0 && !present) { ports[quiet].state = ports[quiet].blk.pinned ? 2 : 0; quiet = -1; }   /* the ejected disk was unplugged */
+            if (live >= 0 && !present) port_remove(&ports[live], "unplugged");
+            else if (live < 0 && quiet < 0 && present) {
+                for (int tries = 0; tries < 4 && port_present(h, i); tries++) {          /* a disk needs a moment to spin up */
+                    int slot = free_slot(h, i);
+                    if (slot < 0) { kprintf("NTOS: ahci: no free slot for port %d\n", i); break; }
+                    if (setup_port(h, i, slot, -1, 1) == 0) {
+                        struct ahci_port *p = &ports[slot];
+                        kprintf("NTOS: ahci: %s plugged in (port %d)\n", p->blk.name, i);
+                        if (!p->atapi) media_inserted(&p->blk);
+                        break;
+                    }
+                    sleep_ms(500);
+                }
+            }
+        }
+    }
+}
+
+static ntos_spinlock scan_lk;
+static volatile int scan_want, scan_active;
+
+static void scan_work(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        spin_lock(&scan_lk);
+        if (!scan_want) { scan_active = 0; spin_unlock(&scan_lk); return; }
+        scan_want = 0;
+        spin_unlock(&scan_lk);
+        scan_all();
+    }
+}
+
+static void scan_request(void)
+{
+    int start = 0;
+    spin_lock(&scan_lk);
+    scan_want = 1;
+    if (!scan_active) { scan_active = 1; start = 1; }
+    spin_unlock(&scan_lk);
+    if (start) work_queue(scan_work, 0);
+}
+
+static void ahci_irq(void *ctx)                                      /* interrupt context: acknowledge, defer the work */
+{
+    struct ahci_hba *h = ctx;
+    uint32_t is = mmio_read32(h->abar, HBA_IS);
+    int change = 0;
+    for (int i = 0; i < 32; i++) {
+        if (!(is & (1u << i)) || !(h->pi & (1u << i))) continue;
+        volatile uint8_t *r = h->abar + PX(i);
+        uint32_t pis = prd(r, PX_IS);
+        if (pis & (IS_PCS | IS_PRCS)) {
+            mmio_write32(r, PX_SERR, 0xFFFFFFFFu);                   /* DIAG.N/X first: PRCS stays set while they are */
+            mmio_write32(r, PX_IS, pis & (IS_PCS | IS_PRCS));
+            change = 1;
+        }
+    }
+    mmio_write32(h->abar, HBA_IS, is);
+    if (change) scan_request();
+}
+
+static void ahci_eject(struct blkdev *b)                             /* "Safely remove" of a SATA disk: flush, stay quiet until it is unplugged */
+{
+    struct ahci_port *p = b->drv;
+    if (p->state != 1) return;
+    run(p, p->lba48 ? 0xEA : 0xE7, 0, 0, 0, 0);
+    p->gone = 1;
+    blk_unregister(b);
+    engine_stop(p->regs);
+    p->state = 3;
+}
+
+void ahci_sim_plug(int port, int plugged)                            /* tests: pretend port `port` of the first HBA lost / got its disk */
+{
+    if (plugged) sim_off &= ~(1u << port); else sim_off |= 1u << port;
+    scan_request();
 }
 
 static int ahci_probe(struct ntos_pci_dev *pd)
@@ -306,17 +459,36 @@ static int ahci_probe(struct ntos_pci_dev *pd)
     volatile uint8_t *abar = mmio_map(pd->bar[5], pd->bar_size[5] ? pd->bar_size[5] : 0x2000);
     if (!abar) return -1;
     mmio_write32(abar, HBA_GHC, mmio_read32(abar, HBA_GHC) | GHC_AE);
-    mmio_write32(abar, HBA_GHC, mmio_read32(abar, HBA_GHC) & ~2u);  /* no interrupts */
-    uint32_t cap = mmio_read32(abar, HBA_CAP), pi = mmio_read32(abar, HBA_PI);
+    mmio_write32(abar, HBA_GHC, mmio_read32(abar, HBA_GHC) & ~GHC_IE);   /* no interrupts until the ports are set up */
+    uint32_t pi = mmio_read32(abar, HBA_PI);
+    if (nhba >= NHBA) return -1;
+    struct ahci_hba *h = &hbas[nhba];
+    memset(h, 0, sizeof *h);
+    h->abar = abar;
+    h->pi = pi;
     int found = 0;
     for (int i = 0; i < 32; i++) {
-        if (!(pi & (1u << i)) || nports >= 8) continue;
+        if (!(pi & (1u << i))) continue;
         volatile uint8_t *r = abar + PX(i);
         uint32_t ssts = prd(r, PX_SSTS);
         if ((ssts & 0xF) != 3 || ((ssts >> 8) & 0xF) != 1) continue;   /* no device, or no phy communication */
         uint32_t sig = prd(r, PX_SIG);
         if (sig != 0x00000101 && sig != 0xEB140101) continue;          /* port multiplier, enclosure: not handled */
-        if (setup_port(abar, i, (cap >> 31) & 1, sig == 0xEB140101) == 0) found++;
+        int slot = free_slot(h, i);
+        if (slot >= 0 && setup_port(h, i, slot, sig == 0xEB140101, 0) == 0) found++;
+    }
+    nhba++;
+    if (irq_register(pd, ahci_irq, h) == 0) {                           /* port-change interrupts: hot plug */
+        h->irq = 1;
+        for (int i = 0; i < 32; i++) {
+            if (!(pi & (1u << i))) continue;
+            volatile uint8_t *r = abar + PX(i);
+            mmio_write32(r, PX_SERR, 0xFFFFFFFFu);
+            mmio_write32(r, PX_IS, IS_PCS | IS_PRCS);
+            mmio_write32(r, PX_IE, mmio_read32(r, PX_IE) | IS_PCS | IS_PRCS);
+        }
+        mmio_write32(abar, HBA_IS, 0xFFFFFFFFu);
+        mmio_write32(abar, HBA_GHC, mmio_read32(abar, HBA_GHC) | GHC_IE);
     }
     return found ? 0 : -1;
 }

@@ -16,7 +16,12 @@ struct diskvol {
     struct mutex mx;                    /* the FAT code and its sector cache are single-threaded */
     volatile int gone;                  /* the medium was pulled / ejected: every operation fails with EIO */
     char mnt[16];                       /* removable media: mount name ("usb", "usb2", ...) */
+    struct iso_xlist *xl;               /* ISO: extent lists of the scattered files (vnode fidx = index + 1) */
+    unsigned nxl, xlcap;
 };
+
+struct iso_xlist { uint8_t n; struct iso_extent e[ISO_MAXEXT]; };
+#define XL_MAX 1024                     /* scattered files per volume; more are left out */
 
 static struct diskvol *boot_vol;                 /* the volume mounted at /disk */
 static struct blkdev *boot_dev;                  /* the floppy the boot volume lives on, if it is removable (swap detection) */
@@ -200,7 +205,22 @@ static struct fat_ref ref_of(const struct vnode *v)
 static int iso_load_cb(void *arg, const struct iso_dirent *e)
 {
     struct load_ctx *c = arg;
-    vfs_disk_add(c->dir, e->name, e->is_dir ? VN_DIR : VN_FILE, e->size, e->mtime, e->extent, 0, 0);
+    struct diskvol *dv = c->dir->fs;                                 /* dv->mx is held by diskfs_load_dir */
+    uint32_t xi = 0;
+    if (e->next > 1) {                                              /* scattered file: its extent list lives in the volume */
+        if (dv->nxl == dv->xlcap) {
+            unsigned nc = dv->xlcap ? dv->xlcap * 2 : 16;
+            if (nc > XL_MAX || dv->nxl >= XL_MAX) return 0;
+            struct iso_xlist *nl = kmalloc(nc * sizeof *nl);
+            if (!nl) return 0;
+            if (dv->xl) { memcpy(nl, dv->xl, dv->nxl * sizeof *nl); kfree(dv->xl); }
+            dv->xl = nl; dv->xlcap = nc;
+        }
+        dv->xl[dv->nxl].n = e->next;
+        memcpy(dv->xl[dv->nxl].e, e->ext, sizeof e->ext);
+        xi = ++dv->nxl;
+    }
+    vfs_disk_add(c->dir, e->name, e->is_dir ? VN_DIR : VN_FILE, e->size, e->mtime, e->extent, xi, 0);
     return 0;
 }
 
@@ -221,7 +241,8 @@ int diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n)
     struct diskvol *dv = v->fs;
     if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
-    int r = dv->iso ? iso_read(&dv->isov, v->fcl, (uint64_t)v->size, off, buf, n) : fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
+    int r = dv->iso ? (v->fidx && v->fidx <= dv->nxl ? iso_read_ext(&dv->isov, dv->xl[v->fidx - 1].e, dv->xl[v->fidx - 1].n, (uint64_t)v->size, off, buf, n)
+                                 : iso_read(&dv->isov, v->fcl, (uint64_t)v->size, off, buf, n)) : fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
     mutex_unlock(&dv->mx);
     return r < 0 ? -NTOS_EIO : r;
 }
@@ -449,6 +470,7 @@ void diskfs_release(void *fs)
     for (int i = 0; i < MAX_RVOLS; i++) if (rvols[i] == dv) rvols[i] = 0;
     mutex_unlock(&rv_mx);
     if (!dv->iso) fat_unmount(&dv->fat);
+    if (dv->xl) kfree(dv->xl);
     blk_unpin(dv->dev);
     kfree(dv);
 }
@@ -532,7 +554,7 @@ void diskfs_selftest(void)
 /* disktest=cdrom: files of the test ISO (tools/qemutest.py) read back through /cdrom */
 void diskfs_cdtest(void)
 {
-    static const char *const files[] = { "/cdrom/readme.txt", "/cdrom/data/Long File Name.bin", "/cdrom/data/deep/er/big.bin",
+    static const char *const files[] = { "/cdrom/readme.txt", "/cdrom/data/Long File Name.bin", "/cdrom/data/deep/er/big.bin", "/cdrom/data/scattered.bin",
         "/cdrom/data/J\xc3\xb6liet na\xc3\xafve \xe2\x98\x83 name.txt" };      /* Joliet: Jöliet naïve ☃ name.txt (UTF-8) */
     int bad = 0;
     for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) {
@@ -816,6 +838,51 @@ static void usbmulti_thread(void *arg)
     kprintf(bad ? "NTOS: usbmulti FAIL\n" : "NTOS: usbmulti done devices=%d\n", bad ? bad : devs);
     kfree(w); kfree(r); kfree(o);
 }
+
+/* disktest=ahcihot: a second SATA disk (sata1, on ahci.1) is "unplugged" and "plugged in" again through the driver's hot-plug path
+ * (QEMU's AHCI bus cannot hot-plug, so ahci_sim_plug makes the port read as empty): it must leave the block registry, come back as a
+ * removable medium in the media table, and be readable; unplugged once more it must show as GONE. */
+static struct blkdev *named_blk(const char *name)
+{
+    for (int i = 0; i < blk_count(); i++) { struct blkdev *b = blk_get(i); if (b && !strcmp(b->name, name)) return b; }
+    return 0;
+}
+
+static int media_flags_of(const char *dev, uint32_t *flags)
+{
+    struct ntos_media_info mi[NTOS_MEDIA_MAX];
+    int n = media_list(mi, NTOS_MEDIA_MAX), r = 0;
+    for (int k = 0; k < n; k++) if (!strcmp(mi[k].dev, dev)) { *flags = mi[k].flags; r = 1; }          /* the newest entry */
+    return r;
+}
+
+static void ahcihot_thread(void *arg)
+{
+    (void)arg;
+    uint8_t *buf = kmalloc(512);
+    uint32_t fl = 0;
+    int bad = 0;
+    if (!buf || !named_blk("sata1")) { kprintf("NTOS: ahcihot FAIL no sata1\n"); return; }
+    sleep_ms(1000);
+    for (int round = 0; round < 2; round++) {
+        ahci_sim_plug(1, 0);
+        for (int i = 0; i < 100 && named_blk("sata1"); i++) sleep_ms(100);
+        int gone = named_blk("sata1") == 0;
+        int listed = media_flags_of("sata1", &fl), flagged = listed && (fl & NTOS_MEDIA_GONE) != 0;
+        kprintf("NTOS: ahcihot unplug %d: removed=%d media=%d gone=%d\n", round, gone, listed, flagged);
+        bad += !gone || (round && !flagged);
+        ahci_sim_plug(1, 1);
+        struct blkdev *b = 0;
+        for (int i = 0; i < 150 && !b; i++) { sleep_ms(100); b = named_blk("sata1"); }
+        for (int i = 0; i < 50 && b && !(listed = media_flags_of("sata1", &fl) && !(fl & NTOS_MEDIA_GONE)); i++) sleep_ms(100);
+        int rd = b ? blk_read(b, 0, 1, buf) : -1;
+        kprintf("NTOS: ahcihot plug %d: blk=%d media=%d flags=%x read=%d removable=%d\n", round, b != 0, listed, (unsigned)fl, rd, b ? b->removable : -1);
+        bad += !b || !listed || rd || !b->removable;
+    }
+    kprintf(bad ? "NTOS: ahcihot FAIL\n" : "NTOS: ahcihot ok\n");
+}
+
+void diskfs_ahcihot_start(void) { thread_create("ahcihot", ahcihot_thread, 0); }
 
 /* disktest=usbhot: watches the USB block devices; every time one appears (a card inserted in a reader that stayed plugged in) it
  * reads the first 32 KiB and compares them with the pattern the test image holds. Runs until the power goes. */
@@ -1125,14 +1192,19 @@ static void bootback_thread(void *arg)
         if (hold) file_unref(hold);
         kprintf("NTOS: bootback eject-open %d\n", r0);                 /* -16 = refused while a file on /disk is open */
         int r = media_eject("/disk", 0), busy = 0, listed = 0, boot = 0;
+        unsigned pfirst = ~0u, plast = 0, pup = 0;                         /* "Saving N files": N must start > 0 and only go down while ejecting */
         for (int i = 0; i < 2400 && !diskfs_boot_away(); i++) {
             struct ntos_media_info mi[NTOS_MEDIA_MAX];
+            persist_status(&ps);
+            if (pfirst == ~0u) pfirst = ps.pending; else if (ps.pending > plast) pup++;
+            plast = ps.pending;
             int n = media_list(mi, NTOS_MEDIA_MAX);
             for (int k = 0; k < n; k++) if (mi[k].flags & NTOS_MEDIA_BOOT) { listed = 1; boot = 1; busy |= (mi[k].flags & NTOS_MEDIA_BUSY) != 0; }
             if (i == 0) { int r2 = media_eject("/disk", 0); kprintf("NTOS: bootback eject-again %d\n", r2); }
             sleep_ms(50);
         }
         persist_status(&ps);
+        kprintf("NTOS: bootback pending first=%u rises=%u end=%u\n", pfirst, pup, ps.pending);
         kprintf("NTOS: bootback ejected r=%d listed=%d busy=%d state=%u\n", r, listed & boot, busy, ps.state);
     }
     while (!diskfs_boot_away()) sleep_ms(100);

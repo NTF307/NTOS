@@ -164,7 +164,11 @@ static void boot_eject_thread(void *arg)
         if (now - last > limit) { eject_failed(id, "gave up: the saves made no progress"); return; }
         sleep_ms(50);
     }
-    ej_running = 2;
+    mutex_lock(&mx);                                                        /* the point of no return: a cancel that got in before it still wins */
+    int late = ej_cancel;
+    if (!late) ej_running = 2;
+    mutex_unlock(&mx);
+    if (late) { ej_cancel = 0; eject_failed(id, "was cancelled"); return; }
     vfs_sync();                                                             /* and the FAT with the "clean" mark */
     mutex_lock(&mx);
     for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].i.id == id) b = tab[i].b;
@@ -198,9 +202,11 @@ int media_eject(const char *mount, uint32_t flags)
 {
     if (flags & NTOS_MEDIA_EJECT_CANCEL) {                                  /* only a running eject of the NTOS disk */
         if (strcmp(mount, "/disk") || !ej_running) return -NTOS_ENOENT;
-        if (ej_running != 1) return -NTOS_EBUSY;                            /* already unmounting: too late */
-        ej_cancel = 1;
-        return 0;
+        mutex_lock(&mx);
+        int ok = ej_running == 1;
+        if (ok) ej_cancel = 1;
+        mutex_unlock(&mx);
+        return ok ? 0 : -NTOS_EBUSY;                                        /* already unmounting: too late */
     }
     struct blkdev *b = 0;
     int boot = 0;
