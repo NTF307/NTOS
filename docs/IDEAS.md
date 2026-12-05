@@ -29,9 +29,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **idea** "Start page" option in Settings; keyboard navigation of start-page bookmarks; bookmark import/export;
   Content-Disposition names; streaming downloads to disk with resume.
 - **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
-  classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **doing** M2: createElement/appendChild/
-  innerHTML, <noscript> hidden, on/off switch (/config/browser.conf js=, Settings > Add-ons). **idea** fetch/XHR through
-  the browser; form/input/keyboard events; layout reads via a round trip; Settings hint "install JavaScript". Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
+  classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,
+  appendChild, innerHTML...), <noscript> hidden, on/off switch (Settings > Add-ons), kill-path test. **doing** M3: fetch/XHR
+  through the browser, form/input/keyboard events. **idea** layout reads via a round trip; synchronous innerHTML (JS-side parser); id->node index;
+  "JavaScript is off/missing" hint on pages with scripts; Settings hint "install JavaScript". Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
   LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
   lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still
   not work. Alternative idea: a tiny custom JS subset interpreter.

@@ -1,6 +1,6 @@
-# JavaScript add-on (milestone 1)
+# JavaScript add-on
 
-Status: M1 done (ntos-e1, feat/js1, merged in batch 23). Decision 58: JavaScript runs in a separate process, `qjs`,
+Status: M1 done (ntos-e1, feat/js1, batch 23); M2 (DOM mutation, `<noscript>`, on/off switch) done (feat/js2, batch 25). Decision 58: JavaScript runs in a separate process, `qjs`,
 on the "javascript" add-on disk. The browser keeps the document, the cascade and the layout; qjs keeps a mirror of
 the tree and QuickJS. They talk over two pipes.
 
@@ -47,10 +47,18 @@ Browser -> qjs:
 qjs -> browser:
 - `R`: ready (once, first).
 - `a <id> <name> <value>` / `r <id> <name>`: setAttribute / removeAttribute.
-- `T <id> <text>`: textContent replaced by one text node.
+- `T <id> <text> [<textid>]`: textContent replaced by one text node (id `<textid>` if given); on a text node: its data.
+- `A <parent> <before> <id> <tag> [<name> <value>]...`: a new element, inserted before child `<before>` (0 = at the end).
+- `S <parent> <before> <id> <text>`: a new text node, inserted the same way.
+- `D <id>`: remove the node (never html, head or body).
+- `H <id> <html>`: innerHTML set. The browser parses the fragment, copies it into the page and sends the new children
+  back as `e`/`t` lines (so they appear in qjs after the current run). Scripts inserted this way do not run.
 - `h`: a click listener exists; the UI now sends clicks.
 - `l <msg>` / `E <msg>`: console output / uncaught error, to the serial log as `NTOS: js ...`.
 - `. <flags>`: end of a batch; bit 0 = the click's default action was prevented.
+
+Ids: the browser's own nodes have ids below 2^24 (document order; nodes it creates for innerHTML take the next one). Nodes
+a script creates get ids from 2^24 up, chosen by qjs, so createElement needs no round trip.
 
 Style changes are sent as the element's whole `style` attribute. Repeated changes of the same attribute or text reuse
 their storage in the document arena (no growth while a script animates). Everything qjs sends is treated as untrusted:
@@ -65,7 +73,8 @@ followed.
 - Each script, handler or timer run may use 1.5 s (QuickJS interrupt handler, clock checked every ~160k bytecodes).
   Past that the run throws an uncatchable `InternalError: interrupted`; qjs reports it and goes on (tested with
   `while(true){}`). After three interrupted runs qjs exits.
-- The browser expects a reply within 5 s of what it sent, else it kills the process (no test yet: planned for M2).
+- The browser expects a reply within 5 s of what it sent, else it kills the process ("js unresponsive, killed"; tested
+  by `browserjskill` with a raised qjs budget).
 - QuickJS memory limit 24 MB, stack 96 KB (the main thread has 128 KB).
 - Pipes are 4 KB rings; each side keeps reading while it writes, so they cannot deadlock.
 - The DOM keeps up to 256 KB of text per inline script.
@@ -79,15 +88,22 @@ load, click with preventDefault/stopPropagation/stopImmediatePropagation and `on
 requestAnimationFrame (16 ms timer), promises and microtasks, console, localStorage (memory only), navigator,
 matchMedia (never matches), getComputedStyle (inline style only). Date is UTC.
 
-Not yet (logged once as "not supported yet: ..."): creating/inserting/removing nodes (createElement gives a detached
-element), innerHTML, fetch/XHR, forms and input events, layout reads (offsetWidth etc. are 0), `<noscript>` hiding.
+M2 adds: createElement, createTextNode, createDocumentFragment, appendChild, insertBefore, removeChild, replaceChild,
+remove, append/prepend/before/after/replaceWith, cloneNode, Text.data/nodeValue, innerHTML (set and get), outerHTML (get).
+`<noscript>` gets `hidden` when the script process starts (UA rule `[hidden]{display:none}`).
+
+Not yet (logged once as "not supported yet: ..."): fetch/XHR, forms, input and keyboard events, layout reads
+(offsetWidth etc. are 0); innerHTML children are not readable in the same run.
 
 ## Settings switch (M2)
-`/config/browser.conf`: plain text, one `key=value` per line; `js=1` or `js=0`. Unknown keys and lines starting with
+`/config/browser.conf`: plain text, one `key=value` per line; `js=1` or `js=0` (hidden test key: `js_budget_ms=N`, passed
+to qjs as `--budget=N`). Unknown keys and lines starting with
 `#` are ignored by the reader and kept by any writer. A missing file or key means on. The browser reads it when a
 page's scripts would start, so a change applies from the next page load. `js=0` behaves as if the add-on were not
 installed. Settings shows the switch only when `/addons/javascript/bin/qjs` exists.
 
 ## Tests
 `python host/test_js.py` (23 checks; qjs built for Windows, virtual clock); `browser/test/test_js.c` (bridge);
-qemutest `browserjs`, `browserjsloop`, `browserjsoff` (BIOS and UEFI).
+qemutest `browserjs`, `browserjsloop`, `browserjsoff`, `browserjsdom`, `browserjsconf`, `browserjskill` (BIOS and UEFI).
+At boot the desktop installs add-ons in parallel with the first page: the browser waits up to 8 s for qjs when
+/config/addons.conf lists the add-on and NTOS started less than 90 s ago.
