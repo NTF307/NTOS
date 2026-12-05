@@ -59,8 +59,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   `python build.py addons` (packages + a 1.44 MB add-on floppy `build/addons/ADDONS.IMG`). Settings > Add-ons lists
   packages on /disk, /floppy, /cdrom, /usb*, installs into /addons (RAM), removes; add-on apps appear in the Start
   menu; "copy to the NTOS disk" + /config/addons.conf bring them back after a restart (ntos-f1).
-- **done** First add-on: **Games** (Snake + Solitaire, our own designs), 48 KB packed. **idea** more games for it
-  (falling blocks, minesweeper), a "Fonts" add-on, a "Demo videos" add-on.
+- **done** First add-on: **Games** 1.1 (Snake, Solitaire, Blocks: our own designs), 51 KB packed. **idea** more games
+  for it (a word game, a sliding puzzle), a "Fonts" add-on, a "Demo videos" add-on.
 - **done** /floppy (read-only) for non-boot floppies, FDC drive B, disk-change detection, and swapping the boot
   floppy for an add-on floppy after boot: /config saves wait in a queue until the NTOS floppy is back (ntos-51).
   Settings > Storage says how many changes wait. **idea** writable /floppy; re-queue a save that was in flight
@@ -149,7 +149,7 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** PDF viewer (text + images), ~60-100 KB.
 - **done** Mines (ntos-f1): 3 board sizes, safe first click, marks, chording; ~3 KB.
 - **done** Best times for Mines (per size, /config/mines.conf).
-- **idea** More games: solitaire, snake, falling blocks, ~5-15 KB each.
+- **done** More games: Snake, Solitaire and Blocks, in the Games add-on (not on the main floppy).
 - **done** Picture wallpapers: any PNG/JPEG/BMP from Settings or Image Viewer (ntos-f1). Bundled pictures on the
   add-on disk: **idea**.
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
