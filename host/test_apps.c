@@ -1239,6 +1239,37 @@ static void test_files_eject(void)
     CHECK(a->nov == 0);
 }
 
+/* the calendar: click the clock; the month with today marked, < > and the keyboard change months, Esc / the clock again close it */
+static void test_calendar(void)
+{
+    fresh(&ntos_theme_light);
+    struct ntos_rect c = H.sh.clock_r;
+    CHECK(c.w > 20 && H.sh.cal_win == 0);
+    hostwm_click(&H, c.x + c.w / 2, 768 - NTOS_TASKBAR_H + c.y + c.h / 2); hostwm_settle(&H);
+    CHECK(H.sh.cal_win != 0 && H.sh.cal_year == 2026 && H.sh.cal_mon == 11);
+    shot("calendar");
+    struct wm_win_info ci;
+    CHECK(wm_window_info(H.wm, H.sh.cal_win, &ci) == 0);
+    hostwm_click(&H, ci.rect.x + 18 + 284 - 12 - 16, ci.rect.y + 18 + 12 + 14); hostwm_settle(&H);   /* > */
+    CHECK(H.sh.cal_win != 0 && H.sh.cal_year == 2027 && H.sh.cal_mon == 0);
+    hostwm_press(&H, KEY_LEFT, 0); hostwm_press(&H, KEY_LEFT, 0); hostwm_settle(&H);
+    CHECK(H.sh.cal_year == 2026 && H.sh.cal_mon == 10);
+    hostwm_press(&H, 0x4A, 0); hostwm_settle(&H);                       /* Home: back to today */
+    CHECK(H.sh.cal_year == 2026 && H.sh.cal_mon == 11);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(H.sh.cal_win == 0);
+    hostwm_click(&H, c.x + c.w / 2, 768 - NTOS_TASKBAR_H + c.y + c.h / 2); hostwm_settle(&H);
+    CHECK(H.sh.cal_win != 0);
+    hostwm_click(&H, c.x + c.w / 2, 768 - NTOS_TASKBAR_H + c.y + c.h / 2); hostwm_settle(&H);   /* the clock again closes it */
+    CHECK(H.sh.cal_win == 0);
+    hostwm_click(&H, c.x + c.w / 2, 768 - NTOS_TASKBAR_H + c.y + c.h / 2); hostwm_settle(&H);
+    int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
+    hostwm_click(&H, sx, sy); hostwm_settle(&H);                          /* the start menu replaces it */
+    CHECK(H.sh.cal_win == 0 && H.sh.menu != 0);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+}
+
 static void test_zip(void)
 {
     fresh(&ntos_theme_light);
@@ -3750,6 +3781,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_snake();
     test_media_toast();
     test_files_eject();
+    test_calendar();
     test_settings();
     test_wallpaper();
     test_screenshot();

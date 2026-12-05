@@ -17,7 +17,7 @@
 #define SHELL_MAX_TASKS 16
 #define SHELL_MAX_WINS  32
 
-struct shell_time { int hour, min, wday /* 0 = Sunday */, mday, mon /* 0 = January */; };
+struct shell_time { int hour, min, wday /* 0 = Sunday */, mday, mon /* 0 = January */, year; };
 
 #define SHELL_EXTRA_MAX 8
 struct shell_extra_app { char name[32]; char id[112]; };
@@ -71,6 +71,8 @@ struct shell {
     int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
     int lock_win;                          /* the lock screen (0 = unlocked) */
     char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
+    int cal_win, cal_year, cal_mon, cal_hover;       /* the calendar (click the clock): month shown */
+    struct ntos_rect clock_r;                        /* the clock in the taskbar */
     int toast_win; uint64_t toast_until;             /* the media toast (bottom right, 6 s) */
     char toast_text[80], toast_path[24], toast_sub[64];
     struct shell_extra_app extra[SHELL_EXTRA_MAX];   /* add-on apps in the open start menu */
@@ -92,6 +94,7 @@ void shell_show_power(struct shell *s);                       /* the Shut down /
 void shell_power(struct shell *s, int action);                /* ask every app to close, then env.power (3 s at most) */
 void shell_set_clock24(struct shell *s, int clock24);
 void shell_toggle_menu(struct shell *s);
+void shell_toggle_calendar(struct shell *s);
 void shell_shutdown(struct shell *s);
 void shell_lock(struct shell *s);                             /* show the lock screen (no-op if already locked) */
 int  shell_locked(const struct shell *s);

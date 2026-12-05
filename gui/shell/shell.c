@@ -23,6 +23,7 @@ const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 
 /* ------------------------------------------------------------------ helpers */
 static void draw_lock(struct shell *s);
+static void close_cal(struct shell *s);
 
 /* PrtSc: the whole screen; Alt+PrtSc: only the focused app window (the whole screen if none is focused) */
 static void screenshot(struct shell *s, int window_only)
@@ -156,6 +157,8 @@ static void draw_taskbar(struct shell *s)
     d[dn] = 0;
     int tw = ntos_font_width(f, t, -1), dwid = ntos_font_width(cap, d, -1), w = tw > dwid ? tw : dwid;
     int rx = surf.width - NTOS_SPACE_L - w;
+    s->clock_r = ntos_rect_make(rx - 8, 4, w + 16, surf.height - 8);
+    if (s->cal_win || s->hover == -2) ntos_round_rect(&gc, &s->clock_r, NTOS_CTRL_RADIUS, s->cal_win ? th->accent_soft : th->surface_alt, 0);
     ntos_font_draw(&gc, f, rx + (w - tw), 7, t, -1, th->text);
     ntos_font_draw(&gc, cap, rx + (w - dwid), 7 + ntos_font_height(f) + 1, d, -1, th->text_dim);
     for (int i = 0; i < 3; i++) {
@@ -262,6 +265,7 @@ static void close_menu(struct shell *s)
 void shell_toggle_menu(struct shell *s)
 {
     if (s->menu) { close_menu(s); return; }
+    close_cal(s);
     s->nextra = s->env.extra_apps ? s->env.extra_apps(s->env.ctx, s->extra, SHELL_EXTRA_MAX) : 0;
     if (s->nextra < 0) s->nextra = 0;
     if (s->nextra > SHELL_EXTRA_MAX) s->nextra = SHELL_EXTRA_MAX;
@@ -324,6 +328,146 @@ static void menu_event(struct shell *s, const struct ntos_event *e)
     default: return;
     }
     if (old != s->menu_hover || old == -2) draw_menu(s);
+}
+
+/* ------------------------------------------------------------------ calendar (click the clock) */
+#define CAL_W 284
+#define CAL_H 312
+#define CAL_CELL 36
+static const char *const k_month_names[] = { "January", "February", "March", "April", "May", "June", "July", "August", "September",
+                                             "October", "November", "December" };
+static const char *const k_day_names[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+
+static int leap(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+static int month_days(int y, int m) { static const int d[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }; return m == 1 && leap(y) ? 29 : d[m]; }
+static int weekday(int y, int m, int d)                     /* 0 = Sunday; m 0 = January (Sakamoto) */
+{
+    static const int t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m < 2) y--;
+    return (y + y / 4 - y / 100 + y / 400 + t[m] + d) % 7;
+}
+
+static struct ntos_rect cal_panel(void) { return ntos_rect_make(MENU_MARGIN, MENU_MARGIN, CAL_W, CAL_H); }
+static struct ntos_rect cal_arrow(int right)
+{
+    struct ntos_rect p = cal_panel();
+    return ntos_rect_make(right ? p.x + p.w - 12 - 32 : p.x + p.w - 12 - 32 - 36, p.y + 12, 32, 28);
+}
+
+static void draw_cal(struct shell *s)
+{
+    struct ntos_surface surf; struct ntos_gc gc;
+    if (!get_gc(s, s->cal_win, &surf, &gc)) return;
+    const struct ntos_theme *th = s->th;
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cap = ntos_font_get(NTOS_FONT_CAPTION), *tf = ntos_font_get(NTOS_FONT_TITLE);
+    clear(&surf);
+    struct ntos_rect panel = cal_panel();
+    ntos_shadow(&gc, &panel, 14, 0, 4, th->shadow, NULL);
+    ntos_round_rect(&gc, &panel, NTOS_WIN_RADIUS, th->menu_bg, th->menu_border);
+    char head[32] = "";
+    int k = 0;
+    for (const char *p = k_month_names[s->cal_mon]; *p; ) head[k++] = *p++;
+    head[k++] = ' ';
+    char yb[8]; int yn = 0, y = s->cal_year;
+    do yb[yn++] = (char)('0' + y % 10); while ((y /= 10) && yn < 7);
+    while (yn) head[k++] = yb[--yn];
+    head[k] = 0;
+    ntos_font_draw(&gc, tf, panel.x + 16, panel.y + 16, head, -1, th->text);
+    for (int r = 0; r < 2; r++) {                                /* < and > */
+        struct ntos_rect ar = cal_arrow(r);
+        if (s->cal_hover == r + 1) ntos_round_rect(&gc, &ar, NTOS_CTRL_RADIUS, th->surface_alt, 0);
+        int cx = ar.x + ar.w / 2, cy = ar.y + ar.h / 2;
+        for (int i = 0; i < 5; i++) {                            /* a small chevron */
+            struct ntos_rect px = ntos_rect_make(r ? cx - 2 + i : cx + 2 - i, cy - 4 + i, 2, 1);
+            struct ntos_rect px2 = ntos_rect_make(r ? cx - 2 + i : cx + 2 - i, cy + 4 - i, 2, 1);
+            ntos_fill_rect(&gc, &px, th->text); ntos_fill_rect(&gc, &px2, th->text);
+        }
+    }
+    static const char *const wd[7] = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+    int gx = panel.x + (panel.w - 7 * CAL_CELL) / 2, gy = panel.y + 56;
+    for (int i = 0; i < 7; i++)
+        ntos_font_draw(&gc, cap, gx + i * CAL_CELL + (CAL_CELL - ntos_font_width(cap, wd[i], -1)) / 2, gy, wd[i], -1, th->text_dim);
+    int first = (weekday(s->cal_year, s->cal_mon, 1) + 6) % 7, n = month_days(s->cal_year, s->cal_mon);   /* Monday first */
+    for (int d = 1; d <= n; d++) {
+        int cell = first + d - 1, cx = gx + (cell % 7) * CAL_CELL, cy = gy + 22 + (cell / 7) * (CAL_CELL - 4);
+        char t[3] = { (char)(d >= 10 ? '0' + d / 10 : '0' + d), (char)(d >= 10 ? '0' + d % 10 : 0), 0 };
+        int today = s->time.year == s->cal_year && s->time.mon == s->cal_mon && s->time.mday == d;
+        if (today) { struct ntos_rect c = ntos_rect_make(cx + 3, cy, CAL_CELL - 6, CAL_CELL - 6); ntos_round_rect(&gc, &c, c.w / 2, th->accent, 0); }
+        ntos_font_draw(&gc, f, cx + (CAL_CELL - ntos_font_width(f, t, -1)) / 2, cy + (CAL_CELL - 6 - ntos_font_height(f)) / 2, t, -1,
+                       today ? th->accent_text : (cell % 7 >= 5 ? th->text_dim : th->text));
+    }
+    char foot[48] = "";                                          /* "Friday, 4 December 2026" */
+    k = 0;
+    for (const char *p = k_day_names[(unsigned)s->time.wday % 7]; *p; ) foot[k++] = *p++;
+    foot[k++] = ','; foot[k++] = ' ';
+    if (s->time.mday >= 10) foot[k++] = (char)('0' + s->time.mday / 10);
+    foot[k++] = (char)('0' + s->time.mday % 10); foot[k++] = ' ';
+    for (const char *p = k_month_names[(unsigned)s->time.mon % 12]; *p; ) foot[k++] = *p++;
+    foot[k++] = ' ';
+    y = s->time.year; yn = 0;
+    do yb[yn++] = (char)('0' + y % 10); while ((y /= 10) && yn < 7);
+    while (yn) foot[k++] = yb[--yn];
+    foot[k] = 0;
+    ntos_hline(&gc, panel.x + 12, panel.y + panel.h - 40, panel.w - 24, th->border);
+    ntos_font_draw(&gc, f, panel.x + 16, panel.y + panel.h - 30, foot, -1, th->text_dim);
+    present(s, s->cal_win);
+}
+
+static void close_cal(struct shell *s)
+{
+    if (!s->cal_win) return;
+    s->wm.destroy(s->wm.ctx, s->cal_win);
+    s->cal_win = 0;
+}
+
+void shell_toggle_calendar(struct shell *s)
+{
+    if (s->cal_win) { close_cal(s); return; }
+    if (s->menu) close_menu(s);
+    int w = CAL_W + 2 * MENU_MARGIN, h = CAL_H + 2 * MENU_MARGIN;
+    struct ntos_win_desc d = { "Calendar", s->w - w + MENU_MARGIN - NTOS_SPACE_M, s->h - NTOS_TASKBAR_H - h + MENU_MARGIN - 6, w, h,
+                               NTOS_WIN_TOPMOST | NTOS_WIN_TRANSPARENT, 0 };
+    s->cal_win = s->wm.create(s->wm.ctx, &d);
+    if (s->cal_win < 0) { s->cal_win = 0; return; }
+    s->cal_year = s->time.year > 0 ? s->time.year : 2026;
+    s->cal_mon = (unsigned)s->time.mon % 12;
+    s->cal_hover = 0;
+    draw_cal(s);
+}
+
+static void cal_step(struct shell *s, int dir)
+{
+    s->cal_mon += dir;
+    if (s->cal_mon < 0) { s->cal_mon = 11; s->cal_year--; }
+    if (s->cal_mon > 11) { s->cal_mon = 0; s->cal_year++; }
+    draw_cal(s);
+}
+
+static void cal_event(struct shell *s, const struct ntos_event *e)
+{
+    struct ntos_rect l = cal_arrow(0), r = cal_arrow(1);
+    switch (e->type) {
+    case NTOS_EV_MOUSE_MOVE: {
+        int hv = ntos_rect_contains(&l, e->x, e->y) ? 1 : ntos_rect_contains(&r, e->x, e->y) ? 2 : 0;
+        if (hv != s->cal_hover) { s->cal_hover = hv; draw_cal(s); }
+        break;
+    }
+    case NTOS_EV_MOUSE_DOWN:
+        if (e->button != NTOS_BTN_LEFT) break;
+        if (ntos_rect_contains(&l, e->x, e->y)) cal_step(s, -1);
+        else if (ntos_rect_contains(&r, e->x, e->y)) cal_step(s, 1);
+        break;
+    case NTOS_EV_MOUSE_WHEEL: cal_step(s, e->wheel > 0 ? -1 : 1); break;
+    case NTOS_EV_KEY_DOWN:
+        if (e->key == 0x29) close_cal(s);                                   /* Esc */
+        else if (e->key == 0x50 || e->key == 0x4B) cal_step(s, -1);         /* Left, Page Up */
+        else if (e->key == 0x4F || e->key == 0x4E) cal_step(s, 1);          /* Right, Page Down */
+        else if (e->key == 0x4A) { s->cal_year = s->time.year; s->cal_mon = s->time.mon; draw_cal(s); }   /* Home: today */
+        break;
+    case NTOS_EV_FOCUS: if (!e->button) close_cal(s); break;              /* clicked elsewhere */
+    case NTOS_EV_CLOSE: close_cal(s); break;
+    default: break;
+    }
 }
 
 /* ------------------------------------------------------------------ toast (a removable medium came or went) */
@@ -621,12 +765,14 @@ static void bar_event(struct shell *s, const struct ntos_event *e)
     if (e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_DOWN) {
         if (e->x >= 0 && e->y >= 0) {
             if (ntos_rect_contains(&sb, e->x, e->y)) hv = -1;
+            if (ntos_rect_contains(&s->clock_r, e->x, e->y)) hv = -2;
             for (int k = 0; k < s->ntask; k++) if (ntos_rect_contains(&s->task[k].r, e->x, e->y)) hv = k + 1;
         }
         if (hv != s->hover) { s->hover = hv; draw_taskbar(s); }
     }
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
         if (hv == -1) shell_toggle_menu(s);
+        else if (hv == -2) { shell_toggle_calendar(s); draw_taskbar(s); }
         else if (hv > 0) {
             int id = s->task[hv - 1].id;
             bool focused = false;
@@ -646,6 +792,7 @@ static void screen_resized(struct shell *s)
     if (si.width == s->w && si.height == s->h) return;
     s->w = si.width; s->h = si.height;
     close_toast(s);                                                    /* it was placed for the old size */
+    close_cal(s);
     s->wm.set(s->wm.ctx, s->bar, NTOS_WINP_SIZE, (uint64_t)(uint32_t)s->w | (uint64_t)NTOS_TASKBAR_H << 32);
     s->wm.set(s->wm.ctx, s->bar, NTOS_WINP_POS, (uint64_t)(uint32_t)(s->h - NTOS_TASKBAR_H) << 32);
     struct ntos_rect work = ntos_rect_make(0, 0, s->w, s->h - NTOS_TASKBAR_H);
@@ -800,6 +947,7 @@ void shell_set_theme(struct shell *s, const struct ntos_theme *th)
     if (s->power_win) draw_power(s);
     if (s->lock_win) draw_lock(s);
     if (s->toast_win) draw_toast(s);
+    if (s->cal_win) draw_cal(s);
 }
 
 void shell_set_clock24(struct shell *s, int clock24)
@@ -832,6 +980,7 @@ void shell_poll(struct shell *s)
     while (s->power_win && s->wm.next_event(s->wm.ctx, s->power_win, &e)) power_event(s, &e);
     while (s->lock_win && s->wm.next_event(s->wm.ctx, s->lock_win, &e)) lock_event(s, &e);
     while (s->toast_win && s->wm.next_event(s->wm.ctx, s->toast_win, &e)) toast_event(s, &e);
+    while (s->cal_win && s->wm.next_event(s->wm.ctx, s->cal_win, &e)) { int was = s->cal_win; cal_event(s, &e); if (!s->cal_win && was) draw_taskbar(s); }
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e))
         if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) screenshot(s, (e.mods & NTOS_MOD_ALT) != 0);

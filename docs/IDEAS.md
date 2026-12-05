@@ -135,7 +135,8 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Task Manager (ntos-f1): CPU graph (last minute), memory, processes with CPU time + memory, End task;
   shell `ps` / `kill`. **idea** per-thread view, priorities, disk/network graphs.
 - **done** Calculator (ntos-f1): decimal arithmetic (16 digits, 0.1+0.2=0.3), %, sqrt, x², 1/x, keyboard, Ctrl+C/V; ~3.5 KB.
-- **idea** Clock/calendar, notes, paint, ~5-20 KB each; scientific calculator mode.
+- **done** Calendar: click the taskbar clock (month view, today marked, < > / arrows / wheel, Home = today) (ntos-f1).
+- **idea** Notes, paint, ~5-20 KB each; scientific calculator mode; calendar events/reminders.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
   **done** Alt+PrtSc for one window. **idea** a snipping tool, dynamic-Huffman PNG (~20% smaller files).
 - **done** ZIP in Files: extract (double-click / Extract here) and Compress to ZIP; hostile archives refused.

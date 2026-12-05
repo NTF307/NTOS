@@ -222,6 +222,7 @@ static void get_time(void *ctx, struct shell_time *t)
     int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     t->mday = (int)(doy - (153 * mp + 2) / 5 + 1);
     t->mon = (int)(mp < 10 ? mp + 2 : mp - 10);                       /* 0 = January */
+    t->year = (int)(yoe + era * 400) + (mp >= 10 ? 1 : 0);
     t->wday = (int)((d + 4) % 7);                                     /* 1970-01-01 was a Thursday */
     t->hour = (int)(sod / 3600);
     t->min = (int)(sod / 60 % 60);

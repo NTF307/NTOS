@@ -321,7 +321,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->screen.width = w; h->screen.height = hh; h->screen.stride = stride;
     for (int y = 0; y < hh; y++) memset(h->screen.pixels + (size_t)y * stride, 0, (size_t)w * 4);
     h->now_ms = 1000;
-    h->clock = (struct shell_time){ 10, 42, 4, 3, 11 };
+    h->clock = (struct shell_time){ 10, 42, 4, 3, 11, 2026 };
     struct wm_backend be = { h, be_alloc_surface, be_free_surface, be_alloc, be_free, be_present, be_now, NULL, NULL };
     h->wm = wm_init(&be, &h->screen);
     if (!h->wm) return -1;
