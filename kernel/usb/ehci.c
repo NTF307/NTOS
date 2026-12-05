@@ -5,7 +5,7 @@
  * PCs from about 2002 to 2013 have one or two EHCI controllers; from 2009 Intel chipsets put a "rate matching hub"
  * behind each EHCI port, so keyboards and mice (full/low speed) sit behind a high-speed hub and are reached with split
  * transactions through the hub's transaction translator. Full/low-speed devices plugged straight into an EHCI root port
- * belong to a companion UHCI/OHCI controller, which NTOS does not drive: they are handed over and logged.
+ * belong to a companion controller: they are handed over (PORT_OWNER) to uhci.c, or to OHCI, which NTOS does not drive yet.
  *
  * Model: like xhci.c, one kernel thread per controller polls every 2 ms (no interrupts) and scans ports every 250 ms.
  * Each endpoint is one queue head (QH): control and bulk in the asynchronous ring, interrupt in a single periodic
@@ -560,7 +560,7 @@ static void scan_ports(struct ehci *e)
         }
         if (d || e->port_fail[p] >= 3) continue;
         if (PORT_LS(v) == 1) {                                            /* K state: a low-speed device */
-            if (!e->port_note[p]++) kprintf("NTOS: ehci: port %u: low-speed device, handed to the companion controller (no driver)\n", p + 1);
+            if (!e->port_note[p]++) kprintf("NTOS: ehci: port %u: low-speed device, handed to the companion controller\n", p + 1);
             wr(e->op, OP_PORTSC(p), keep(v) | PORT_OWNER);
             continue;
         }
@@ -574,7 +574,7 @@ static void scan_ports(struct ehci *e)
         v = rd(e->op, OP_PORTSC(p));
         if (!(v & PORT_CCS)) continue;
         if (!(v & PORT_PE)) {                                             /* not high speed */
-            if (!e->port_note[p]++) kprintf("NTOS: ehci: port %u: full-speed device, handed to the companion controller (no driver)\n", p + 1);
+            if (!e->port_note[p]++) kprintf("NTOS: ehci: port %u: full-speed device, handed to the companion controller\n", p + 1);
             wr(e->op, OP_PORTSC(p), keep(v) | PORT_OWNER);
             continue;
         }
@@ -588,10 +588,11 @@ static void scan_ports(struct ehci *e)
 static struct ehci *ehci_list[4];
 static int nehci;
 
+int uhci_probing(void);
 int ehci_probing(void)
 {
     for (int i = 0; i < nehci; i++) if (ehci_list[i]->scans < 3) return 1;
-    return 0;
+    return uhci_probing();
 }
 
 static void ehci_thread(void *arg)
