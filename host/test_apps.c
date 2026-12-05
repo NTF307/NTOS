@@ -1307,6 +1307,116 @@ static void test_blocks(void)
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
 }
 
+/* Paint: pen, palette, box, fill, undo, oval, eraser, right-click picks a colour, unsaved-changes guard, open + save PNG */
+static void pdrag(struct app *a, int x0, int y0, int x1, int y1)   /* picture coordinates */
+{
+    int ox, oy;
+    paint_view_origin(a, &ox, &oy);
+    hostwm_app_move(&H, a, ox + x0, oy + y0); hostwm_step(&H);
+    hostwm_button(&H, NTOS_BTN_LEFT, 1); hostwm_step(&H);
+    hostwm_app_move(&H, a, ox + (x0 + x1) / 2, oy + (y0 + y1) / 2); hostwm_step(&H);
+    hostwm_app_move(&H, a, ox + x1, oy + y1); hostwm_step(&H);
+    hostwm_button(&H, NTOS_BTN_LEFT, 0); hostwm_settle(&H);
+}
+
+static void test_paint(void)
+{
+    fresh(&ntos_theme_light);
+    int nlog = H.nlog;
+    struct app *a = hostwm_launch_app(&H, "paint", NULL);
+    CHECK(a != NULL);
+    if (!a) return;
+    hostwm_settle(&H);
+    CHECK(H.nlog > nlog && strstr(H.logs[nlog], "paint: started"));
+    int w, h, tool, undos, dirty;
+    paint_info(a, &w, &h, &tool, &undos, &dirty);
+    CHECK(w == 640 && h == 400 && tool == 0 && undos == 0 && !dirty);
+    const uint32_t black = ntos_paint_palette[0], white = ntos_paint_palette[1], red = ntos_paint_palette[5];
+    CHECK(paint_pixel(a, 0, 0) == white && paint_pixel(a, 639, 399) == white);
+    /* pen, size 3 (the default) */
+    pdrag(a, 10, 10, 60, 10);
+    CHECK(paint_pixel(a, 10, 10) == black && paint_pixel(a, 35, 10) == black && paint_pixel(a, 60, 11) == black);
+    CHECK(paint_pixel(a, 35, 14) == white && paint_pixel(a, 70, 10) == white);
+    paint_info(a, 0, 0, 0, &undos, &dirty);
+    CHECK(undos == 1 && dirty && title_is(a, "*Untitled - Paint"));
+    /* red from the palette, the box tool: an outline */
+    struct ntos_rect c = a->content;
+    hostwm_app_click(&H, a, c.x + 52 + 5 * 30 + 13, c.y + c.h - 40 + 20, NTOS_BTN_LEFT); hostwm_settle(&H);
+    hostwm_app_click(&H, a, c.x + 8 + 2 * 62 + 29, c.y + 6 + 16, NTOS_BTN_LEFT); hostwm_settle(&H);
+    paint_info(a, 0, 0, &tool, 0, 0);
+    CHECK(tool == 2);
+    pdrag(a, 100, 100, 200, 150);
+    CHECK(paint_pixel(a, 100, 125) == red && paint_pixel(a, 200, 125) == red && paint_pixel(a, 150, 100) == red && paint_pixel(a, 150, 150) == red);
+    CHECK(paint_pixel(a, 150, 125) == white && paint_pixel(a, 150, 60) == white);
+    /* fill inside the box: only the inside */
+    hostwm_press(&H, 0x09, 0);                                        /* F: the fill tool */
+    paint_info(a, 0, 0, &tool, 0, 0);
+    CHECK(tool == 4);
+    int ox, oy;
+    paint_view_origin(a, &ox, &oy);
+    hostwm_app_click(&H, a, ox + 150, oy + 125, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(paint_pixel(a, 150, 125) == red && paint_pixel(a, 102, 102) == red && paint_pixel(a, 300, 300) == white && paint_pixel(a, 35, 10) == black);
+    paint_info(a, 0, 0, 0, &undos, 0);
+    CHECK(undos == 3);
+    hostwm_press(&H, KEY_Z, NTOS_MOD_CTRL); hostwm_settle(&H);       /* undo the fill */
+    paint_info(a, 0, 0, 0, &undos, 0);
+    CHECK(undos == 2 && paint_pixel(a, 150, 125) == white && paint_pixel(a, 100, 125) == red);
+    /* oval: the edge is painted, the middle is not */
+    hostwm_press(&H, 0x12, 0);                                        /* O */
+    pdrag(a, 300, 200, 400, 260);
+    CHECK(paint_pixel(a, 300, 230) == red && paint_pixel(a, 400, 230) == red && paint_pixel(a, 350, 200) == red && paint_pixel(a, 350, 260) == red);
+    CHECK(paint_pixel(a, 350, 230) == white && paint_pixel(a, 302, 202) == white);
+    /* right-click on the black line picks black; a line in black */
+    hostwm_app_click(&H, a, ox + 35, oy + 10, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    hostwm_press(&H, 0x0F, 0);                                        /* L */
+    pdrag(a, 10, 300, 100, 300);
+    CHECK(paint_pixel(a, 55, 300) == black);
+    /* the eraser takes the pen line away */
+    hostwm_press(&H, 0x08, 0);                                        /* E */
+    pdrag(a, 5, 10, 65, 10);
+    CHECK(paint_pixel(a, 35, 10) == white && paint_pixel(a, 10, 11) == white);
+    shot("paint");
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* New with unsaved changes asks; Cancel keeps the picture */
+    hostwm_press(&H, 0x11, NTOS_MOD_CTRL); hostwm_settle(&H);
+    CHECK(a->nov == 1);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && paint_pixel(a, 55, 300) == black);
+    /* Save on an untitled picture asks for a name */
+    hostwm_press(&H, 0x16, NTOS_MOD_CTRL); hostwm_settle(&H);
+    CHECK(a->nov == 1);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    paint_info(a, 0, 0, 0, 0, &dirty);
+    CHECK(dirty);
+    /* open a PNG, paint on it, Ctrl+S writes it back; reading the file gives the new pixels */
+    struct app *b = hostwm_launch_app(&H, "paint", "/pictures/png_rgba8_64x48.png");
+    hostwm_settle(&H);
+    paint_info(b, &w, &h, 0, &undos, &dirty);
+    CHECK(w == 64 && h == 48 && undos == 0 && !dirty && title_is(b, "png_rgba8_64x48.png - Paint"));
+    hostwm_press(&H, 0x09, 0);                                        /* F: fill from the corner with black */
+    paint_view_origin(b, &ox, &oy);
+    uint32_t corner = paint_pixel(b, 0, 0);
+    hostwm_app_click(&H, b, ox + 0, oy + 0, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(paint_pixel(b, 0, 0) == black && corner != black);
+    nlog = H.nlog;
+    hostwm_press(&H, 0x16, NTOS_MOD_CTRL); hostwm_settle(&H);
+    CHECK(b->nov == 0 && H.nlog > nlog && strstr(H.logs[H.nlog - 1], "paint: saved png_rgba8_64x48.png 64x48"));
+    paint_info(b, 0, 0, 0, 0, &dirty);
+    CHECK(!dirty);
+    {
+        char *d; size_t n;
+        CHECK(fs_read_file(&H.fs, H.env.realloc, H.env.ctx, "/pictures/png_rgba8_64x48.png", &d, &n) == 0);
+        struct ntos_image_info info;
+        CHECK(ntos_image_info(d, n, &info) == 0 && info.width == 64 && info.height == 48);
+        uint32_t *px = malloc(64 * 48 * 4);
+        void *work = info.work_size ? malloc(info.work_size) : NULL;
+        CHECK(ntos_image_decode(d, n, px, 64, work, info.work_size) == 0);
+        CHECK((px[0] & NTOS_M_RGB) == (black & NTOS_M_RGB) && (px[47 * 64 + 63] & NTOS_M_RGB) == (paint_pixel(b, 63, 47) & NTOS_M_RGB));
+        free(px); free(work); H.env.realloc(H.env.ctx, d, 0);
+    }
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+}
+
 /* the media toast: NTOS_EV_MEDIA reaches the desktop whatever is focused; a toast (no focus taken) bottom right, a click
  * opens the stick in Files, it goes away by itself after 6 s; an unknown medium shows nothing */
 static void test_media_toast(void)
@@ -2077,6 +2187,37 @@ static void test_lock_settings(void)
     LCLICK(m.x + 96 + 30, m.y + 380 + 14); hostwm_settle(&H);           /* Never */
     CHECK(a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v) == 0 && !strcmp(v, "0"));
 #undef LCLICK
+}
+
+enum { T_HOME_OFF = 0, T_HOME_ON = 1, T_HOME_FULL = 3 };   /* NTOS_HOME_* (ntos/syscall.h clashes with Windows headers here) */
+/* Settings > Storage > "Save my files": storage.conf home=1/0, the status line follows the kernel's home state */
+static void test_home_settings(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Storage");
+    hostwm_settle(&H);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, a->content.h - 40);
+    int hy = m.y + m.h - 124 + 12;
+    char v[8] = "";
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) != 0);
+    int nlog = H.nlog;
+    hostwm_app_click(&H, a, m.x + 20, hy, NTOS_BTN_LEFT); hostwm_settle(&H);       /* on */
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "1"));
+    CHECK(H.nlog > nlog && strstr(H.logs[H.nlog - 1], "saving /home on"));
+    H.persist.home_state = T_HOME_ON; H.persist.home_files = 3; H.persist.home_bytes = 12000; H.persist.home_cap = 1 << 20;
+    H.now_ms += 1500; hostwm_settle(&H);
+    shot("settings_home_on");
+    CHECK(hostwm_verify_full(&H) == 0);
+    H.persist.home_state = T_HOME_FULL;
+    H.now_ms += 1500; hostwm_settle(&H);
+    shot("settings_home_full");
+    hostwm_app_click(&H, a, m.x + 20, hy, NTOS_BTN_LEFT); hostwm_settle(&H);       /* off */
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "0"));
+    CHECK(strstr(H.logs[H.nlog - 1], "saving /home off"));
+    H.persist.state = 0; H.persist.home_state = T_HOME_OFF;                         /* no boot disk: the box does nothing */
+    H.now_ms += 1500; hostwm_settle(&H);
+    hostwm_app_click(&H, a, m.x + 20, hy, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "0"));
 }
 
 /* lock screen: Win+L, nothing reaches the apps while locked, wrong / right password, the Shut down sheet's Lock */
@@ -3460,10 +3601,10 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 13 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+    CHECK(shell_app_count == 14 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
           !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "terminal") && !strcmp(shell_apps[5].id, "settings") && !strcmp(shell_apps[6].id, "taskmgr") &&
-          !strcmp(shell_apps[7].id, "calc") && !strcmp(shell_apps[8].id, "mines") && !strcmp(shell_apps[9].id, "claude-gui") &&
-          !strcmp(shell_apps[10].id, "video") && !strcmp(shell_apps[11].id, "about") && !strcmp(shell_apps[12].id, "power"));
+          !strcmp(shell_apps[7].id, "calc") && !strcmp(shell_apps[8].id, "mines") && !strcmp(shell_apps[9].id, "paint") && !strcmp(shell_apps[10].id, "claude-gui") &&
+          !strcmp(shell_apps[11].id, "video") && !strcmp(shell_apps[12].id, "about") && !strcmp(shell_apps[13].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "terminal" };
     for (int i = 0; i < 4; i++) {
@@ -4031,12 +4172,14 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_files_eject();
     test_calendar();
     test_solitaire();
+    test_paint();
     test_blocks();
     test_settings();
     test_wallpaper();
     test_screenshot();
     test_lock();
     test_lock_settings();
+    test_home_settings();
     test_taskmgr();
     test_calc();
     test_mines();

@@ -25,7 +25,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **planned** overflow-x scrolling. **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
 - **idea** multi-column, inline SVG, real gradients, details/summary toggle.
 - **idea** Bookmarks on the start page; bookmark import/export; download progress/cancel; Content-Disposition names.
-- **idea** JavaScript: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
+- **planned** JavaScript add-on (decision 58): qjs process over pipes, mirror DOM, watchdog; M1 = classes,
+  attributes, clicks, timers (ntos-e1, after browser6). Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
   LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
   lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still
   not work. Alternative idea: a tiny custom JS subset interpreter.
@@ -108,12 +109,15 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   NCM device to test against, and we do not ship untested drivers.
 - **done** virtio-sound playback driver for QEMU/KVM guests (ntos-f1). **idea** virtio-sound capture.
 - **done** USB audio Feature Unit volume/mute (ntos-e1). **done** the master volume drives devices with a hardware volume
-  control (`hw_volume`). **done** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1, in review). **idea** `play rec` saves a WAV file; a dropped-frame counter on capture status. **doing** HDA capture (hda-duplex). **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
+  control (`hw_volume`). **done** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1, in review). **idea** `play rec` saves a WAV file; a dropped-frame counter on capture status. **done** HDA capture (hda-duplex; ntos-e1, in review). **idea** AC'97 and virtio-snd capture; mic gain and mute. **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
-- **planned** Save user files to disk, not only /config (ntos-51: design proposal first; Settings part ntos-f1).
+- **done** Save user files (/home) to disk: opt-in in Settings > Storage ("Save my files"), 1 MiB cap on a floppy /
+  64 MiB elsewhere, restored into RAM at boot, full-disk safe (ntos-51 kernel, ntos-f1 Settings). **idea** a size
+  limit chooser in Settings; a per-drive "save this drive" flag for /ram drives; /home saves in persist-sync mode;
+  re-queue saves when a USB boot stick comes back (doing, ntos-51).
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
 ## Networking
@@ -143,7 +147,10 @@ Candidates discussed (sizes are compressed estimates):
   shell `ps` / `kill`. **idea** per-thread view, priorities, disk/network graphs.
 - **done** Calculator (ntos-f1): decimal arithmetic (16 digits, 0.1+0.2=0.3), %, sqrt, x², 1/x, keyboard, Ctrl+C/V; ~3.5 KB.
 - **done** Calendar: click the taskbar clock (month view, today marked, < > / arrows / wheel, Home = today) (ntos-f1).
-- **idea** Notes, paint, ~5-20 KB each; scientific calculator mode; calendar events/reminders.
+- **done** Paint (ntos-f1): pen, line, box, oval (Shift: filled), fill, eraser, 4 sizes, 16 colours, right-click
+  picks a colour, undo x8, opens PNG/JPEG/BMP, saves PNG (~5 KB). **idea** Paint: text tool, select/move/crop,
+  resize canvas, zoom, "Edit" from the Image Viewer.
+- **idea** Notes app; scientific calculator mode; calendar events/reminders.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
   **done** Alt+PrtSc for one window. **idea** a snipping tool, dynamic-Huffman PNG (~20% smaller files).
 - **done** ZIP in Files: extract (double-click / Extract here) and Compress to ZIP; hostile archives refused.
