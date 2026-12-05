@@ -25,11 +25,13 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **done** overflow-x scrolling (browser6). **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
 - **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column, inline SVG, real gradients.
 - **done** Bookmarks listed on the start page; download progress bar + Cancel (button or Esc) (browser6).
-- **planned** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (ntos-e1, feat/js1).
+- **done** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (decision 60).
 - **idea** "Start page" option in Settings; keyboard navigation of start-page bookmarks; bookmark import/export;
   Content-Disposition names; streaming downloads to disk with resume.
-- **planned** JavaScript add-on (decision 58): qjs process over pipes, mirror DOM, watchdog; M1 = classes,
-  attributes, clicks, timers (ntos-e1, after browser6). Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
+- **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
+  classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **doing** M2: createElement/appendChild/
+  innerHTML, <noscript> hidden, on/off switch (/config/browser.conf js=, Settings > Add-ons). **idea** fetch/XHR through
+  the browser; form/input/keyboard events; layout reads via a round trip; Settings hint "install JavaScript". Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
   LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
   lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still
   not work. Alternative idea: a tiny custom JS subset interpreter.

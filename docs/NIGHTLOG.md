@@ -47,6 +47,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 20 | feat/apps4 (ntos-f1) + feat/browser6 (ntos-e1) | Settings > Sound **Test microphone** (+ micsim status fix), Image Viewer **Edit in Paint**; browser global z-order, overflow-x, details/summary, long select popups, start-page bookmarks, download progress + Cancel | qemutest 184/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1577), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 826,880 |
 | 21 | feat/persist (ntos-51) + include/ntos (ntos-f1) | Storage: **/home in the floppy swap**, deleted-during-restore files stay deleted, vanished files are not save errors, **USB boot stick pulled and plugged back** remounts /disk and the queued saves land; headers for "Safely remove" (NTOS_MEDIA_BOOT/BUSY, async boot-disk eject) | qemutest 185/0, usbtest 34/0, vmware 7/0, host 357/0 (apps 1577), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 825,856 |
 | 22 | feat/apps5 (ntos-f1) | **Terminal ANSI colours** (per-theme palettes), **Paint text tool** | qemutest 185/0, usbtest 34/0, vmware 7/0, host 357/0 (apps 1590), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 824,832 |
+| 23 | feat/js1 (ntos-e1) | **JavaScript add-on** M1 (QuickJS-ng in its own process on the add-on disk; classes/attributes/styles/text, clicks, timers, watchdog), **bookmark list as start page** | qemutest 189/1 (browserjsloop uefi failed under full-suite load; passed 4/4 alone, BIOS+UEFI), usbtest 34/0, vmware 7/0, host 357/0 (apps 1590), browser 1147/0, js 23/0, fat 44/0, ntlz 76/0, iso 8/0 | 821,248 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -285,7 +286,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/eject (ntos-51) | "Safely remove" kernel side + boot-disk events (headers approved, decision 61), then CD Joliet names | starts after batch 21 |
-| feat/js1 (ntos-e1) | JavaScript add-on M1 + bookmark start page | reviewed, batch 23 |
+| feat/js2 (ntos-e1) | JS M2: DOM mutation, <noscript>, browser.conf js switch, kill-path test, harden browserjsloop timing | working |
 | (ntos-f1) | Settings: JavaScript switch, Eject UI (after feat/eject) | next |
 
 ## Added to IDEAS.md tonight
