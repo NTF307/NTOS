@@ -28,6 +28,7 @@ struct volume {
     char     name[16], path[48];
     uint64_t limit, used;                   /* bytes */
     uint32_t open;                          /* open files inside (destroy refuses while > 0) */
+    uint8_t  zombie;                        /* unmounted while files were open: freed when the last one closes */
     struct vnode *root;
 };
 
@@ -41,6 +42,7 @@ uint64_t rtc_unix_time(void);
 
 static uint64_t now_unix(void) { return boot_unix + time_ms() / 1000; }
 static int disk_new(struct vnode *dir, struct vnode *v, const char *leaf);
+static void free_tree(struct vnode *v);
 
 static int node_path(const struct vnode *v, char *out, size_t sz)       /* absolute path of a node (vfs_mx held) */
 {
@@ -312,9 +314,18 @@ void file_unref(struct file *f)
     int mirror = 0;
     mutex_lock(&vfs_mx);
     if (wr && v->type == VN_FILE && !v->unlinked && !v->fs) mirror = node_path(v, cfg, sizeof cfg) == 0 && !strncmp(cfg, "/config/", 8);
-    vols[v->vol].open--;
+    int vi = v->vol;
+    vols[vi].open--;
     if (--v->refs == 0 && v->unlinked) node_free(v);
+    void *zfs = 0;
+    if (vols[vi].zombie && vols[vi].open == 0) {         /* a pulled medium: the last open file is gone, free the tree */
+        struct vnode *zroot = vols[vi].root;
+        zfs = zroot->fs;
+        free_tree(zroot);
+        memset(&vols[vi], 0, sizeof vols[vi]);
+    }
     mutex_unlock(&vfs_mx);
+    if (zfs) diskfs_release(zfs);
     if (mirror) persist_file_closed(cfg);                    /* /config is saved to the boot medium as it is written */
 }
 
@@ -814,7 +825,7 @@ int vfs_drive_get(int idx, struct ntos_statfs *out)
     int r = -NTOS_ENOENT;
     mutex_lock(&vfs_mx);
     for (int i = 0; i < MAX_VOLS; i++)
-        if (vols[i].live && idx-- == 0) { fill_statfs(&vols[i], out); r = 0; break; }
+        if (vols[i].live && !vols[i].zombie && idx-- == 0) { fill_statfs(&vols[i], out); r = 0; break; }
     mutex_unlock(&vfs_mx);
     return r;
 }
@@ -935,6 +946,27 @@ struct vnode *vfs_disk_mount(const char *name, void *fs, uint32_t flags)
     }
     mutex_unlock(&vfs_mx);
     return m;
+}
+
+/* Unmounts a removable-medium volume (/usb, /usb2, ...): the name is free at once and lookups fail. 1 = the tree is freed (*fs is
+ * the volume to release), 0 = files are still open: the tree is freed when the last one closes (diskfs_release then), -ENOENT. */
+int vfs_disk_unmount(const char *name, void **fs)
+{
+    int r = -NTOS_ENOENT;
+    mutex_lock(&vfs_mx);
+    int i = vol_find(name);
+    if (i >= 0 && (vols[i].flags & NTOS_FS_DISK) && !strncmp(name, "usb", 3)) {
+        struct volume *d = &vols[i];
+        struct vnode *mnt = d->root;
+        *fs = mnt->fs;
+        node_detach(mnt);
+        d->name[0] = 0;
+        d->path[0] = 0;
+        if (d->open == 0) { free_tree(mnt); memset(d, 0, sizeof *d); r = 1; }
+        else { d->zombie = 1; r = 0; }
+    }
+    mutex_unlock(&vfs_mx);
+    return r;
 }
 
 struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl, uint32_t eidx, uint8_t nlfn)

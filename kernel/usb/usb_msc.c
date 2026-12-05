@@ -74,6 +74,7 @@ static struct quirk quirk_for(uint16_t vid, uint16_t pid)
 }
 
 struct msc;
+static void msc_eject(struct blkdev *b);
 struct msc_lun {
     struct blkdev blk;
     struct msc  *m;
@@ -97,6 +98,7 @@ struct msc {
     struct msc_lun lun[MSC_LSLOTS];
     uint8_t      maxlun;
     uint8_t      qflags;                /* Q_* */
+    uint8_t      ejected;               /* bit per LUN: ejected from the desktop, stays unmounted until re-plug (or the card is pulled) */
 };
 static struct msc msc_pool[MSC_MAX];
 static struct mutex pool_mx = MUTEX_INIT;      /* slot allocation / release, and the media poller walking the pool */
@@ -327,7 +329,7 @@ static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
     lu->blk.drv = lu;
     lu->blk.nsect = blocks << lu->shift;
     lu->blk.removable = 1;
-    lu->blk.read = msc_read; lu->blk.write = msc_write; lu->blk.flush = msc_flush;
+    lu->blk.read = msc_read; lu->blk.write = msc_write; lu->blk.flush = msc_flush; lu->blk.eject = msc_eject;
     int idx = (int)(m - msc_pool);
     int k = 0;
     lu->blk.name[k++] = 'u'; lu->blk.name[k++] = 's'; lu->blk.name[k++] = 'b'; lu->blk.name[k++] = (char)('0' + idx);
@@ -337,6 +339,7 @@ static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
             d->tier ? " (behind a hub)" : "", lun, bsz, bsz != 512 ? " (shown as 512-byte sectors)" : "");
     if (blk_register(&lu->blk)) return 0;
     lu->state = 1;
+    media_inserted(&lu->blk);
     return 1;
 }
 
@@ -356,9 +359,26 @@ static int msc_media_state(struct msc *m, int lun)
     return -1;
 }
 
+/* blkdev.eject: after an orderly eject from the desktop. The medium disappears like a pulled card but is not mounted again. */
+static void msc_eject(struct blkdev *b)
+{
+    struct msc_lun *lu = b->drv;
+    struct msc *m = lu->m;
+    mutex_lock(&pool_mx);
+    if (lu->state == 1) {
+        m->ejected |= (uint8_t)(1u << lu->lun);
+        lu->absent = 1;
+        blk_unregister(&lu->blk);
+        kprintf("NTOS: usb storage: %s ejected\n", lu->blk.name);
+        lu->state = lu->blk.pinned ? 2 : 0;
+    }
+    mutex_unlock(&pool_mx);
+}
+
 static void msc_lun_remove(struct msc_lun *lu)
 {
     lu->absent = 1;                                                              /* I/O on it fails at once */
+    media_removed(&lu->blk);
     blk_unregister(&lu->blk);
     kprintf("NTOS: usb storage: %s medium removed\n", lu->blk.name);
     lu->state = lu->blk.pinned ? 2 : 0;                                          /* a mounted volume still points at the structure: it is never reused */
@@ -379,6 +399,8 @@ static void msc_poller(void *arg)
                 for (int s = 0; s < MSC_LSLOTS; s++) if (m->lun[s].state == 1 && m->lun[s].lun == lun) lu = &m->lun[s];
                 if (lu && time_ms() < lu->next_poll) continue;                    /* fixed sticks: every 5 s only */
                 int st = msc_media_state(m, lun);
+                if (!lu && st == 1) m->ejected &= (uint8_t)~(1u << lun);          /* the card was pulled: a new one may be mounted */
+                if (!lu && (m->ejected >> lun & 1)) continue;                    /* ejected: quiet until re-plug */
                 if (lu) lu->next_poll = time_ms() + (lu->rmb ? 1000 : 5000);
                 if (st == -2 || st == -1) continue;
                 if (lu && st != 0) {                                             /* removed, or swapped for another card */
@@ -430,6 +452,7 @@ static void msc_disconnect(struct usb_dev *d, void *priv)
         pinned |= lu->state == 2;                                                /* medium pulled earlier, volume still mounted */
         if (lu->state != 1) continue;
         lu->absent = 1;
+        media_removed(&lu->blk);
         blk_unregister(&lu->blk);
         kprintf("NTOS: usb storage: %s removed\n", lu->blk.name);
         pinned |= lu->blk.pinned;

@@ -153,6 +153,14 @@ static void post(struct wm *wm, struct wm_win *w, const struct ntos_event *ev)
     if (wm->be.event_posted) wm->be.event_posted(wm->be.ctx, w->id);
 }
 
+/* An event for the desktop shell (the window flagged NTOS_WIN_DESKTOP), whatever has focus: media change. -ENOENT: no shell yet */
+int wm_post_desktop(struct wm *wm, const struct ntos_event *ev)
+{
+    for (int i = 0; i < wm->n; i++)
+        if (wm->order[i]->flags & NTOS_WIN_DESKTOP) { post(wm, wm->order[i], ev); return 0; }
+    return -NTOS_ENOENT;
+}
+
 static void post_simple(struct wm *wm, struct wm_win *w, uint32_t type, int x, int y, int button)
 {
     struct ntos_event e;

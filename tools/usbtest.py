@@ -387,6 +387,46 @@ def main():
                     print("      | " + line)
         passed += ok
         failed += not ok
+
+        # ---- media change: sticks plugged in at runtime are mounted at /usb (HELLO.TXT readable), ejected, unplugged ----
+        import mkfat
+        fatimg = mkfat.make({"HELLO.TXT": b"hello-from-stick"}, fat=16, sectors=16384, label="HOTSTICK")
+        stick_a, stick_b = Path(tmp) / "stick-a.img", Path(tmp) / "stick-b.img"
+        stick_a.write_bytes(fatimg)
+        stick_b.write_bytes(fatimg)
+        devs = ["-device", "qemu-xhci,id=xhci"]
+        mimg = Path(tmp) / "usb-media-change.img"
+        qemutest.with_cmdline(img, "console=1 disktest=usbmedia", mimg)
+
+        def media_script(m):
+            time.sleep(1.0)
+            m.cmd(f"drive_add 0 if=none,id=sa,format=raw,file={stick_a},snapshot=on", 0.5)
+            m.cmd("device_add usb-storage,bus=xhci.0,drive=sa,id=sta", 1.0)          # plug in at runtime: /usb appears
+            time.sleep(6.0)                                                          # (the test ejects it, waits to see it stay quiet)
+            m.cmd("device_del sta", 1.0)
+            time.sleep(1.5)
+            m.cmd(f"drive_add 0 if=none,id=sb,format=raw,file={stick_b},snapshot=on", 0.5)
+            m.cmd("device_add usb-storage,bus=xhci.0,drive=sb,id=stb", 1.0)          # a second stick: /usb is free again
+            time.sleep(3.0)
+            m.cmd("device_del stb", 1.0)                                             # unplugged while mounted: /usb must go
+            time.sleep(3.0)
+
+        text, err = qemutest.boot("bios-hdd", mimg, 2, 90, tmp, lambda t: "usbmedia gone 2" in t or "PANIC" in t or "usbmedia FAIL" in t,
+                                  False, "usb-media-change", script=(r"NTOS: usb mouse ok|NTOS: input ok", media_script))
+        need = [(r"usbmedia ok 1 'hello-from-stick'", "stick plugged at runtime: /usb/HELLO.TXT readable"),
+                (r"NTOS: media: usb0 inserted, mounted at /usb", "media table: mounted at /usb"),
+                (r"usbmedia eject 0", "eject accepted"), (r"usbmedia quiet", "ejected stick stays unmounted"),
+                (r"usbmedia ok 2 'hello-from-stick'", "second stick mounted at /usb again"),
+                (r"usbmedia gone 2", "unplug: /usb gone")]
+        missing = [what for rx, what in need if not re.search(rx, text)]
+        ok = not missing and "PANIC" not in text and "usbmedia FAIL" not in text
+        print(f"{'PASS' if ok else 'FAIL'}  usb-media-change       " + ("ok: stick plugged at runtime mounts at /usb, eject + unplug unmount it" if ok else "missing: " + ", ".join(missing)))
+        if not ok:
+            for line in text.splitlines():
+                if "usb" in line.lower() or "media" in line.lower() or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
         # ---- EHCI ----
         global BUS
         devs = EHCI_DEVS

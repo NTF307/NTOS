@@ -6,6 +6,7 @@
 #define NTOS_BLK_H
 
 #include <ntos/types.h>
+#include <ntos/sysconf.h>
 
 struct blkdev {
     char     name[12];                  /* "ata0", "ahci0", "fd0", "usb0" */
@@ -19,6 +20,7 @@ struct blkdev {
     int  (*read)(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);          /* 0 = ok, <0 = error */
     int  (*write)(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);   /* NULL if ro */
     int  (*flush)(struct blkdev *d);                                              /* may be NULL */
+    void (*eject)(struct blkdev *d);                                              /* removable media: release after an orderly eject (may be NULL) */
 };
 
 #define BLK_MAX 8
@@ -49,6 +51,15 @@ int  usb_probing(void);                 /* kernel/usb/xhci.c: USB ports are stil
 int  diskfs_boot_panic_ok(void);         /* the boot volume is writable and its driver supports panic-time writes */
 int  diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uint32_t *nsect);
 void logdisk_panic(void);               /* kernel/logdisk.c: called by the panic handler, interrupts off */
+int  diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);   /* /usb, /usb2, ...: 0 = mounted */
+void diskfs_media_unmount(struct blkdev *dev, int flush);
+/* kernel/media.c: removable media table (SYS_MEDIA_LIST), mounts and the shell event */
+void media_inserted(struct blkdev *b);       /* a removable blk was registered: mount it, tell the shell */
+void media_start(void);                     /* VFS + boot volume are up: pick up sticks found during enumeration */
+void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
+int  media_list(struct ntos_media_info *out, int max);
+int  media_eject(const char *mount);
+void diskfs_usbmedia_start(void);
 void diskfs_mount_cdrom(void);          /* /cdrom: the first CD-ROM with an ISO 9660 disc, read only */
 void diskfs_mount_boot(void);
 void diskfs_persist_test(int do_sync); /* disktest=persist[-nosync] */

@@ -254,6 +254,16 @@ static void comp_thread(void *arg)
     }
 }
 
+/* Queue an event for the desktop shell (media change); dropped when there is no shell yet (SYS_MEDIA_LIST still has the state).
+ * Copies the event; any thread context. */
+void gfxsrv_shell_event(const struct ntos_event *ev)
+{
+    struct ntos_event e = *ev;
+    mutex_lock(&wm_mx);
+    if (wm) wm_post_desktop(wm, &e);
+    mutex_unlock(&wm_mx);
+}
+
 static void input_notify(void) { comp_kick(); }
 
 static int ensure_wm(void)                              /* mutex held */
