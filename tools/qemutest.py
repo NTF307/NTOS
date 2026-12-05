@@ -956,6 +956,7 @@ def check_restart(text):
 
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
+    "hda-duplex": ["-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
     "usb-audio": ["-device", "qemu-xhci,id=xhci", "-device", "usb-audio,bus=xhci.0,audiodev=snd0"],
     "virtio-sound": ["-device", "virtio-sound-pci,audiodev=snd0"],
@@ -1934,10 +1935,24 @@ def main():
                     ok = 43200 <= fr <= 52800 and 900 <= ms <= 1300 and 430 <= hz <= 450 and pk > 10000
                     info = f"1 s recorded from micsim: {fr} frames in {ms} ms (wanted 48000 +-10%), {hz} Hz (440), peak {pk}; transport, timing and content only: no real input device"
                 report(f"audio capture {kind} micsim", ok, info, text, err)
-            nimg = Path(tmp) / "ntos-rec-nodev.img"                    # no micsim and a sound card without a microphone: -ENODEV, clean failure
+            for kind in ("bios-floppy", "uefi"):                        # a real input device: HDA duplex codec (QEMU feeds silence), checks transport and timing
+                himg = Path(tmp) / f"ntos-rec-hda-{kind}.img"
+                with_cmdline(IMG, "playtest=rec", himg)
+                text, err = boot(kind, himg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or "NTOS: rec ok" in t, a.verbose, f"rec-hda-{kind}",
+                                 cpu="max", extra=["-audiodev", "none,id=snd0,in.frequency=48000,out.frequency=48000"] + AUDIO_CARDS["hda-duplex"])        # the wav backend has no input; "none" feeds silence at real-time pace
+                m = re.search(r"NTOS: rec ok frames=(\d+) ms=(\d+) hz=(\d+) peak=(\d+)", text)
+                if not m or "NTOS: hda: microphone pin" not in text:
+                    ok, info = False, "no HDA recording: " + ("; ".join(l for l in text.splitlines() if "rec" in l or "hda" in l) or "no lines")
+                else:
+                    fr, ms, hz, pk = (int(x) for x in m.groups())
+                    ok = 43200 <= fr <= 52800 and 900 <= ms <= 1300
+                    info = f"1 s recorded from the HDA mic: {fr} frames in {ms} ms (wanted 48000 +-10%), peak {pk}; QEMU feeds silence, so this proves transport and timing only"
+                report(f"audio capture {kind} hda", ok, info, text, err)
+            nimg = Path(tmp) / "ntos-rec-nodev.img"                    # no micsim and a sound card without a microphone (AC'97 driver): -ENODEV, clean failure
             with_cmdline(IMG, "playtest=rec", nimg)
             text, err = boot("bios-floppy", nimg, 2, a.timeout or 150, tmp, lambda t: "NTOS: rec" in t or "PANIC" in t, a.verbose, "rec-nodev",
-                             extra=audio_args("intel-hda", Path(tmp) / "cap-nodev.wav"))
+                             extra=audio_args("ac97", Path(tmp) / "cap-nodev.wav"))
             ok = "NTOS: rec FAIL no device" in text and "PANIC" not in text
             report("audio capture bios-floppy no input device", ok, "SYS_AUDIO_CAPTURE gave -ENODEV and rec failed cleanly" if ok else "unexpected result", text, err)
         if want("mediakeys"):                                   # volume keys work globally; PS/2 5-button mouse found
