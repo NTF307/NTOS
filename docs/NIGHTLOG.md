@@ -35,6 +35,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 8 | feat/usbcore (ntos-e1) | **Shared USB core**: HID and USB storage are now class drivers on one USB layer (needed for USB audio and card readers) | qemutest 113/0, usbtest 14/0, vmware 6/0, host 357/0, browser 957/0, fat 44/0, ntlz 76/0, iso 8/0 | 939,520 |
 | 9 | feat/browser4 (ntos-e1) | **Browser forms**: text inputs, checkboxes, radio buttons, select, GET/POST submit, DuckDuckGo start page | qemutest 115/0, usbtest 14/0, vmware 6/0, host 357/0, browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 930,304 |
 | 10 | feat/accent (ntos-f1) | **Accent colours + wallpaper styles**, **your own picture as wallpaper**, summer time, USB devices in Settings, **Intel igb** and **vmxnet3** network drivers | qemutest 120/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 919,552 |
+| 11 | feat/persist (ntos-51) | **virtio-blk**, **SD card readers** (SDHCI), CD drives on AHCI, crash log saved to disk, USB stick unplug/replug, background saving on every disk | qemutest 143/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 914,944 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -106,10 +107,16 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     End task is refused for init and the desktop, so you cannot kill the session by accident.
 26. **I wrote EHCI myself (not e1)** so e1 can stay on USB audio and network. It plugs into e1's USB core with no
     core changes. Full/low-speed devices on EHCI ports are handed to the companion controller. That is what real
-    hardware expects; UHCI/OHCI drivers are an idea for very old PCs. A side effect: QEMU's UEFI test machine boots
+    hardware expects, and the UHCI/OHCI drivers (28) take them. A side effect: QEMU's UEFI test machine boots
     from a stick on EHCI, so NTOS now also sees that stick as /disk on UEFI runs.
 27. **The compositor now clips each window's surface to its window.** The fuzz test found that a surface bigger than
     its window painted outside it. Found while testing the new Start menu entry.
+
+28. **UHCI and OHCI too (USB 1.1), so every PC USB controller type works.** Old PCs (and every Intel/AMD chipset with
+    EHCI) put keyboards and mice on these companion controllers. Without them, a USB keyboard on a 2005-2010 PC
+    would not work at all in NTOS. Each driver is ~3 KB. Both plug into the same USB core as xHCI/EHCI. QEMU
+    quirk found while testing: its OHCI stops the whole controller if more than 32 OUT packets are queued in one
+    pass, so OHCI sends OUT data in 1 KB pieces. That costs nothing at USB 1.1 speed (~19 packets per frame).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -134,9 +141,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/shots (ntos-f1) | **Screenshots** (PrtSc → PNG in /pictures), **Task Manager** (CPU, memory, processes, End task; `ps`/`kill`), **EHCI USB 2.0 driver**, window clipping fix | host 357/0 (apps 1122), qemutest shell/theme pass, usbtest 16/1 then fixed; full suite next. Floppy free 908,800 |
+| feat/shots + feat/uhci (ntos-f1) | **UHCI + OHCI USB 1.1 drivers** (10 new usbtest cases), **Screenshots** (PrtSc → PNG in /pictures), **Task Manager** (CPU, memory, processes, End task; `ps`/`kill`), **EHCI USB 2.0 driver**, window clipping fix | host 357/0 (apps 1122), qemutest shell/theme pass, usbtest 16/1 then fixed; full suite next. Floppy free 908,800 |
 | feat/browser5 (ntos-e1) | grid, calc(), positioning, bookmarks, back/forward buttons, downloads, error pages (host browser 1032/0, qemutest 114/0) | waiting for its merge of main |
-| feat/persist (ntos-51) | virtio-blk, SD cards, AHCI CD, panic dump to disk, USB stick replug, write-behind everywhere | merged with main as 3612fc8 (qemutest 136/0, usbtest 14/0, host 357/0): review after accent |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

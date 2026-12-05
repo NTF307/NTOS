@@ -79,7 +79,11 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   table for odd readers, UEFI multi-LUN test.
 - **done** EHCI (USB 2.0) controller driver (ntos-f1): high-speed devices on old PCs and on QEMU's usb-ehci, hubs
   with split transactions; full/low-speed devices handed to the companion UHCI/OHCI (no driver yet).
-- **idea** UHCI/OHCI drivers (USB 1.1 companions), EHCI isochronous (USB audio on old PCs), EHCI interrupts.
+- **done** UHCI + OHCI drivers (ntos-f1): USB 1.1 controllers, standalone and as EHCI companions; keyboards, mice,
+  full-speed hubs, storage.
+- **idea** Isochronous on EHCI/UHCI/OHCI (USB audio on old PCs), interrupt-driven completion on all controllers.
+- **doing** USB audio class 1 (ntos-e1, in review); CDC-ECM USB Ethernet (ntos-e1) + netdev_unregister for hot-unplug.
+- **planned** USB audio: Feature Unit volume/mute, microphone input. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
