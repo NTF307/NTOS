@@ -197,6 +197,13 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     the PS/2 driver did not know; the real-OS test caught that, the host test could not.
 49. **The calendar opens from the clock**, like on other desktops: no new app, ~200 lines in the shell. Weeks start
     on Monday (ISO 8601); a setting can come later if wanted.
+50. **Recording gets its own syscalls (SYS_AUDIO_CAPTURE 0xA4, SYS_AUDIO_READ 0xA5)**, not a flag bit on
+    SYS_AUDIO_OPEN: its second argument is documented as a channel count, and playback already has its own WRITE
+    call, so the pair stays symmetric. Capture is fixed at 48 kHz (what USB mics offer, and no resampler in the
+    kernel), one reader at a time. The recorder is a `rec` mode of `play` rather than a new app, saving a binary on
+    the floppy. QEMU only feeds silence to the guest mic, so the test proves transport and timing, not content.
+51. **Solitaire went into the Games add-on, not the main floppy**: add-ons exist exactly for extras like this, and
+    the main image keeps its free space for drivers.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
