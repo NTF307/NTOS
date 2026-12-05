@@ -103,6 +103,8 @@ int  fat_remove(struct fat_vol *v, const struct fat_ref *f);          /* file, o
 int  fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const char *newname);
 int  fat_sync(struct fat_vol *v);                                     /* commit + FSInfo + clean flag + barrier */
 
+/* A file whose clusters are consecutive on the device: *lba = device sector of its first byte. 0 = contiguous; <0 = not (or an error) */
+int  fat_contig(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t *lba);
 uint64_t fat_total_bytes(const struct fat_vol *v);
 uint64_t fat_free_bytes(const struct fat_vol *v);
 
