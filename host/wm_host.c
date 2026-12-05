@@ -255,6 +255,7 @@ static long env_io_write(void *ctx, int hd, const char *buf, size_t n)
         const char *l = h->io.in;
         if (!strncmp(l, "echo ", 5)) { io_say(h, l + 5); io_say(h, "\n"); }
         else if (!strcmp(l, "clear")) io_say(h, "\f");
+        else if (!strcmp(l, "colors")) io_say(h, "a\x1b[31mR\x1b[1mB\x1b[0m-\x1b[44;97mW\x1b[7mV\x1b[mn\n\x1b[32mxyz\r\x1b[K\x1b[;33mY\x1b[39mz\n");
         else if (!strcmp(l, "spam")) { char t[32]; for (int k = 0; k < 1000; k++) { snprintf(t, sizeof t, "line %d\n", k); io_say(h, t); } }
         else if (!strcmp(l, "exit")) { h->io.ended = 1; h->io.inn = 0; return (long)n; }
         else if (l[0]) { io_say(h, l); io_say(h, ": not found\n"); }

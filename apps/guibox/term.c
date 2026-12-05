@@ -2,7 +2,8 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Terminal: the NTOS shell in a window. The shell runs with its stdin and stdout on pipes (env.io_*), so the terminal
  * does the line editing itself: typed text is shown after the prompt and sent as a whole line on Enter (with Up/Down
- * history). Output understands \n \r \b \t, \f (the shell's `clear`) and skips ANSI escape sequences. Ctrl+C stops the
+ * history). Output understands \n \r \b \t, \f (the shell's `clear`), ANSI colours (SGR 30-37/90-97, 40-47/100-107,
+ * bold, reverse, 0/39/49 reset; colours from gui/theme.h), ESC [ K and ESC [ 2 J; other sequences are skipped. Ctrl+C stops the
  * program the shell is running (its child processes); Ctrl+L clears; Ctrl+V pastes; wheel / PgUp / PgDn scroll back.
  * Text is kept as Latin-1 (what the UI font has), up to TLINES lines. Portable: the host tests use a fake shell. */
 #include <string.h>
@@ -14,7 +15,9 @@
 #define HIST   16
 #define PAD    6
 
-struct tline { uint8_t c[TCOLS]; uint16_t n; };
+/* per cell: fg/bg 0 = default, 1..16 = ntos_term_palette index + 1, C_TEXT / C_SURF = theme colours (reverse video) */
+enum { C_TEXT = 17, C_SURF = 18 };
+struct tline { uint8_t c[TCOLS], fg[TCOLS], bg[TCOLS]; uint16_t n; };
 struct term {
     struct tline line[TLINES];
     int first, count;                 /* ring: line[(first + i) % TLINES], i < count; the last one is the current line */
@@ -22,7 +25,8 @@ struct term {
     char in[INMAX]; int inlen;        /* typed, not sent yet */
     char hist[HIST][INMAX]; int nhist, hpos;
     int esc;                          /* inside an escape sequence: 1 after ESC, 2 after ESC [ */
-    char escp[8]; int nescp;
+    char escp[32]; int nescp;
+    uint8_t sfg, sbg, bold, rev;      /* SGR state */
     uint32_t u8; int u8left;          /* UTF-8 decoding of the output */
     int h, ended, err;                /* io handle, the shell ended, start error */
     int scroll;                       /* rows scrolled back from the bottom */
@@ -52,19 +56,47 @@ static void put_char(struct term *t, uint8_t ch)
 {
     struct tline *l = cur(t);
     if (t->x >= TCOLS) { new_line(t); l = cur(t); }           /* very long lines continue on the next one */
-    while (l->n < t->x) l->c[l->n++] = ' ';
+    while (l->n < t->x) { l->fg[l->n] = l->bg[l->n] = 0; l->c[l->n++] = ' '; }
+    uint8_t f = t->sfg, b = t->sbg;
+    if (t->bold && f >= 1 && f <= 8) f += 8;                   /* bold = the bright colour */
+    if (t->rev) { uint8_t k = f ? f : C_TEXT; f = b ? b : C_SURF; b = k; }
+    l->fg[t->x] = f; l->bg[t->x] = b;
     l->c[t->x++] = ch;
     if (t->x > l->n) l->n = (uint16_t)t->x;
+}
+
+static void sgr(struct term *t)                                 /* ESC [ ... m */
+{
+    int v = 0;
+    for (int i = 0; i <= t->nescp; i++) {
+        char c = i < t->nescp ? t->escp[i] : ';';
+        if (c >= '0' && c <= '9') { v = v * 10 + (c - '0'); continue; }
+        if (c != ';') continue;
+        if (v == 0) t->sfg = t->sbg = t->bold = t->rev = 0;          /* also an empty parameter */
+        else if (v == 1) t->bold = 1;
+        else if (v == 22) t->bold = 0;
+        else if (v == 7) t->rev = 1;
+        else if (v == 27) t->rev = 0;
+        else if (v >= 30 && v <= 37) t->sfg = (uint8_t)(v - 29);
+        else if (v >= 90 && v <= 97) t->sfg = (uint8_t)(v - 81);
+        else if (v == 39) t->sfg = 0;
+        else if (v >= 40 && v <= 47) t->sbg = (uint8_t)(v - 39);
+        else if (v >= 100 && v <= 107) t->sbg = (uint8_t)(v - 91);
+        else if (v == 49) t->sbg = 0;
+        v = 0;
+    }
 }
 
 static void out_byte(struct term *t, uint8_t b)
 {
     if (t->esc == 1) { t->esc = b == '[' ? 2 : 0; t->nescp = 0; return; }   /* ESC c etc.: dropped */
     if (t->esc == 2) {
-        if ((b >= '0' && b <= '9') || b == ';' || b == '?') { if (t->nescp < 7) t->escp[t->nescp++] = (char)b; return; }
+        if ((b >= '0' && b <= '9') || b == ';' || b == '?') { if (t->nescp < (int)sizeof t->escp) t->escp[t->nescp++] = (char)b; return; }
         t->esc = 0;
-        if (b == 'J' && t->nescp && t->escp[0] == '2') clear_screen(t, 0);      /* ESC [ 2 J: clear */
-        return;                                                                  /* colours and moves are ignored */
+        if (b == 'm') sgr(t);
+        else if (b == 'J' && t->nescp && t->escp[0] == '2') clear_screen(t, 0);  /* ESC [ 2 J: clear */
+        else if (b == 'K' && (!t->nescp || t->escp[0] == '0')) { struct tline *l = cur(t); if (l->n > t->x) l->n = (uint16_t)t->x; }   /* to end of line */
+        return;                                                                  /* cursor moves are ignored */
     }
     if (t->u8left) {                                                             /* continuation of a UTF-8 sequence */
         if ((b & 0xC0) == 0x80) { t->u8 = t->u8 << 6 | (b & 0x3F); if (--t->u8left) return; put_char(t, t->u8 <= 0xFF ? (uint8_t)t->u8 : '?'); return; }
@@ -179,6 +211,12 @@ static int total_rows(struct app *a)
     return n;
 }
 
+static ntos_color cell_color(const struct ntos_theme *th, uint8_t code, ntos_color dflt)
+{
+    if (code >= 1 && code <= 16) return ntos_term_palette[th->is_dark ? 1 : 0][code - 1];
+    return code == C_TEXT ? th->text : code == C_SURF ? th->surface : dflt;
+}
+
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
 {
     struct term *t = TE(a);
@@ -189,23 +227,32 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     for (int i = t->count - 1; i >= 0 && row >= 0; i--) {
         struct tline *l = &t->line[(t->first + i) % TLINES];
         int last = i == t->count - 1, len = line_len(t, i), vr = vrows(len, c);
-        uint8_t full[TCOLS + INMAX + 1];
+        uint8_t full[TCOLS + INMAX + 1], ff[TCOLS + INMAX + 1], fb[TCOLS + INMAX + 1];
         int n = l->n;
-        memcpy(full, l->c, (size_t)n);
-        if (last) { memcpy(full + n, t->in, (size_t)t->inlen); n += t->inlen; }
+        memcpy(full, l->c, (size_t)n); memcpy(ff, l->fg, (size_t)n); memcpy(fb, l->bg, (size_t)n);
+        if (last) { memcpy(full + n, t->in, (size_t)t->inlen); memset(ff + n, 0, (size_t)t->inlen); memset(fb + n, 0, (size_t)t->inlen); n += t->inlen; }
         for (int r = vr - 1; r >= 0; r--, row--) {
             if (row >= R) continue;
             if (row < 0) break;
             int s = r * c, e = s + c < n ? s + c : n;
-            char u8[TCOLS * 2 + 2];
-            int k = 0;
-            for (int j = s; j < e; j++) {                       /* Latin-1 to UTF-8 for the font */
-                uint8_t ch = full[j];
-                if (ch < 0x80) u8[k++] = (char)ch;
-                else { u8[k++] = (char)(0xC0 | ch >> 6); u8[k++] = (char)(0x80 | (ch & 0x3F)); }
-            }
             int y = a->content.y + PAD + row * H;
-            if (k) ntos_font_draw(gc, f, a->content.x + PAD, y, u8, k, th->text);
+            for (int j = s; j < e; ) {                          /* runs of one colour pair */
+                int q = j;
+                while (q < e && ff[q] == ff[j] && fb[q] == fb[j]) q++;
+                if (fb[j]) {
+                    struct ntos_rect br = ntos_rect_make(a->content.x + PAD + (j - s) * W, y, (q - j) * W, H);
+                    ntos_fill_rect(gc, &br, cell_color(th, fb[j], th->surface));
+                }
+                char u8[TCOLS * 2 + 2];
+                int k = 0;
+                for (int m = j; m < q; m++) {                   /* Latin-1 to UTF-8 for the font */
+                    uint8_t ch = full[m];
+                    if (ch < 0x80) u8[k++] = (char)ch;
+                    else { u8[k++] = (char)(0xC0 | ch >> 6); u8[k++] = (char)(0x80 | (ch & 0x3F)); }
+                }
+                ntos_font_draw(gc, f, a->content.x + PAD + (j - s) * W, y, u8, k, cell_color(th, ff[j], th->text));
+                j = q;
+            }
             if (last && r == vr - 1 && !t->ended && !t->scroll) {   /* the cursor after the typed text */
                 int cx = n - s;
                 struct ntos_rect cr = ntos_rect_make(a->content.x + PAD + cx * W, y + H - 4, W, 2);
@@ -305,6 +352,15 @@ static void done(struct app *a)
     struct term *t = TE(a);
     if (t->h >= 0 && a->env->io_stop) a->env->io_stop(a->env->ctx, t->h);
     t->h = -1;
+}
+
+/* for the host tests: the colour codes of cell col on buffer line from_end (fg | bg << 8), -1 past the end */
+int term_cell(struct app *a, int from_end, int col)
+{
+    struct term *t = TE(a);
+    if (from_end < 0 || from_end >= t->count) return -1;
+    struct tline *l = &t->line[(t->first + t->count - 1 - from_end) % TLINES];
+    return col >= 0 && col < l->n ? l->fg[col] | l->bg[col] << 8 : -1;
 }
 
 /* for the host tests: buffer line i counted from the end (0 = the current line, with the typed text) */

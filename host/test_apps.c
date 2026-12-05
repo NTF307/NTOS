@@ -2495,6 +2495,13 @@ static void test_term(void)
     CHECK(term_is(a, 0, "ntos:/> "));
     char l1[64]; term_line(a, 1, l1, sizeof l1);
     CHECK(l1[0] == 0);
+    /* ANSI colours: SGR fg/bg, bold = bright, reverse, resets (0, empty, 39), ESC [ K */
+    hostwm_type(&H, "colors\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 2, "aRB-WVn") && term_is(a, 1, "Yz"));
+    CHECK(term_cell(a, 2, 0) == 0 && term_cell(a, 2, 1) == 2 && term_cell(a, 2, 2) == 10 && term_cell(a, 2, 3) == 0);
+    CHECK(term_cell(a, 2, 4) == (16 | 5 << 8) && term_cell(a, 2, 5) == (5 | 16 << 8) && term_cell(a, 2, 6) == 0);
+    CHECK(term_cell(a, 1, 0) == 4 && term_cell(a, 1, 1) == 0 && term_cell(a, 1, 2) == -1);
+    shot("terminal_colors");
     hostwm_type(&H, "spam\n"); hostwm_settle(&H);
     CHECK(term_is(a, 1, "line 999") && term_is(a, 0, "ntos:/> "));
     shot("terminal");

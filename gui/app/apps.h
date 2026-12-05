@@ -35,6 +35,7 @@ void mines_info(struct app *a, int *state, int *opened, int *flags, int *cells_l
 int  mines_cell(struct app *a, int x, int y);                         /* -1 mine, else the neighbour count */
 void mines_cell_center(struct app *a, int x, int y, int *px, int *py);
 void term_line(struct app *a, int from_end, char *out, size_t cap);   /* Terminal buffer line, 0 = current */
+int  term_cell(struct app *a, int from_end, int col);                 /* its colour codes: fg | bg << 8, -1 past the end */
 
 /* id ("editor", "imgview", "files", "settings") -> definition, NULL if unknown */
 const struct app_def *app_find(const char *id);
