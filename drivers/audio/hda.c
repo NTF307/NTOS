@@ -43,6 +43,7 @@
 #define PER_BYTES (PER_FRAMES * 4)
 #define FMT_48K_S16_STEREO 0x0011
 #define STREAM_TAG 1
+#define CAP_TAG    2
 #define MAXW      128
 
 struct widget { uint8_t type, nconn; uint32_t caps, pincfg, pincaps; uint8_t conn[16]; };
@@ -55,6 +56,11 @@ struct hda {
     uint32_t *corb; uint64_t *rirb; uint16_t corb_n, rirb_n, corb_wp, rirb_rp;
     struct widget w[MAXW];
     int path[8], path_sel[8], path_len, dac, pin;
+    int ipath[8], ipath_sel[8], ipath_len, adc, ipin;      /* input (microphone) path: ADC .. pin; ipath_len 0 = no mic */
+    int16_t *cpcm; paddr_t cpcm_phys;
+    uint32_t *cbdl; paddr_t cbdl_phys;
+    uint32_t cap_next;
+    volatile int crunning, cwork_pending;
     uint32_t afg_ampout, afg_ampin;
     int16_t *pcm; paddr_t pcm_phys;
     uint32_t *bdl; paddr_t bdl_phys;
@@ -237,6 +243,61 @@ static void setup_path(struct hda *h)
 }
 
 /* ---- stream ------------------------------------------------------------------------------------------------ */
+/* Input path: an audio input converter (type 1) walked back through its connection lists to an input-capable pin; the first
+ * mic pin (device type 0xA) wins, then line-in (8), then any other input pin. */
+static int find_in_pin(struct hda *h, int nid, int depth, uint8_t *seen, int want)
+{
+    if (nid <= 0 || nid >= MAXW || depth > 6 || seen[nid]) return -1;
+    seen[nid] = 1;
+    struct widget *w = &h->w[nid];
+    h->ipath[depth] = nid;
+    if (w->type == 4) {
+        uint32_t conn = w->pincfg >> 30, dev = (w->pincfg >> 20) & 0xF;
+        if ((w->pincaps & 0x20) && conn != 1 && (want < 0 || (int)dev == want)) { h->ipath_len = depth + 1; h->ipin = nid; return 0; }
+        return -1;
+    }
+    for (int i = 0; i < w->nconn; i++) {
+        h->ipath_sel[depth] = i;
+        if (find_in_pin(h, w->conn[i], depth + 1, seen, want) == 0) return 0;
+    }
+    return -1;
+}
+
+static int pick_in_path(struct hda *h)
+{
+    static const int order[] = { 0xA, 8, -1 };
+    for (int pass = 0; pass < 3; pass++)
+        for (int nid = 0; nid < MAXW; nid++) {
+            if (h->w[nid].type != 1) continue;                                      /* audio input converter */
+            uint8_t seen[MAXW];
+            memset(seen, 0, sizeof seen);
+            if (find_in_pin(h, nid, 0, seen, order[pass]) == 0) { h->adc = nid; return 0; }
+        }
+    return -1;
+}
+
+static void setup_in_path(struct hda *h)
+{
+    for (int i = 0; i < h->ipath_len; i++) {
+        int nid = h->ipath[i];
+        struct widget *w = &h->w[nid];
+        set(h, nid, 0x70500);                                                   /* D0 */
+        if (i + 1 < h->ipath_len && w->nconn > 1 && w->type != 2) set(h, nid, 0x70100 | (uint32_t)h->ipath_sel[i]);
+        if (w->caps & 0x04) {                                                   /* output amp (a pin's amp feeds the path): unmute at 0 dB */
+            uint32_t ac = (w->caps & 0x08) ? param(h, nid, 0x12) : h->afg_ampout;
+            set(h, nid, 0x30000 | 0xB000 | (ac & 0x7F));
+        }
+        if ((w->caps & 0x02) && i + 1 < h->ipath_len) {                         /* input amp of the hop we use */
+            uint32_t ac = (w->caps & 0x08) ? param(h, nid, 0x0D) : h->afg_ampin;
+            int idx = w->type == 2 || w->nconn > 1 ? h->ipath_sel[i] : 0;
+            set(h, nid, 0x30000 | 0x7000 | ((uint32_t)idx << 8) | (ac & 0x7F));
+        }
+    }
+    set(h, h->ipin, 0x70700 | 0x20);                                            /* pin: input enable */
+    set(h, h->adc, 0x70600 | (CAP_TAG << 4));                                   /* stream tag, channel 0 */
+    set(h, h->adc, 0x20000 | FMT_48K_S16_STEREO);
+}
+
 static void hda_service(void *arg)
 {
     struct hda *h = arg;
@@ -250,10 +311,27 @@ static void hda_service(void *arg)
     }
 }
 
+#define ISD 0x80                                                        /* input stream 0 */
+static void hda_cap_service(void *arg)
+{
+    struct hda *h = arg;
+    h->cwork_pending = 0;
+    if (!h->crunning) return;
+    uint32_t cur = (r32(h, ISD + SD_LPIB) / PER_BYTES) % NPER;
+    while (h->cap_next != cur) {
+        audiodev_capture(&h->dev, h->cpcm + (size_t)h->cap_next * PER_FRAMES * 2, PER_FRAMES);
+        h->cap_next = (h->cap_next + 1) % NPER;
+    }
+}
+
 static void hda_irq(void *ctx)
 {
     struct hda *h = ctx;
     uint32_t is = r32(h, INTSTS);
+    if (h->ipath_len && (is & 1u)) {                                    /* input stream 0 */
+        w8(h, ISD + SD_STS, 0x1C);
+        if (h->crunning && !h->cwork_pending) { h->cwork_pending = 1; work_queue(hda_cap_service, h); }
+    }
     if (!(is & (1u << h->nsd_in))) return;
     w8(h, h->sdoff + SD_STS, 0x1C);                                     /* ack BCIS / FIFOE / DESE */
     if (h->running && !h->work_pending) { h->work_pending = 1; work_queue(hda_service, h); }
@@ -292,7 +370,37 @@ static void hda_stop(struct ntos_audiodev *dev)
 
 static void hda_set_volume(struct ntos_audiodev *dev, uint8_t percent) { (void)dev; (void)percent; }   /* the mixer scales */
 
-static const struct ntos_audiodev_ops hda_ops = { hda_start, hda_stop, hda_set_volume };
+static int hda_cap_start(struct ntos_audiodev *dev)
+{
+    struct hda *h = dev->priv;
+    if (h->crunning) return 0;
+    w32(h, ISD + SD_CTL, r32(h, ISD + SD_CTL) | 1);                     /* stream reset */
+    for (int i = 0; i < 1000 && !(r32(h, ISD + SD_CTL) & 1); i++) udelay(10);
+    w32(h, ISD + SD_CTL, r32(h, ISD + SD_CTL) & ~1u);
+    for (int i = 0; i < 1000 && (r32(h, ISD + SD_CTL) & 1); i++) udelay(10);
+    memset(h->cpcm, 0, NPER * PER_BYTES);
+    h->cap_next = 0;
+    w32(h, ISD + SD_BDPL, (uint32_t)h->cbdl_phys);
+    w32(h, ISD + SD_BDPU, (uint32_t)(h->cbdl_phys >> 32));
+    w32(h, ISD + SD_CBL, NPER * PER_BYTES);
+    w16(h, ISD + SD_LVI, NPER - 1);
+    w16(h, ISD + SD_FMT, FMT_48K_S16_STEREO);
+    w8(h, ISD + SD_STS, 0x1C);
+    w32(h, INTCTL, r32(h, INTCTL) | 0x80000000u | 0x40000000u | 1u);
+    h->crunning = 1;
+    w32(h, ISD + SD_CTL, (r32(h, ISD + SD_CTL) & 0xFF00FFu) | ((uint32_t)CAP_TAG << 20) | 0x04 | 0x02);   /* tag, IOCE, RUN */
+    return 0;
+}
+
+static void hda_cap_stop(struct ntos_audiodev *dev)
+{
+    struct hda *h = dev->priv;
+    h->crunning = 0;
+    w32(h, ISD + SD_CTL, r32(h, ISD + SD_CTL) & ~0x06u);
+}
+
+static const struct ntos_audiodev_ops hda_ops = { hda_start, hda_stop, hda_set_volume, 0, 0 };
+static const struct ntos_audiodev_ops hda_ops_mic = { hda_start, hda_stop, hda_set_volume, hda_cap_start, hda_cap_stop };
 
 static int hda_probe(struct ntos_pci_dev *pd)
 {
@@ -329,6 +437,18 @@ static int hda_probe(struct ntos_pci_dev *pd)
     }
     if (!h->afg) { kprintf("NTOS: hda: no codec with an output path (codecs=0x%x)\n", codecs); h->pci = 0; return -NTOS_ENOENT; }
     setup_path(h);
+    if (h->nsd_in > 0 && pick_in_path(h) == 0) {                         /* a microphone path is optional */
+        h->cpcm = dma_alloc(NPER * PER_BYTES, 128, &h->cpcm_phys);
+        h->cbdl = dma_alloc(NPER * 16, 128, &h->cbdl_phys);
+        if (h->cpcm && h->cbdl) {
+            setup_in_path(h);
+            for (uint32_t i = 0; i < NPER; i++) {
+                uint64_t a = h->cpcm_phys + (uint64_t)i * PER_BYTES;
+                h->cbdl[i * 4 + 0] = (uint32_t)a; h->cbdl[i * 4 + 1] = (uint32_t)(a >> 32);
+                h->cbdl[i * 4 + 2] = PER_BYTES; h->cbdl[i * 4 + 3] = 1;
+            }
+        } else h->ipath_len = 0;
+    }
     for (uint32_t i = 0; i < NPER; i++) {
         uint64_t a = h->pcm_phys + (uint64_t)i * PER_BYTES;
         h->bdl[i * 4 + 0] = (uint32_t)a; h->bdl[i * 4 + 1] = (uint32_t)(a >> 32);
@@ -336,13 +456,14 @@ static int hda_probe(struct ntos_pci_dev *pd)
     }
     memset(h->pcm, 0, NPER * PER_BYTES);
     strcpy(h->dev.name, "hda");
-    h->dev.ops = &hda_ops;
+    h->dev.ops = h->ipath_len ? &hda_ops_mic : &hda_ops;
     h->dev.priv = h;
     h->dev.period_frames = PER_FRAMES;
     pd->driver_data = h;
     if (irq_register(pd, hda_irq, h)) kprintf("NTOS: hda: no interrupt available\n");
     kprintf("NTOS: hda: codec %d afg %d pin %d (%s) -> dac %d, %d hops, 48000 Hz s16 stereo\n", h->cad, h->afg, h->pin,
             ((h->w[h->pin].pincfg >> 20 & 0xF) == 2) ? "headphone" : ((h->w[h->pin].pincfg >> 20 & 0xF) == 1) ? "speaker" : "line-out", h->dac, h->path_len);
+    if (h->ipath_len) kprintf("NTOS: hda: microphone pin %d -> adc %d, %d hops\n", h->ipin, h->adc, h->ipath_len);
     return audiodev_register(&h->dev);
 }
 

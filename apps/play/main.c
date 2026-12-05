@@ -7,6 +7,8 @@
  *   play -mkwav FILE HZ MS RATE   write a mono 16-bit test WAV
  *   play -dc VALUE MS      constant sample value
  *   play -chime            the short two-note system sound, generated
+ *   play rec [SECONDS]     record from the default input (48 kHz stereo, default 1 s); prints frames, elapsed ms, the pitch
+ *                          (zero crossings of the left channel) and the peak: "NTOS: rec ok frames=N ms=M hz=H peak=P"
  * VOL is the stream volume in percent (default 100). Prints "NTOS: play ok frames=N" on the serial log when done. */
 #include <ntos.h>
 #include <stdio.h>
@@ -105,9 +107,39 @@ static int play_wav(const char *path)
     }
 }
 
+static int record(unsigned seconds)
+{
+    int fd = sys_audio_capture(48000, 2);
+    if (fd < 0) { printf("play: no input device (%d)\n", fd); sys_debug_log("NTOS: rec FAIL no device"); return 1; }
+    int16_t buf[512];
+    unsigned long frames = 0, cross = 0, want = (unsigned long)seconds * 48000;
+    int peak = 0, prev = 0;
+    uint64_t t0 = sys_time_ms();
+    while (frames < want) {
+        long n = sys_audio_read(fd, buf, sizeof buf);
+        if (n <= 0) break;
+        for (long i = 0; i < n / 4; i++) {
+            int v = buf[2 * i];
+            if (v < 0 ? -v > peak : v > peak) peak = v < 0 ? -v : v;
+            if (prev < 0 && v >= 0) cross++;
+            prev = v;
+        }
+        frames += (unsigned long)n / 4;
+    }
+    unsigned ms = (unsigned)(sys_time_ms() - t0);
+    struct ntos_audio_status as;
+    int bad = sys_audio_status(fd, &as) != 0 || as.written < frames || as.played != frames;
+    sys_close(fd);
+    char m[96];
+    snprintf(m, sizeof m, bad ? "NTOS: rec FAIL status" : "NTOS: rec ok frames=%lu ms=%u hz=%lu peak=%d", frames, ms, frames ? cross * 48000 / frames : 0, peak);
+    sys_debug_log(m);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     int rc = 0;
+    if (argc >= 2 && !strcmp(argv[1], "rec")) return record(argc >= 3 ? (unsigned)atoi(argv[2]) : 1);
     if (argc >= 4 && !strcmp(argv[1], "-t")) {
         out_fd = sys_audio_open(48000, 2);
         if (out_fd < 0) { printf("play: no audio device (%d)\n", out_fd); sys_debug_log("NTOS: play FAIL no device"); return 1; }
