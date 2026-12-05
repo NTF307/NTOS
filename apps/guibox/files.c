@@ -72,12 +72,17 @@ static int rowh(const struct fl *f) { return f->pc ? PC_ROW : ROW; }
 
 static void free_ents(struct app *a) { struct fl *f = FL(a); if (f->ents) app_free(a, f->ents); f->ents = NULL; }
 
-/* a USB stick in This PC: a disk volume at /usb, /usb2, ... (never /disk, the NTOS disk) */
+/* ejectable in This PC: a USB stick (a disk volume at /usb, /usb2, ...), and the NTOS disk (/disk) when it is on a floppy or
+ * USB stick (the kernel lists it with NTOS_MEDIA_BOOT) and no eject of it is running */
 static void load_pc(struct app *a);
 static int ejectable(struct app *a, int i)
 {
     struct fl *f = FL(a);
-    return a->env->media_eject && f->pc && i >= 0 && i < f->ndrv && (f->drv[i].flags & FS_DRV_DISK) && !strncmp(f->drv[i].path, "/usb", 4);
+    if (!a->env->media_eject || !f->pc || i < 0 || i >= f->ndrv || !(f->drv[i].flags & FS_DRV_DISK)) return 0;
+    if (!strncmp(f->drv[i].path, "/usb", 4)) return 1;
+    if (strcmp(f->drv[i].path, "/disk") || !a->env->media_flags) return 0;
+    int fl = a->env->media_flags(a->env->ctx, "/disk");
+    return fl >= 0 && (fl & NTOS_MEDIA_BOOT) && !(fl & NTOS_MEDIA_BUSY);
 }
 
 static void eject(struct app *a, int i)
@@ -86,13 +91,20 @@ static void eject(struct app *a, int i)
     if (!ejectable(a, i)) return;
     char name[16], msg[96];
     app_copy(name, sizeof name, f->drv[i].path);
+    int boot = !strcmp(name, "/disk");
     int r = a->env->media_eject(a->env->ctx, name);
-    if (r < 0) {
+    if (r == -NTOS_EBUSY) {
+        app_copy(msg, sizeof msg, boot ? "The NTOS disk is busy: close the files you opened on it, or wait for it to finish ejecting."
+                                       : "A file on this disk is still open. Close it, then eject again.");
+        app_msgbox(a, 0, "Eject", msg, "OK", 0, 0);
+    } else if (r < 0) {
         app_copy(msg, sizeof msg, "Could not eject ");
         app_cat(msg, sizeof msg, name);
         app_cat(msg, sizeof msg, ": ");
         app_cat(msg, sizeof msg, fs_error_text(r));
         app_msgbox(a, 0, "Eject", msg, "OK", 0, 0);
+    } else if (boot) {
+        app_msgbox(a, 0, "Eject", "Saving your changes to the NTOS disk first. A message will say when it can be taken out.", "OK", 0, 0);
     }
     load_pc(a);
 }

@@ -1523,6 +1523,32 @@ static void test_files_eject(void)
     CHECK(cnt == 3);                                                                      /* the stick is gone from the list */
     hostwm_app_click(&H, a, 200, y0 + 3 * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);   /* below the last row: nothing */
     CHECK(a->nov == 0);
+    /* the NTOS disk on a removable medium: Eject is offered; busy (a file open) gives a clear message; then the async eject */
+    int ddisk = -1;
+    H.fs.mkdir(H.fs.ctx, "/disk");
+    CHECK(hostfs_add_disk("disk", "/disk", 1440u << 10) == 0);
+    hostwm_press(&H, 0x3E, 0); hostwm_settle(&H);                                        /* F5: refresh This PC */
+    files_info(a, dir, sizeof dir, &cnt, &sel, &ro);
+    ddisk = cnt - 1;                                                                      /* /disk is listed last */
+    hostwm_app_click(&H, a, 200, y0 + ddisk * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    CHECK(a->nov == 0);                                                                   /* not removable (a hard disk): no menu */
+    H.boot_removable = 1;
+    hostwm_app_click(&H, a, 200, y0 + ddisk * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MENU);
+    H.eject_rc = -NTOS_EBUSY;
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(!strcmp(H.ejected, "/disk") && a->nov == 1 && a->ov[0].kind != OV_MENU);       /* "busy" message box */
+    shot("files_eject_busy");
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    H.eject_rc = 0;
+    hostwm_app_click(&H, a, 200, y0 + ddisk * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(H.boot_busy && a->nov == 1);                                                    /* "saving your changes first" */
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    hostwm_app_click(&H, a, 200, y0 + ddisk * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    CHECK(a->nov == 0);                                                                   /* while it ejects: no second Eject */
+    H.boot_removable = H.boot_busy = 0;
+    hostfs_remove_disk("/disk");
 }
 
 /* the calendar: click the clock; the month with today marked, < > and the keyboard change months, Esc / the clock again close it */

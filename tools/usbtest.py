@@ -586,6 +586,31 @@ def main():
                     print("      | " + line)
         passed += ok
         failed += not ok
+        # ---- the same with the desktop running: the NTOS disk coming back shows its toast (the eject itself happens before the
+        #      desktop is up, so only the "back" toast is checked) ----
+        eg_img = Path(tmp) / "usb-bootejt-gui.img"
+        qemutest.with_cmdline(img, "disktest=bootback homesave bootejt", eg_img)
+
+        def bootejt_gui_script(m):
+            time.sleep(1.0)
+            m.cmd("device_del bootstick", 1.0)
+            time.sleep(4.0)
+            m.cmd(f"drive_add 0 if=none,id=stick4,format=raw,file={eg_img},snapshot=on", 0.5)
+            m.cmd("device_add usb-storage,bus=xhci.0,drive=stick4,id=bootstick4", 1.0)
+            time.sleep(6.0)
+
+        text, err = qemutest.boot("bios-usb", eg_img, 2, 180, tmp,
+                                  lambda t: ("bootback restored" in t and "toast: The NTOS disk is back" in t) or "bootback FAIL" in t or "PANIC" in t,
+                                  False, "usb-bootejt-gui", script=(r"NTOS: bootback ejected", bootejt_gui_script))
+        ok = "NTOS: desktop: toast: The NTOS disk is back" in text and "NTOS: bootback restored ok" in text and "PANIC" not in text
+        print(f"{'PASS' if ok else 'FAIL'}  usb-bootejt-gui-bios-usb " + ("ok: desktop toast \"The NTOS disk is back\" after the boot stick returned" if ok else
+              "missing: " + ("toast" if "toast: The NTOS disk is back" not in text else "restore")))
+        if not ok:
+            for line in text.splitlines():
+                if "bootback" in line or "toast" in line or "desktop" in line:
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
     print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
     return 1 if failed else 0
 
