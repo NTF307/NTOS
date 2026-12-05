@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 NTF307 and NTOS contributors
-"""Minimal ISO 9660 image builder (test fixture for fs/iso9660): level-1 names plus Rock Ridge NM long names.
-No path tables, no boot catalog: enough for the NTOS reader and for QEMU to attach as a CD-ROM."""
+"""Minimal ISO 9660 image builder (test fixture for fs/iso9660): level-1 names plus Rock Ridge NM long names and/or a Joliet
+(UCS-2) supplementary tree. No path tables, no boot catalog: enough for the NTOS reader and for QEMU to attach as a CD-ROM."""
 import re
 import struct
 import time
@@ -54,8 +54,9 @@ def nm(real):
     return out
 
 
-def make(files, label="NTOSISO", mtime=1767225600, hidden=()):
-    """files: {"dir/sub/name.ext": bytes}. Returns the image."""
+def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock=True):
+    """files: {"dir/sub/name.ext": bytes}. joliet: add a Joliet tree (UCS-2BE names, SVD with escape %/E); rock: Rock Ridge NM names.
+    Returns the image."""
     tree = {}
     for path, data in files.items():
         node = tree
@@ -64,48 +65,50 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=()):
             node = node.setdefault(p, {})
         node[parts[-1]] = data
 
-    # layout: assign extents (dirs first in BFS order, then files)
-    blocks = [None] * 18                                  # 0..15 system area, 16 PVD, 17 terminator
-    nodes = []                                            # (dict_node, parent_index)
+    nodes = []                                            # directories: {"node", "parent", "extent", "size", "jextent", "jsize"}
 
     def collect(node, parent):
         idx = len(nodes)
-        nodes.append({"node": node, "parent": parent, "extent": 0, "size": 0})
+        nodes.append({"node": node, "parent": parent, "extent": 0, "size": 0, "jextent": 0, "jsize": 0})
         for name in sorted(node):
             if isinstance(node[name], dict):
                 collect(node[name], idx)
         return idx
     collect(tree, 0)
 
-    def build_dir(i, extents, file_extents):
+    def build_dir(i, j):
         d = nodes[i]
         used = set()
-        recs = [dir_record(d["extent"], 0, 2, b"\0", mtime), dir_record(nodes[d["parent"]]["extent"], 0, 2, b"\1", mtime)]
+        e0, e1 = ("jextent", "jextent") if j else ("extent", "extent")
+        recs = [dir_record(d[e0], 0, 2, b"\0", mtime), dir_record(nodes[d["parent"]][e1], 0, 2, b"\1", mtime)]
         for name in sorted(d["node"], key=lambda s: s.upper()):
             v = d["node"][name]
             isd = isinstance(v, dict)
-            iname = iso_name(name, isd, used)
-            on_disk = (iname if isd else iname + ";1")
-            su = nm(name) if name != on_disk else b""
+            if j:                                         # Joliet: the real name in UCS-2BE, ";1" on files, no system use area
+                on_disk = (name if isd else name + ";1").encode("utf-16-be")
+                su = b""
+            else:
+                iname = iso_name(name, isd, used)
+                on_disk = (iname if isd else iname + ";1").encode()
+                su = nm(name) if rock and name != on_disk.decode() else b""
             flags = 2 if isd else (1 if name in hidden else 0)
             if isd:
-                j = next(k for k, n in enumerate(nodes) if n["node"] is v)
-                recs.append(("D", j, on_disk.encode(), su))
+                k = next(k for k, n in enumerate(nodes) if n["node"] is v)
+                recs.append(("D", k, on_disk, su))
             else:
-                recs.append(("F", name, on_disk.encode(), su))
+                recs.append(("F", name, on_disk, su))
         return recs
 
-    # first pass: sizes of directories (records must not cross block boundaries)
-    def pack(i, resolve):
+    def pack(i, resolve, j=False):                        # records must not cross block boundaries
         d = nodes[i]
         out = bytearray()
-        for r in build_dir(i, None, None):
+        for r in build_dir(i, j):
             if isinstance(r, bytes):
                 rec = r
             else:
                 kind, ref, nb, su = r
                 if kind == "D":
-                    rec = dir_record(nodes[ref]["extent"], nodes[ref]["size"], 2, nb, mtime, su)
+                    rec = dir_record(nodes[ref]["jextent" if j else "extent"], nodes[ref]["jsize" if j else "size"], 2, nb, mtime, su)
                 else:
                     ext, size = resolve(ref, d)
                     rec = dir_record(ext, size, 1 if ref in hidden else 0, nb, mtime, su)
@@ -116,10 +119,16 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=()):
 
     for i in range(len(nodes)):
         nodes[i]["size"] = len(pack(i, lambda ref, d: (0, 0))) or BLK
-    pos = 18
+        if joliet:
+            nodes[i]["jsize"] = len(pack(i, lambda ref, d: (0, 0), True)) or BLK
+    pos = 19 if joliet else 18                            # 0..15 system area, 16 PVD, 17 SVD (Joliet), then the terminator
     for n in nodes:
         n["extent"] = pos
         pos += max(1, n["size"] // BLK)
+    if joliet:
+        for n in nodes:
+            n["jextent"] = pos
+            pos += max(1, n["jsize"] // BLK)
     file_ext = {}
     for i, n in enumerate(nodes):
         for name, v in n["node"].items():
@@ -129,32 +138,46 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=()):
     total = pos
     img = bytearray(total * BLK)
     for i, n in enumerate(nodes):
-        data = pack(i, lambda ref, d, i=i: file_ext[(i, ref)])
-        assert len(data) == n["size"], (len(data), n["size"])
-        img[n["extent"] * BLK:n["extent"] * BLK + len(data)] = data
+        for j in ((False, True) if joliet else (False,)):
+            data = pack(i, lambda ref, d, i=i: file_ext[(i, ref)], j)
+            ext = n["jextent"] if j else n["extent"]
+            assert len(data) == (n["jsize"] if j else n["size"]), (len(data), n["size"])
+            img[ext * BLK:ext * BLK + len(data)] = data
         for name, v in n["node"].items():
             if not isinstance(v, dict) and v:
                 e, s = file_ext[(i, name)]
                 img[e * BLK:e * BLK + s] = v
     root = nodes[0]
-    pvd = bytearray(BLK)
-    pvd[0] = 1
-    pvd[1:6] = b"CD001"
-    pvd[6] = 1
-    pvd[8:40] = b" " * 32
-    pvd[40:72] = label.encode().ljust(32)
-    pvd[80:88] = both32(total)
-    pvd[120:124] = both16(1)
-    pvd[124:128] = both16(1)
-    pvd[128:132] = both16(BLK)
-    pvd[156:190] = dir_record(root["extent"], root["size"], 2, b"\0", mtime)[:34]
-    pvd[881] = 1
-    img[16 * BLK:17 * BLK] = pvd
+
+    def volume_descriptor(kind, ext, size, ucs):
+        vd = bytearray(BLK)
+        vd[0] = kind
+        vd[1:6] = b"CD001"
+        vd[6] = 1
+        if ucs:
+            vd[8:40] = b"".join(" ".encode("utf-16-be") for _ in range(16))
+            vd[40:72] = label.encode("utf-16-be")[:32].ljust(32, b"\0")
+            vd[88:91] = b"%/E"                            # UCS-2 level 3
+        else:
+            vd[8:40] = b" " * 32
+            vd[40:72] = label.encode().ljust(32)
+        vd[80:88] = both32(total)
+        vd[120:124] = both16(1)
+        vd[124:128] = both16(1)
+        vd[128:132] = both16(BLK)
+        vd[156:190] = dir_record(ext, size, 2, b"\0", mtime)[:34]
+        vd[881] = 1
+        return vd
+
+    img[16 * BLK:17 * BLK] = volume_descriptor(1, root["extent"], root["size"], False)
+    if joliet:
+        img[17 * BLK:18 * BLK] = volume_descriptor(2, root["jextent"], root["jsize"], True)
     term = bytearray(BLK)
     term[0] = 255
     term[1:6] = b"CD001"
     term[6] = 1
-    img[17 * BLK:18 * BLK] = term
+    t = 18 if joliet else 17
+    img[t * BLK:(t + 1) * BLK] = term
     return bytes(img)
 
 

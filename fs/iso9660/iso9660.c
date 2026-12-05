@@ -15,6 +15,22 @@ static int rd_blocks(struct iso_vol *v, uint32_t block, uint32_t n, void *buf)
     return v->io.read(v->io.ctx, v->base + (uint64_t)block * SPB, n * SPB, buf) ? ISO_EIO : 0;
 }
 
+/* Does the directory at (extent, size) carry Rock Ridge? (the "." record's system use area holds an "SP" entry, or any "RR"/"NM") */
+static int has_rock_ridge(struct iso_vol *v, uint32_t extent, uint8_t *b)
+{
+    if (rd_blocks(v, extent, 1, b)) return 0;
+    uint32_t len = b[0];
+    if (len < 34 || len > BLK || b[32] != 1) return 0;
+    size_t su = 34;
+    while (su + 4 <= len) {
+        uint8_t l = b[su + 2];
+        if (l < 4 || su + l > len) break;
+        if ((b[su] == 'S' && b[su + 1] == 'P') || (b[su] == 'R' && b[su + 1] == 'R') || (b[su] == 'N' && b[su + 1] == 'M')) return 1;
+        su += l;
+    }
+    return 0;
+}
+
 int iso_mount(struct iso_vol *v, const struct iso_io *io, uint64_t base, uint64_t nsect)
 {
     memset(v, 0, sizeof *v);
@@ -23,11 +39,18 @@ int iso_mount(struct iso_vol *v, const struct iso_io *io, uint64_t base, uint64_
     uint8_t *b = io->alloc(BLK);
     if (!b) return ISO_ENOMEM;
     int r = ISO_EINVAL;
+    uint32_t jext = 0, jsize = 0;                                 /* the Joliet root, if a valid supplementary descriptor was seen */
     for (uint32_t blk = 16; blk < 32 && (uint64_t)(blk + 1) * SPB <= nsect; blk++) {      /* volume descriptors start at block 16 */
-        if (v->io.read(v->io.ctx, base + (uint64_t)blk * SPB, SPB, b)) { r = ISO_EIO; break; }
+        if (v->io.read(v->io.ctx, base + (uint64_t)blk * SPB, SPB, b)) { if (r) r = ISO_EIO; break; }
         if (memcmp(b + 1, "CD001", 5) != 0 || b[6] != 1) { if (b[0] == 255 && !memcmp(b + 1, "CD001", 5)) break; continue; }
         if (b[0] == 255) break;                                   /* terminator */
-        if (b[0] != 1) continue;                                  /* primary volume descriptor only */
+        if (b[0] == 2 && !jext && b[88] == '%' && b[89] == '/' && (b[90] == '@' || b[90] == 'C' || b[90] == 'E') && le16(b + 128) == BLK) {
+            const uint8_t *root = b + 156;                        /* Joliet: only accepted with a sane root, else the primary tree stays */
+            uint32_t blocks = le32(b + 80), e = le32(root + 2), s = le32(root + 10);
+            if (root[0] >= 34 && blocks && (uint64_t)blocks * SPB <= nsect && e < blocks && s && (uint64_t)e + (s + BLK - 1) / BLK <= blocks) { jext = e; jsize = s; }
+            continue;
+        }
+        if (b[0] != 1 || v->blocks) continue;                     /* the first primary volume descriptor */
         if (le16(b + 128) != BLK) { r = ISO_EINVAL; break; }       /* logical block size */
         uint32_t blocks = le32(b + 80);
         const uint8_t *root = b + 156;
@@ -36,15 +59,41 @@ int iso_mount(struct iso_vol *v, const struct iso_io *io, uint64_t base, uint64_
         v->root_extent = le32(root + 2);
         v->root_size = le32(root + 10);
         if (!blocks || (uint64_t)blocks * SPB > nsect || v->root_extent >= blocks || v->root_size == 0 ||
-            (uint64_t)v->root_extent + (v->root_size + BLK - 1) / BLK > blocks) { r = ISO_ECORRUPT; break; }
+            (uint64_t)v->root_extent + (v->root_size + BLK - 1) / BLK > blocks) { v->blocks = 0; r = ISO_ECORRUPT; break; }
         memcpy(v->label, b + 40, 32);
         v->label[32] = 0;
         for (int i = 31; i >= 0 && v->label[i] == ' '; i--) v->label[i] = 0;
         r = 0;
-        break;
+    }
+    if (r == 0 && jext && !has_rock_ridge(v, v->root_extent, b)) {   /* Joliet unless the disc has Rock Ridge (its names can be longer) */
+        v->root_extent = jext;
+        v->root_size = jsize;
+        v->joliet = 1;
     }
     io->release(b);
     return r;
+}
+
+/* UCS-2BE (surrogate pairs accepted) to UTF-8; stops before the buffer is full. Returns the length. */
+static size_t ucs2_utf8(const uint8_t *p, size_t nbytes, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (size_t i = 0; i + 1 < nbytes; i += 2) {
+        uint32_t c = (uint32_t)p[i] << 8 | p[i + 1];
+        if (c >= 0xD800 && c < 0xDC00 && i + 3 < nbytes) {
+            uint32_t lo = (uint32_t)p[i + 2] << 8 | p[i + 3];
+            if (lo >= 0xDC00 && lo < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00); i += 2; }
+        }
+        if (c == 0 || (c >= 0xD800 && c < 0xE000)) c = '?';       /* NUL would end the name, a lone surrogate is not text */
+        size_t n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        if (o + n >= cap) break;
+        if (n == 1) out[o++] = (char)c;
+        else if (n == 2) { out[o++] = (char)(0xC0 | c >> 6); out[o++] = (char)(0x80 | (c & 63)); }
+        else if (n == 3) { out[o++] = (char)(0xE0 | c >> 12); out[o++] = (char)(0x80 | (c >> 6 & 63)); out[o++] = (char)(0x80 | (c & 63)); }
+        else { out[o++] = (char)(0xF0 | c >> 18); out[o++] = (char)(0x80 | (c >> 12 & 63)); out[o++] = (char)(0x80 | (c >> 6 & 63)); out[o++] = (char)(0x80 | (c & 63)); }
+    }
+    out[o] = 0;
+    return o;
 }
 
 static uint64_t days_from_civil(int y, unsigned m, unsigned d)
@@ -115,7 +164,16 @@ int iso_list(struct iso_vol *v, uint32_t extent, uint32_t size, int (*cb)(void *
             if (r[25] & 1) continue;                                /* hidden */
             if (e->extent >= v->blocks || (!e->is_dir && e->size && (uint64_t)e->extent + (e->size + BLK - 1) / BLK > v->blocks)) continue;
             size_t su_off = 33 + nl + ((nl & 1) ? 0 : 1);           /* the name field is padded to an even record length */
-            size_t rn = su_off < len ? rr_name(r + su_off, len - su_off, e->name, sizeof e->name) : 0;
+            size_t rn = 0;
+            if (v->joliet) {                                        /* UCS-2BE name, ";version" and a trailing dot stripped */
+                rn = ucs2_utf8(r + 33, nl, e->name, sizeof e->name);
+                char *semi = strchr(e->name, ';');
+                if (semi) *semi = 0;
+                size_t l2 = strlen(e->name);
+                if (l2 > 1 && e->name[l2 - 1] == '.') e->name[l2 - 1] = 0;
+                if (!e->name[0]) continue;
+                rn = 1;
+            } else if (su_off < len) rn = rr_name(r + su_off, len - su_off, e->name, sizeof e->name);
             if (!rn) {                                              /* plain ISO name: strip ";version" and a trailing dot */
                 size_t m = nl < sizeof e->name - 1 ? nl : sizeof e->name - 1;
                 memcpy(e->name, r + 33, m);

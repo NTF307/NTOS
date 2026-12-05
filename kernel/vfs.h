@@ -56,6 +56,7 @@ int  vfs_ramdrive_destroy(const char *name);
 /* disk volumes (kernel/diskfs.c backs them; vfs.c only knows this interface) */
 struct vnode *vfs_disk_mount(const char *name, void *fs, uint32_t flags);    /* /<name>; NULL on failure */
 int  vfs_disk_unmount(const char *name, void **fs);                         /* removable media: 1 freed, 0 zombie until the last close, -errno */
+int  vfs_disk_busy(const char *name, int skip_persist, char *path, size_t psz);        /* open files on the volume: count, first path */
 void diskfs_release(void *fs);                                               /* frees an unmounted removable volume */
 struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl, uint32_t eidx, uint8_t nlfn);
 int  diskfs_load_dir(struct vnode *dir);                                     /* adds the children (vfs_mx held) */
