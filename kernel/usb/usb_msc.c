@@ -19,6 +19,60 @@
 #define MSC_LUNS     4              /* logical units probed per device */
 #define MSC_LSLOTS   8              /* block device structures per device: a card pulled while its volume is mounted keeps its slot */
 
+/* Device quirks: flags per vendor:product. The built-in table is for devices found misbehaving on real hardware; the command line adds
+ * more without a rebuild: usbquirk=VVVV:PPPP:flags[,VVVV:PPPP:flags...] (hex ids; flags: l1..l4 = probe that many LUNs whatever
+ * GET MAX LUN says, n = never send GET MAX LUN, s = never send SYNCHRONIZE CACHE, p = no media polling), e.g. usbquirk=0781:5567:ls. */
+#define Q_NO_MAXLUN  0x01
+#define Q_NO_SYNC    0x02
+#define Q_NO_POLL    0x04
+struct quirk { uint16_t vid, pid; uint8_t flags, luns; };
+static const struct quirk quirk_table[] = {
+    { 0, 0, 0, 0 }                                   /* (empty: add entries as devices turn up) */
+};
+
+static uint8_t parse_hex(const char **s, uint32_t *v, int max)
+{
+    *v = 0;
+    int n = 0;
+    for (; n < max; n++) {
+        char c = **s;
+        int x = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (x < 0) break;
+        *v = *v << 4 | (uint32_t)x;
+        (*s)++;
+    }
+    return (uint8_t)n;
+}
+
+static struct quirk quirk_for(uint16_t vid, uint16_t pid)
+{
+    struct quirk q = { vid, pid, 0, 0 };
+    for (unsigned i = 0; i < sizeof quirk_table / sizeof quirk_table[0]; i++)
+        if (quirk_table[i].vid == vid && quirk_table[i].pid == pid && vid) { q = quirk_table[i]; break; }
+    const char *s = cmdline_get("usbquirk");
+    while (s && *s && *s != ' ') {
+        uint32_t v, p;
+        if (parse_hex(&s, &v, 4) == 4 && *s == ':') {
+            s++;
+            if (parse_hex(&s, &p, 4) == 4 && *s == ':') {
+                s++;
+                int hit = v == vid && p == pid;
+                while (*s && *s != ',' && *s != ' ') {
+                    char c = *s++;
+                    if (!hit) continue;
+                    if (c == 'l' && *s >= '1' && *s <= '0' + MSC_LUNS) q.luns = (uint8_t)(*s++ - '0');
+                    else if (c == 'n') q.flags |= Q_NO_MAXLUN;
+                    else if (c == 's') q.flags |= Q_NO_SYNC;
+                    else if (c == 'p') q.flags |= Q_NO_POLL;
+                }
+            }
+        }
+        while (*s && *s != ',' && *s != ' ') s++;
+        if (*s == ',') s++;
+    }
+    return q;
+}
+
 struct msc;
 struct msc_lun {
     struct blkdev blk;
@@ -42,6 +96,7 @@ struct msc {
     uint32_t     tag;
     struct msc_lun lun[MSC_LSLOTS];
     uint8_t      maxlun;
+    uint8_t      qflags;                /* Q_* */
 };
 static struct msc msc_pool[MSC_MAX];
 static struct mutex pool_mx = MUTEX_INIT;      /* slot allocation / release, and the media poller walking the pool */
@@ -180,7 +235,7 @@ static int msc_flush(struct blkdev *b)
     struct msc *m = lu->m;
     static const uint8_t cdb[10] = { 0x35 };                                     /* SYNCHRONIZE CACHE(10): whole medium */
     mutex_lock(&m->mx);
-    int r = m->gone || lu->absent ? -2 : msc_cmd(m, lu->lun, cdb, 10, 0, 0, 0);
+    int r = m->gone || lu->absent ? -2 : (m->qflags & Q_NO_SYNC) ? 0 : msc_cmd(m, lu->lun, cdb, 10, 0, 0, 0);
     if (r == 1) { msc_request_sense(m, lu->lun, 0, 0); r = 0; }                  /* "not supported": the stick has no cache to flush */
     mutex_unlock(&m->mx);
     return r < 0 ? -1 : 0;
@@ -198,6 +253,10 @@ static int msc_probe(struct usb_dev *d, const struct usb_iface *ifc, void **priv
     if (!m) { kprintf("NTOS: usb: port %u: too many storage devices\n", d->port + 1); return -1; }
     m->d = d;
     m->iface = ifc->num;
+    struct quirk q = quirk_for(d->vid, d->pid);
+    m->qflags = q.flags;
+    m->maxlun = q.luns ? (uint8_t)(q.luns - 1) : 0;                              /* start(): forced LUN count */
+    if (q.flags || q.luns) kprintf("NTOS: usb storage: %04x:%04x quirks: luns=%u flags=%x\n", d->vid, d->pid, q.luns, q.flags);
     m->buf = dma_alloc(65536, 65536, &m->buf_phys);
     m->in = usb_pipe_open(d, &ein, 0, m);
     m->out = usb_pipe_open(d, &eout, 0, m);
@@ -314,7 +373,7 @@ static void msc_poller(void *arg)
         mutex_lock(&pool_mx);
         for (int i = 0; i < MSC_MAX; i++) {
             struct msc *m = &msc_pool[i];
-            if (!m->used || m->gone || !m->d || !m->buf || !m->in) continue;
+            if (!m->used || m->gone || !m->d || !m->buf || !m->in || (m->qflags & Q_NO_POLL)) continue;
             for (int lun = 0; lun <= m->maxlun && !m->gone; lun++) {
                 struct msc_lun *lu = 0;
                 for (int s = 0; s < MSC_LSLOTS; s++) if (m->lun[s].state == 1 && m->lun[s].lun == lun) lu = &m->lun[s];
@@ -340,10 +399,11 @@ static void msc_start(struct usb_dev *d, const struct usb_iface *ifc, void *priv
     struct msc *m = priv;
     (void)ifc;
     if (!m->buf || !m->in || !m->out) return;
-    uint8_t maxlun = 0;
-    if (usb_control(d, 0xA1, 0xFE, 0, m->iface, &maxlun, 1) < 0 || maxlun >= MSC_LUNS) maxlun = maxlun >= MSC_LUNS ? MSC_LUNS - 1 : 0;
-    const char *force = cmdline_get("usbluns");                                  /* quirk / test: probe this many LUNs whatever GET MAX LUN says */
-    if (force && force[0] >= '1' && force[0] <= '0' + MSC_LUNS) maxlun = (uint8_t)(force[0] - '1');
+    uint8_t maxlun = m->maxlun;                                                  /* forced by a quirk, else 0 */
+    if (!maxlun && !(m->qflags & Q_NO_MAXLUN)) {
+        if (usb_control(d, 0xA1, 0xFE, 0, m->iface, &maxlun, 1) < 0) maxlun = 0;
+        if (maxlun >= MSC_LUNS) maxlun = MSC_LUNS - 1;
+    }
     m->maxlun = maxlun;
     for (int lun = 0; lun <= maxlun && !m->gone; lun++) msc_lun_start(d, m, lun, 0);
     mutex_lock(&pool_mx);

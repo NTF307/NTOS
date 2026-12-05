@@ -236,7 +236,7 @@ def main():
                 "-device", "scsi-hd,bus=bot.0,scsi-id=0,lun=0,drive=la",
                 "-device", "scsi-hd,bus=bot.0,scsi-id=0,lun=1,drive=lb,logical_block_size=4096,physical_block_size=4096"]
         mimg = Path(tmp) / "usb-multi.img"
-        qemutest.with_cmdline(img, "console=1 disktest=usbmulti usbluns=2", mimg)
+        qemutest.with_cmdline(img, "console=1 disktest=usbmulti usbquirk=46f4:0001:l2", mimg)
         for kind in ("bios-hdd",):                                     # (no UEFI run: OVMF never reached our loader with this usb-bot layout, cause not investigated; the driver code is the same)
             label = f"usb-multilun-{kind}"
             text, err = qemutest.boot(kind, mimg, 2, 150, tmp, lambda t: "usbmulti done" in t or "PANIC" in t or "usbmulti FAIL" in t, False, label)
