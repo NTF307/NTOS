@@ -1788,6 +1788,20 @@ static void test_mines(void)
     CHECK(st == 2 && left == 0 && flags == 10);                 /* won: every mine marked */
     hostwm_step(&H);
     shot("mines-won");
+    {                                                             /* the first win is the best time, saved per size */
+        char bv[16] = "";
+        CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "new best time"));
+        CHECK(a->env->pref_get(a->env->ctx, "mines", "easy", bv, sizeof bv) == 0 && bv[0] >= '0' && bv[0] <= '9');
+        a->def->command(a, 2); hostwm_step(&H);                   /* the same board again, 100 s slower: no new best */
+        mines_seed(a, 12345);
+        mines_click(a, 0, 0, NTOS_BTN_LEFT);
+        H.now_ms += 100000;
+        for (int y = 0; y < 9; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) >= 0) mines_click(a, x, y, NTOS_BTN_LEFT);
+        mines_info(a, &st, NULL, NULL, NULL);
+        char bv2[16] = "";
+        CHECK(st == 2 && H.nlog > 0 && !strstr(H.logs[H.nlog - 1], "new best"));
+        CHECK(a->env->pref_get(a->env->ctx, "mines", "easy", bv2, sizeof bv2) == 0 && !strcmp(bv, bv2));
+    }
     a->def->command(a, 2); hostwm_step(&H);                                          /* lose */
     mines_seed(a, 999);
     mines_click(a, 8, 8, NTOS_BTN_LEFT);

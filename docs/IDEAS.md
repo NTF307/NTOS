@@ -92,7 +92,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** ECM link-state notifications; RTL8152 / ASIX USB Ethernet chips. **no** (for now) CDC-NCM: QEMU has no
   NCM device to test against, and we do not ship untested drivers.
 - **done** virtio-sound playback driver for QEMU/KVM guests (ntos-f1). **idea** virtio-sound capture.
-- **planned** USB audio: Feature Unit volume/mute, microphone input. **idea** UAC2; mixer unregister for unplugged DACs.
+- **planned** USB audio: Feature Unit volume/mute, microphone input.
+- **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
@@ -128,12 +129,14 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** Clock/calendar, notes, paint, ~5-20 KB each; scientific calculator mode.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
   **idea** Alt+PrtSc for one window, a snipping tool, dynamic-Huffman PNG (~20% smaller files).
-- **idea** ZIP/GZIP extract in Files (inflate exists), ~10 KB.
+- **done** ZIP in Files: extract (double-click / Extract here) and Compress to ZIP; hostile archives refused.
+- **idea** GZIP/TAR, ZIP64, an archive icon in Files.
 - **idea** Music player: MP3 + OGG, ~30-50 KB.
 - **idea** MPEG-1 video, ~30-40 KB (was on hold).
 - **idea** PDF viewer (text + images), ~60-100 KB.
 - **done** Mines (ntos-f1): 3 board sizes, safe first click, marks, chording; ~3 KB.
-- **idea** More games: solitaire, snake, falling blocks, ~5-15 KB each; best times for Mines.
+- **done** Best times for Mines (per size, /config/mines.conf).
+- **idea** More games: solitaire, snake, falling blocks, ~5-15 KB each.
 - **done** Picture wallpapers: any PNG/JPEG/BMP from Settings or Image Viewer (ntos-f1). Bundled pictures on the
   add-on disk: **idea**.
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.

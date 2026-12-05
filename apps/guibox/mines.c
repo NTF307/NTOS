@@ -20,10 +20,37 @@ struct mines {
     uint64_t t0, t_end;
     uint32_t rng;
     int press_x, press_y;            /* cell under a held left button (-1 none) */
+    int best, new_best;              /* best time in seconds for this size (-1 none), saved in /config/mines.conf */
 };
 #define MI(a) ((struct mines *)(a)->state)
 
 static const struct { int w, h, n; } LEVEL[3] = { { 9, 9, 10 }, { 16, 16, 40 }, { 30, 16, 99 } };
+
+static const char *const LEVEL_KEY[3] = { "easy", "medium", "hard" };
+
+static void best_load(struct app *a)
+{
+    struct mines *m = MI(a);
+    char v[16];
+    m->best = -1; m->new_best = 0;
+    if (!a->env->pref_get || a->env->pref_get(a->env->ctx, "mines", LEVEL_KEY[m->level], v, sizeof v)) return;
+    int n = 0;
+    if (v[0] < '0' || v[0] > '9') return;
+    for (const char *p = v; *p >= '0' && *p <= '9' && n < 100000; p++) n = n * 10 + (*p - '0');
+    m->best = n;
+}
+
+static void best_won(struct app *a, int secs)
+{
+    struct mines *m = MI(a);
+    if (m->best >= 0 && secs >= m->best) return;
+    m->best = secs; m->new_best = 1;
+    if (a->env->pref_set) {
+        char v[16] = "";
+        app_cat_u(v, sizeof v, (unsigned)secs);
+        a->env->pref_set(a->env->ctx, "mines", LEVEL_KEY[m->level], v);
+    }
+}
 
 static uint32_t rnd(struct mines *m) { uint32_t x = m->rng; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return m->rng = x ? x : 0x9E3779B9u; }
 
@@ -35,6 +62,7 @@ static void new_game(struct app *a, int level)
     m->rng = seed ? seed : (uint32_t)app_now(a) * 2654435761u + 1;
     m->level = level; m->w = LEVEL[level].w; m->h = LEVEL[level].h; m->nmines = LEVEL[level].n;
     m->press_x = m->press_y = -1;
+    best_load(a);
     app_invalidate(a);
 }
 
@@ -90,7 +118,8 @@ static void uncover(struct app *a, int x0, int y0)
         m->state = S_WON; m->t_end = app_now(a);
         for (int y = 0; y < m->h; y++) for (int x = 0; x < m->w; x++) if (m->mine[y][x]) m->flag[y][x] = 1;
         m->flags = m->nmines;
-        if (a->env->log) a->env->log(a->env->ctx, "NTOS: mines: won");
+        best_won(a, (int)((m->t_end - m->t0) / 1000));
+        if (a->env->log) a->env->log(a->env->ctx, m->new_best ? "NTOS: mines: won, new best time" : "NTOS: mines: won");
     }
 }
 
@@ -156,12 +185,13 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     app_cat_u(s, sizeof s, (unsigned)(m->nmines - m->flags < 0 ? 0 : m->nmines - m->flags));
     ntos_font_draw(gc, body, a->content.x + 12, a->content.y + 14, s, -1, th->text);
     uint64_t secs = m->state == S_READY ? 0 : ((m->state == S_PLAY ? app_now(a) : m->t_end) - m->t0) / 1000;
-    char t[16] = "";
+    char t[40] = "";
     app_cat_u(t, sizeof t, (unsigned)(secs > 999 ? 999 : secs));
     app_cat(t, sizeof t, " s");
+    if (m->best >= 0) { app_cat(t, sizeof t, "  (best "); app_cat_u(t, sizeof t, (unsigned)m->best); app_cat(t, sizeof t, ")"); }
     ntos_font_draw(gc, body, a->content.x + a->content.w - 12 - ntos_font_width(body, t, -1), a->content.y + 14, t, -1, th->text);
     struct ntos_rect nr = new_rect(a);
-    app_button(a, gc, th, &nr, m->state == S_WON ? "You won!" : m->state == S_LOST ? "Try again" : "New game",
+    app_button(a, gc, th, &nr, m->state == S_WON ? (m->new_best ? "New best time!" : "You won!") : m->state == S_LOST ? "Try again" : "New game",
                m->state == S_WON || m->state == S_LOST ? NTOS_UI_DEFAULT : 0);
     struct ntos_rect b = board_rect(a);
     int c = cell_px(a);
