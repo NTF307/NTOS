@@ -69,7 +69,7 @@ void media_inserted(struct blkdev *b);       /* a removable blk was registered: 
 void media_start(void);                     /* VFS + boot volume are up: pick up sticks found during enumeration */
 void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
 int  media_list(struct ntos_media_info *out, int max);
-int  media_eject(const char *mount);
+int  media_eject(const char *mount, uint32_t flags);   /* flags: NTOS_MEDIA_EJECT_CANCEL */
 void diskfs_bootback_start(void);           /* disktest=bootback */
 void diskfs_home_test(int full);              /* disktest=home / homefull */
 void diskfs_floppytest_start(void);          /* disktest=floppy */

@@ -586,6 +586,36 @@ def main():
                     print("      | " + line)
         passed += ok
         failed += not ok
+        # ---- an eject that is cancelled, and one that gives up (no progress): /disk stays mounted and saving works; then a real eject ----
+        for variant, extra, must in (("cancel", "ejcancel ejectstall=6000", [(r"NTOS: bootback ejfail r=0 cancel=0 busy=0 mounted=1 away=0 again=-2", "cancel returned 0, BUSY cleared, /disk still mounted, a second cancel finds nothing running"),
+                                                                             (r"NTOS: media: eject of the NTOS disk was cancelled", "cancel logged")]),
+                                     ("timeout", "ejtimeout ejectstall=4000 ejecttimeout=800", [(r"NTOS: bootback ejfail r=0 cancel=-99 busy=0 mounted=1 away=0 again=-2", "gave up by itself: BUSY cleared, /disk still mounted"),
+                                                                                              (r"NTOS: media: eject of the NTOS disk gave up", "give-up logged")])):
+            fj_img = Path(tmp) / f"usb-bootej{variant}.img"
+            qemutest.with_cmdline(img, "console=1 disktest=bootback homesave bootejt " + extra, fj_img)
+
+            def fail_script(m, fj_img=fj_img):
+                time.sleep(1.0)
+                m.cmd("device_del bootstick", 1.0)
+                time.sleep(4.0)
+                m.cmd(f"drive_add 0 if=none,id=stick4,format=raw,file={fj_img},snapshot=on", 0.5)
+                m.cmd("device_add usb-storage,bus=xhci.0,drive=stick4,id=bootstick4", 1.0)
+                time.sleep(4.0)
+
+            qemutest.SNAPSHOT = "on"
+            text, err = qemutest.boot("bios-usb", fj_img, 2, 180, tmp, lambda t: "bootback restored" in t or "bootback FAIL" in t or "PANIC" in t,
+                                      False, f"usb-bootej{variant}", script=(r"NTOS: bootback ejected", fail_script))
+            need = must + [(r"NTOS: bootback afterfail ok", "a save after the failed eject reached /disk"),
+                           (r"NTOS: bootback ejected r=0 listed=1", "the next eject went through"), (r"NTOS: bootback restored ok", "queued saves reached the stick after the re-plug")]
+            missing = [what for rx, what in need if not re.search(rx, text)]
+            ok = not missing and "PANIC" not in text and "bootback FAIL" not in text
+            print(f"{'PASS' if ok else 'FAIL'}  usb-bootej{variant}-bios-usb " + (f"ok: NTOS disk eject {variant}: /disk stayed, saving went on, a later eject worked" if ok else "missing: " + ", ".join(missing)))
+            if not ok:
+                for line in text.splitlines():
+                    if "bootback" in line or "media" in line or "persist" in line or "panic" in line.lower():
+                        print("      | " + line)
+            passed += ok
+            failed += not ok
         # ---- the same with the desktop running: the NTOS disk coming back shows its toast (the eject itself happens before the
         #      desktop is up, so only the "back" toast is checked) ----
         eg_img = Path(tmp) / "usb-bootejt-gui.img"

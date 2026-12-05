@@ -366,7 +366,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         if (r < 0) return r;
         if (r >= (int)sizeof mp) return -NTOS_ENOENT;                  /* too long to be a mount point we list */
         mp[sizeof mp - 1] = 0;
-        return media_eject(mp);
+        return media_eject(mp, (uint32_t)a1);
     }
     case SYS_PROC_LIST: {
         int max = (int)a1;

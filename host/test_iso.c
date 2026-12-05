@@ -2,6 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Hosted test of fs/iso9660: lists an ISO image (every file read and checksummed), or fuzzes it.
  *   test_iso list <image>                       prints "<path> <size> <crc32>" for every file, "<path>/" for directories, then "label=<l>"
+ *                                               and the El Torito catalog ("boot=none <rc>" or "boot=<platform> <media> <sectors> <block> <bootable> <seg>" per entry)
  *   test_iso fuzz <image> <seed> <iterations>   mutate, mount, walk, read: must never crash or hang */
 #define _CRT_SECURE_NO_WARNINGS
 #include "../fs/iso9660/iso9660.h"
@@ -85,6 +86,13 @@ static int walk_volume(FILE *out, int quiet)
     struct walk w = { &v, "", 0, 20000, 0, out };
     walk_dir(&w, v.root_extent, v.root_size);
     if (out) fprintf(out, "label=%s\n", v.label);
+    struct iso_boot bi;
+    int br = iso_boot_info(&v, &bi);
+    if (out) {
+        if (br) fprintf(out, "boot=none %d\n", br);
+        for (int i = 0; br == 0 && i < bi.count; i++)
+            fprintf(out, "boot=%d %d %d %u %u %u\n", bi.e[i].platform, bi.e[i].media, bi.e[i].sectors, bi.e[i].image_block, bi.e[i].bootable, bi.e[i].load_seg);
+    }
     return 0;
 }
 
