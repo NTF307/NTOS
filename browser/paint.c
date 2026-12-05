@@ -217,6 +217,21 @@ static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
     }
 }
 
+static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int depth);
+
+/* Paint order of the children: positioned boxes with a negative z-index, in-flow content, floats, then positioned boxes (by z-index). */
+static int paint_class(const struct b_box *c)
+{
+    if (c->pos) return (c->style && c->style->z_index < 0) ? 0 : 3;
+    return (c->flags & BF_FLOAT) ? 2 : 1;
+}
+
+static void paint_children(struct pctx *p, const struct b_box *b, int cx, int cy, int depth)
+{
+    for (int pass = 0; pass < 4; pass++)
+        for (const struct b_box *c = b->first; c; c = c->next) if (paint_class(c) == pass) paint_box(p, c, cx, cy, depth + 1);
+}
+
 static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int depth)
 {
     struct ntos_gc *gc = p->gc;
@@ -254,17 +269,13 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
             if (!onscreen) return;
             struct ntos_rect pr = { ax + b->bor[3], ay + b->bor[0], b->w - b->bor[3] - b->bor[1], b->h - b->bor[0] - b->bor[2] };
             struct ntos_rect old = ntos_gc_push_clip(gc, &pr);
-            if (depth < PDEPTH) {
-                for (const struct b_box *c = b->first; c; c = c->next) if (!(c->flags & BF_FLOAT)) paint_box(p, c, cx, cy, depth + 1);
-                for (const struct b_box *c = b->first; c; c = c->next) if (c->flags & BF_FLOAT) paint_box(p, c, cx, cy, depth + 1);
-            }
+            if (depth < PDEPTH) paint_children(p, b, cx, cy, depth);
             ntos_gc_restore_clip(gc, old);
             return;
         }
     }
     if (depth >= PDEPTH) return;
-    for (const struct b_box *c = b->first; c; c = c->next) if (!(c->flags & BF_FLOAT)) paint_box(p, c, cx, cy, depth + 1);
-    for (const struct b_box *c = b->first; c; c = c->next) if (c->flags & BF_FLOAT) paint_box(p, c, cx, cy, depth + 1);
+    paint_children(p, b, cx, cy, depth);
 }
 
 static const struct b_style *canvas_style(const struct b_layout *L, uint32_t *bg)
@@ -333,10 +344,10 @@ static const struct b_box *hit_rec(const struct b_box *b, int ox, int oy, int px
      * remember the best (last) hit while scanning forwards. */
     const struct b_box *best = 0;
     int bx = 0, by = 0;
-    for (int pass = 0; pass < 2 && !best; pass++) {
+    static const int order[4] = { 3, 2, 1, 0 };                  /* topmost paint class first */
+    for (int pass = 0; pass < 4 && !best; pass++) {
         for (const struct b_box *c = b->first; c; c = c->next) {
-            int fl = (c->flags & BF_FLOAT) != 0;
-            if (fl != (pass == 0)) continue;
+            if (paint_class(c) != order[pass]) continue;
             int tx, ty;
             const struct b_box *h = hit_rec(c, cx, cy, px, py, depth + 1, &tx, &ty);
             if (h) { best = h; bx = tx; by = ty; }

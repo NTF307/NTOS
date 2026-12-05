@@ -42,5 +42,9 @@ struct ntos_netdev {
 int  netdev_register(struct ntos_netdev *dev);
 void netdev_rx(struct ntos_netdev *dev, const void *frame, size_t len); /* any context; stack copies */
 void netdev_link_changed(struct ntos_netdev *dev, bool up, uint32_t speed_mbps);
+/* Hot-unplug (USB NICs): take a registered device away. dev must not be used after this returns: the stack no longer calls its
+ * xmit (an xmit in flight has finished), netdev_rx for it is ignored, and if it carried the stack the stack moves to the next
+ * device with link up (DHCP restarts there) or waits for one. Call from a thread that may sleep. */
+void netdev_unregister(struct ntos_netdev *dev);
 
 #endif

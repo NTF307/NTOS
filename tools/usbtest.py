@@ -39,8 +39,16 @@ devs = USB_DEVS
 _orig_machine_args = qemutest.machine_args
 
 
+NET_DEVS = ["usb-net-as-the-only-nic"]                       # marker: the machine's NIC is a CDC-ECM adapter behind qemu-xhci instead of the e1000
+
+
 def machine_args_usb(*a, **kw):
-    return _orig_machine_args(*a, **kw) + devs
+    args = _orig_machine_args(*a, **kw)
+    if devs is NET_DEVS:
+        i = args.index("e1000,netdev=n0")
+        args[i:i + 1] = ["qemu-xhci,id=xhci", "-device", "usb-net,bus=xhci.0,id=unet,netdev=n0"]
+        return args
+    return args + devs
 
 
 def script(m):
@@ -205,6 +213,30 @@ def usb11_cases(tmp, img, which=("uhci", "ohci")):
         failed += not ok
     BUS = "xhci.0"
     return passed, failed
+
+
+def net_check(text):
+    need = [
+        (r"NTOS: usb net ok port=\d+ dev=\w+:\w+ eth0 mac=", "adapter enumerated as eth0"),
+        (r"NTOS: net: using eth0, starting DHCP", "stack bound to the USB adapter"),
+        (r"(?s)NTOS: net ok ip=10\.0\.2\.15.*NTOS: net: eth0 removed", "DHCP worked over USB, then unplug seen"),
+        (r"(?s)NTOS: net: eth0 removed.*NTOS: usb net ok port=\d+ dev=\w+:\w+ eth0 mac=", "plugged in again under the freed name"),
+        (r"(?s)NTOS: net: eth0 removed.*NTOS: net: using eth0, starting DHCP.*NTOS: net ok ip=10\.0\.2\.15", "DHCP worked again after the replug"),
+        (r"(?m)^alive-after-replug\s*$", "shell still alive afterwards"),
+    ]
+    missing = [what for rx, what in need if not re.search(rx, text)]
+    if "NTOS stopped" in text or "PANIC" in text:
+        missing.append("kernel panic")
+    return (not missing), ("ok: DHCP over usb-net, unplug, replug, DHCP again" if not missing else "missing: " + ", ".join(missing))
+
+
+def net_script(m):
+    time.sleep(1.0)
+    m.cmd("device_del unet", 1.0)                 # hot-unplug the only NIC
+    time.sleep(3.0)
+    m.cmd("device_add usb-net,bus=xhci.0,id=unet2,netdev=n0", 1.0)                 # and plug a new one in
+    time.sleep(8.0)
+    m.type("echo alive-after-replug\n")
 
 
 def main():
@@ -460,7 +492,24 @@ def main():
         p, f = usb11_cases(tmp, img)
         passed += p
         failed += f
+        # ---- USB Ethernet (CDC-ECM): the adapter is the machine's only NIC ----
+        devs = NET_DEVS
+        for kind in ("bios-hdd", "uefi"):
+            label = f"usb-net-{kind}"
+            text, err = qemutest.boot(kind, shell_img, 2, 120, tmp, lambda t: "alive-after-replug" in t or "PANIC" in t,
+                                      False, label, script=(r"NTOS: net ok ip=", net_script))
+            ok, why = net_check(text)
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            if not ok:
+                for line in text.splitlines():
+                    if "usb" in line.lower() or "net" in line.lower() or "panic" in line.lower():
+                        print("      | " + line)
+                if err.strip():
+                    print("      qemu: " + err.strip()[:300])
+            passed += ok
+            failed += not ok
         devs = []
+        qemutest.machine_args = machine_args_usb
         qemutest.machine_args = _orig_machine_args                  # these boot FROM the stick: the machine kinds define it
         bs_img = Path(tmp) / "usb-bootstick.img"
         qemutest.with_cmdline(img, "console=1", bs_img)

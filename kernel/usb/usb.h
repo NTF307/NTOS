@@ -50,6 +50,8 @@ struct usb_pipe {
     volatile uint32_t sync_len;   /* usb_bulk(): result of the transfer */
     volatile int sync_status;
     volatile int sync_done;
+    uint8_t  cc;                  /* controller completion code of the last transfer (diagnostics) */
+    uint8_t  defer_kick;          /* isochronous: queue without telling the controller (usb_pipe_kick follows once the ring is full) */
 };
 
 struct usb_hc;
@@ -68,6 +70,8 @@ struct usb_hc_ops {
     void (*poll)(struct usb_hc *hc);
     /* queue one isochronous transfer (one service interval of data) of len bytes at physical address phys, ASAP after the last */
     int (*isoch)(struct usb_pipe *p, paddr_t phys, uint32_t len);
+    /* ring the doorbell of a pipe whose transfers were queued with defer_kick set */
+    void (*kick)(struct usb_pipe *p);
     /* drop the endpoint from the controller and free its ring */
     void (*pipe_close)(struct usb_pipe *p);
 };
@@ -134,9 +138,11 @@ int  usb_bind(struct usb_dev *d);             /* after SET_CONFIGURATION: probe,
 void usb_unbind(struct usb_dev *d);           /* before the device goes away: disconnect every bound driver */
 
 /* HID class driver */
+void usb_ecm_register(void);                  /* CDC Ethernet (ECM) -> ntos_netdev */
 void usb_msc_register(void);                  /* mass storage (Bulk-Only Transport + SCSI) -> block devices "usb0".. */
 int  usb_probing(void);                       /* 1 while the controllers are still doing their first port scans */
 void usb_hid_register(void);
+void usb_audio_register(void);                /* USB Audio Class 1 output */
 void usb_hid_poll(void);                      /* key repeat; call every few ms from the controller thread */
 
 #endif
