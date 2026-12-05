@@ -105,6 +105,11 @@ enum ntos_syscall {
     SYS_DEV_LIST      = 0x48,  /* (struct ntos_dev_info *out, int max) -> count: PCI devices (and their drivers), disks */
     SYS_PROC_LIST     = 0x49,  /* (struct ntos_proc_info *out, int max) -> count. Entry 0 is the idle time (pid 0,
                                   "idle", cpu_ms summed over every CPU), then every process. Task manager, `ps` */
+    SYS_MEDIA_LIST    = 0x4A,  /* (struct ntos_media_info *out, int max) -> count: removable media (USB sticks, card-reader slots), oldest first.
+                                  Media removed in the last ~30 s stay listed with NTOS_MEDIA_GONE so the shell can name them in a toast */
+    SYS_MEDIA_EJECT   = 0x4B,  /* (const char *mount, e.g. "/usb") -> 0: flushes, unmounts and releases the medium ("safe to remove").
+                                  Only mount points SYS_MEDIA_LIST reports; -ENOENT otherwise. The medium is not mounted again until it is
+                                  unplugged and plugged in again */
     SYS_INPUT_CONFIG  = 0x47,  /* (const struct ntos_input_config *set or NULL, struct ntos_input_config *get or NULL)
                                   -> 0: pointer speed, acceleration, left-handed buttons, scroll direction */
 
