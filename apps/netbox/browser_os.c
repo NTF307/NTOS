@@ -80,6 +80,8 @@ static long w_recv(void *ctx, int h, void *buf, size_t len)
 }
 
 struct gctx { struct b_resp *r; size_t max, cap; int big; };
+static volatile unsigned long dl_got, dl_total;         /* progress of the download in flight (worker writes, UI reads) */
+static volatile int dl_active;
 
 static int g_headers(void *u, const struct http_hdrs *h)
 {
@@ -91,6 +93,11 @@ static int g_headers(void *u, const struct http_hdrs *h)
     if ((v = http_hdr_get(h, "content-type"))) snprintf(g->r->ctype, sizeof g->r->ctype, "%s", v);
     if ((v = http_hdr_get(h, "content-encoding"))) snprintf(g->r->encoding, sizeof g->r->encoding, "%s", v);
     if ((v = http_hdr_get(h, "location"))) snprintf(g->r->location, sizeof g->r->location, "%s", v);
+    if (dl_active && (v = http_hdr_get(h, "content-length"))) {
+        unsigned long t = 0;
+        for (; *v >= '0' && *v <= '9'; v++) t = t * 10 + (unsigned long)(*v - '0');
+        dl_total = t;
+    }
     return 0;
 }
 
@@ -111,6 +118,7 @@ static int g_body(void *u, const void *d, size_t n)
     memcpy(r->data + r->len, d, n);
     r->len += n;
     r->data[r->len] = 0;
+    if (dl_active) dl_got = (unsigned long)r->len;
     return 0;
 }
 
@@ -243,7 +251,16 @@ static void dl_report(const char *fmt, const char *a1, unsigned long n)
     qpush(&ev);
 }
 
+static void do_download2(const char *url);
 static void do_download(const char *url)
+{
+    dl_got = dl_total = 0;
+    dl_active = 1;
+    do_download2(url);
+    dl_active = 0;
+}
+
+static void do_download2(const char *url)
 {
     struct ntos_stat st;
     const char *dir = sys_stat("/disk", &st) == 0 ? "/disk" : 0;      /* never /config: a page could plant a file the system reads at boot */
@@ -251,7 +268,7 @@ static void do_download(const char *url)
     struct b_resp r;
     memset(&r, 0, sizeof r);
     cancel_flag = 0;
-    if (w_get(0, url, DL_MAX, &r) < 0) { dl_report("Not saved: %s", r.err[0] ? r.err : "download failed", 0); return; }
+    if (w_get(0, url, DL_MAX, &r) < 0) { dl_report("Not saved: %s", cancel_flag ? "cancelled" : r.err[0] ? r.err : "download failed", 0); return; }
     if (r.status < 200 || r.status >= 300) { free(r.data); dl_report("Not saved: the server answered %s %lu", "", (unsigned long)r.status); return; }
     char name[48], path[96];
     dl_name(url, name, sizeof name);
@@ -379,6 +396,13 @@ static void be_toggle(void *ctx, uint32_t node, int w, int h)
     post(&j);
 }
 
+static int be_dl_progress(void *ctx, unsigned long *got, unsigned long *total)
+{
+    (void)ctx;
+    *got = dl_got; *total = dl_total;
+    return dl_active;
+}
+
 static void be_cancel(void *ctx)
 {
     (void)ctx;
@@ -447,7 +471,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_dl_progress };
 
 int browser_main(int argc, char **argv)
 {

@@ -741,6 +741,19 @@ class MockWeb:
                             b"</select><input type=submit value=Go></form><details><summary>More</summary>"
                             b"<div style=\"height:60px;background:rgb(0,0,255)\"></div></details></body></html>")
                     return
+                if h.path == "/slow.bin":                       # 400 KB trickling out over ~5 s: download progress and Cancel
+                    h.send_response(200)
+                    h.send_header("Content-Type", "application/octet-stream")
+                    h.send_header("Content-Length", "400000")
+                    h.end_headers()
+                    try:
+                        for _ in range(8):
+                            h.wfile.write(b"x" * 50000)
+                            h.wfile.flush()
+                            time.sleep(0.6)
+                    except OSError:
+                        pass
+                    return
                 if h.path == "/login.html" or h.path == "/login":
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
@@ -1196,7 +1209,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,browserscroll,browserdetails,browserselect,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,browserscroll,browserdetails,browserselect,browserdl,browserstart,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1994,6 +2007,92 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser select/summary keys {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdl"):                           # download: progress shows, Esc cancels it, a second one completes
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserdl.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/slow.bin", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shots = {k: ROOT / "build" / "qemu" / f"browserdl-{k}-{kind}.ppm" for k in ("running",)}
+                    state = {"done": False, "seen": 0}
+                    logp = Path(tmp) / f"browserdl-{kind}.log"
+
+                    def waitlog(pat, secs=60, n=1):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M)) >= n:
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, shots=shots, state=state):
+                        if waitlog("NTOS: browser error"):
+                            time.sleep(0.5)
+                            m.cmd("sendkey ctrl-s", 0.5)
+                            if waitlog("NTOS: browser download progress", 30):
+                                state["seen"] = 1
+                                m.screendump(shots["running"])
+                                m.cmd("sendkey esc", 0.5)
+                                if waitlog("NTOS: browser download Not saved: cancelled", 20):
+                                    state["seen"] = 2
+                                    m.cmd("sendkey ctrl-s", 0.5)
+                                    if waitlog("NTOS: browser download saved", 40):
+                                        state["seen"] = 3
+                                        m.cmd("sendkey ctrl-s", 0.5)
+                                        if waitlog("NTOS: browser download progress", 30, 3):
+                                            m.move_abs(897, 697)                  # the Cancel button in the status line
+                                            time.sleep(0.4)
+                                            m.click()
+                                            if waitlog("NTOS: browser download Not saved: cancelled", 20, 2):
+                                                state["seen"] = 4
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 180, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserdl-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        info = {0: "the error page / download did not start", 1: "no download progress or Esc did not cancel it", 2: "the download after the cancel did not complete", 3: "the Cancel button did not cancel"}.get(state["seen"], "")
+                        ok = state["seen"] == 4
+                        if ok: info = "progress shown while downloading, Esc cancelled it, a second download completed, the Cancel button cancelled a third"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser download cancel {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserstart"):                        # no start URL: the bookmarks are listed under the address box, a click opens one
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserstart.img"
+                with_cmdline(IMG, f"browsertest=bookmarks:http://10.0.2.2:{mock.port}/scrollbox.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    shot = ROOT / "build" / "qemu" / f"browserstart-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserstart-{kind}.log"
+
+                    def drive(m, shot=shot, state=state):
+                        time.sleep(1.5)
+                        m.screendump(shot)
+                        m.move_abs(400, 238)                          # first bookmark row
+                        time.sleep(0.5)
+                        m.click()
+                        end = time.time() + 30
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserstart-{kind}", script=(r"NTOS: browser start page", drive), cpu="max")
+                    hit = [h for h in mock.hits if h.startswith("/scrollbox.html")]
+                    ok = state["done"] and bool(hit) and "NTOS: browser navigate" in text
+                    info = "bookmark listed on the start page and opened by a click (GET /scrollbox.html)" if ok else "the bookmark click did not load its page (hits %r)" % mock.hits
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser start page bookmarks {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

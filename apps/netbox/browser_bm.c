@@ -15,7 +15,7 @@
 #define STORE    "bookmarks"
 
 struct bm {
-    int n, open, hover;
+    int n, open, hover, start_hover;
     struct { char url[BM_URL], title[BM_TITLE]; } e[BM_MAX];
 };
 
@@ -191,5 +191,48 @@ int bm_key(struct app *a, const struct ntos_event *e)
 {
     struct bm *m = get(a, 0);
     if (m && m->open && e->key == KEY_ESC) { m->open = 0; app_invalidate(a); return 1; }
+    return 0;
+}
+
+/* ---- the start page: when no page is shown, the bookmarks are listed under the address box ------------------------------ */
+#define ST_ROW 26
+#define ST_TOP 84
+static struct ntos_rect st_row(const struct ntos_rect *pr, int i)
+{
+    int w = pr->w - 40 < 480 ? pr->w - 40 : 480;
+    return ntos_rect_make(pr->x + (pr->w - w) / 2, pr->y + ST_TOP + 28 + i * ST_ROW, w, ST_ROW);
+}
+
+void bm_start_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr)
+{
+    struct bm *m = get(a, 1);
+    const struct ntos_font *fui = ntos_font_get(NTOS_FONT_UI);
+    struct ntos_rect h = st_row(pr, -1);
+    ntos_font_draw(gc, fui, h.x + 8, h.y + 4, "Bookmarks", -1, th->text_dim);
+    if (!m || !m->n) { ntos_font_draw(gc, fui, h.x + 8, h.y + 4 + ST_ROW, "None yet: press Ctrl+D on a page to add it.", -1, th->text_dim); return; }
+    for (int i = 0; i < m->n && st_row(pr, i).y + ST_ROW <= pr->y + pr->h; i++) {
+        struct ntos_rect r = st_row(pr, i);
+        if (i == m->start_hover) ntos_fill_rect(gc, &r, th->surface_alt);
+        struct ntos_rect clip = ntos_rect_make(r.x, r.y, r.w - 4, r.h), old = ntos_gc_push_clip(gc, &clip);
+        ntos_font_draw(gc, fui, r.x + 8, r.y + (r.h - fui->ascent - fui->descent) / 2, m->e[i].title[0] ? m->e[i].title : m->e[i].url, -1, th->accent);
+        ntos_gc_restore_clip(gc, old);
+    }
+}
+
+/* Mouse over the start page list: hover highlight, a click opens the bookmark. Returns 1 when the event was used. */
+int bm_start_mouse(struct app *a, const struct ntos_event *e, const struct ntos_rect *pr)
+{
+    struct bm *m = get(a, 1);
+    if (!m || !ntos_rect_contains(pr, e->x, e->y)) return 0;
+    int hit = -1;
+    for (int i = 0; i < m->n; i++) { struct ntos_rect r = st_row(pr, i); if (r.y + ST_ROW > pr->y + pr->h) break; if (ntos_rect_contains(&r, e->x, e->y)) { hit = i; break; } }
+    if (e->type == NTOS_EV_MOUSE_MOVE) { if (hit != m->start_hover) { m->start_hover = hit; app_invalidate(a); } return 0; }
+    if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT && hit >= 0) {
+        char url[BM_URL];
+        snprintf(url, sizeof url, "%s", m->e[hit].url);
+        B(a)->focus = F_PAGE;
+        br_navigate(a, url, 0, 1, -1, 0);
+        return 1;
+    }
     return 0;
 }
