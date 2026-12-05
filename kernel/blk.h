@@ -84,6 +84,7 @@ void diskfs_config_test(void);        /* disktest=config: /config survives a reb
 void diskfs_cdtest(void);
 void diskfs_configq_test(void);       /* disktest=configq: /config saves queued when the power goes */
 void diskfs_mmcio_start(void);        /* disktest=mmcio: write + verify on a scratch SD card */
+void diskfs_blkbench_start(void);       /* disktest=blkbench: verify + sequential read throughput on a scratch virtio-blk / NVMe disk */
 void diskfs_ahcihot_start(void);       /* disktest=ahcihot: hot-plug path of the AHCI driver, simulated unplug/plug of sata1 */
 void diskfs_usbhot_start(void);       /* disktest=usbhot: verify every USB medium that shows up (card insertion test) */
 void diskfs_usbmulti_start(void);     /* disktest=usbmulti: write/verify on every scratch USB block device (LUNs, 4K sectors) */

@@ -1,16 +1,21 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* NVMe (PCI class 01:08:02) controllers: polled, one admin queue pair and one I/O queue pair of 64 entries, namespace 1,
- * 512-byte logical blocks only. Interrupts stay masked. Transfers (up to 64 KiB) go through a bounce buffer described
+ * 512-byte logical blocks only. Transfers (up to 64 KiB) go through a bounce buffer described
  * by PRP1 + PRP2 (or a PRP list), so callers' buffers need not be physically contiguous. Every wait has a timeout.
- * Serialised by blk.c's mutex. */
+ * Serialised by blk.c's mutex.
+ * I/O completions raise an interrupt (one vector: MSI-X, MSI or INTx, whichever irq_register finds); the handler reaps the
+ * completion and wakes the sleeping requester. The admin queue (set-up only), the panic dump (interrupts off), the time before the
+ * scheduler, a failed irq_register, "blkpoll" on the command line and an interrupt that does not arrive all fall back to polling. */
 #include <ntos/driver.h>
 #include <string.h>
+#include "../../kernel/kernel.h"
 #include "../../kernel/blk.h"
 
 #define R_CAP    0x00
 #define R_VS     0x08
 #define R_INTMS  0x0C
+#define R_INTMC  0x10
 #define R_CC     0x14
 #define R_CSTS   0x1C
 #define R_AQA    0x24
@@ -38,6 +43,12 @@ struct nvme_ctrl {
     uint8_t *buf;  paddr_t buf_p;       /* bounce buffer */
     uint64_t *prpl; paddr_t prpl_p;     /* PRP list page (entries for pages 2..16) */
     uint16_t cid;
+    struct waitq wq;                    /* guards the I/O completion hand-off below; the requester sleeps here */
+    volatile uint8_t irq;               /* completion interrupts in use */
+    volatile uint8_t waiting;           /* an I/O command is in flight and its requester sleeps: the handler may reap it */
+    volatile uint8_t done;              /* ... and its completion was reaped */
+    volatile int status;
+    volatile uint32_t irqs;
 };
 
 static struct nvme_ctrl ctrls[2];
@@ -56,7 +67,61 @@ static int wait_rdy(struct nvme_ctrl *c, uint32_t want, uint32_t ms)
     return 0;
 }
 
-/* submits one 64-byte command (dw[0..15]) and polls for its completion. 0 = success, else the status field or -1 on timeout */
+/* the next completion of q, if there is one (caller serialises: wq.lock for the I/O queue once interrupts are on) */
+static int reap(struct nvme_q *q, int *status)
+{
+    volatile uint32_t *cqe = (volatile uint32_t *)(q->cq + (size_t)q->head * 16);
+    uint32_t d3 = cqe[3];
+    if (((d3 >> 16) & 1) != q->phase) return 0;
+    q->head = (q->head + 1) % QD;
+    if (q->head == 0) q->phase ^= 1;
+    mmio_write32(q->db_cq, 0, q->head);
+    *status = (int)((d3 >> 17) & 0x7FFF);                                   /* status code type + code; 0 = success */
+    return 1;
+}
+
+static void nvme_irq(void *ctx)
+{
+    struct nvme_ctrl *c = ctx;
+    spin_lock(&c->wq.lock);
+    c->irqs++;
+    int st;
+    if (c->waiting && !c->done && reap(&c->io, &st)) { c->status = st; c->done = 1; waitq_wake_all(&c->wq); }
+    spin_unlock(&c->wq.lock);
+}
+
+static int can_sleep(void)                                                  /* a thread with interrupts on: not the panic dump, not early boot */
+{
+    uint64_t fl;
+    __asm__ volatile("pushfq; popq %0" : "=r"(fl));
+    return (fl & 0x200) && cpu_self() && current();
+}
+
+/* an I/O command whose requester sleeps until the completion interrupt (polling slices as a safety net) */
+static int wait_irq(struct nvme_ctrl *c, struct nvme_q *q, uint32_t ms)
+{
+    uint64_t t0 = time_ms();
+    for (;;) {
+        int st = 0, got = 0, timed_out = 0;
+        spin_lock(&c->wq.lock);
+        if (c->done) { got = 1; st = c->status; }
+        else {
+            timed_out = waitq_wait_timeout(&c->wq, 100);
+            if (c->done) { got = 1; st = c->status; }
+            else if (timed_out && reap(q, &st)) { got = 1; c->irq = 0; }   /* completed without an interrupt */
+        }
+        if (got) c->waiting = 0;
+        spin_unlock(&c->wq.lock);
+        if (got) {
+            if (!c->irq) kprintf("NTOS: nvme: %s: completion interrupt missing, polling\n", c->blk.name);
+            return st;
+        }
+        if (time_ms() - t0 > ms) { spin_lock(&c->wq.lock); c->waiting = 0; spin_unlock(&c->wq.lock); return -1; }
+        if (mmio_read32(c->regs, R_CSTS) & CSTS_CFS) { spin_lock(&c->wq.lock); c->waiting = 0; spin_unlock(&c->wq.lock); return -1; }
+    }
+}
+
+/* submits one 64-byte command (dw[0..15]) and waits for its completion. 0 = success, else the status field or -1 on timeout */
 static int submit(struct nvme_ctrl *c, struct nvme_q *q, const uint32_t *dw, uint32_t ms)
 {
     uint32_t *sqe = (uint32_t *)(q->sq + (size_t)q->tail * 64);
@@ -65,6 +130,13 @@ static int submit(struct nvme_ctrl *c, struct nvme_q *q, const uint32_t *dw, uin
     sqe[0] = (sqe[0] & 0xFFFFu) | (uint32_t)cid << 16;
     __asm__ volatile("" ::: "memory");
     q->tail = (q->tail + 1) % QD;
+    if (q == &c->io && c->irq && can_sleep()) {                              /* sleep until the interrupt */
+        spin_lock(&c->wq.lock);
+        c->done = 0; c->waiting = 1;
+        spin_unlock(&c->wq.lock);
+        mmio_write32(q->db_sq, 0, q->tail);
+        return wait_irq(c, q, ms);
+    }
     mmio_write32(q->db_sq, 0, q->tail);
     uint64_t t0 = time_ms();
     for (;;) {
@@ -157,7 +229,7 @@ static int setup(struct nvme_ctrl *c, struct ntos_pci_dev *pd)
     uint32_t to_ms = (uint32_t)((cap >> 24) & 0xFF) * 500 + 500;
     if (!(cap & (1ull << 37))) { kprintf("NTOS: nvme: no NVM command set\n"); return -1; }
     if (((cap >> 48) & 0xF) > 0) { kprintf("NTOS: nvme: needs 4 KiB pages\n"); return -1; }   /* CAP.MPSMIN > 0 */
-    (void)pd;
+    if (!cmdline_has("blkpoll") && irq_register(pd, nvme_irq, c) == 0) c->irq = 1;
     mmio_write32(r, R_INTMS, 0xFFFFFFFFu);
     if (mmio_read32(r, R_CC) & CC_EN) {                                      /* firmware left it running: stop it first */
         mmio_write32(r, R_CC, mmio_read32(r, R_CC) & ~CC_EN);
@@ -188,12 +260,13 @@ static int setup(struct nvme_ctrl *c, struct ntos_pci_dev *pd)
 
     memset(dw, 0, sizeof dw);                                                /* Create I/O completion queue 1, then submission queue 1 */
     dw[0] = 0x05; dw[6] = (uint32_t)c->io.cq_p; dw[7] = (uint32_t)(c->io.cq_p >> 32);
-    dw[10] = (QD - 1) << 16 | 1; dw[11] = 1;                                 /* physically contiguous, interrupts disabled */
+    dw[10] = (QD - 1) << 16 | 1; dw[11] = c->irq ? 3 : 1;                    /* physically contiguous; interrupts enabled (vector 0) when irq_register worked */
     if (submit(c, &c->adm, dw, 3000)) { kprintf("NTOS: nvme: create CQ failed\n"); return -1; }
     memset(dw, 0, sizeof dw);
     dw[0] = 0x01; dw[6] = (uint32_t)c->io.sq_p; dw[7] = (uint32_t)(c->io.sq_p >> 32);
     dw[10] = (QD - 1) << 16 | 1; dw[11] = 1u << 16 | 1;                      /* CQID 1, physically contiguous */
     if (submit(c, &c->adm, dw, 3000)) { kprintf("NTOS: nvme: create SQ failed\n"); return -1; }
+    if (c->irq) mmio_write32(r, R_INTMC, 1);                                 /* pin / MSI based vectors are unmasked now (unused with MSI-X) */
     return 0;
 }
 
@@ -204,6 +277,7 @@ static int nvme_probe(struct ntos_pci_dev *pd)
     pci_write32(pd, 4, pci_read32(pd, 4) | 0x6);
     struct nvme_ctrl *c = &ctrls[nctrls];
     memset(c, 0, sizeof *c);
+    c->wq = (struct waitq)WAITQ_INIT;
     c->regs = mmio_map(pd->bar[0], pd->bar_size[0] >= 0x2000 ? pd->bar_size[0] : 0x4000);
     if (!c->regs) return -1;
     if (setup(c, pd)) return -1;
@@ -213,6 +287,7 @@ static int nvme_probe(struct ntos_pci_dev *pd)
     c->blk.name[0] = 'n'; c->blk.name[1] = 'v'; c->blk.name[2] = 'm'; c->blk.name[3] = 'e';
     c->blk.name[4] = (char)('0' + nctrls); c->blk.name[5] = 0;
     if (blk_register(&c->blk)) return -1;
+    kprintf("NTOS: nvme: %s completes by %s\n", c->blk.name, c->irq ? "interrupt" : "polling");
     nctrls++;
     return 0;
 }
