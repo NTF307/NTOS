@@ -228,6 +228,12 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     long select popups, bookmarks on the start page and download progress make everyday pages work better now;
     JavaScript needs a plug-in design first (an add-on cannot load code into the browser today), so e1 writes a
     one-page design note and the decision waits for it.
+58. **JavaScript: a separate qjs process on an add-on disk, talking to the browser over pipes** (e1's option a, over
+    linking QuickJS into a bigger browser binary). The script process holds no cookies, TLS state or sockets, so
+    an engine bug cannot leak logins and a runaway script only kills that process; the browser stays one build
+    and the main floppy only gets the small protocol side. Cost: a mirror DOM in JS and round trips for layout
+    reads. First milestone: menus/tabs/show-hide scripts (classes, attributes, clicks, timers), with a watchdog.
+    Scheduled after the browser6 bundle; it replaces decision 34's "stays an idea".
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):

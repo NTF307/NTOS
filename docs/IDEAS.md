@@ -25,7 +25,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **planned** overflow-x scrolling. **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
 - **idea** multi-column, inline SVG, real gradients, details/summary toggle.
 - **idea** Bookmarks on the start page; bookmark import/export; download progress/cancel; Content-Disposition names.
-- **idea** JavaScript: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
+- **planned** JavaScript add-on (decision 58): qjs process over pipes, mirror DOM, watchdog; M1 = classes,
+  attributes, clicks, timers (ntos-e1, after browser6). Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
   LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
   lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still
   not work. Alternative idea: a tiny custom JS subset interpreter.
