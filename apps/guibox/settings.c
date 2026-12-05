@@ -13,10 +13,11 @@
 #include "../../gui/logo.h"
 #include "../../gui/app/wallpaper.h"
 #include "../../lib/include/pwhash.h"
+#include "../../gui/app/addon.h"
 
-enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_LOCK, P_ABOUT, P_COUNT };
+enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_LOCK, P_ADDONS, P_ABOUT, P_COUNT };
 static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
-                                            "Devices", "Lock screen", "About" };
+                                            "Devices", "Lock screen", "Add-ons", "About" };
 
 /* layout ids are the kernel's (kernel/keymap.c) */
 static const struct { const char *id, *label; } KB[] = {
@@ -31,6 +32,7 @@ enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WA
 #define SIDE_W 184
 #define SIDE_ROW 38
 
+#define ADD_MAX 8
 #define THUMB_W 88
 #define THUMB_H 50
 struct st {
@@ -61,6 +63,9 @@ struct st {
     struct ntos_dev_info dev[NTOS_DEV_MAX]; int ndev;
     int16_t drow[NTOS_DEV_MAX + NTOS_DEVGRP_COUNT]; int ndrow, dscroll;
     char devmsg[96];
+    /* add-ons: packages found on disks (and their paths), the installed ones, one install waiting for tick */
+    struct addon_info ad[ADD_MAX], ai[ADD_MAX]; char adp[ADD_MAX][FS_PATH_MAX]; int nad, nai, a_keep, a_pending, aerr;
+    uint64_t a_scan_at; char amsg[128];
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -607,6 +612,201 @@ static void lock_remove(struct app *a)
     }
     s->lk_has = 0; s->lk_atstart = 0;
     lk_say(a, "Password removed: Enter opens the lock screen.", 0);
+}
+
+/* ---- Add-ons: packages on add-on disks (USB stick, floppy, CD, the boot disk) and the installed ones ---------------- */
+static const char *const ADD_MOUNTS[] = { "/disk", "/floppy", "/cdrom", "/usb", "/usb2", "/usb3", "/usb4" };
+#define ADD_ROW 44
+#define ADD_SHOW 3
+
+static void addons_scan(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_fs *fs = a->env->fs;
+    s->nad = s->nai = 0;
+    if (!fs) return;
+    for (unsigned i = 0; i < sizeof ADD_MOUNTS / sizeof ADD_MOUNTS[0] && s->nad < ADD_MAX; i++) {
+        struct fs_stat st;
+        if (fs->stat(fs->ctx, ADD_MOUNTS[i], &st) || !st.is_dir) continue;
+        s->nad += addon_list_disk(fs, ADD_MOUNTS[i], s->ad + s->nad, s->adp + s->nad, ADD_MAX - s->nad);
+    }
+    s->nai = addon_list_installed(fs, ADDON_ROOT, s->ai, ADD_MAX);
+    s->a_scan_at = app_now(a);
+    app_invalidate(a);
+}
+
+static int addon_installed(struct st *s, const char *name)
+{
+    for (int i = 0; i < s->nai; i++) if (!strcmp(s->ai[i].name, name)) return i;
+    return -1;
+}
+
+static struct ntos_rect ad_row(struct app *a, int i)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 94 + i * ADD_ROW, m.w, ADD_ROW - 4); }
+static struct ntos_rect ai_row(struct app *a, int i)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 260 + i * ADD_ROW, m.w, ADD_ROW - 4); }
+static struct ntos_rect add_btn(struct ntos_rect row) { return ntos_rect_make(row.x + row.w - 112, row.y + (row.h - NTOS_CTRL_H) / 2, 104, NTOS_CTRL_H); }
+static struct ntos_rect add_keep(struct app *a)       { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 418, m.w, 22); }
+
+static void addon_row(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, struct ntos_rect r, const struct addon_info *ai,
+                      const char *where, const char *btn)
+{
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *cf = ntos_font_get(NTOS_FONT_CAPTION);
+    ntos_round_rect(gc, &r, NTOS_CTRL_RADIUS, th->surface, th->border);
+    char t[80] = "";
+    app_cat(t, sizeof t, ai->title);
+    if (ai->version[0]) { app_cat(t, sizeof t, "  "); app_cat(t, sizeof t, ai->version); }
+    ntos_font_draw(gc, f, r.x + 12, r.y + 4, t, -1, th->text);
+    char sz[24], line[200] = "";
+    fs_format_size(ai->payload, sz, sizeof sz);
+    if (where) { app_cat(line, sizeof line, where); app_cat(line, sizeof line, "  -  "); }
+    app_cat(line, sizeof line, sz);
+    if (ai->desc[0]) { app_cat(line, sizeof line, "  -  "); app_cat(line, sizeof line, ai->desc); }
+    struct ntos_rect b = add_btn(r);
+    int w = b.x - r.x - 20;
+    ntos_font_draw(gc, cf, r.x + 12, r.y + r.h - ntos_font_height(cf) - 4, line, ntos_font_fit(cf, line, -1, w), th->text_dim);
+    if (btn) ntos_ui_button(gc, th, &b, btn, app_hot(a, &b) ? NTOS_UI_HOVER : 0);
+}
+
+static void paint_addons(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY);
+    heading(gc, th, m, "Add-ons", "Extra software from add-on disks: USB sticks, floppies, CDs.");
+    ntos_font_draw(gc, f, m->x, m->y + 70, "On disks", -1, th->text_dim);
+    for (int i = 0; i < s->nad && i < ADD_SHOW; i++) {
+        char where[FS_PATH_MAX];
+        fs_dirname(s->adp[i], where, sizeof where);
+        int k = addon_installed(s, s->ad[i].name);
+        const char *btn = s->a_pending == i + 1 ? "Installing..." : k < 0 ? "Install" : strcmp(s->ai[k].version, s->ad[i].version) ? "Update" : "Reinstall";
+        addon_row(a, gc, th, ad_row(a, i), &s->ad[i], where, btn);
+    }
+    if (!s->nad)
+        note(gc, th, m->x, m->y + 98, m->w, "No add-on disk found. NTOS runs from RAM, so you can take the NTOS disk out and put an add-on disk in. "
+                                           "Add-ons are ADDONS/NAME.NPK files on the disk.");
+    ntos_font_draw(gc, f, m->x, m->y + 236, "Installed", -1, th->text_dim);
+    for (int i = 0; i < s->nai && i < ADD_SHOW; i++) addon_row(a, gc, th, ai_row(a, i), &s->ai[i], NULL, "Remove");
+    if (!s->nai) ntos_font_draw(gc, f, m->x, m->y + 264, "None yet.", -1, th->text_dim);
+    if (s->amsg[0]) ntos_font_draw(gc, f, m->x, m->y + 394, s->amsg, ntos_font_fit(f, s->amsg, -1, m->w), s->aerr ? th->danger : th->text_dim);
+    struct ntos_rect c = add_keep(a);
+    ntos_ui_checkbox(gc, th, c.x, c.y, "Copy add-ons to the NTOS disk, so they come back after a restart", s->a_keep ? NTOS_UI_CHECKED : 0);
+}
+
+/* the boot-time list in /config/addons.conf: name=package path (empty value: removed) */
+static void addon_record(struct app *a, const char *name, const char *path)
+{
+    if (a->env->pref_set) a->env->pref_set(a->env->ctx, "addons", name, path);
+}
+
+static void addon_do_install(struct app *a, int i)
+{
+    struct st *s = ST(a);
+    const struct app_fs *fs = a->env->fs;
+    struct addon_info ai;
+    char bad[64], src[FS_PATH_MAX];
+    memcpy(src, s->adp[i], sizeof src);
+    int r = addon_install(fs, a->env->realloc, a->env->ctx, src, ADDON_ROOT, &ai, bad, sizeof bad);
+    s->aerr = r < 0;
+    if (r < 0) {
+        app_copy(s->amsg, sizeof s->amsg, "Could not install: ");
+        app_cat(s->amsg, sizeof s->amsg, r == -NTOS_EINVAL ? "the package is damaged or unsafe" : fs_error_text(r));
+        if (bad[0]) { app_cat(s->amsg, sizeof s->amsg, " ("); app_cat(s->amsg, sizeof s->amsg, bad); app_cat(s->amsg, sizeof s->amsg, ")"); }
+        if (a->env->log) a->env->log(a->env->ctx, "NTOS: addons: install failed");
+        addons_scan(a);
+        return;
+    }
+    const char *keep = src;
+    char copy[FS_PATH_MAX];
+    struct fs_stat st;
+    if (s->a_keep && strncmp(src, "/disk/", 6) && !fs->stat(fs->ctx, "/disk", &st)) {   /* a copy on the boot disk */
+        fs->mkdir(fs->ctx, "/disk/ADDONS");
+        if (fs_join(copy, sizeof copy, "/disk/ADDONS", fs_base(src)) == 0 && fs_copy_tree(fs, a->env->realloc, a->env->ctx, src, copy) == 0) keep = copy;
+        else { fs->unlink(fs->ctx, copy); s->aerr = 1; }
+    }
+    addon_record(a, ai.name, s->a_keep || !strncmp(src, "/disk/", 6) ? keep : "");
+    app_copy(s->amsg, sizeof s->amsg, s->aerr ? "Installed, but there was no room for a copy on the NTOS disk: " : "Installed: ");
+    app_cat(s->amsg, sizeof s->amsg, ai.title);
+    if (!s->aerr) app_cat(s->amsg, sizeof s->amsg, ai.napps ? ". Its apps are in the Start menu." : ".");
+    if (a->env->log) a->env->log(a->env->ctx, "NTOS: addons: installed");
+    addons_scan(a);
+}
+
+static void addon_do_remove(struct app *a, int i)
+{
+    struct st *s = ST(a);
+    char title[sizeof s->ai[0].title], name[sizeof s->ai[0].name];
+    app_copy(title, sizeof title, s->ai[i].title);
+    app_copy(name, sizeof name, s->ai[i].name);
+    int r = addon_remove(a->env->fs, a->env->realloc, a->env->ctx, ADDON_ROOT, name);
+    s->aerr = r < 0;
+    if (r < 0) { app_copy(s->amsg, sizeof s->amsg, "Could not remove: "); app_cat(s->amsg, sizeof s->amsg, fs_error_text(r)); }
+    else {
+        addon_record(a, name, "");
+        app_copy(s->amsg, sizeof s->amsg, "Removed: ");
+        app_cat(s->amsg, sizeof s->amsg, title);
+        if (a->env->log) a->env->log(a->env->ctx, "NTOS: addons: removed");
+    }
+    addons_scan(a);
+}
+
+static int addons_click(struct app *a, int x, int y)
+{
+    struct st *s = ST(a);
+    if (s->a_pending) return 1;
+    for (int i = 0; i < s->nad && i < ADD_SHOW; i++) {
+        struct ntos_rect b = add_btn(ad_row(a, i));
+        if (ntos_rect_contains(&b, x, y)) { s->a_pending = i + 1; s->amsg[0] = 0; app_invalidate(a); return 1; }   /* tick installs */
+    }
+    for (int i = 0; i < s->nai && i < ADD_SHOW; i++) {
+        struct ntos_rect b = add_btn(ai_row(a, i));
+        if (ntos_rect_contains(&b, x, y)) { addon_do_remove(a, i); return 1; }
+    }
+    struct ntos_rect c = add_keep(a);
+    if (ntos_rect_contains(&c, x, y)) {
+        s->a_keep = !s->a_keep;
+        if (a->env->pref_set) a->env->pref_set(a->env->ctx, "addons", "_keep", s->a_keep ? "1" : "0");
+        app_invalidate(a);
+        return 1;
+    }
+    return 0;
+}
+
+static void addons_enter(struct app *a)
+{
+    struct st *s = ST(a);
+    char v[8];
+    s->a_keep = !(a->env->pref_get && !a->env->pref_get(a->env->ctx, "addons", "_keep", v, sizeof v) && v[0] == '0');
+    s->amsg[0] = 0; s->aerr = 0; s->a_pending = 0;
+    addons_scan(a);
+}
+
+/* settings --addons-boot: the desktop runs this at start; installs again what /config/addons.conf lists */
+static int addons_boot(const struct app_env *env, int argc, char **argv)
+{
+    if (argc < 2 || strcmp(argv[1], "--addons-boot")) return 2;
+    char *text = NULL;
+    size_t len = 0;
+    if (fs_read_file(env->fs, env->realloc, env->ctx, "/config/addons.conf", &text, &len) < 0) return 0;
+    int n = 0;
+    for (char *p = text; p && *p; ) {
+        char *e = strchr(p, '\n');
+        if (e) *e = 0;
+        char *eq = strchr(p, '=');
+        size_t l = strlen(p);
+        while (l && (p[l - 1] == '\r' || p[l - 1] == ' ')) p[--l] = 0;
+        if (eq && p[0] != '#' && p[0] != '_' && eq[1]) {
+            *eq = 0;
+            struct addon_info ai;
+            char line[FS_PATH_MAX + 96] = "NTOS: addons: ";
+            int r = addon_install(env->fs, env->realloc, env->ctx, eq + 1, ADDON_ROOT, &ai, NULL, 0);
+            app_cat(line, sizeof line, p);
+            if (r == 0) { app_cat(line, sizeof line, " installed at start, version "); app_cat(line, sizeof line, ai.version); n++; }
+            else { app_cat(line, sizeof line, ": not installed ("); app_cat(line, sizeof line, eq + 1); app_cat(line, sizeof line, ": "); app_cat(line, sizeof line, fs_error_text(r)); app_cat(line, sizeof line, ")"); }
+            if (env->log) env->log(env->ctx, line);
+        }
+        p = e ? e + 1 : NULL;
+    }
+    env->realloc(env->ctx, text, 0);
+    if (env->log) { char line[48] = "NTOS: addons: at start: "; app_cat_u(line, sizeof line, (unsigned)n); app_cat(line, sizeof line, " installed"); env->log(env->ctx, line); }
+    return 0;
 }
 
 static void paint_lock(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
@@ -1479,6 +1679,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     case P_LOCK:
         paint_lock(a, gc, th, &m);
         break;
+    case P_ADDONS:
+        paint_addons(a, gc, th, &m);
+        break;
     default:
         ntos_about_paint(gc, th, is_dark(a), m.x, m.y, m.w > 480 ? 480 : m.w);
         break;
@@ -1496,6 +1699,7 @@ static void page_enter(struct app *a, int page)
     if (page == P_MOUSE) mouse_load(a);
     if (page == P_DEVICES) dev_load(a);
     if (page == P_LOCK) lock_load(a); else lk_wipe(s);
+    if (page == P_ADDONS) addons_enter(a);
     if (page == P_NETWORK) net_load(a);
     if (page == P_DISPLAY) disp_load(a);
     if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
@@ -1513,6 +1717,11 @@ static void tick(struct app *a, uint64_t now)
         if (t != s->shown_s) { s->shown_s = t; app_invalidate(a); }         /* the seconds tick */
     }
     if (s->page == P_STORAGE && s->ps_ok && s->ps.pending) { persist_load(a); app_invalidate(a); }
+    if (s->page == P_ADDONS) {
+        if (s->a_pending > 0) s->a_pending = -s->a_pending;                         /* paint "Installing..." first */
+        else if (s->a_pending < 0) { int i = -s->a_pending - 1; s->a_pending = 0; if (i < s->nad) addon_do_install(a, i); }
+        else if (now - s->a_scan_at >= 2000) addons_scan(a);                       /* disks come and go */
+    }
     if (s->dk_deadline) {
         int left = now >= s->dk_deadline ? 0 : (int)((s->dk_deadline - now + 999) / 1000);
         if (left == 0) app_dialog_close(a, D_DKEEP, 1);          /* as if "Go back" was chosen */
@@ -1579,6 +1788,7 @@ static int event(struct app *a, const struct ntos_event *e)
         if (s->page == P_TIME && time_click(a, e->x, e->y)) return 1;
         if (s->page == P_MOUSE && mouse_click(a, e->x, e->y)) return 1;
         if (s->page == P_LOCK && lock_click(a, e->x, e->y)) return 1;
+        if (s->page == P_ADDONS && addons_click(a, e->x, e->y)) return 1;
         if (s->page == P_DEVICES && s->ndev > 0) {
             struct ntos_rect sv = dsave_rect(a);
             if (ntos_rect_contains(&sv, e->x, e->y)) { dev_save(a); return 1; }
@@ -1634,4 +1844,5 @@ const struct app_def app_settings = {
     .id = "settings", .name = "Settings", .width = 760, .height = 520,
     .state_size = sizeof(struct st), .nmenus = 0,
     .init = init, .done = done, .paint = paint, .event = event, .dialog_done = dialog_done, .tick = tick,
+    .headless = addons_boot,
 };

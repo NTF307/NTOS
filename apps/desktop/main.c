@@ -12,11 +12,53 @@
 #include "../../gui/image/image.h"
 #include "../../lib/include/prefs.h"
 #include "../../lib/include/pwhash.h"
+#include "../../gui/app/addon.h"
 
 static struct shell shell;
+static struct app_fs afs;
+static int afs_ok;
+
+/* start-menu entries for the apps of installed add-ons (/addons/<name>/ADDON.INF) */
+static int extra_apps(void *ctx, struct shell_extra_app *out, int max)
+{
+    (void)ctx;
+    static struct addon_info ai[SHELL_EXTRA_MAX];
+    if (!afs_ok) return 0;
+    int n = addon_list_installed(&afs, ADDON_ROOT, ai, SHELL_EXTRA_MAX), k = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < ai[i].napps && k < max; j++) {
+            if (addon_app_path(ADDON_ROOT, &ai[i], j, out[k].id, sizeof out[k].id)) continue;
+            snprintf(out[k].name, sizeof out[k].name, "%s", ai[i].apps[j].label);
+            k++;
+        }
+    return k;
+}
 
 static void launch(void *ctx, const char *id)
 {
+    if (id[0] == '/') {                                   /* an add-on app: only paths inside /addons */
+        char msg[160];
+        struct ntos_stat st;
+        if (!addon_path_ok(ADDON_ROOT, id) || sys_stat(id, &st) != 0) {
+            snprintf(msg, sizeof msg, "desktop: add-on app %.100s is not installed", id);
+            sys_debug_log(msg);
+            return;
+        }
+        char magic[4] = { 0 };                            /* a document (readme, picture) opens in its viewer */
+        int fd = sys_open(id, NTOS_O_READ);
+        if (fd >= 0) { sys_read(fd, magic, 4); sys_close(fd); }
+        const char *argv[3] = { id, 0, 0 };
+        if (memcmp(magic, "\x7f" "ELF", 4)) {
+            const char *dot = strrchr(id, '.');
+            argv[0] = dot && (!strcmp(dot, ".png") || !strcmp(dot, ".jpg") || !strcmp(dot, ".jpeg") || !strcmp(dot, ".bmp")) ? "/sys/bin/imgview"
+                    : dot && !strcmp(dot, ".avi") ? "/sys/bin/video" : "/sys/bin/editor";
+            argv[1] = id;
+        }
+        int pid = sys_spawn(argv[0], argv);
+        snprintf(msg, sizeof msg, "NTOS: desktop: started add-on app %.100s (%d)", id, pid);
+        sys_debug_log(msg);
+        return;
+    }
     (void)ctx;
     char path[64];
     struct ntos_stat st;
@@ -239,7 +281,8 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps };
+    afs_ok = ntos_fs_backend_init(&afs) == 0;
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;
@@ -258,6 +301,13 @@ int main(int argc, char **argv)
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
     display_conf(mode_arg);
+    {
+        struct ntos_stat st;                     /* add-ons installed before: /addons is RAM, so install them again */
+        if (sys_stat("/config/addons.conf", &st) == 0) {
+            const char *av[3] = { "/sys/bin/settings", "--addons-boot", 0 };
+            sys_spawn(av[0], av);
+        }
+    }
     {
         char ls[40], lh[72]; int atstart = 0;
         if (lock_conf(ls, lh, &atstart) == 0 && atstart) { shell_lock(&shell); sys_debug_log("NTOS: desktop: locked at start"); }

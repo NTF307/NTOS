@@ -145,6 +145,8 @@ struct app_def {
     void (*tick)(struct app *a, uint64_t now_ms);           /* every pump */
     void (*dialog_done)(struct app *a, int id, int result, const char *text);
     void (*resized)(struct app *a);
+    /* optional: run without a window when argv[1] starts with "--" (e.g. settings --addons-boot); the exit code */
+    int  (*headless)(const struct app_env *env, int argc, char **argv);
 };
 
 enum { OV_NONE, OV_MENU, OV_MSG, OV_PROMPT, OV_FILE };

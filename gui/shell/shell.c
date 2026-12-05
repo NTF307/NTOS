@@ -192,6 +192,17 @@ static void refresh_snapshot(struct shell *s, bool *changed)
 }
 
 /* ------------------------------------------------------------------ start menu */
+/* entries: the built-in apps up to the Video Player, then the add-on apps, then About and Shut Down */
+static int menu_count(const struct shell *s) { return shell_app_count + s->nextra; }
+
+static void menu_entry(const struct shell *s, int i, const char **name, const char **id)
+{
+    int fixed = shell_app_count - 2;
+    if (i < fixed) { *name = shell_apps[i].name; *id = shell_apps[i].id; }
+    else if (i < fixed + s->nextra) { *name = s->extra[i - fixed].name; *id = s->extra[i - fixed].id; }
+    else { *name = shell_apps[i - s->nextra].name; *id = shell_apps[i - s->nextra].id; }
+}
+
 static void draw_menu(struct shell *s)
 {
     struct ntos_surface surf; struct ntos_gc gc;
@@ -202,21 +213,24 @@ static void draw_menu(struct shell *s)
     struct ntos_rect panel = ntos_rect_make(MENU_MARGIN, MENU_MARGIN, surf.width - 2 * MENU_MARGIN, surf.height - 2 * MENU_MARGIN);
     ntos_shadow(&gc, &panel, 14, 0, 4, th->shadow, NULL);
     ntos_round_rect(&gc, &panel, NTOS_WIN_RADIUS, th->menu_bg, th->menu_border);
-    for (int i = 0; i < shell_app_count; i++) {
+    int n = menu_count(s);
+    for (int i = 0; i < n; i++) {
+        const char *name, *id;
+        menu_entry(s, i, &name, &id);
         struct ntos_rect it = ntos_rect_make(panel.x + NTOS_MENU_PAD, panel.y + NTOS_MENU_PAD + i * NTOS_MENU_ITEM_H,
                                              panel.w - 2 * NTOS_MENU_PAD, NTOS_MENU_ITEM_H - 2);
-        if (i == shell_app_count - 1) it.y += 10;                  /* separator gap before Shut Down */
+        if (i == n - 1) it.y += 10;                                /* separator gap before Shut Down */
         if (i == s->menu_hover || i == s->menu_sel)
             ntos_round_rect(&gc, &it, NTOS_CTRL_RADIUS, i == s->menu_hover ? th->accent_soft : th->surface_alt, 0);
-        ntos_icon_draw(&gc, th, ntos_icon_for_app_id(shell_apps[i].id), it.x + 8, it.y + (it.h - 22) / 2, 22);
-        ntos_font_draw(&gc, f, it.x + 40, it.y + (it.h - ntos_font_height(f)) / 2, shell_apps[i].name, -1, th->text);
-        if (i == shell_app_count - 2)
+        ntos_icon_draw(&gc, th, ntos_icon_for_app_id(id), it.x + 8, it.y + (it.h - 22) / 2, 22);
+        ntos_font_draw(&gc, f, it.x + 40, it.y + (it.h - ntos_font_height(f)) / 2, name, ntos_font_fit(f, name, -1, it.w - 48), th->text);
+        if (i == n - 2)
             ntos_hline(&gc, panel.x + NTOS_MENU_PAD + 4, it.y + it.h + 4, panel.w - 2 * NTOS_MENU_PAD - 8, th->border);
     }
     present(s, s->menu);
 }
 
-static int menu_height(void) { return 2 * MENU_MARGIN + 2 * NTOS_MENU_PAD + shell_app_count * NTOS_MENU_ITEM_H + 10; }
+static int menu_height(const struct shell *s) { return 2 * MENU_MARGIN + 2 * NTOS_MENU_PAD + menu_count(s) * NTOS_MENU_ITEM_H + 10; }
 
 static void close_menu(struct shell *s)
 {
@@ -229,7 +243,11 @@ static void close_menu(struct shell *s)
 void shell_toggle_menu(struct shell *s)
 {
     if (s->menu) { close_menu(s); return; }
-    struct ntos_win_desc d = { "Start", 0, s->h - NTOS_TASKBAR_H - menu_height() + MENU_MARGIN - 6, MENU_W + 2 * MENU_MARGIN, menu_height(),
+    s->nextra = s->env.extra_apps ? s->env.extra_apps(s->env.ctx, s->extra, SHELL_EXTRA_MAX) : 0;
+    if (s->nextra < 0) s->nextra = 0;
+    if (s->nextra > SHELL_EXTRA_MAX) s->nextra = SHELL_EXTRA_MAX;
+    for (int i = 0; i < s->nextra; i++) { s->extra[i].name[sizeof s->extra[i].name - 1] = 0; s->extra[i].id[sizeof s->extra[i].id - 1] = 0; }
+    struct ntos_win_desc d = { "Start", 0, s->h - NTOS_TASKBAR_H - menu_height(s) + MENU_MARGIN - 6, MENU_W + 2 * MENU_MARGIN, menu_height(s),
                                NTOS_WIN_TOPMOST | NTOS_WIN_TRANSPARENT, 0 };
     d.x = NTOS_SPACE_M - MENU_MARGIN;
     s->menu = s->wm.create(s->wm.ctx, &d);
@@ -241,19 +259,23 @@ void shell_toggle_menu(struct shell *s)
 
 static void menu_activate(struct shell *s, int i)
 {
-    if (i < 0 || i >= shell_app_count) return;
-    const char *id = shell_apps[i].id;
+    if (i < 0 || i >= menu_count(s)) return;
+    const char *name, *id0;
+    menu_entry(s, i, &name, &id0);
+    char id[sizeof s->extra[0].id];
+    strncpy(id, id0, sizeof id - 1);                               /* close_menu may change the list */
+    id[sizeof id - 1] = 0;
     close_menu(s);
     if (!strcmp(id, "about")) shell_show_about(s);
     else if (!strcmp(id, "power")) shell_show_power(s);
     else if (s->env.launch) s->env.launch(s->env.ctx, id);
 }
 
-static int menu_item_at(int y)
+static int menu_item_at(const struct shell *s, int y)
 {
-    int py = y - MENU_MARGIN - NTOS_MENU_PAD;
-    for (int i = 0; i < shell_app_count; i++) {
-        int top = i * NTOS_MENU_ITEM_H + (i == shell_app_count - 1 ? 10 : 0);
+    int py = y - MENU_MARGIN - NTOS_MENU_PAD, n = menu_count(s);
+    for (int i = 0; i < n; i++) {
+        int top = i * NTOS_MENU_ITEM_H + (i == n - 1 ? 10 : 0);
         if (py >= top && py < top + NTOS_MENU_ITEM_H - 2) return i;
     }
     return -1;
@@ -264,16 +286,16 @@ static void menu_event(struct shell *s, const struct ntos_event *e)
     int old = s->menu_hover;
     switch (e->type) {
     case NTOS_EV_MOUSE_MOVE:
-        s->menu_hover = (e->x >= MENU_MARGIN && e->x < MENU_MARGIN + MENU_W) ? menu_item_at(e->y) : -1;
+        s->menu_hover = (e->x >= MENU_MARGIN && e->x < MENU_MARGIN + MENU_W) ? menu_item_at(s, e->y) : -1;
         s->menu_sel = -1;
         break;
     case NTOS_EV_MOUSE_DOWN:
-        if (e->button == NTOS_BTN_LEFT && e->x >= MENU_MARGIN && e->x < MENU_MARGIN + MENU_W) menu_activate(s, menu_item_at(e->y));
+        if (e->button == NTOS_BTN_LEFT && e->x >= MENU_MARGIN && e->x < MENU_MARGIN + MENU_W) menu_activate(s, menu_item_at(s, e->y));
         return;
     case NTOS_EV_KEY_DOWN:
         if (e->key == 0x29) { close_menu(s); return; }                                 /* Esc */
-        if (e->key == 0x51) { s->menu_sel = (s->menu_sel + 1) % shell_app_count; s->menu_hover = -1; old = -2; }   /* Down */
-        else if (e->key == 0x52) { s->menu_sel = (s->menu_sel <= 0 ? shell_app_count : s->menu_sel) - 1; s->menu_hover = -1; old = -2; }
+        if (e->key == 0x51) { s->menu_sel = (s->menu_sel + 1) % menu_count(s); s->menu_hover = -1; old = -2; }   /* Down */
+        else if (e->key == 0x52) { s->menu_sel = (s->menu_sel <= 0 ? menu_count(s) : s->menu_sel) - 1; s->menu_hover = -1; old = -2; }
         else if (e->key == 0x28) { menu_activate(s, s->menu_sel >= 0 ? s->menu_sel : s->menu_hover); return; }  /* Enter */
         break;
     case NTOS_EV_FOCUS:

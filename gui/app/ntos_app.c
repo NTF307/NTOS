@@ -346,6 +346,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
         sys_debug_log(line);
         return w < 0 ? 1 : 0;
     }
+    if (argc > 1 && argv[1][0] == '-' && argv[1][1] == '-' && def->headless) return def->headless(&env, argc, argv);
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;
 }

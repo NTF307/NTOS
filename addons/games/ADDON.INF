@@ -1,0 +1,5 @@
+name=games
+title=Games
+version=1.0
+desc=Snake, with more games to come. Our own designs.
+app1=Snake|bin/snake

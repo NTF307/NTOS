@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../gui/app/addon.h"
 #include "wm_host.h"
 #include "../gui/app/wallpaper.h"
 #include "../gui/widgets.h"
@@ -176,6 +177,21 @@ static const uint32_t *env_wall_image(void *ctx, int *w, int *hh, uint32_t *seri
 }
 
 static void env_screenshot(void *ctx) { ((struct hostwm *)ctx)->screenshots++; }
+/* the start menu's add-on apps, from the sandbox's /addons (as apps/desktop does it) */
+static int env_extra_apps(void *ctx, struct shell_extra_app *out, int max)
+{
+    struct hostwm *h = ctx;
+    static struct addon_info ai[SHELL_EXTRA_MAX];
+    int n = addon_list_installed(&h->fs, ADDON_ROOT, ai, SHELL_EXTRA_MAX), k = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < ai[i].napps && k < max; j++) {
+            if (addon_app_path(ADDON_ROOT, &ai[i], j, out[k].id, sizeof out[k].id)) continue;
+            snprintf(out[k].name, sizeof out[k].name, "%s", ai[i].apps[j].label);
+            k++;
+        }
+    return k;
+}
+
 static int env_lock_has_password(void *ctx) { return ((struct hostwm *)ctx)->lock_pw[0] != 0; }
 static int env_lock_check(void *ctx, const char *pw) { struct hostwm *h = ctx; h->lock_checks++; return !strcmp(pw, h->lock_pw); }
 
@@ -308,7 +324,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

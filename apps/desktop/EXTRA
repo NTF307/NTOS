@@ -10,3 +10,7 @@ gui/shell/shell.c
 lib/u/wmclient.c
 gui/image/pngenc.c
 lib/pwhash.c
+gui/app/addon.c
+gui/app/fs.c
+gui/app/fs_ntos.c
+lib/lzma.c

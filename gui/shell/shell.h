@@ -19,6 +19,9 @@
 
 struct shell_time { int hour, min, wday /* 0 = Sunday */, mday, mon /* 0 = January */; };
 
+#define SHELL_EXTRA_MAX 8
+struct shell_extra_app { char name[32]; char id[112]; };
+
 struct shell_env {
     void *ctx;
     void (*launch)(void *ctx, const char *app_id);          /* start-menu entry chosen */
@@ -34,6 +37,9 @@ struct shell_env {
      * lock_check 1 if pw is right. Without them the lock screen still works, with no password. */
     int  (*lock_has_password)(void *ctx);
     int  (*lock_check)(void *ctx, const char *pw);
+    /* optional: apps of installed add-ons, asked each time the start menu opens; they are listed above About.
+     * The id is passed to launch as it is (the desktop makes it an /addons path). Count. */
+    int  (*extra_apps)(void *ctx, struct shell_extra_app *out, int max);
 };
 #define SHELL_PW_MAX 63
 
@@ -59,6 +65,8 @@ struct shell {
     int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
     int lock_win;                          /* the lock screen (0 = unlocked) */
     char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
+    struct shell_extra_app extra[SHELL_EXTRA_MAX];   /* add-on apps in the open start menu */
+    int nextra;
     struct { int id; struct ntos_rect r; } task[SHELL_MAX_TASKS];
     int ntask;
     struct wm_win_info snap[SHELL_MAX_WINS];

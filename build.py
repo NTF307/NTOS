@@ -6,6 +6,7 @@
     python build.py image          build everything -> build/ntos.img (1,474,560 bytes)
     python build.py run            boot build/ntos.img in QEMU (legacy BIOS, floppy)
     python build.py run --uefi     same, UEFI via OVMF
+    python build.py addons         the add-on packages + add-on floppy -> build/addons/
     python build.py clean
 """
 import argparse
@@ -122,8 +123,8 @@ USER_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-Os", "-ffreestanding", "-fno-st
                "-I", str(ROOT / "tls"), "-I", str(ROOT / "http"), "-I", str(ROOT / "third_party" / "bearssl" / "inc")]
 
 
-def build_apps():
-    """apps/<name>/*.c -> build/apps/<name>.elf (static, linked at NTOS_USER_BASE) with lib/u. -> {name: path}"""
+def user_libs():
+    """the user runtime (lib/u) and shared lib/ objects every program links with"""
     clang = toolchain.tool("clang")
     udir = OBJ / "user"
     udir.mkdir(parents=True, exist_ok=True)
@@ -134,38 +135,76 @@ def build_apps():
         out = udir / (src.name + ".o")
         run([clang, *ELF_TARGET, *USER_CFLAGS, "-c", src, "-o", out])
         libobjs.append(out)
-    outdir = BUILD / "apps"
+    return libobjs
+
+
+def build_prog(d, libobjs, outdir, objdir):
+    """one program from folder d: d/*.c plus the repo-relative sources listed in d/EXTRA -> outdir/<d.name>.elf.
+    Returns {name: elf}: one name per line of d/ALIASES (a multi-call binary), else just d.name."""
+    clang = toolchain.tool("clang")
+    srcs = sorted(d.glob("*.c"))
+    extra = d / "EXTRA"                          # more sources from elsewhere in the repo (repo-relative, one per line)
+    if extra.exists():                           # lines may be globs (third_party/bearssl/src/**/*.c)
+        for l in extra.read_text().splitlines():
+            l = l.strip()
+            if l:
+                srcs += sorted(ROOT.glob(l)) if any(ch in l for ch in "*?[") else [ROOT / l]
+    objs = []
+    for s in srcs:
+        o = objdir / d.name / (s.parent.name + "_" + s.name + ".o")
+        o.parent.mkdir(parents=True, exist_ok=True)
+        if "third_party" in s.parts and o.exists() and o.stat().st_mtime > max(s.stat().st_mtime, Path(__file__).stat().st_mtime):
+            objs.append(o)                       # vendored code: rebuild only when the source or build.py changed
+            continue
+        run([clang, *ELF_TARGET, *USER_CFLAGS, "-I", str(ROOT / "third_party" / "bearssl" / "src"), "-c", s, "-o", o])
+        objs.append(o)
     outdir.mkdir(parents=True, exist_ok=True)
+    elf = outdir / (d.name + ".elf")
+    run([toolchain.tool("ld.lld"), "-T", ROOT / "lib" / "u" / "user.ld", "-z", "max-page-size=4096", "--gc-sections",
+         "-static", "-s", "-o", elf, *objs, *libobjs])
+    aliases = d / "ALIASES"                      # multi-call binary: one name per line, all the same file
+    return {name: elf for name in aliases.read_text().split()} if aliases.exists() else {d.name: elf}
+
+
+def build_apps():
+    """apps/<name>/*.c -> build/apps/<name>.elf (static, linked at NTOS_USER_BASE) with lib/u. -> {name: path}"""
+    libobjs = user_libs()
     apps = {}
     for d in sorted((ROOT / "apps").iterdir()) if (ROOT / "apps").is_dir() else []:
-        srcs = sorted(d.glob("*.c"))
-        if not d.is_dir() or not srcs:
-            continue
-        extra = d / "EXTRA"                      # more sources from elsewhere in the repo (repo-relative, one per line)
-        if extra.exists():                       # lines may be globs (third_party/bearssl/src/**/*.c)
-            for l in extra.read_text().splitlines():
-                l = l.strip()
-                if l:
-                    srcs += sorted(ROOT.glob(l)) if any(ch in l for ch in "*?[") else [ROOT / l]
-        objs = []
-        for s in srcs:
-            o = OBJ / "apps" / d.name / (s.parent.name + "_" + s.name + ".o")
-            o.parent.mkdir(parents=True, exist_ok=True)
-            if "third_party" in s.parts and o.exists() and o.stat().st_mtime > max(s.stat().st_mtime, Path(__file__).stat().st_mtime):
-                objs.append(o)                   # vendored code: rebuild only when the source or build.py changed
-                continue
-            run([clang, *ELF_TARGET, *USER_CFLAGS, "-I", str(ROOT / "third_party" / "bearssl" / "src"), "-c", s, "-o", o])
-            objs.append(o)
-        elf = outdir / (d.name + ".elf")
-        run([toolchain.tool("ld.lld"), "-T", ROOT / "lib" / "u" / "user.ld", "-z", "max-page-size=4096", "--gc-sections",
-             "-static", "-s", "-o", elf, *objs, *libobjs])
-        aliases = d / "ALIASES"                  # multi-call binary: the ramdisk gets one name per line, all the same file
-        if aliases.exists():
-            for name in aliases.read_text().split():
-                apps[name] = elf
-        else:
-            apps[d.name] = elf
+        if d.is_dir() and any(d.glob("*.c")):
+            apps.update(build_prog(d, libobjs, BUILD / "apps", OBJ / "apps"))
     return apps
+
+
+def build_addons():
+    """addons/<name>/ (ADDON.INF manifest, program sources like apps/, optional files/ tree) -> build/addons/<NAME>.NPK,
+    and build/addons/ADDONS.IMG: one 1.44 MB add-on floppy holding all of them. -> {NAME.NPK: path}"""
+    import mkaddon
+    libobjs = user_libs()
+    out = BUILD / "addons"
+    out.mkdir(parents=True, exist_ok=True)
+    pkgs = {}
+    for d in sorted((ROOT / "addons").iterdir()) if (ROOT / "addons").is_dir() else []:
+        if not (d / "ADDON.INF").exists():
+            continue
+        files = {}
+        if any(d.glob("*.c")):
+            for name, elf in build_prog(d, libobjs, out / "bin", OBJ / "addons").items():
+                files["bin/" + name] = elf.read_bytes()
+        extra = d / "files"
+        if extra.is_dir():
+            for f in sorted(extra.rglob("*")):
+                if f.is_file():
+                    files[f.relative_to(extra).as_posix()] = f.read_bytes()
+        npk = out / (d.name.upper()[:8] + ".NPK")
+        npk.write_bytes(mkaddon.pack((d / "ADDON.INF").read_text(), files))
+        print(f"  add-on {d.name}: {sum(map(len, files.values()))} bytes in {len(files)} files, {npk.stat().st_size} packed")
+        pkgs[npk.name] = npk
+    img = mkaddon.disk("ADDONS", {k: v.read_bytes() for k, v in pkgs.items()})
+    (out / "ADDONS.IMG").write_bytes(img)
+    free = mkfloppy.read_fat12(img).pop("\0free_bytes")
+    print(f"add-on disk: {out / 'ADDONS.IMG'} {len(img)} bytes, free space on it: {free} bytes")
+    return pkgs
 
 
 def build_ramdisk(apps=None):
@@ -256,6 +295,7 @@ def main():
     r.add_argument("--uefi", action="store_true")
     r.set_defaults(fn=cmd_run)
     sub.add_parser("clean").set_defaults(fn=cmd_clean)
+    sub.add_parser("addons", help="build the add-on packages and the add-on floppy").set_defaults(fn=lambda _a: (build_addons(), 0)[1])
     a = ap.parse_args()
     return a.fn(a)
 

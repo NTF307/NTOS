@@ -52,7 +52,7 @@ struct hostwm {
     int guard_violations;
     int power_calls, last_power, power_result;        /* shell power hook: count, last action, what it returns */
     int launched;                                     /* count of shell launch() calls */
-    char last_launch[32];
+    char last_launch[112];
     struct fakeapp apps[HOSTWM_MAX_APPS];
     int napps;
     struct shell_time clock;

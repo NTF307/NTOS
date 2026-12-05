@@ -23,3 +23,5 @@ gui/app/wallpaper.c
 lib/pwhash.c
 gui/app/zip.c
 gui/image/pngenc.c
+gui/app/addon.c
+lib/lzma.c

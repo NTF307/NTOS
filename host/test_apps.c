@@ -1037,6 +1037,146 @@ static void test_addon(void)
     fs_remove_tree(&H.fs, ra, NULL, "/media"); fs_remove_tree(&H.fs, ra, NULL, ADDON_ROOT);
 }
 
+/* Settings > Add-ons: install from a USB stick (with a copy on the NTOS disk), the start menu lists its apps and
+ * launches them by path, settings --addons-boot installs them again at start, Remove, a damaged package */
+static void test_addon_settings(void)
+{
+    fresh(&ntos_theme_light);
+    char v[FS_PATH_MAX];
+    H.fs.mkdir(H.fs.ctx, "/usb"); H.fs.mkdir(H.fs.ctx, "/usb/ADDONS"); H.fs.mkdir(H.fs.ctx, "/disk"); H.fs.mkdir(H.fs.ctx, "/config");
+    CHECK(addon_put("good.npk", "/usb/ADDONS/DEMO.NPK") == 0);
+    struct app *a = hostwm_launch_app(&H, "settings", "Add-ons");
+    hostwm_settle(&H);
+    int mx = 184 + 20, my = a->content.y + 20, mw = a->content.w - 184 - 40;
+#define ACLICK(x, y) hostwm_app_click(&H, a, (x), (y), NTOS_BTN_LEFT)
+    shot("settings_addons_disk");
+    ACLICK(mx + mw - 112 + 50, my + 94 + 20); hostwm_settle(&H);                 /* Install */
+    CHECK(exists_h("/addons/demo/bin/hello") && exists_h("/addons/demo/ADDON.INF"));
+    CHECK(exists_h("/disk/ADDONS/DEMO.NPK"));                                   /* the copy on the NTOS disk (on by default) */
+    CHECK(a->env->pref_get(a->env->ctx, "addons", "demo", v, sizeof v) == 0 && !strcmp(v, "/disk/ADDONS/DEMO.NPK"));
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "addons: installed"));
+    shot("settings_addons");
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+    /* the start menu: Hello and Docs above About; choosing one launches its /addons path */
+    int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
+    hostwm_click(&H, sx, sy); hostwm_settle(&H);
+    CHECK(H.sh.menu != 0 && H.sh.nextra == 2 && !strcmp(H.sh.extra[0].name, "Hello") && !strcmp(H.sh.extra[1].id, "/addons/demo/docs/readme.txt"));
+    shot("start_menu_addons");
+    struct wm_win_info mi;
+    wm_window_info(H.wm, H.sh.menu, &mi);
+    int launched = H.launched;
+    hostwm_click(&H, mi.rect.x + 18 + 80, mi.rect.y + 18 + NTOS_MENU_PAD + (shell_app_count - 2) * NTOS_MENU_ITEM_H + 12); hostwm_settle(&H);
+    CHECK(H.sh.menu == 0 && H.launched == launched + 1 && !strcmp(H.last_launch, "/addons/demo/bin/hello"));
+    hostwm_click(&H, sx, sy); hostwm_settle(&H);                                /* About moved down by two */
+    wm_window_info(H.wm, H.sh.menu, &mi);
+    hostwm_click(&H, mi.rect.x + 18 + 80, mi.rect.y + 18 + NTOS_MENU_PAD + shell_app_count * NTOS_MENU_ITEM_H + 12); hostwm_settle(&H);
+    CHECK(H.sh.menu == 0 && H.sh.about != 0 && H.launched == launched + 1);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    /* at start: /addons is RAM, so the desktop runs settings --addons-boot, which installs from /config/addons.conf */
+    fs_remove_tree(&H.fs, ra, NULL, ADDON_ROOT);
+    const char *conf = "_keep=1\ndemo=/disk/ADDONS/DEMO.NPK\ngone=/usb/ADDONS/GONE.NPK\nold=\n";
+    fs_write_file(&H.fs, "/config/addons.conf", conf, strlen(conf));
+    char *argv[] = { "settings", "--addons-boot", NULL };
+    int nlog = H.nlog;
+    CHECK(app_settings.headless && app_settings.headless(&H.env, 2, argv) == 0);
+    CHECK(exists_h("/addons/demo/bin/hello") && !exists_h("/addons/gone") && !exists_h("/addons/old"));
+    CHECK(H.nlog == nlog + 3 && strstr(H.logs[nlog], "demo installed at start, version 1.0") && strstr(H.logs[nlog + 1], "gone: not installed") &&
+          strstr(H.logs[nlog + 2], "1 installed"));
+    char *argv2[] = { "settings", "--other", NULL };
+    CHECK(app_settings.headless(&H.env, 2, argv2) == 2);
+    /* Remove (the page rescans every 2 s) */
+    H.now_ms += 2500; hostwm_settle(&H);
+    ACLICK(mx + mw - 112 + 50, my + 260 + 20); hostwm_settle(&H);
+    CHECK(!exists_h("/addons/demo") && a->env->pref_get(a->env->ctx, "addons", "demo", v, sizeof v) == 0 && !v[0]);
+    CHECK(exists_h("/disk/ADDONS/DEMO.NPK"));                                  /* the package stays on the disk */
+    /* a damaged package on the stick: listed (the header is fine), refused on install, nothing left behind */
+    CHECK(addon_put("badcrc.npk", "/usb/ADDONS/DEMO.NPK") == 0);
+    H.now_ms += 2500; hostwm_settle(&H);
+    ACLICK(mx + mw - 112 + 50, my + 94 + 44 + 20); hostwm_settle(&H);            /* row 2: /usb (row 1 is /disk) */
+    CHECK(!exists_h("/addons/bad") && H.nlog > 0 && strstr(H.logs[H.nlog - 1], "install failed"));
+    shot("settings_addons_error");
+    /* keep switched off: no copy, no boot entry */
+    ACLICK(mx + 10, my + 418 + 10); hostwm_settle(&H);
+    CHECK(a->env->pref_get(a->env->ctx, "addons", "_keep", v, sizeof v) == 0 && !strcmp(v, "0"));
+    CHECK(addon_put("other.npk", "/usb/ADDONS/OTHER.NPK") == 0);
+    H.now_ms += 2500; hostwm_settle(&H);                                         /* rows: demo (/disk), then another, bad (/usb) */
+    ACLICK(mx + mw - 112 + 50, my + 94 + 44 + 20); hostwm_settle(&H);
+    CHECK(exists_h("/addons/another/x.txt") && !exists_h("/disk/ADDONS/OTHER.NPK"));
+    CHECK(a->env->pref_get(a->env->ctx, "addons", "another", v, sizeof v) == 0 && !v[0]);
+#undef ACLICK
+    fs_remove_tree(&H.fs, ra, NULL, "/usb"); fs_remove_tree(&H.fs, ra, NULL, "/disk"); fs_remove_tree(&H.fs, ra, NULL, ADDON_ROOT);
+    H.fs.unlink(H.fs.ctx, "/config/addons.conf");
+}
+
+/* Snake (the Games add-on, addons/games/snake.c): start on a key, eat, no reversing, pause, the wall, best score */
+extern const struct app_def app_snake;
+void snake_seed(struct app *a, uint32_t seed);
+void snake_info(struct app *a, int *state, int *len, int *score, int *hx, int *hy, int *fx, int *fy);
+void snake_put_food(struct app *a, int x, int y);
+
+static void test_snake(void)
+{
+    fresh(&ntos_theme_light);
+    int nlog = H.nlog;
+    struct app *a = app_create(&H.env, &app_snake, NULL);
+    CHECK(a != NULL);
+    if (!a) return;
+    H.real[H.nreal++] = a;
+    hostwm_settle(&H);
+    CHECK(H.nlog > nlog && strstr(H.logs[nlog], "snake: started"));
+    snake_seed(a, 42);
+    int st, len, sc, hx, hy, fx, fy;
+    snake_info(a, &st, &len, &sc, &hx, &hy, &fx, &fy);
+    CHECK(st == 0 && len == 4 && sc == 0 && hx == 8 && hy == 9 && fx >= 0 && fx < 24 && fy >= 0 && fy < 18);
+    hostwm_settle(&H);
+    snake_info(a, &st, 0, 0, &hx, 0, 0, 0);
+    CHECK(st == 0 && hx == 8);                                       /* waits for a key */
+    snake_put_food(a, 10, 9);
+    hostwm_press(&H, 0x4F, 0);                                       /* Right: go */
+    snake_info(a, &st, 0, 0, 0, 0, 0, 0);
+    CHECK(st == 1);
+    H.now_ms += 150; hostwm_step(&H);
+    H.now_ms += 150; hostwm_step(&H);
+    snake_info(a, &st, &len, &sc, &hx, &hy, &fx, &fy);
+    CHECK(st == 1 && hx == 10 && hy == 9 && len == 5 && sc == 1 && !(fx == 10 && fy == 9));
+    snake_put_food(a, 0, 0);
+    hostwm_press(&H, 0x51, 0);                                       /* Down */
+    hostwm_press(&H, 0x50, 0);                                       /* Left right after Down: queued, not a reversal */
+    H.now_ms += 150; hostwm_step(&H);
+    snake_info(a, 0, 0, 0, &hx, &hy, 0, 0);
+    CHECK(hx == 10 && hy == 10);
+    H.now_ms += 150; hostwm_step(&H);
+    snake_info(a, 0, 0, 0, &hx, &hy, 0, 0);
+    CHECK(hx == 9 && hy == 10);
+    hostwm_press(&H, 0x4F, 0);                                       /* Right while going left: refused */
+    H.now_ms += 150; hostwm_step(&H);
+    snake_info(a, 0, 0, 0, &hx, &hy, 0, 0);
+    CHECK(hx == 8 && hy == 10);
+    hostwm_press(&H, 0x2C, 0);                                       /* Space: pause */
+    H.now_ms += 5000; hostwm_step(&H);
+    snake_info(a, &st, 0, 0, &hx, 0, 0, 0);
+    CHECK(st == 2 && hx == 8);
+    shot("snake_paused");
+    hostwm_press(&H, 0x2C, 0);
+    hostwm_press(&H, 0x52, 0);                                       /* Up into the wall */
+    for (int i = 0; i < 20; i++) { H.now_ms += 160; hostwm_step(&H); }
+    snake_info(a, &st, 0, &sc, &hx, &hy, 0, 0);
+    CHECK(st == 3 && sc == 1 && hy == 0);
+    char v[16];
+    CHECK(H.env.pref_get(H.env.ctx, "snake", "best", v, sizeof v) == 0 && !strcmp(v, "1"));
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "game over, new best score"));
+    shot("snake_over");
+    hostwm_press(&H, 0x3B, 0);                                       /* F2: again */
+    snake_info(a, &st, &len, &sc, 0, 0, 0, 0);
+    CHECK(st == 0 && len == 4 && sc == 0);
+    hostwm_press(&H, 0x52, 0);                                       /* straight up into the wall, no dots */
+    for (int i = 0; i < 20; i++) { H.now_ms += 160; hostwm_step(&H); }
+    snake_info(a, &st, 0, 0, 0, 0, 0, 0);
+    CHECK(st == 3 && H.env.pref_get(H.env.ctx, "snake", "best", v, sizeof v) == 0 && !strcmp(v, "1"));
+    CHECK(strstr(H.logs[H.nlog - 1], "game over") && !strstr(H.logs[H.nlog - 1], "best"));
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+}
+
 static void test_zip(void)
 {
     fresh(&ntos_theme_light);
@@ -3539,6 +3679,8 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_files();
     test_zip();
     test_addon();
+    test_addon_settings();
+    test_snake();
     test_settings();
     test_wallpaper();
     test_screenshot();

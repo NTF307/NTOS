@@ -1179,7 +1179,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1551,6 +1551,30 @@ def main():
             report("lock screen at start (wrong password refused, right one unlocks)", ok,
                    "locked at start; 'z' refused; 'fox' unlocked" if ok else
                    f"log: {[l for l in text.splitlines() if 'desktop' in l][-5:]}", text, err)
+        if want("addons"):                       # add-on package on the boot disk + /config/addons.conf: installed at start, Snake from the start menu
+            subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
+            npk = (ROOT / "build" / "addons" / "GAMES.NPK").read_bytes()
+            ad_img = Path(tmp) / "ntos-addons.img"
+            with_cmdline(IMG, "", ad_img, {"ADDONS/GAMES.NPK": npk, "CONFIG/addons.conf": b"games=/disk/ADDONS/GAMES.NPK\n"})
+
+            def play(m):
+                time.sleep(1.5)
+                m.move_abs(34, 742)                                      # start button
+                time.sleep(0.3)
+                m.click()
+                time.sleep(1.0)
+                for k in ("up", "up", "up", "ret"):                     # Shut Down, About NTOS, Snake (the add-on's app)
+                    m.cmd("sendkey " + k, 0.4)
+                time.sleep(2.5)
+                m.cmd("sendkey up", 0.3)                                 # go: straight up into the wall
+            text, err = boot("bios-floppy", ad_img, 2, a.timeout or 150, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: snake: game over" in t, a.verbose, "addons",
+                             script=("NTOS: addons: at start: 1 installed", play))
+            ok = ("NTOS: addons: games installed at start, version 1.0" in text and "NTOS: desktop: started add-on app /addons/games/bin/snake" in text
+                  and "NTOS: snake: started" in text and "NTOS: snake: game over" in text)
+            report("add-ons (installed at start from /disk/ADDONS, Snake from the start menu)", ok,
+                   f"GAMES.NPK {len(npk)} bytes; installed at start; Snake started from the start menu and played" if ok else
+                   f"log: {[l for l in text.splitlines() if 'addons' in l or 'snake' in l or 'add-on' in l][-6:]}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
