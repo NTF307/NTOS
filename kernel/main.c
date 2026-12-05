@@ -91,11 +91,15 @@ static void kmain(void)
     blk_init();
     diskfs_mount_boot();
     diskfs_mount_cdrom();
+    media_start();
     persist_restore();                                         /* /config comes back before the first process starts */
     logdisk_start();                                           /* log=disk: boot log to /disk/LOG.TXT */
     const char *dt = cmdline_get("disktest");
     if (dt && !strncmp(dt, "usbio", 5)) diskfs_usbio_start();
     else if (dt && !strncmp(dt, "mmcio", 5)) diskfs_mmcio_start();
+    else if (dt && !strncmp(dt, "usbmulti", 8)) diskfs_usbmulti_start();
+    else if (dt && !strncmp(dt, "usbmedia", 8)) diskfs_usbmedia_start();
+    else if (dt && !strncmp(dt, "usbhot", 6)) diskfs_usbhot_start();
     else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
     else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
     else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();

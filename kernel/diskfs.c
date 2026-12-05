@@ -14,6 +14,8 @@ struct diskvol {
     struct fat_vol fat;
     struct blkdev *dev;
     struct mutex mx;                    /* the FAT code and its sector cache are single-threaded */
+    volatile int gone;                  /* the medium was pulled / ejected: every operation fails with EIO */
+    char mnt[16];                       /* removable media: mount name ("usb", "usb2", ...) */
 };
 
 static struct diskvol *boot_vol;                 /* the volume mounted at /disk */
@@ -67,10 +69,10 @@ static struct diskvol *try_volume(struct blkdev *dev, uint64_t base, uint64_t ns
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t le64(const uint8_t *p) { return le32(p) | (uint64_t)le32(p + 4) << 32; }
 
-static struct diskvol *scan_device(struct blkdev *dev)
+static struct diskvol *scan_device(struct blkdev *dev, int need_ntos)
 {
     uint8_t s[512];
-    struct diskvol *dv = try_volume(dev, 0, dev->nsect, 1);        /* superfloppy (the floppy image on a disk/stick) */
+    struct diskvol *dv = try_volume(dev, 0, dev->nsect, need_ntos);        /* superfloppy (the floppy image on a disk/stick) */
     if (dv) return dv;
     if (blk_read(dev, 0, 1, s) || s[510] != 0x55 || s[511] != 0xAA) return 0;
     for (int i = 0; i < 4; i++) {                                  /* MBR */
@@ -92,14 +94,14 @@ static struct diskvol *scan_device(struct blkdev *dev)
                 if (!used) continue;
                 uint64_t first = le64(g + 32), last = le64(g + 40);
                 if (last < first || last >= dev->nsect) continue;
-                dv = try_volume(dev, first, last - first + 1, 1);
+                dv = try_volume(dev, first, last - first + 1, need_ntos);
                 if (dv) return dv;
             }
             continue;
         }
         if (!cnt || !lba || (uint64_t)lba + cnt > dev->nsect) continue;
         if (e[4] != 0x01 && e[4] != 0x04 && e[4] != 0x06 && e[4] != 0x0B && e[4] != 0x0C && e[4] != 0x0E && e[4] != 0xEF) continue;
-        dv = try_volume(dev, lba, cnt, 1);
+        dv = try_volume(dev, lba, cnt, need_ntos);
         if (dv) return dv;
     }
     return 0;
@@ -122,7 +124,7 @@ static int mount_pass(int match_only, int from)
     for (int i = from; i < blk_count(); i++) {
         struct blkdev *dev = blk_get(i);
         if (!dev || blk_pin(dev)) continue;
-        struct diskvol *dv = scan_device(dev);
+        struct diskvol *dv = scan_device(dev, 1);
         if (!dv) { blk_unpin(dev); continue; }
         if (match_only && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); blk_unpin(dev); continue; }
         if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
@@ -199,6 +201,7 @@ int diskfs_load_dir(struct vnode *dir)
 {
     struct diskvol *dv = dir->fs;
     struct load_ctx c = { dir };
+    if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
     int r = dv->iso ? iso_list(&dv->isov, dir->fcl, (uint32_t)dir->size, iso_load_cb, &c) : fat_list(&dv->fat, dir->fcl, load_cb, &c);
     mutex_unlock(&dv->mx);
@@ -209,6 +212,7 @@ int diskfs_load_dir(struct vnode *dir)
 int diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n)
 {
     struct diskvol *dv = v->fs;
+    if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
     int r = dv->iso ? iso_read(&dv->isov, v->fcl, (uint32_t)v->size, off, buf, n) : fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
     mutex_unlock(&dv->mx);
@@ -218,6 +222,7 @@ int diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n)
 void diskfs_statfs(void *fs, uint64_t *total, uint64_t *free_bytes)
 {
     struct diskvol *dv = fs;
+    if (dv->gone) { *total = *free_bytes = 0; return; }
     mutex_lock(&dv->mx);
     if (dv->iso) { *total = (uint64_t)dv->isov.blocks * 2048; *free_bytes = 0; }
     else { *total = fat_total_bytes(&dv->fat); *free_bytes = fat_free_bytes(&dv->fat); }
@@ -228,6 +233,7 @@ int diskfs_create(struct vnode *dir, struct vnode *v, const char *name, int is_d
 {
     struct diskvol *dv = dir->fs;
     struct fat_ref r;
+    if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
     int e = fat_create(&dv->fat, dir->fcl, name, is_dir, &r);
     mutex_unlock(&dv->mx);
@@ -240,6 +246,7 @@ int diskfs_write(struct vnode *v, uint64_t off, const void *buf, size_t n)
 {
     struct diskvol *dv = v->fs;
     struct fat_ref r = ref_of(v);
+    if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
     int e = fat_write(&dv->fat, &r, off, buf, n);
     mutex_unlock(&dv->mx);
@@ -252,6 +259,7 @@ int diskfs_truncate(struct vnode *v, uint64_t size)
 {
     struct diskvol *dv = v->fs;
     struct fat_ref r = ref_of(v);
+    if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
     int e = fat_truncate(&dv->fat, &r, size);
     mutex_unlock(&dv->mx);
@@ -263,6 +271,7 @@ int diskfs_remove(struct vnode *v)
 {
     struct diskvol *dv = v->fs;
     struct fat_ref r = ref_of(v);
+    if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
     int e = fat_remove(&dv->fat, &r);
     mutex_unlock(&dv->mx);
@@ -273,6 +282,7 @@ int diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name)
 {
     struct diskvol *dv = v->fs;
     struct fat_ref r = ref_of(v);
+    if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
     int e = fat_rename(&dv->fat, &r, newdir->fcl, name);
     mutex_unlock(&dv->mx);
@@ -283,12 +293,76 @@ int diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name)
 void diskfs_sync(void *fs)
 {
     struct diskvol *dv = fs;
-    if (dv->iso) return;                    /* read only */
+    if (dv->iso || dv->gone) return;        /* read only, or the medium is gone */
     mutex_lock(&dv->mx);
     int e = fat_sync(&dv->fat);
     if (!e) blk_flush(dv->dev);
     mutex_unlock(&dv->mx);
     if (e) kprintf("NTOS: disk: sync error %d\n", e);
+}
+
+/* ---- removable media: FAT volumes of USB sticks / card-reader slots at /usb, /usb2, ... ---- */
+#define MAX_RVOLS 8
+static struct diskvol *rvols[MAX_RVOLS];                                 /* mounted removable volumes (zombies included until released) */
+static struct mutex rv_mx = MUTEX_INIT;
+
+/* Mounts the first FAT volume of `dev` (no NTOS.SYS needed). 0 = mounted (mnt, label filled), -1 none, 1 = the boot volume (not ours). */
+int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
+{
+    if (boot_vol && boot_vol->dev == dev) return 1;                      /* the boot stick is /disk */
+    if (blk_pin(dev)) return -1;
+    struct diskvol *dv = scan_device(dev, 0);
+    if (!dv) { blk_unpin(dev); return -1; }
+    mutex_lock(&rv_mx);
+    int slot = -1;
+    for (int i = 0; i < MAX_RVOLS && slot < 0; i++) if (!rvols[i]) slot = i;
+    struct vnode *root = 0;
+    if (slot >= 0) {
+        for (int k = 1; k <= 9 && !root; k++) {
+            char name[8] = "usb";
+            if (k > 1) { name[3] = (char)('0' + k); name[4] = 0; }
+            root = vfs_disk_mount(name, dv, (dev->ro || dv->fat.ro) ? NTOS_FS_RO : 0);
+            if (root) { strncpy(dv->mnt, name, sizeof dv->mnt - 1); }
+        }
+    }
+    if (root) { dv->dev = dev; rvols[slot] = dv; }
+    mutex_unlock(&rv_mx);
+    if (!root) { fat_unmount(&dv->fat); kfree(dv); blk_unpin(dev); return -1; }
+    strncpy(mnt, dv->mnt, msz - 1); mnt[msz - 1] = 0;
+    strncpy(label, dv->fat.label, lsz - 1); label[lsz - 1] = 0;
+    *ro = dev->ro || dv->fat.ro;
+    return 0;
+}
+
+/* Unmounts the removable volume of `dev` (if any): flush=1 for an orderly eject, 0 when the medium is already gone. */
+void diskfs_media_unmount(struct blkdev *dev, int flush)
+{
+    struct diskvol *dv = 0;
+    mutex_lock(&rv_mx);
+    for (int i = 0; i < MAX_RVOLS; i++) if (rvols[i] && rvols[i]->dev == dev && !rvols[i]->gone) { dv = rvols[i]; break; }
+    mutex_unlock(&rv_mx);
+    if (!dv) return;
+    if (flush && !dv->fat.ro) {
+        mutex_lock(&dv->mx);
+        int e = fat_sync(&dv->fat);
+        if (!e) blk_flush(dev);
+        mutex_unlock(&dv->mx);
+    }
+    dv->gone = 1;                                                        /* open files fail from now on */
+    void *fs = 0;
+    int r = vfs_disk_unmount(dv->mnt, &fs);
+    if (r == 1) diskfs_release(fs);                                      /* nothing open: free now; else the last close frees it */
+}
+
+void diskfs_release(void *fs)
+{
+    struct diskvol *dv = fs;
+    mutex_lock(&rv_mx);
+    for (int i = 0; i < MAX_RVOLS; i++) if (rvols[i] == dv) rvols[i] = 0;
+    mutex_unlock(&rv_mx);
+    if (!dv->iso) fat_unmount(&dv->fat);
+    blk_unpin(dv->dev);
+    kfree(dv);
 }
 
 struct extent_ctx { const char *name; uint32_t cluster, size; int found; };
@@ -599,6 +673,116 @@ static void usbio_thread(void *arg)             /* arg: device name prefix, "usb
     kfree(w); kfree(r);
 }
 
+/* disktest=usbmulti: every USB block device that is not the boot volume (card-reader LUNs, 4K-sector sticks): an aligned write,
+ * then an unaligned overwrite (read-modify-write on big-block media), then a read-back of the whole region against a model. */
+static void usbmulti_thread(void *arg)
+{
+    (void)arg;
+    sleep_ms(4000);                                                             /* enumeration runs in the background */
+    uint8_t *w = kmalloc(64 * 512), *r = kmalloc(64 * 512), *o = kmalloc(11 * 512);
+    int devs = 0, bad = 0;
+    if (!w || !r || !o) { kprintf("NTOS: usbmulti FAIL no memory\n"); return; }
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *dev = blk_get(i);
+        if (!dev || strncmp(dev->name, "usb", 3) || (boot_vol && boot_vol->dev == dev) || dev->nsect < 128) continue;
+        usbio_fill(w, 0, 64);
+        int e = blk_write(dev, 0, 64, w);
+        usbio_fill(o, 1000, 11);
+        e |= blk_write(dev, 5, 11, o);                                          /* unaligned: sectors 5..15 */
+        memcpy(w + 5 * 512, o, 11 * 512);
+        e |= blk_flush(dev);
+        e |= blk_read(dev, 0, 64, r);
+        if (e || memcmp(w, r, 64 * 512)) { kprintf("NTOS: usbmulti FAIL %s (%d)\n", dev->name, e); bad++; continue; }
+        if (dev->nsect > 0x100000000ull) {                                      /* over 2 TB: READ/WRITE(16); a truncated LBA would alias low sectors */
+            uint64_t hi = dev->nsect - 64, alias = hi & 0xFFFFFFFFull;
+            uint8_t *before = kmalloc(64 * 512);
+            usbio_fill(w, 77, 64);
+            int e2 = !before || blk_read(dev, alias, 64, before);
+            e2 |= blk_write(dev, hi, 64, w);
+            e2 |= blk_flush(dev);
+            e2 |= blk_read(dev, hi, 64, r);
+            e2 |= memcmp(w, r, 64 * 512) != 0;
+            if (!e2) e2 |= blk_read(dev, alias, 64, r) || memcmp(before, r, 64 * 512);   /* the low sectors must be untouched */
+            kfree(before);
+            if (e2) { kprintf("NTOS: usbmulti FAIL %s high sectors\n", dev->name); bad++; continue; }
+            kprintf("NTOS: usbmulti ok %s beyond 2 TB (sector %llu)\n", dev->name, (unsigned long long)hi);
+            usbio_fill(w, 0, 64);                                                   /* the model of sectors 0..63 again */
+            memcpy(w + 5 * 512, o, 11 * 512);
+        }
+        uint8_t one[512];                                                       /* a single sector read at an odd place */
+        if (blk_read(dev, 7, 1, one) || memcmp(one, w + 7 * 512, 512)) { kprintf("NTOS: usbmulti FAIL %s single sector\n", dev->name); bad++; continue; }
+        kprintf("NTOS: usbmulti ok %s %llu sectors\n", dev->name, (unsigned long long)dev->nsect);
+        devs++;
+    }
+    kprintf(bad ? "NTOS: usbmulti FAIL\n" : "NTOS: usbmulti done devices=%d\n", bad ? bad : devs);
+    kfree(w); kfree(r); kfree(o);
+}
+
+/* disktest=usbhot: watches the USB block devices; every time one appears (a card inserted in a reader that stayed plugged in) it
+ * reads the first 32 KiB and compares them with the pattern the test image holds. Runs until the power goes. */
+static void usbhot_thread(void *arg)
+{
+    (void)arg;
+    uint8_t *w = kmalloc(64 * 512), *r = kmalloc(64 * 512);
+    struct blkdev *seen[4] = { 0, 0, 0, 0 };
+    if (!w || !r) return;
+    usbio_fill(w, 0, 64);
+    for (;;) {
+        sleep_ms(300);
+        struct blkdev *now[4] = { 0, 0, 0, 0 };
+        int n = 0;
+        for (int i = 0; i < blk_count() && n < 4; i++) {
+            struct blkdev *b = blk_get(i);
+            if (b && !strncmp(b->name, "usb", 3) && !(boot_vol && boot_vol->dev == b)) now[n++] = b;
+        }
+        for (int k = 0; k < n; k++) {
+            int known = 0;
+            for (int j = 0; j < 4; j++) known |= seen[j] == now[k];
+            if (known) continue;
+            if (blk_read(now[k], 0, 64, r) || memcmp(w, r, 64 * 512)) kprintf("NTOS: usbhot FAIL %s\n", now[k]->name);
+            else kprintf("NTOS: usbhot ok %s %llu sectors\n", now[k]->name, (unsigned long long)now[k]->nsect);
+        }
+        for (int j = 0; j < 4; j++) seen[j] = now[j];
+    }
+}
+
+/* disktest=usbmedia: sticks plugged in at runtime appear at /usb with a readable HELLO.TXT. The first one is ejected from here
+ * (SYS_MEDIA_EJECT's path: /usb must go and stay gone), later ones must vanish from /usb when they are unplugged. */
+static int usbmedia_present(char *out, size_t n)
+{
+    struct file *f;
+    if (vfs_open(0, "/usb/HELLO.TXT", NTOS_O_READ, &f)) return 0;
+    ssize_t r = file_read(f, out, n - 1, 0);
+    file_unref(f);
+    if (r < 0) return 0;
+    out[r] = 0;
+    return 1;
+}
+
+static void usbmedia_thread(void *arg)
+{
+    (void)arg;
+    char buf[64];
+    int round = 0;
+    for (;;) {
+        sleep_ms(200);
+        if (!usbmedia_present(buf, sizeof buf)) continue;
+        kprintf("NTOS: usbmedia ok %d '%s'\n", ++round, buf);
+        if (round == 1) {
+            int r = media_eject("/usb");
+            kprintf("NTOS: usbmedia eject %d\n", r);
+            sleep_ms(3000);                                           /* quiet: the stick stays plugged in, must not come back */
+            kprintf(usbmedia_present(buf, sizeof buf) ? "NTOS: usbmedia FAIL remounted after eject\n" : "NTOS: usbmedia quiet\n");
+            continue;
+        }
+        while (usbmedia_present(buf, sizeof buf)) sleep_ms(200);
+        kprintf("NTOS: usbmedia gone %d\n", round);
+    }
+}
+
+void diskfs_usbmedia_start(void) { thread_create("usbmedia", usbmedia_thread, 0); }
+void diskfs_usbhot_start(void) { thread_create("usbhot", usbhot_thread, 0); }
+void diskfs_usbmulti_start(void) { thread_create("usbmulti", usbmulti_thread, 0); }
 void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, "usb"); }
 void diskfs_mmcio_start(void) { thread_create("mmcio", usbio_thread, "mmc"); }
 

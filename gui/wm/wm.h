@@ -101,6 +101,7 @@ struct wm_win_info {
     struct ntos_rect rect;        /* outer */
     char     title[48];
 };
+int  wm_post_desktop(struct wm *wm, const struct ntos_event *ev);         /* queue an event for the desktop shell window; -ENOENT if none */
 int  wm_list(const struct wm *wm, struct wm_win_info *out, int max);   /* bottom -> top; returns count */
 void wm_activate(struct wm *wm, int id);        /* restore if minimised, raise, focus */
 void wm_minimize(struct wm *wm, int id);

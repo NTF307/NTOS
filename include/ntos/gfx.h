@@ -90,6 +90,8 @@ enum ntos_event_type {
     NTOS_EV_FOCUS,         /* button = 1 gained, 0 lost */
     NTOS_EV_REDRAW,        /* compositor lost contents, present everything */
     NTOS_EV_TIMER,
+    NTOS_EV_MEDIA,         /* desktop shell only: a removable medium came or went. button = NTOS_MEDIA_INSERTED / _REMOVED / _EJECTED,
+                              key = media id (SYS_MEDIA_LIST; the entry of a removed medium stays listed with NTOS_MEDIA_GONE for ~30 s). window = -1 */
 };
 
 #define NTOS_MOD_SHIFT 0x1

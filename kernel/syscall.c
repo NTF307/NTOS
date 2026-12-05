@@ -349,6 +349,25 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         kfree(buf);
         return r;
     }
+    case SYS_MEDIA_LIST: {
+        int max = (int)a1;
+        if (max <= 0) return 0;
+        if (max > NTOS_MEDIA_MAX) max = NTOS_MEDIA_MAX;
+        struct ntos_media_info mi[NTOS_MEDIA_MAX];
+        int n = media_list(mi, max);
+        for (int i = 0; i < n; i++) {                                  /* every string ends in NUL, whatever the sources held */
+            mi[i].dev[sizeof mi[i].dev - 1] = 0; mi[i].mount[sizeof mi[i].mount - 1] = 0; mi[i].label[sizeof mi[i].label - 1] = 0;
+        }
+        return copy_to_user((void *)a0, mi, (size_t)n * sizeof mi[0]) ? -NTOS_EFAULT : n;
+    }
+    case SYS_MEDIA_EJECT: {
+        char mp[20];
+        int r = strncpy_from_user(mp, (const char *)a0, sizeof mp);
+        if (r < 0) return r;
+        if (r >= (int)sizeof mp) return -NTOS_ENOENT;                  /* too long to be a mount point we list */
+        mp[sizeof mp - 1] = 0;
+        return media_eject(mp);
+    }
     case SYS_PROC_LIST: {
         int max = (int)a1;
         if (max <= 0) return 0;

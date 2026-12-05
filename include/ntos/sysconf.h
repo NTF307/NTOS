@@ -108,4 +108,23 @@ struct ntos_dev_info {
 #define NTOS_DEVF_REMOVABLE 0x2
 #define NTOS_DEV_MAX 64
 
+/* SYS_MEDIA_LIST / NTOS_EV_MEDIA: removable media. A volume with a FAT file system is mounted at /usb, /usb2, ... (lowest free)
+ * as soon as the medium is seen, and unmounted when it is pulled or ejected. Strings are always NUL-terminated. */
+#define NTOS_MEDIA_INSERTED 1          /* ntos_event.button */
+#define NTOS_MEDIA_REMOVED  2
+#define NTOS_MEDIA_EJECTED  3
+#define NTOS_MEDIA_MOUNTED  0x1        /* ntos_media_info.flags */
+#define NTOS_MEDIA_RO       0x2
+#define NTOS_MEDIA_GONE     0x4        /* pulled or ejected: listed for ~30 s more */
+#define NTOS_MEDIA_NOFS     0x8        /* no FAT volume found: not mounted */
+#define NTOS_MEDIA_MAX      16
+struct ntos_media_info {
+    uint32_t id;                       /* grows with every insertion */
+    uint32_t flags;
+    uint64_t size;                     /* bytes */
+    char     dev[12];                  /* "usb0", "usb0.1" */
+    char     mount[16];                /* "/usb", "" when not mounted */
+    char     label[16];                /* FAT volume label, "" if none */
+};
+
 #endif
