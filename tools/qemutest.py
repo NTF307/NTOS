@@ -1567,13 +1567,17 @@ def main():
                     m.cmd("sendkey " + k, 0.4)
                 time.sleep(2.5)
                 m.cmd("sendkey up", 0.3)                                 # go: straight up into the wall
+                time.sleep(3.0)
+                m.cmd("sendkey alt-print", 0.5)                          # Alt+PrtSc: only the Snake window
             text, err = boot("bios-floppy", ad_img, 2, a.timeout or 150, tmp,
-                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: snake: game over" in t, a.verbose, "addons",
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: screenshot" in t, a.verbose, "addons",
                              script=("NTOS: addons: at start: 1 installed", play))
+            shot = re.search(r"NTOS: screenshot \S+ (\d+)x(\d+) \d+ bytes", text)
             ok = ("NTOS: addons: games installed at start, version 1.0" in text and "NTOS: desktop: started add-on app /addons/games/bin/snake" in text
-                  and "NTOS: snake: started" in text and "NTOS: snake: game over" in text)
-            report("add-ons (installed at start from /disk/ADDONS, Snake from the start menu)", ok,
-                   f"GAMES.NPK {len(npk)} bytes; installed at start; Snake started from the start menu and played" if ok else
+                  and "NTOS: snake: started" in text and "NTOS: snake: game over" in text
+                  and shot is not None and 400 < int(shot.group(1)) < 1024 and 300 < int(shot.group(2)) < 768)
+            report("add-ons (installed at start from /disk/ADDONS, Snake from the start menu) + Alt+PrtSc", ok,
+                   f"GAMES.NPK {len(npk)} bytes; installed at start; Snake started from the start menu and played; Alt+PrtSc {shot.group(1)}x{shot.group(2)}" if ok else
                    f"log: {[l for l in text.splitlines() if 'addons' in l or 'snake' in l or 'add-on' in l][-6:]}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA

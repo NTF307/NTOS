@@ -32,7 +32,9 @@ struct shell_env {
     /* optional: the NTOS_WALL_PICTURE pixels (w x h ARGB, rows packed) and a serial that changes with the picture;
      * NULL = no picture (the shell draws the gradient). Called on every poll while that style is on: keep it cheap. */
     const uint32_t *(*wall_image)(void *ctx, int *w, int *h, uint32_t *serial);
-    void (*screenshot)(void *ctx);                           /* optional: PrtSc was pressed (any app focused) */
+    /* optional: PrtSc was pressed (any app focused): area NULL = the whole screen; Alt+PrtSc: the focused window's
+     * outer rectangle, already clipped to the screen */
+    void (*screenshot)(void *ctx, const struct ntos_rect *area);
     /* optional lock screen (Win+L, Settings, at start): lock_has_password 1 if one is set (else Enter unlocks);
      * lock_check 1 if pw is right. Without them the lock screen still works, with no password. */
     int  (*lock_has_password)(void *ctx);

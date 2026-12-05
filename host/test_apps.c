@@ -1825,7 +1825,12 @@ static void test_screenshot(void)
     hostwm_settle(&H);
     CHECK(ed && H.screenshots == 0);
     hostwm_press(&H, NTOS_KEY_PRINTSCREEN, 0); hostwm_settle(&H);
-    CHECK(H.screenshots == 1);
+    CHECK(H.screenshots == 1 && H.shot_area.w == 0);
+    hostwm_press(&H, NTOS_KEY_PRINTSCREEN, NTOS_MOD_ALT); hostwm_settle(&H);       /* Alt+PrtSc: the editor window only */
+    struct wm_win_info wi;
+    CHECK(wm_window_info(H.wm, ed->win, &wi) == 0 && H.screenshots == 2 && H.shot_area.x == wi.rect.x && H.shot_area.y == wi.rect.y &&
+          H.shot_area.w == wi.rect.w && H.shot_area.h == wi.rect.h && wi.rect.w > 100);
+    H.screenshots = 1;
     hostwm_type(&H, "Q"); hostwm_settle(&H);                         /* other keys still go to the editor */
     size_t tn; int dirty;
     const char *tt = editor_text(ed, &tn, &dirty, 0, 0);

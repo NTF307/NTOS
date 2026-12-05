@@ -53,6 +53,7 @@ struct hostwm {
     int power_calls, last_power, power_result;        /* shell power hook: count, last action, what it returns */
     int launched;                                     /* count of shell launch() calls */
     char last_launch[112];
+    struct ntos_rect shot_area;                       /* last screenshot: 0 x 0 = whole screen */
     struct fakeapp apps[HOSTWM_MAX_APPS];
     int napps;
     struct shell_time clock;

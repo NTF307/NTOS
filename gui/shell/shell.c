@@ -23,6 +23,25 @@ const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 
 /* ------------------------------------------------------------------ helpers */
 static void draw_lock(struct shell *s);
+
+/* PrtSc: the whole screen; Alt+PrtSc: only the focused app window (the whole screen if none is focused) */
+static void screenshot(struct shell *s, int window_only)
+{
+    struct ntos_rect r, *area = NULL;
+    if (window_only && s->wm.list) {
+        struct wm_win_info l[SHELL_MAX_WINS];
+        int n = s->wm.list(s->wm.ctx, l, SHELL_MAX_WINS);
+        for (int i = n - 1; i >= 0; i--) {
+            if (!(l[i].state & WM_WIN_FOCUSED) || (l[i].state & WM_WIN_MINIMIZED) || (l[i].flags & NTOS_WIN_DESKTOP)) continue;
+            int x0 = l[i].rect.x < 0 ? 0 : l[i].rect.x, y0 = l[i].rect.y < 0 ? 0 : l[i].rect.y;
+            int x1 = l[i].rect.x + l[i].rect.w > s->w ? s->w : l[i].rect.x + l[i].rect.w;
+            int y1 = l[i].rect.y + l[i].rect.h > s->h ? s->h : l[i].rect.y + l[i].rect.h;
+            if (x1 > x0 && y1 > y0) { r = ntos_rect_make(x0, y0, x1 - x0, y1 - y0); area = &r; }
+            break;
+        }
+    }
+    s->env.screenshot(s->env.ctx, area);
+}
 static bool get_gc(struct shell *s, int id, struct ntos_surface *surf, struct ntos_gc *gc)
 {
     if (!id || s->wm.surface(s->wm.ctx, id, surf) || !surf->pixels) return false;
@@ -747,7 +766,7 @@ void shell_poll(struct shell *s)
     while (s->lock_win && s->wm.next_event(s->wm.ctx, s->lock_win, &e)) lock_event(s, &e);
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e))
         if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
-        else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) s->env.screenshot(s->env.ctx);
+        else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) screenshot(s, (e.mods & NTOS_MOD_ALT) != 0);
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == 0x0F && (e.mods & NTOS_MOD_SUPER)) shell_lock(s);   /* Win+L */
 
     if (s->wm.get_theme) {                                /* system theme changed (Settings) */

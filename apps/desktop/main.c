@@ -190,7 +190,7 @@ static void get_time(void *ctx, struct shell_time *t)
 
 /* PrtSc (sent to the desktop whatever is focused): the screen as a PNG in /pictures (RAM; Files can copy it to a disk) */
 static void *png_re(void *ctx, void *p, size_t n) { (void)ctx; if (!n) { free(p); return 0; } return realloc(p, n); }
-static void screenshot(void *ctx)
+static void screenshot(void *ctx, const struct ntos_rect *area)
 {
     (void)ctx;
     struct ntos_screen_info si;
@@ -200,8 +200,11 @@ static void screenshot(void *ctx)
     uint32_t *px = malloc(max * 4);
     long r = px ? sys_call6(SYS_SCREEN_GRAB, (long)px, (long)max, 0, 0, 0, 0) : -NTOS_ENOMEM;
     uint8_t *png = 0; size_t n = 0;
-    int w = (int)(r >> 16), h = (int)(r & 0xFFFF);
-    if (r > 0) r = ntos_png_encode(px, w, h, w, png_re, 0, &png, &n);
+    int w = (int)(r >> 16), h = (int)(r & 0xFFFF), stride = w, x0 = 0, y0 = 0;
+    if (r > 0 && area && area->x >= 0 && area->y >= 0 && area->w > 0 && area->h > 0 && area->x + area->w <= w && area->y + area->h <= h) {
+        x0 = area->x; y0 = area->y; w = area->w; h = area->h;       /* Alt+PrtSc: one window */
+    }
+    if (r > 0) r = ntos_png_encode(px + (size_t)y0 * (size_t)stride + (size_t)x0, w, h, stride, png_re, 0, &png, &n);
     free(px);
     char path[64], msg[128];
     if (r >= 0) {

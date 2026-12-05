@@ -176,7 +176,12 @@ static const uint32_t *env_wall_image(void *ctx, int *w, int *hh, uint32_t *seri
     return h->wall_px;
 }
 
-static void env_screenshot(void *ctx) { ((struct hostwm *)ctx)->screenshots++; }
+static void env_screenshot(void *ctx, const struct ntos_rect *area)
+{
+    struct hostwm *h = ctx;
+    h->screenshots++;
+    h->shot_area = area ? *area : ntos_rect_make(0, 0, 0, 0);
+}
 /* the start menu's add-on apps, from the sandbox's /addons (as apps/desktop does it) */
 static int env_extra_apps(void *ctx, struct shell_extra_app *out, int max)
 {
