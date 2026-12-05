@@ -7,8 +7,8 @@
 #include "../../gui/image/image.h"
 #include "../../gui/icons.h"
 
-enum { C_OPEN = 1, C_CLOSE, C_FIT, C_ACTUAL, C_ZIN, C_ZOUT, C_PREV, C_NEXT };
-enum { D_OPEN = 1 };
+enum { C_OPEN = 1, C_CLOSE, C_FIT, C_ACTUAL, C_ZIN, C_ZOUT, C_PREV, C_NEXT, C_WALL };
+enum { D_OPEN = 1, D_WALL_ERR };
 
 #define TOOL_H 44
 #define STATUS_H 26
@@ -30,7 +30,8 @@ struct iv {
 #define IV(a) ((struct iv *)(a)->state)
 
 static const struct app_menu_item FILE_ITEMS[] = {
-    { "Open...", "Ctrl+O", C_OPEN, 0x12, NTOS_MOD_CTRL }, APP_SEP, { "Close", "Ctrl+W", C_CLOSE, 0x1A, NTOS_MOD_CTRL },
+    { "Open...", "Ctrl+O", C_OPEN, 0x12, NTOS_MOD_CTRL }, { "Set as wallpaper", 0, C_WALL, 0, 0 }, APP_SEP,
+    { "Close", "Ctrl+W", C_CLOSE, 0x1A, NTOS_MOD_CTRL },
 };
 static const struct app_menu_item VIEW_ITEMS[] = {
     { "Fit to window", "Ctrl+0", C_FIT, KEY_0, NTOS_MOD_CTRL },
@@ -41,7 +42,7 @@ static const struct app_menu_item VIEW_ITEMS[] = {
 static const struct app_menu_item GO_ITEMS[] = {
     { "Previous image", "Left", C_PREV, KEY_LEFT, 0 }, { "Next image", "Right", C_NEXT, KEY_RIGHT, 0 },
 };
-static const struct app_menu MENUS[] = { { "File", FILE_ITEMS, 3 }, { "View", VIEW_ITEMS, 4 }, { "Go", GO_ITEMS, 2 } };
+static const struct app_menu MENUS[] = { { "File", FILE_ITEMS, 4 }, { "View", VIEW_ITEMS, 4 }, { "Go", GO_ITEMS, 2 } };
 
 static void free_image(struct app *a, struct iv *v)
 {
@@ -199,6 +200,10 @@ static void command(struct app *a, int cmd)
         break;
     }
     case C_CLOSE: app_quit(a); break;
+    case C_WALL:
+        if (v->loaded && app_set_wallpaper(a, v->path) < 0)
+            app_msgbox(a, D_WALL_ERR, "Wallpaper", "Could not make this picture the wallpaper (not enough memory).", "OK", 0, 0);
+        break;
     case C_FIT: fit_view(v); break;
     case C_ACTUAL: set_zoom(a, 1000, cx, cy); break;
     case C_ZIN: set_zoom(a, eff_zoom(a) * 6 / 5 + 1, cx, cy); break;
@@ -217,6 +222,7 @@ static unsigned cmd_state(struct app *a, int cmd)
     case C_ACTUAL: return !v->fit && v->zoom == 1000 ? APP_CMD_CHECKED : 0;
     case C_ZIN: case C_ZOUT: return v->loaded ? 0 : APP_CMD_DISABLED;
     case C_PREV: case C_NEXT: return v->nents > 1 ? 0 : APP_CMD_DISABLED;
+    case C_WALL: return v->loaded ? 0 : APP_CMD_DISABLED;
     default: return 0;
     }
 }

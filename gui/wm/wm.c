@@ -39,6 +39,7 @@ struct wm {
     struct wm_backend be;
     struct ntos_surface *screen;
     const struct ntos_theme *th;
+    uint32_t theme_code;                  /* NTOS_THEME_CODE: what clients read back */
     struct ntos_rect work;
     struct wm_win *order[WM_MAX_WINDOWS];   /* bottom -> top */
     int n, next_id, cascade;
@@ -697,16 +698,29 @@ void wm_shutdown(struct wm *wm)
     be.free(be.ctx, wm);
 }
 
-void wm_set_theme(struct wm *wm, const struct ntos_theme *th) { wm->th = th; wm->cur_dirty = true; wm_damage_all(wm); }
-
-/* System-wide light/dark switch: repaint the chrome and tell every client to redraw. */
-void wm_set_dark(struct wm *wm, int dark)
+void wm_set_theme(struct wm *wm, const struct ntos_theme *th)
 {
-    wm_set_theme(wm, dark ? &ntos_theme_dark : &ntos_theme_light);
+    wm->th = th;
+    wm->theme_code = (wm->theme_code & ~1u) | (th->is_dark ? 1u : 0u);   /* keep what clients read back in step */
+    wm->cur_dirty = true;
+    wm_damage_all(wm);
+}
+
+/* System-wide theme switch (light/dark, accent, wallpaper): repaint the chrome and tell every client to redraw. */
+void wm_set_theme_code(struct wm *wm, uint32_t code)
+{
+    wm->theme_code = code & NTOS_THEME_MASK;
+    wm_set_theme(wm, ntos_theme_for_code(wm->theme_code));
     for (int i = 0; i < wm->n; i++) post_simple(wm, wm->order[i], NTOS_EV_REDRAW, 0, 0, 0);
 }
 
-int wm_is_dark(const struct wm *wm) { return wm->th == &ntos_theme_dark; }
+void wm_set_dark(struct wm *wm, int dark)
+{
+    wm_set_theme_code(wm, (wm->theme_code & ~1u) | (dark ? 1u : 0u));
+}
+
+int wm_is_dark(const struct wm *wm) { return wm->th->is_dark; }
+uint32_t wm_theme_code(const struct wm *wm) { return wm->theme_code; }
 
 void wm_set_work_area(struct wm *wm, const struct ntos_rect *r)
 {
@@ -745,7 +759,7 @@ void wm_screen_changed(struct wm *wm)
 void wm_screen_info(const struct wm *wm, struct ntos_screen_info *o)
 {
     memset(o, 0, sizeof *o);
-    o->width = wm->screen->width; o->height = wm->screen->height; o->dark = wm_is_dark(wm);
+    o->width = wm->screen->width; o->height = wm->screen->height; o->dark = (uint32_t)wm_is_dark(wm); o->theme = wm->theme_code;
     o->work_x = wm->work.x; o->work_y = wm->work.y; o->work_w = wm->work.w; o->work_h = wm->work.h;
 }
 

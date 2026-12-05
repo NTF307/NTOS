@@ -25,7 +25,8 @@ struct br_backend {
     void *ctx;
     const struct b_mem *mem;
     /* Start loading url, abandoning anything in flight. Results come back through poll() tagged with gen. */
-    void (*navigate)(void *ctx, const char *url, int viewport_w, int viewport_h, uint32_t gen);
+    /* post: a form submission (copied before navigate returns), or NULL for GET. */
+    void (*navigate)(void *ctx, const char *url, const struct b_req *post, int viewport_w, int viewport_h, uint32_t gen);
     /* Lay the current page out again at a new size (published as BRE_PAGE final with the same gen). */
     void (*relayout)(void *ctx, int viewport_w, int viewport_h);
     void (*cancel)(void *ctx);

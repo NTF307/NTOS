@@ -23,9 +23,9 @@ struct ntos_wm_client {
     void (*minimize)(void *ctx, int id);
     void (*request_close)(void *ctx, int id);
     void (*set_work_area)(void *ctx, const struct ntos_rect *r);
-    /* system theme: any client may read it; Settings sets it (every window gets NTOS_EV_REDRAW) */
-    int  (*get_dark)(void *ctx);
-    void (*set_dark)(void *ctx, int dark);
+    /* system theme (NTOS_THEME_CODE): any client may read it; Settings sets it (every window gets NTOS_EV_REDRAW) */
+    uint32_t (*get_theme)(void *ctx);
+    void (*set_theme)(void *ctx, uint32_t code);
 };
 
 /* Bind the table directly to a window manager instance. */

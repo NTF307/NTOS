@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wm_host.h"
+#include "../gui/app/wallpaper.h"
 #include "../gui/widgets.h"
 #include "../lib/include/prefs.h"
 
@@ -149,6 +150,30 @@ static int env_power(void *ctx, int action)
     return h->power_result;
 }
 
+/* the desktop's /etc/wallpaper.bin reader (apps/desktop/main.c), on the host file system */
+static void *wall_re(void *ctx, void *p, size_t n) { (void)ctx; if (!n) { free(p); return NULL; } return realloc(p, n); }
+static const uint32_t *env_wall_image(void *ctx, int *w, int *hh, uint32_t *serial)
+{
+    struct hostwm *h = ctx;
+    char *d; size_t n;
+    *serial = 0;
+    if (fs_read_file(&h->fs, wall_re, NULL, NTOS_WALLPAPER_FILE, &d, &n) < 0) return NULL;
+    struct ntos_wall_hdr hd;
+    if (n < sizeof hd) { free(d); return NULL; }
+    memcpy(&hd, d, sizeof hd);
+    if (hd.magic != NTOS_WALLPAPER_MAGIC || !hd.width || !hd.height || hd.width > 8192 || hd.height > 8192 ||
+        n != sizeof hd + (size_t)hd.width * hd.height * 4) { free(d); return NULL; }
+    if (hd.serial != h->wall_serial) {
+        free(h->wall_px);
+        h->wall_px = malloc((size_t)hd.width * hd.height * 4);
+        memcpy(h->wall_px, d + sizeof hd, (size_t)hd.width * hd.height * 4);
+        h->wall_w = (int)hd.width; h->wall_h = (int)hd.height; h->wall_serial = hd.serial; h->wall_reads++;
+    }
+    free(d);
+    *w = h->wall_w; *hh = h->wall_h; *serial = h->wall_serial;
+    return h->wall_px;
+}
+
 /* ------------------------------------------------------------------ lifecycle */
 int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, int with_shell)
 {
@@ -186,7 +211,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;
@@ -200,6 +225,7 @@ void hostwm_shutdown(struct hostwm *h)
     wm_shutdown(h->wm);
     h->wm = NULL;
     free(h->screen_mem);
+    free(h->wall_px); h->wall_px = NULL;
 }
 
 int hostwm_guards_ok(struct hostwm *h)
@@ -398,7 +424,7 @@ void hostwm_key(struct hostwm *h, uint32_t key, uint32_t cp, uint16_t mods, int 
 
 void hostwm_set_theme(struct hostwm *h, const struct ntos_theme *th)
 {
-    wm_set_dark(h->wm, th == &ntos_theme_dark);
+    wm_set_dark(h->wm, th->is_dark);
     if (h->sh.bar) shell_set_theme(&h->sh, th);
     for (int i = 0; i < h->napps; i++) fakeapp_draw(&h->apps[i]);
 }
@@ -585,7 +611,7 @@ static uint64_t env_utc_now(void *ctx) { return ((struct hostwm *)ctx)->utc; }
 static int env_time_config(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get)
 {
     struct hostwm *h = ctx;
-    if (set) { if (set->tz_min < -720 || set->tz_min > 840) return -NTOS_EINVAL; h->tcfg = *set; h->tcfg_sets++; }
+    if (set) { if (set->tz_min < -720 || set->tz_min > 840 || set->dst >= NTOS_DST_COUNT) return -NTOS_EINVAL; h->tcfg = *set; h->tcfg_sets++; }
     if (get) *get = h->tcfg;
     return 0;
 }

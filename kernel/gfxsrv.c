@@ -263,7 +263,7 @@ static int ensure_wm(void)                              /* mutex held */
     struct wm_backend be = { 0, be_alloc_surface, be_free_surface, be_alloc, be_free, be_present, be_now, be_event };
     wm = wm_init(&be, &screen);
     if (!wm) return -NTOS_ENOMEM;
-    wm_set_theme(wm, theme_id == NTOS_SPLASH_DARK ? &ntos_theme_dark : &ntos_theme_light);
+    wm_set_theme_code(wm, theme_id == NTOS_SPLASH_DARK ? 1u : 0u);
     splash_on = 0;                                      /* the desktop owns the screen from here on */
     input_set_notify(input_notify);
     thread_create("compositor", comp_thread, 0);
@@ -421,9 +421,9 @@ static int64_t win_set(struct proc *p, int id, int prop, uint64_t value)
         value = (uint64_t)title;
     }
     if (prop == NTOS_WINP_FLAGS && (value & NTOS_WIN_DESKTOP) && !p->shell) return -NTOS_EPERM;
-    if (prop == NTOS_WINP_THEME) {                        /* global: any process may switch light/dark */
+    if (prop == NTOS_WINP_THEME) {                        /* global: any process may switch the theme */
         mutex_lock(&wm_mx);
-        if (wm) wm_set_dark(wm, value != 0);
+        if (wm) wm_set_theme_code(wm, (uint32_t)value);
         mutex_unlock(&wm_mx);
         comp_kick();
         return wm ? 0 : -NTOS_ENOENT;

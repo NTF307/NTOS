@@ -284,6 +284,7 @@ struct ap_data { uint64_t cr3, stack, entry, arg; };
 void pci_init(void);
 struct ntos_dev_info;
 int  pci_dev_list(struct ntos_dev_info *out, int max);   /* SYS_DEV_LIST: PCI part */
+int  usb_dev_list(struct ntos_dev_info *out, int max);   /* SYS_DEV_LIST: USB part (kernel/usb/usb.c) */
 extern uint32_t g_pci_count;
 
 /* ---- user mode: see proc.h / vfs.h / input.h / console.h ---------------------------------- */

@@ -14,6 +14,7 @@ static int calls, cancel_after;
 static char fetched[32][160];
 static int nfetched;
 static char fetched_cookie[32][200];                /* the Cookie header each request carried */
+static char fetched_req[32][220];                      /* "GET" or "POST <ctype> <body>" for each request */
 static const char *set_cookie_url, *set_cookie_val;    /* the response for this URL carries this Set-Cookie */
 
 static void add(const char *url, int status, const char *ctype, const char *enc, const char *loc, const void *body, size_t len)
@@ -27,6 +28,10 @@ static int s_get(void *ctx, const char *url, size_t max, struct b_resp *r)
 {
     (void)ctx; (void)max;
     calls++;
+    if (nfetched < 32) {
+        if (r->req_post) snprintf(fetched_req[nfetched], sizeof fetched_req[0], "POST %s %.*s", r->req_ctype ? r->req_ctype : "-", (int)r->req_len, (const char *)r->req_body);
+        else strcpy(fetched_req[nfetched], "GET");
+    }
     if (nfetched < 32) { snprintf(fetched_cookie[nfetched], sizeof fetched_cookie[0], "%s", r->req_cookie); snprintf(fetched[nfetched++], sizeof fetched[0], "%s", url); }
     if (set_cookie_url && !strcmp(url, set_cookie_url)) { snprintf(r->set_cookie[0], sizeof r->set_cookie[0], "%s", set_cookie_val); r->nset = 1; }
     for (int i = 0; i < nsite; i++) {
@@ -246,6 +251,43 @@ void test_page(void)
     pg = b_page_load(&ld, "http://t/");
     CHECK(pg && pg->nimg == 3 && last_final);
     b_page_unref(pg);
+
+    /* form submissions: POST with a body, 303/302 become GET, 307 repeats the POST, a plain 200 stays a POST result */
+    {
+        static const char BODY[] = "u=ann&p=s%26cret";
+        struct b_req rq = { 1, BODY, sizeof BODY - 1, "application/x-www-form-urlencoded" };
+        reset();
+        ld = mkload();
+        add("http://t/login", 303, "text/html", 0, "/home", "", 0);
+        adds("http://t/home", 200, "text/html", "<p>welcome</p>");
+        pg = b_page_load_req(&ld, "http://t/login", &rq);
+        CHECK(pg && nfetched == 2 && !strcmp(fetched_req[0], "POST application/x-www-form-urlencoded u=ann&p=s%26cret") && !strcmp(fetched_req[1], "GET"));
+        CHECK(pg && !pg->posted && !strcmp(pg->url, "http://t/home"));
+        if (pg) b_page_unref(pg);
+        reset();
+        ld = mkload();
+        adds("http://t/result", 200, "text/html", "<p>posted</p>");
+        pg = b_page_load_req(&ld, "http://t/result", &rq);
+        CHECK(pg && pg->posted && nfetched == 1);
+        if (pg) b_page_unref(pg);
+        pg = b_page_load(&ld, "http://t/result");                       /* a plain load is not a POST result */
+        CHECK(pg && !pg->posted && !strcmp(fetched_req[nfetched - 1], "GET"));
+        if (pg) b_page_unref(pg);
+        reset();
+        ld = mkload();
+        add("http://t/api", 307, "text/html", 0, "/api2", "", 0);
+        adds("http://t/api2", 200, "text/html", "<p>ok</p>");
+        pg = b_page_load_req(&ld, "http://t/api", &rq);
+        CHECK(pg && pg->posted && nfetched == 2 && !strcmp(fetched_req[1], "POST application/x-www-form-urlencoded u=ann&p=s%26cret"));
+        if (pg) b_page_unref(pg);
+        reset();
+        ld = mkload();
+        add("http://t/old", 302, "text/html", 0, "http://t/new", "", 0);
+        adds("http://t/new", 200, "text/html", "<p>new</p>");
+        pg = b_page_load_req(&ld, "http://t/old", &rq);
+        CHECK(pg && !pg->posted && nfetched == 2 && !strcmp(fetched_req[1], "GET"));
+        if (pg) b_page_unref(pg);
+    }
 
     /* @media re-evaluated on resize: styles are redone only when the width crosses a breakpoint */
     reset();

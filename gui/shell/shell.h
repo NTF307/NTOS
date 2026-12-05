@@ -26,6 +26,9 @@ struct shell_env {
     uint64_t (*now_ms)(void *ctx);                           /* optional: monotonic clock for the shutdown timeout */
     int  (*power)(void *ctx, int action);                    /* NTOS_POWER_OFF / _RESTART after the apps were asked to close;
                                                                 returns only if the machine did not go down (-errno) */
+    /* optional: the NTOS_WALL_PICTURE pixels (w x h ARGB, rows packed) and a serial that changes with the picture;
+     * NULL = no picture (the shell draws the gradient). Called on every poll while that style is on: keep it cheap. */
+    const uint32_t *(*wall_image)(void *ctx, int *w, int *h, uint32_t *serial);
 };
 
 struct shell_app { const char *name; const char *id; };
@@ -34,6 +37,8 @@ struct shell {
     struct ntos_wm_client wm;
     struct shell_env env;
     const struct ntos_theme *th;
+    int wall_style;                        /* NTOS_WALL_* (from the system theme code) */
+    uint32_t wall_serial;                  /* picture drawn (env.wall_image) */
     int w, h;                              /* screen size */
     int wall, bar, menu, about;            /* window ids (0 = none) */
     int hover;                             /* taskbar: 0 none, -1 start, k+1 task k */

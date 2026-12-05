@@ -40,6 +40,10 @@ CONFIGS = {
     "mode-uefi": dict(firmware="efi", disk="sata", cmdline="mode=1280x720",
                       need=[(r"NTOS: display: 1280x720 \(vmware-svga\)", "SVGA II switched to 1280x720"),
                             (r"NTOS: desktop: display 1280x720 set", "desktop followed the new mode")]),
+    # the paravirtual vmxnet3 NIC instead of e1000 (no DHCP on this host: driver activation + link only)
+    "vmxnet3-uefi": dict(firmware="efi", disk="sata", nic="vmxnet3", guest="otherlinux-64",
+                         need=[(r"NTOS: vmxnet3: link (up|down)", "vmxnet3 activated (link depends on the host network)"),
+                               (r"NTOS: net: eth0 mac=00:0c:29", "registered as eth0 with the VMware MAC")]),
 }
 POWER_OFF_WAIT = 20
 
@@ -62,16 +66,18 @@ NEED = [
 def vmx_text(name, cfg, img_name):
     lines = [
         '.encoding = "UTF-8"', 'config.version = "8"', 'virtualHW.version = "21"',
-        f'displayName = "ntos-test-{name}"', 'guestOS = "other-64"',
+        f'displayName = "ntos-test-{name}"', f'guestOS = "{cfg.get("guest", "other-64")}"',
         'memsize = "512"', 'numvcpus = "2"', f'firmware = "{cfg["firmware"]}"',
         'serial0.present = "TRUE"', 'serial0.fileType = "file"', 'serial0.fileName = "serial.txt"',
         'serial0.tryNoRxLoss = "FALSE"',
-        'ethernet0.present = "TRUE"', 'ethernet0.connectionType = "nat"', 'ethernet0.virtualDev = "e1000"',
+        'ethernet0.present = "TRUE"', 'ethernet0.connectionType = "nat"', f'ethernet0.virtualDev = "{cfg.get("nic", "e1000")}"',
         'ethernet0.addressType = "generated"', 'ethernet0.startConnected = "TRUE"',
         'mks.enable3d = "FALSE"', 'svga.present = "TRUE"',
         'msg.autoAnswer = "TRUE"', 'tools.syncTime = "FALSE"', 'isolation.tools.hgfs.disable = "TRUE"',
         'usb.present = "FALSE"', 'sound.present = "FALSE"',
     ]
+    if cfg.get("nic") == "vmxnet3":                    # a PCIe device: VMware places it behind a PCIe root port
+        lines += ['pciBridge4.present = "TRUE"', 'pciBridge4.virtualDev = "pcieRootPort"', 'pciBridge4.functions = "8"']
     if cfg["disk"] is None:
         lines += ['floppy0.present = "TRUE"', 'floppy0.fileType = "file"', f'floppy0.fileName = "{img_name}"',
                   'bios.bootOrder = "floppy"']

@@ -92,7 +92,7 @@ static void desktop_conf(int *dark)
     }
 }
 
-/* /config/time.conf: tz=<minutes east of UTC>, rtc=utc|local, ntp=0|1. Internet time is on unless ntp=0; it only
+/* /config/time.conf: tz=<minutes east of UTC>, dst=<NTOS_DST_* rule>, rtc=utc|local, ntp=0|1. Internet time is on unless ntp=0; it only
  * corrects NTOS's clock (never the hardware clock), from a background shell once the network is up */
 static int time_conf(void)
 {
@@ -102,7 +102,13 @@ static int time_conf(void)
     memset(&tc, 0, sizeof tc);
     tc.tz_min = (int16_t)ntos_pref_int(b, "tz", -720, 840, 0);
     tc.rtc_local = !ntos_pref_get(b, "rtc", v, sizeof v) && !strcmp(v, "local");
-    if (tc.tz_min || tc.rtc_local) sys_time_config(&tc, 0);
+    if (!ntos_pref_get(b, "dst", v, sizeof v)) tc.dst = (uint8_t)ntos_pref_int(b, "dst", 0, NTOS_DST_COUNT - 1, 0);
+    else {                                            /* saved before summer time existed: the zone's usual rule */
+        int z = tc.tz_min;
+        tc.dst = z == 60 || z == 120 ? NTOS_DST_EU : z >= -540 && z <= -210 ? NTOS_DST_US
+               : z == 570 || z == 600 ? NTOS_DST_AU : z == 720 ? NTOS_DST_NZ : NTOS_DST_NONE;
+    }
+    if (tc.tz_min || tc.rtc_local || tc.dst) sys_time_config(&tc, 0);
     return ntos_pref_int(b, "ntp", 0, 1, 1);
 }
 
@@ -142,7 +148,12 @@ static void claudegui(const char *base)
 /* browsertest=<url>: open the browser on a page; does not wait (qemutest clicks in it) */
 static void browsertest(const char *url)
 {
+    char home[220];
     const char *argv[3] = { "/sys/bin/browser", url, 0 };
+    if (!strncmp(url, "home:", 5)) {                 /* browsertest=home:<url>: the start page, no navigation argument */
+        snprintf(home, sizeof home, "--home=%s", url + 5);
+        argv[1] = home;
+    }
     int pid = sys_spawn(argv[0], argv);
     if (pid < 0) printf("init: cannot start browser (%d)\n", pid);
 }

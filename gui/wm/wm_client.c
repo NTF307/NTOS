@@ -15,8 +15,8 @@ static void d_minimize(void *c, int id) { wm_minimize(c, id); }
 static void d_close(void *c, int id) { wm_request_close(c, id); }
 static void d_work(void *c, const struct ntos_rect *r) { wm_set_work_area(c, r); }
 
-static int  d_get_dark(void *c) { return wm_is_dark(c); }
-static void d_set_dark(void *c, int dark) { wm_set_dark(c, dark); }
+static uint32_t d_get_theme(void *c) { return wm_theme_code(c); }
+static void d_set_theme(void *c, uint32_t code) { wm_set_theme_code(c, code); }
 
 void wm_client_direct(struct ntos_wm_client *c, struct wm *wm)
 {
@@ -24,5 +24,5 @@ void wm_client_direct(struct ntos_wm_client *c, struct wm *wm)
     c->create = d_create; c->destroy = d_destroy; c->surface = d_surface; c->present = d_present;
     c->next_event = d_next; c->set = d_set; c->screen_info = d_screen; c->list = d_list;
     c->activate = d_activate; c->minimize = d_minimize; c->request_close = d_close; c->set_work_area = d_work;
-    c->get_dark = d_get_dark; c->set_dark = d_set_dark;
+    c->get_theme = d_get_theme; c->set_theme = d_set_theme;
 }

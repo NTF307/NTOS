@@ -45,6 +45,7 @@ import json
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -667,6 +668,7 @@ class MockWeb:
         import threading
         self.hits = []
         self.cookies = []                               # (path, Cookie header) of every request
+        self.posts = []                                 # (path, body, Cookie header) of every POST
         pages = {
             "/index.html": ("text/html", b"<!doctype html><html><head><title>Text page</title></head><body>"
                             b"<h1>NTOS browser test</h1><p>The quick brown fox jumps over the lazy dog. This paragraph is long enough to wrap "
@@ -692,9 +694,43 @@ class MockWeb:
             def log_message(h, *a):
                 pass
 
+            def reply(h, body, extra=()):
+                h.send_response(200)
+                h.send_header("Content-Type", "text/html")
+                h.send_header("Content-Length", str(len(body)))
+                for k, v in extra:
+                    h.send_header(k, v)
+                h.end_headers()
+                h.wfile.write(body)
+
+            def do_POST(h):
+                n = int(h.headers.get("Content-Length", "0"))
+                body = h.rfile.read(n).decode("latin-1")
+                mock.hits.append(h.path)
+                mock.posts.append((h.path, body, h.headers.get("Cookie", ""), h.headers.get("Content-Type", "")))
+                if h.path == "/login" and "user=alice" in body and "pass=s3cret7" in body:
+                    h.reply(b"<html><head><title>Welcome</title></head><body><h1>Logged in as alice</h1></body></html>",
+                            [("Set-Cookie", "login=tok123; Path=/")])
+                else:
+                    h.reply(b"<html><body><h1>Login failed</h1></body></html>")
+
             def do_GET(h):
                 mock.hits.append(h.path)
                 mock.cookies.append((h.path, h.headers.get("Cookie", "")))
+                if h.path.startswith("/html/"):                 # search form like html.duckduckgo.com/html/
+                    q = h.path.partition("?")[2]
+                    h.reply(b"<html><head><title>Search</title></head><body><h1>Search</h1><form action=\"/html/\" method=get>"
+                            b"<input type=text name=q placeholder=\"Search\"><input type=submit value=Go></form>"
+                            + (b"<h2>Results for " + q.encode() + b"</h2>" if q else b"") + b"</body></html>")
+                    return
+                if h.path == "/login.html" or h.path == "/login":
+                    h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
+                            b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
+                    return
+                if h.path == "/secret":
+                    ok = "login=tok123" in h.headers.get("Cookie", "")
+                    h.reply(b"<html><body><h1>" + (b"Secret page for alice" if ok else b"Not logged in") + b"</h1></body></html>")
+                    return
                 if h.path not in pages:
                     h.send_response(404)
                     h.send_header("Content-Length", "0")
@@ -753,6 +789,31 @@ def find_color(img, want, tol=24, min_run=8, below=-1):
             else:
                 run = 0
     return None
+
+
+def check_browserforms(text, mock, shots):
+    if "/html/?q=ntos+kernel" not in mock.hits:
+        return False, "search form did not send GET /html/?q=ntos+kernel; server saw %r" % [h for h in mock.hits if h.startswith("/html")]
+    if len(mock.posts) != 1:
+        return False, "expected exactly 1 POST (going back must not resend it), got %d" % len(mock.posts)
+    path, body, cookie, ctype = mock.posts[0]
+    if path != "/login" or sorted(body.split("&")) != ["pass=s3cret7", "user=alice"]:
+        return False, "POST /login wrong: path=%s body=%r" % (path, body)
+    if not ctype.startswith("application/x-www-form-urlencoded"):
+        return False, "POST content type %r" % ctype
+    sec = [c for p, c in mock.cookies if p == "/secret"]
+    if sec != ["login=tok123"]:
+        return False, "/secret got cookies %r, expected the login cookie" % sec
+    if "s3cret" in text:
+        return False, "the password appeared in the serial output"
+    if "NTOS: browser error" in text:
+        return False, "browser reported an error: " + re.search(r"^NTOS: browser error.*$", text, re.M).group(0)
+    if text.count("NTOS: browser form post") != 1 or text.count("NTOS: browser form get") != 1:
+        return False, "expected one form get and one form post log line"
+    t = read_ppm(shots["typed"])
+    if count_color(t, (0, 0, 0), 60, (0, 0, t[0], t[1] - 60)) < 100:
+        return False, "typed page: no dark text on screen"
+    return True, "search field typed + Enter -> GET /html/?q=ntos+kernel; login POST (urlencoded) set a cookie used by /secret; back did not resend; password not in serial"
 
 
 def check_browser(text, mock, shots):
@@ -1089,7 +1150,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,display,mediakeys,fetch,claude,claudekey,claudegui,browser,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1129,7 +1190,7 @@ def main():
                              a.verbose, f"{tag}-{smp}", cpu=cpu)
             ok, info = check_normal(text, source, smp, gui=True, hardening=bool(cpu))
             report(name, ok, info, text, err)
-        for nic in ("rtl8139", "e1000e", "virtio-net-pci"):       # e1000 is the default NIC of every run above
+        for nic in ("rtl8139", "e1000e", "virtio-net-pci", "igb", "vmxnet3"):       # e1000 is the default NIC of every run above
             if not (want("nic") or want(nic)) or (a.smp and a.smp != 2):
                 continue
             for kind, source in (("bios-floppy", "bios"), ("bios-q35", "bios")):
@@ -1398,17 +1459,41 @@ def main():
                 m.type("mouse speed 7 left on natural on\ndate set 2030-01-02 03:04\ndate -u\ndevices\nmouse speed 11\n")
             text, err = boot("bios-floppy", sc_img, 2, a.timeout or 150, tmp,
                              lambda t: "FAIL" in t or "PANIC" in t or "speed must be" in t,
-                             a.verbose, "sysconf", script=(r"NTOS: timesync: (ok|failed|no network)", sc_script), cpu="max")
+                             a.verbose, "sysconf", script=(r"NTOS: timesync: (ok|failed|no network)", sc_script), cpu="max",
+                             extra=["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0"])
             ok = ("NTOS: input: mouse speed=7 accel=1 left-handed=1 natural-scroll=1" in text
                   and "NTOS: time: clock set to 2030-01-02 03:04:00 UTC" in text
                   and re.search(r"^2030-01-02 03:04:0\d UTC", text, re.M) is not None and "mouse: speed must be 1..10" in text
                   and re.search(r"8086:100e  class 02\.00\.00  Intel Ethernet controller  \[e1000\]", text) is not None
-                  and re.search(r"^  fd0  disk  1\.4 MB", text, re.M) is not None)
+                  and re.search(r"^  fd0  disk  1\.4 MB", text, re.M) is not None
+                  and re.search(r"usb port \d+  0627:0001  QEMU USB input device  .*\[hid\]", text) is not None)
             sync = re.search(r"NTOS: timesync: (.*)", text)
             info = ("mouse speed 7 + left-handed + natural scrolling applied; hardware clock set to 2030-01-02 03:04 and read back; "
-                    f"speed 11 refused; devices lists the e1000 NIC and fd0; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
+                    f"speed 11 refused; devices lists the e1000 NIC, the USB tablet and fd0; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
                    f"log: {[l for l in text.splitlines() if 'input:' in l or 'time' in l or 'mouse' in l][-6:]}"
             report("sysconf (mouse, clock, internet time)", ok, info, text, err)
+        if want("theme"):                        # Settings > Appearance saved in /config/desktop.conf: applied at boot
+            th_img = Path(tmp) / "ntos-theme.img"
+            # time.conf as saved before summer time existed (no dst=): Paris gets the EU rule
+            # picture wallpaper: /etc/wallpaper.bin is RAM, so the desktop has imgview make it again from picture=
+            bw, bh = 64, 32
+            bmp = bytearray(b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + bw * bh * 3, 0, 0, 54, 40, bw, bh, 1, 24, 0,
+                                                bw * bh * 3, 0, 0, 0, 0))
+            for y in range(bh):
+                bmp += bytes((0, 0, 255)) * (bw // 2) + bytes((255, 0, 0)) * (bw // 2)
+            with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=4\npicture=/config/wall.bmp\n",
+                                           "CONFIG/time.conf": b"tz=60\nntp=0\n", "CONFIG/wall.bmp": bytes(bmp)})
+            text, err = boot("bios-floppy", th_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: picture wallpaper" in t, a.verbose, "theme")
+            ok = ("NTOS: desktop: theme dark accent=teal wallpaper=Picture" in text
+                  and "NTOS: wallpaper /config/wall.bmp: ok" in text and "NTOS: desktop: picture wallpaper 64x32" in text
+                  and "NTOS: time: zone UTC+1:00, summer time EU, hardware clock in UTC" in text)
+            line = re.search(r"NTOS: desktop: theme.*", text)
+            zone = re.search(r"NTOS: time: zone.*", text)
+            pic = re.search(r"NTOS: (desktop: picture wallpaper|wallpaper /config).*", text)
+            report("desktop.conf + time.conf at boot (theme, accent, picture wallpaper, summer time)", ok,
+                   f"{line.group(0) if line else 'no theme line'} | {pic.group(0) if pic else 'no picture line'} | "
+                   f"{zone.group(0) if zone else 'no zone line'}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
@@ -1647,6 +1732,69 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserforms"):
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserforms.img"
+                with_cmdline(IMG, f"browsertest=home:http://10.0.2.2:{mock.port}/html/", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    del mock.posts[:]
+                    del mock.cookies[:]
+                    shots = {k: ROOT / "build" / "qemu" / f"browserforms-{k}-{kind}.ppm" for k in ("start", "typed", "results", "login", "loggedin")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserforms-{kind}.log"
+
+                    def ready(n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall(r"^NTOS: browser page ready$", logp.read_text(errors="replace"), re.M)) >= n:
+                                time.sleep(1.0)
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, shots=shots, state=state):
+                        ready(1)
+                        m.screendump(shots["start"])
+                        m.cmd("sendkey tab", 0.5)                         # first control: the search field
+                        m.type("ntos kernel")
+                        time.sleep(0.5)
+                        m.screendump(shots["typed"])
+                        m.cmd("sendkey ret", 0.5)                         # Enter in the field submits its form (GET)
+                        ready(2)
+                        m.screendump(shots["results"])
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/login.html")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(3)
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("alice")
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("s3cret7")
+                        time.sleep(0.5)
+                        m.screendump(shots["login"])
+                        m.cmd("sendkey ret", 0.5)                         # POST /login
+                        ready(4)
+                        m.screendump(shots["loggedin"])
+                        m.cmd("sendkey ctrl-l", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/secret")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(5)
+                        m.cmd("sendkey alt-left", 0.5)                    # back to the POST result: must not be sent again
+                        ready(6)
+                        time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserforms-{kind}", script=(r"NTOS: browser page ready", drive), cpu="max")
+                    ok, info = check_browserforms(text, mock, shots) if state["done"] else (False, "the test script did not finish")
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser forms {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

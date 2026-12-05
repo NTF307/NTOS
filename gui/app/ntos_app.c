@@ -3,7 +3,7 @@
 /* Runs a gui/app app as an NTOS process: window client over SYS_WIN_*, files over the VFS calls,
  * clipboard over SYS_CLIPBOARD_*, other apps started with SYS_SPAWN (/sys/bin/<id>).
  *
- * Theme: NTOS_WINP_THEME / screen_info.dark (compositor-wide). Clock format: /etc/clock24 ("12" or "24"),
+ * Theme: NTOS_WINP_THEME / screen_info.theme (compositor-wide; saved in /config/desktop.conf). Clock format: /etc/clock24 ("12" or "24"),
  * read by the desktop. Both are also kept in /config/desktop.conf, which init applies at the next start. */
 #include <ntos.h>
 #include <ntos_wm.h>
@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ntos_app.h"
+#include "wallpaper.h"
 
 static struct app_fs fs;
 static struct app_clip clip;
@@ -60,21 +61,30 @@ static void write_pref(const char *path, const char *text)
     sys_close(fd);
 }
 
-static int e_get_dark(void *ctx)
+static uint32_t e_get_theme(void *ctx)
 {
     (void)ctx;
     struct ntos_screen_info si;
     memset(&si, 0, sizeof si);
     sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
-    return (int)si.dark;
+    return si.theme | (si.dark ? 1u : 0u);
 }
 
 static int e_pref_set(void *ctx, const char *file, const char *key, const char *value);
 
-static void e_set_dark(void *ctx, int dark)             /* global: the compositor redraws every window */
+static void e_set_theme(void *ctx, uint32_t code)       /* global: the compositor redraws every window */
 {
-    sys_call6(SYS_WIN_SET, 0, NTOS_WINP_THEME, dark ? 1 : 0, 0, 0, 0);
-    e_pref_set(ctx, "desktop", "theme", dark ? "dark" : "light");
+    uint32_t old = e_get_theme(ctx);
+    sys_call6(SYS_WIN_SET, 0, NTOS_WINP_THEME, code, 0, 0, 0);
+    if (NTOS_THEME_IS_DARK(code) != NTOS_THEME_IS_DARK(old))
+        e_pref_set(ctx, "desktop", "theme", NTOS_THEME_IS_DARK(code) ? "dark" : "light");
+    if (NTOS_THEME_ACCENT(code) != NTOS_THEME_ACCENT(old) && NTOS_THEME_ACCENT(code) < NTOS_ACCENT_COUNT)
+        e_pref_set(ctx, "desktop", "accent", ntos_accent_names[NTOS_THEME_ACCENT(code)]);
+    if (NTOS_THEME_WALL(code) != NTOS_THEME_WALL(old)) {
+        char v[8];
+        snprintf(v, sizeof v, "%u", (unsigned)NTOS_THEME_WALL(code));
+        e_pref_set(ctx, "desktop", "wallpaper", v);
+    }
 }
 
 static void e_settings_changed(void *ctx)
@@ -247,8 +257,8 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     char b[16];
     settings.clock24 = !(read_pref("/etc/clock24", b, sizeof b) > 0 && b[0] == '1' && b[1] == '2');
     ntos_wm_client_sys(&env.wm);
-    env.wm.get_dark = e_get_dark;
-    env.wm.set_dark = e_set_dark;
+    env.wm.get_theme = e_get_theme;
+    env.wm.set_theme = e_set_theme;
     env.fs = &fs; env.clip = &clip; env.settings = &settings;
     env.realloc = e_realloc; env.now_ms = e_now; env.sleep_ms = e_sleep;
     env.audio = &audio; env.log = e_log; env.kbd_layout = e_kbd_layout;
@@ -258,6 +268,18 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.utc_now = e_utc_now; env.time_config = e_time_config; env.time_set = e_time_set; env.time_sync = e_time_sync;
     env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync; env.dev_list = e_dev_list;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
+    if (argc > 2 && !strcmp(argv[1], "--wallpaper")) {          /* headless: the desktop runs this at boot (wallpaper.h) */
+        struct ntos_screen_info si;
+        memset(&si, 0, sizeof si);
+        sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
+        int w = wallpaper_make(&fs, e_realloc, 0, argv[2], si.width > 0 ? si.width : 1024, si.height > 0 ? si.height : 768,
+                               (uint32_t)sys_time_ms() | 1u);
+        char line[FS_PATH_MAX + 48];
+        if (w < 0) snprintf(line, sizeof line, "NTOS: wallpaper %s: failed (%d)", argv[2], w);
+        else snprintf(line, sizeof line, "NTOS: wallpaper %s: ok", argv[2]);
+        sys_debug_log(line);
+        return w < 0 ? 1 : 0;
+    }
     int r = app_run(&env, def, argc > 1 ? argv[1] : 0);
     return r < 0 ? 1 : 0;
 }

@@ -93,7 +93,7 @@ static void date_out(uint64_t t, const char *zone)
 }
 
 /* "YYYY-MM-DD HH:MM[:SS]" (local time) -> unix seconds UTC; -1 if malformed */
-static int64_t date_parse(const char *s, int tz_min)
+static int64_t date_parse(const char *s, const struct ntos_time_config *tc)
 {
     int v[6] = { 0, 0, 0, 0, 0, 0 }, k = 0;
     for (const char *p = s; *p && k < 6; ) {
@@ -104,7 +104,8 @@ static int64_t date_parse(const char *s, int tz_min)
     if (k < 5 || v[0] < 2000 || v[0] > 2099 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 59) return -1;
     int64_t y = v[0] - (v[1] <= 2), era = y / 400, yoe = y - era * 400;
     int64_t doy = (153 * (v[1] + (v[1] > 2 ? -3 : 9)) + 2) / 5 + v[2] - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return (era * 146097 + doe - 719468) * 86400 + v[3] * 3600 + v[4] * 60 + v[5] - (int64_t)tz_min * 60;
+    int64_t l = (era * 146097 + doe - 719468) * 86400 + v[3] * 3600 + v[4] * 60 + v[5];
+    return l - ntos_utc_offset(tc, l - (int64_t)tc->tz_min * 60);
 }
 
 /* date [-u] | date set "YYYY-MM-DD HH:MM[:SS]" (local time; writes the PC's hardware clock) */
@@ -116,7 +117,7 @@ static int cmd_date(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "set")) {
         char line[64] = "";
         for (int i = 2; i < argc; i++) { strncat(line, argv[i], sizeof line - strlen(line) - 2); strcat(line, " "); }
-        int64_t t = date_parse(line, tc.tz_min);
+        int64_t t = date_parse(line, &tc);
         if (t < 0) { puts("usage: date set YYYY-MM-DD HH:MM[:SS]   (local time, 2000..2099)"); return 1; }
         int r = sys_rtc_set((uint64_t)t, NTOS_RTC_HW);
         if (r < 0) { printf("date: could not set the clock (%d)\n", r); return 1; }
@@ -124,10 +125,11 @@ static int cmd_date(int argc, char **argv)
     uint64_t t = sys_rtc_time();
     if (argc > 1 && !strcmp(argv[1], "-u")) { date_out(t, "UTC"); return 0; }
     char zone[16];
-    int a = tc.tz_min < 0 ? -tc.tz_min : tc.tz_min;
-    if (!tc.tz_min) snprintf(zone, sizeof zone, "UTC");
-    else snprintf(zone, sizeof zone, "UTC%c%02d:%02d", tc.tz_min < 0 ? '-' : '+', a / 60, a % 60);
-    date_out((uint64_t)((int64_t)t + (int64_t)tc.tz_min * 60), zone);
+    int64_t off = ntos_utc_offset(&tc, (int64_t)t);
+    int m = (int)(off / 60), a = m < 0 ? -m : m;
+    if (!m) snprintf(zone, sizeof zone, "UTC");
+    else snprintf(zone, sizeof zone, "UTC%c%02d:%02d", m < 0 ? '-' : '+', a / 60, a % 60);
+    date_out((uint64_t)((int64_t)t + off), zone);
     return 0;
 }
 

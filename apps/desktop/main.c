@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../../gui/shell/shell.h"
+#include "../../gui/app/wallpaper.h"
 
 static struct shell shell;
 
@@ -27,13 +28,66 @@ static void launch(void *ctx, const char *id)
     sys_spawn(path, argv);
 }
 
-static int wm_get_dark(void *ctx)
+static uint32_t wm_get_theme(void *ctx)
 {
     (void)ctx;
     struct ntos_screen_info si;
     memset(&si, 0, sizeof si);
     sys_call6(SYS_SCREEN_INFO, (long)&si, 0, 0, 0, 0, 0);
-    return (int)si.dark;
+    return si.theme | (si.dark ? 1u : 0u);
+}
+
+/* accent colour and wallpaper style from /config/desktop.conf (written by Settings > Appearance) */
+static uint32_t theme_conf(int dark)
+{
+    char b[NTOS_PREFS_MAX], v[16];
+    int accent = 0, wall = 0;
+    int fd = sys_open("/config/desktop.conf", NTOS_O_READ);
+    if (fd >= 0) {
+        long n = sys_read(fd, b, sizeof b - 1);
+        sys_close(fd);
+        b[n > 0 ? n : 0] = 0;
+        if (!ntos_pref_get(b, "accent", v, sizeof v))
+            for (int i = 0; i < NTOS_ACCENT_COUNT; i++) if (!strcmp(v, ntos_accent_names[i])) accent = i;
+        wall = ntos_pref_int(b, "wallpaper", 0, NTOS_WALL_COUNT - 1, 0);
+        struct ntos_stat st;
+        static char pic[256];
+        if (wall == NTOS_WALL_PICTURE && sys_stat(NTOS_WALLPAPER_FILE, &st) != 0 && !ntos_pref_get(b, "picture", pic, sizeof pic)) {
+            const char *argv[4] = { "/sys/bin/imgview", "--wallpaper", pic, 0 };   /* /etc is RAM: make it again from the picture */
+            sys_spawn(argv[0], argv);
+        }
+    }
+    return NTOS_THEME_CODE(dark, accent, wall);
+}
+
+/* NTOS_WALL_PICTURE: /etc/wallpaper.bin (gui/app/wallpaper.h), made by Settings / Image Viewer / `imgview --wallpaper`.
+ * Only the 16-byte header is read on each poll; the pixels when its serial changes. */
+static uint32_t *wall_px; static int wall_w, wall_h; static uint32_t wall_serial;
+static const uint32_t *wall_image(void *ctx, int *w, int *h, uint32_t *serial)
+{
+    (void)ctx;
+    struct ntos_wall_hdr hd;
+    int fd = sys_open(NTOS_WALLPAPER_FILE, NTOS_O_READ);
+    if (fd < 0) { *serial = 0; return 0; }
+    if (sys_read(fd, &hd, sizeof hd) != (long)sizeof hd || hd.magic != NTOS_WALLPAPER_MAGIC || !hd.width || !hd.height ||
+        hd.width > 8192 || hd.height > 8192) { sys_close(fd); *serial = 0; return 0; }
+    if (hd.serial != wall_serial) {
+        size_t n = (size_t)hd.width * hd.height * 4;
+        uint32_t *p = realloc(wall_px, n);
+        size_t got = 0;
+        if (p) {
+            wall_px = p;
+            for (long r; got < n && (r = sys_read(fd, (char *)p + got, n - got)) > 0; ) got += (size_t)r;
+        }
+        if (got != n) { sys_close(fd); *serial = wall_serial; wall_w = wall_h = 0; return 0; }   /* still being written: next poll */
+        wall_w = (int)hd.width; wall_h = (int)hd.height; wall_serial = hd.serial;
+        char msg[80];
+        snprintf(msg, sizeof msg, "NTOS: desktop: picture wallpaper %dx%d", wall_w, wall_h);
+        sys_debug_log(msg);
+    }
+    sys_close(fd);
+    *w = wall_w; *h = wall_h; *serial = wall_serial;
+    return wall_w ? wall_px : 0;
 }
 
 /* /etc/clock24 ("12" or "24") is written by Settings; the shell shows the clock accordingly */
@@ -53,7 +107,8 @@ static void get_time(void *ctx, struct shell_time *t)
     struct ntos_time_config tc;                                      /* local time: UTC + the zone (Settings > Date & time) */
     memset(&tc, 0, sizeof tc);
     sys_time_config(0, &tc);
-    uint64_t s = (uint64_t)((int64_t)sys_rtc_time() + (int64_t)tc.tz_min * 60), d = s / 86400, sod = s % 86400;
+    int64_t utc = (int64_t)sys_rtc_time();
+    uint64_t s = (uint64_t)(utc + ntos_utc_offset(&tc, utc)), d = s / 86400, sod = s % 86400;
     int64_t z = (int64_t)d + 719468, era = z / 146097, doe = z - era * 146097;
     int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
@@ -110,15 +165,23 @@ int main(int argc, char **argv)
     }
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
-    wm.get_dark = wm_get_dark;                      /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power };
+    wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image };
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;
     }
+    char msg[96];
+    uint32_t code = theme_conf(dark);
+    if (code != (uint32_t)dark) {
+        sys_call6(SYS_WIN_SET, 0, NTOS_WINP_THEME, code, 0, 0, 0);
+        shell_poll(&shell);
+    }
+    snprintf(msg, sizeof msg, "NTOS: desktop: theme %s accent=%s wallpaper=%s", dark ? "dark" : "light",
+             ntos_accent_names[NTOS_THEME_ACCENT(code)], ntos_wall_names[NTOS_THEME_WALL(code)]);
+    sys_debug_log(msg);
     struct wm_win_info list[16];
     int n = wm.list(0, list, 16);
-    char msg[64];
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
     display_conf(mode_arg);
