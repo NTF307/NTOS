@@ -2189,6 +2189,37 @@ static void test_lock_settings(void)
 #undef LCLICK
 }
 
+enum { T_HOME_OFF = 0, T_HOME_ON = 1, T_HOME_FULL = 3 };   /* NTOS_HOME_* (ntos/syscall.h clashes with Windows headers here) */
+/* Settings > Storage > "Save my files": storage.conf home=1/0, the status line follows the kernel's home state */
+static void test_home_settings(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Storage");
+    hostwm_settle(&H);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, a->content.h - 40);
+    int hy = m.y + m.h - 124 + 12;
+    char v[8] = "";
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) != 0);
+    int nlog = H.nlog;
+    hostwm_app_click(&H, a, m.x + 20, hy, NTOS_BTN_LEFT); hostwm_settle(&H);       /* on */
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "1"));
+    CHECK(H.nlog > nlog && strstr(H.logs[H.nlog - 1], "saving /home on"));
+    H.persist.home_state = T_HOME_ON; H.persist.home_files = 3; H.persist.home_bytes = 12000; H.persist.home_cap = 1 << 20;
+    H.now_ms += 1500; hostwm_settle(&H);
+    shot("settings_home_on");
+    CHECK(hostwm_verify_full(&H) == 0);
+    H.persist.home_state = T_HOME_FULL;
+    H.now_ms += 1500; hostwm_settle(&H);
+    shot("settings_home_full");
+    hostwm_app_click(&H, a, m.x + 20, hy, NTOS_BTN_LEFT); hostwm_settle(&H);       /* off */
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "0"));
+    CHECK(strstr(H.logs[H.nlog - 1], "saving /home off"));
+    H.persist.state = 0; H.persist.home_state = T_HOME_OFF;                         /* no boot disk: the box does nothing */
+    H.now_ms += 1500; hostwm_settle(&H);
+    hostwm_app_click(&H, a, m.x + 20, hy, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "0"));
+}
+
 /* lock screen: Win+L, nothing reaches the apps while locked, wrong / right password, the Shut down sheet's Lock */
 static void test_lock(void)
 {
@@ -4148,6 +4179,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_screenshot();
     test_lock();
     test_lock_settings();
+    test_home_settings();
     test_taskmgr();
     test_calc();
     test_mines();

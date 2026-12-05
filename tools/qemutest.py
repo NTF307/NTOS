@@ -1180,7 +1180,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1660,6 +1660,29 @@ def main():
             report("add-ons (installed at start from /disk/ADDONS, Snake from the start menu) + Alt+PrtSc", ok,
                    f"GAMES.NPK {len(npk)} bytes; installed at start; Snake started from the start menu and played; Alt+PrtSc {shot.group(1)}x{shot.group(2)}" if ok else
                    f"log: {[l for l in text.splitlines() if 'addons' in l or 'snake' in l or 'add-on' in l][-6:]}", text, err)
+        if want("homeui"):                       # Settings > Storage > "Save my files": storage.conf home=1 reaches the kernel
+            def tick(m):
+                time.sleep(1.5)
+                m.move_abs(34, 742)                                      # start button
+                time.sleep(0.3)
+                m.click()
+                time.sleep(1.0)
+                m.move_abs(94, 402)                                      # "Settings"
+                m.click()
+                time.sleep(2.5)
+                for _ in range(7):                                       # Appearance ... Display > Storage
+                    m.cmd("sendkey down", 0.3)
+                time.sleep(1.0)
+                m.move_abs(256, 454)                                     # the "Save my files" box (first window: top left)
+                time.sleep(0.3)
+                m.click()
+            text, err = boot("bios-floppy", IMG, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: persist: /home saving is on" in t, a.verbose, "homeui",
+                             script=("NTOS: desktop ok", tick))
+            ok = "NTOS: settings: saving /home on" in text and "NTOS: persist: /home saving is on" in text
+            report("Settings > Storage > Save my files (storage.conf reaches the kernel)", ok,
+                   "box ticked; /config/storage.conf home=1; kernel: /home saving is on" if ok else
+                   f"log: {[l for l in text.splitlines() if 'home' in l or 'settings' in l][-5:]}", text, err)
         if want("paint"):                        # Paint from the start menu: draw with the mouse, Ctrl+S + Enter saves /home/picture.png
             def draw(m):
                 time.sleep(1.5)

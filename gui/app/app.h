@@ -55,7 +55,10 @@
 struct app;
 
 struct app_settings { int clock24; };
-struct app_persist { int state, pending; uint64_t bytes_free; char dev[16]; };
+struct app_persist {
+    int state, pending; uint64_t bytes_free; char dev[16];
+    int home_state, home_files; uint64_t home_bytes, home_cap;   /* saving /home: NTOS_HOME_*, what is saved, the limit */
+};
 
 struct app_env {
     void *ctx;
