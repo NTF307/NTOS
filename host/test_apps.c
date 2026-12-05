@@ -1414,6 +1414,30 @@ static void test_paint(void)
     hostwm_press(&H, KEY_Z, NTOS_MOD_CTRL); hostwm_settle(&H);       /* undo takes the text away */
     CHECK(INK(450, 40, 530, 58) == 0);
     #undef INK
+    /* zoom: Ctrl+wheel around the mouse (the picture point under it stays), drawing at 4x hits the right pixel, Ctrl+0 back */
+    CHECK(paint_zoom(a) == 1);
+    hostwm_app_move(&H, a, ox + 100, oy + 125); hostwm_step(&H);                      /* on the red box's left edge */
+    hostwm_key(&H, 0xE0, 0, NTOS_MOD_CTRL, 1);
+    hostwm_wheel(&H, 1); hostwm_step(&H); hostwm_wheel(&H, 1); hostwm_step(&H);
+    hostwm_key(&H, 0xE0, 0, 0, 0); hostwm_settle(&H);
+    CHECK(paint_zoom(a) == 4);
+    int zx, zy;
+    paint_view_origin(a, &zx, &zy);
+    CHECK(zx + 100 * 4 <= ox + 100 && ox + 100 < zx + 101 * 4 && zy + 125 * 4 <= oy + 125 && oy + 125 < zy + 126 * 4);
+
+    hostwm_press(&H, 0x13, 0);
+    hostwm_app_move(&H, a, zx + 120 * 4 + 1, zy + 130 * 4 + 1); hostwm_step(&H);       /* a dot at picture (120,130) */
+    hostwm_button(&H, NTOS_BTN_LEFT, 1); hostwm_step(&H); hostwm_button(&H, NTOS_BTN_LEFT, 0); hostwm_settle(&H);
+    CHECK(paint_pixel(a, 120, 130) == black && paint_pixel(a, 135, 130) == white);
+    shot("paint_zoom");
+    hostwm_press(&H, 0x27, NTOS_MOD_CTRL); hostwm_settle(&H);                        /* Ctrl+0: actual size */
+    CHECK(paint_zoom(a) == 1);
+    hostwm_press(&H, 0x2E, NTOS_MOD_CTRL); hostwm_settle(&H);                        /* Ctrl+=: 200% */
+    CHECK(paint_zoom(a) == 2);
+    hostwm_press(&H, 0x2D, NTOS_MOD_CTRL); hostwm_settle(&H);
+    CHECK(paint_zoom(a) == 1);
+    paint_view_origin(a, &zx, &zy);
+    CHECK(zx == ox && zy == oy);
     shot("paint");
     CHECK(hostwm_verify_full(&H) == 0);
     /* New with unsaved changes asks; Cancel keeps the picture */

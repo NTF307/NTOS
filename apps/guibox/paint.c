@@ -2,7 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* Paint: draw on a picture with a pen, lines, rectangles and ovals (Shift: filled), fill areas, erase, write text
  * (click, type; Enter = new line; Esc or a click elsewhere finishes; the size buttons pick the font); right-click
- * picks a colour from the picture. Opens PNG, JPEG and BMP, saves PNG. Undo keeps the last 8 steps. Colours you paint
+ * picks a colour from the picture. View: zoom 100-800% (Ctrl+wheel around the mouse, Ctrl+= / Ctrl+- / Ctrl+0). Opens PNG, JPEG and BMP, saves PNG. Undo keeps the last 8 steps. Colours you paint
  * with come from gui/theme.h (ntos_paint_palette). Portable: the host tests drive it with fake mouse events. */
 #include <string.h>
 #include "../../gui/app/apps.h"
@@ -17,7 +17,8 @@
 #define MAX_PIXELS (16u << 20)            /* 4096 x 4096 */
 
 enum { T_PEN, T_LINE, T_RECT, T_OVAL, T_FILL, T_ERASE, T_TEXT, T_COUNT };
-enum { C_NEW = 1, C_OPEN, C_SAVE, C_SAVEAS, C_UNDO, C_CLEAR };
+enum { C_NEW = 1, C_OPEN, C_SAVE, C_SAVEAS, C_UNDO, C_CLEAR, C_ZIN, C_ZOUT, C_Z1 };
+#define ZOOM_MAX 8
 enum { D_OPEN = 1, D_SAVEAS, D_UNSAVED, D_ERROR };
 enum { PA_NONE, PA_NEW, PA_OPEN, PA_CLOSE };
 static const char *const TOOL_L[T_COUNT] = { "Pen", "Line", "Box", "Oval", "Fill", "Eraser", "Text" };
@@ -31,7 +32,8 @@ struct paint {
     int tool, size, color;                 /* size: index into SIZES; color: index into the palette, or -1 = picked */
     uint32_t picked;                       /* the colour taken with a right-click */
     int drawing, filled, sx, sy, lx, ly;   /* the stroke in picture coordinates */
-    int ox, oy;                            /* scroll */
+    int ox, oy;                            /* scroll, in screen pixels of the zoomed picture */
+    int zoom;                              /* 1, 2, 4 or 8 screen pixels per picture pixel */
     int dirty, has_path, pending;
     char path[FS_PATH_MAX];
     int typing, tx, ty, tlen;              /* the text being written (UTF-8), drawn over the undo copy */
@@ -64,7 +66,7 @@ static int set_picture(struct app *a, uint32_t *px, int w, int h)   /* takes px 
     struct paint *p = PT(a);
     drop_undo(a);
     if (p->px) app_free(a, p->px);
-    p->px = px; p->w = w; p->h = h; p->ox = p->oy = 0;
+    p->px = px; p->w = w; p->h = h; p->ox = p->oy = 0; p->zoom = 1;
     p->drawing = 0; p->typing = 0;
     app_invalidate(a);
     return 0;
@@ -390,7 +392,7 @@ static void clamp_scroll(struct app *a)
 {
     struct paint *p = PT(a);
     struct ntos_rect v = view_rect(a);
-    int mx = p->w + 2 * MARGIN - v.w, my = p->h + 2 * MARGIN - v.h;
+    int mx = p->w * p->zoom + 2 * MARGIN - v.w, my = p->h * p->zoom + 2 * MARGIN - v.h;
     if (p->ox > mx) p->ox = mx;
     if (p->oy > my) p->oy = my;
     if (p->ox < 0) p->ox = 0;
@@ -401,8 +403,24 @@ static void to_pic(struct app *a, int x, int y, int *px, int *py)
 {
     struct paint *p = PT(a);
     struct ntos_rect v = view_rect(a);
-    *px = x - (v.x + MARGIN - p->ox);
-    *py = y - (v.y + MARGIN - p->oy);
+    int dx = x - (v.x + MARGIN - p->ox), dy = y - (v.y + MARGIN - p->oy), z = p->zoom;
+    *px = dx >= 0 ? dx / z : -((-dx + z - 1) / z);               /* floor, so the pixel left of the picture is -1 */
+    *py = dy >= 0 ? dy / z : -((-dy + z - 1) / z);
+}
+
+static void set_zoom(struct app *a, int z, int sx, int sy)   /* keeps the picture point under screen (sx, sy) in place */
+{
+    struct paint *p = PT(a);
+    if (z < 1) z = 1;
+    if (z > ZOOM_MAX) z = ZOOM_MAX;
+    if (z == p->zoom) return;
+    struct ntos_rect v = view_rect(a);
+    int rx = sx - (v.x + MARGIN), ry = sy - (v.y + MARGIN);
+    int64_t pxx = (int64_t)(rx + p->ox) * 256 / p->zoom, pyy = (int64_t)(ry + p->oy) * 256 / p->zoom;   /* in 1/256 picture px */
+    p->zoom = z;
+    p->ox = (int)(pxx * z / 256) - rx; p->oy = (int)(pyy * z / 256) - ry;
+    clamp_scroll(a);
+    app_invalidate(a);
 }
 
 /* ---- painting ------------------------------------------------------------------------------------------------- */
@@ -414,6 +432,14 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     for (int i = 0; i < T_COUNT; i++) { struct ntos_rect r = tool_rect(a, i); app_button(a, gc, th, &r, TOOL_L[i], p->tool == i ? NTOS_UI_DEFAULT : 0); }
     static const char *const SL[4] = { "1", "3", "6", "12" };
     for (int i = 0; i < 4; i++) { struct ntos_rect r = size_rect(a, i); app_button(a, gc, th, &r, SL[i], p->size == i ? NTOS_UI_DEFAULT : 0); }
+    {
+        struct ntos_rect r3 = size_rect(a, 3);
+        char zt[16] = "Zoom ";
+        app_cat(zt, sizeof zt, p->zoom == 1 ? "100%" : p->zoom == 2 ? "200%" : p->zoom == 4 ? "400%" : "800%");
+        int zx = r3.x + r3.w + 16;
+        if (zx + ntos_font_width(f, zt, -1) < a->content.x + a->content.w - 8)
+            ntos_font_draw(gc, f, zx, r3.y + (r3.h - ntos_font_height(f)) / 2, zt, -1, th->text_dim);
+    }
     struct ntos_rect v = view_rect(a);
     ntos_fill_rect(gc, &v, th->surface_alt);
     if (p->px) {
@@ -421,15 +447,17 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         struct ntos_surface s = { p->px, p->w, p->h, p->w, 0 };
         struct ntos_rect sr = ntos_rect_make(0, 0, p->w, p->h);
         int cx = v.x + MARGIN - p->ox, cy = v.y + MARGIN - p->oy;
-        struct ntos_rect edge = ntos_rect_make(cx - 1, cy - 1, p->w + 2, p->h + 2);
+        int z = p->zoom;
+        struct ntos_rect edge = ntos_rect_make(cx - 1, cy - 1, p->w * z + 2, p->h * z + 2);
         ntos_rect_outline(gc, &edge, th->border);
-        ntos_blit(gc, cx, cy, &s, &sr);
+        if (z == 1) ntos_blit(gc, cx, cy, &s, &sr);
+        else { struct ntos_rect dr = ntos_rect_make(cx, cy, p->w * z, p->h * z); ntos_blit_scaled(gc, &dr, &s, &sr); }
         if (p->typing) {                                                /* the text caret, after the last line */
             const struct ntos_font *tf = ntos_font_get(TEXT_FONT[p->size]);
             int ls = 0, lines = 0;
             for (int i = 0; i < p->tlen; i++) if (p->text[i] == '\n') { ls = i + 1; lines++; }
-            int kx = cx + p->tx + ntos_font_width(tf, p->text + ls, p->tlen - ls), ky = cy + p->ty + lines * text_lh(tf);
-            struct ntos_rect caret = ntos_rect_make(kx, ky, 2, ntos_font_height(tf));
+            int kx = cx + (p->tx + ntos_font_width(tf, p->text + ls, p->tlen - ls)) * z, ky = cy + (p->ty + lines * text_lh(tf)) * z;
+            struct ntos_rect caret = ntos_rect_make(kx, ky, 2, ntos_font_height(tf) * z);
             ntos_fill_rect(gc, &caret, th->accent);
         }
         ntos_gc_restore_clip(gc, old);
@@ -517,6 +545,10 @@ static int event(struct app *a, const struct ntos_event *e)
         app_invalidate(a);
         return 1;
     }
+    if (e->type == NTOS_EV_MOUSE_WHEEL && (e->mods & NTOS_MOD_CTRL)) {
+        set_zoom(a, e->wheel > 0 ? p->zoom * 2 : p->zoom / 2, e->x, e->y);
+        return 1;
+    }
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (e->mods & NTOS_MOD_SHIFT) p->ox -= e->wheel * 48; else p->oy -= e->wheel * 48;
         clamp_scroll(a); app_invalidate(a);
@@ -545,6 +577,11 @@ static void command(struct app *a, int cmd)
     case C_SAVE: if (p->has_path && fs_ext_is(p->path, "png")) save_to(a, p->path); else start_saveas(a); break;
     case C_SAVEAS: start_saveas(a); break;
     case C_UNDO: undo(a); break;
+    case C_ZIN: case C_ZOUT: case C_Z1: {
+        struct ntos_rect v = view_rect(a);
+        set_zoom(a, cmd == C_Z1 ? 1 : cmd == C_ZIN ? p->zoom * 2 : p->zoom / 2, v.x + v.w / 2, v.y + v.h / 2);
+        break;
+    }
     case C_CLEAR:
         if (push_undo(a) == 0) {
             for (size_t i = 0; i < (size_t)p->w * p->h; i++) p->px[i] = paper();
@@ -555,7 +592,13 @@ static void command(struct app *a, int cmd)
     }
 }
 
-static unsigned cmd_state(struct app *a, int cmd) { return cmd == C_UNDO && !PT(a)->nundo ? APP_CMD_DISABLED : 0; }
+static unsigned cmd_state(struct app *a, int cmd)
+{
+    struct paint *p = PT(a);
+    if (cmd == C_UNDO && !p->nundo) return APP_CMD_DISABLED;
+    if ((cmd == C_ZIN && p->zoom >= ZOOM_MAX) || (cmd == C_ZOUT && p->zoom <= 1) || (cmd == C_Z1 && p->zoom == 1)) return APP_CMD_DISABLED;
+    return 0;
+}
 
 static void resized(struct app *a) { clamp_scroll(a); }
 
@@ -584,7 +627,11 @@ static const struct app_menu_item file_items[] = {
 static const struct app_menu_item edit_items[] = {
     { "Undo", "Ctrl+Z", C_UNDO, KEY_Z, NTOS_MOD_CTRL }, APP_SEP, { "Clear picture", "", C_CLEAR, 0, 0 },
 };
-static const struct app_menu menus[] = { { "File", file_items, 5 }, { "Edit", edit_items, 3 } };
+static const struct app_menu_item view_items[] = {
+    { "Zoom in", "Ctrl+=", C_ZIN, 0x2E, NTOS_MOD_CTRL }, { "Zoom out", "Ctrl+-", C_ZOUT, 0x2D, NTOS_MOD_CTRL },
+    { "Actual size", "Ctrl+0", C_Z1, 0x27, NTOS_MOD_CTRL },
+};
+static const struct app_menu menus[] = { { "File", file_items, 5 }, { "Edit", edit_items, 3 }, { "View", view_items, 3 } };
 
 /* for the host tests */
 uint32_t paint_pixel(struct app *a, int x, int y) { struct paint *p = PT(a); return x >= 0 && y >= 0 && x < p->w && y < p->h ? p->px[(size_t)y * p->w + x] : 0; }
@@ -598,11 +645,12 @@ void paint_info(struct app *a, int *w, int *h, int *tool, int *undos, int *dirty
     if (dirty) *dirty = p->dirty;
 }
 int paint_typing(struct app *a) { return PT(a)->typing; }
+int paint_zoom(struct app *a) { return PT(a)->zoom; }
 void paint_view_origin(struct app *a, int *x, int *y) { struct ntos_rect v = view_rect(a); *x = v.x + MARGIN - PT(a)->ox; *y = v.y + MARGIN - PT(a)->oy; }
 
 const struct app_def app_paint = {
     .id = "paint", .name = "Paint", .width = 820, .height = 580,
-    .state_size = sizeof(struct paint), .menus = menus, .nmenus = 2,
+    .state_size = sizeof(struct paint), .menus = menus, .nmenus = 3,
     .init = init, .done = done, .paint = paint, .event = event, .command = command, .cmd_state = cmd_state,
     .close_request = close_request, .dialog_done = dialog_done, .resized = resized,
 };

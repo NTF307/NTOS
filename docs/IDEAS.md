@@ -165,8 +165,8 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Calculator (ntos-f1): decimal arithmetic (16 digits, 0.1+0.2=0.3), %, sqrt, x², 1/x, keyboard, Ctrl+C/V; ~3.5 KB.
 - **done** Calendar: click the taskbar clock (month view, today marked, < > / arrows / wheel, Home = today) (ntos-f1).
 - **done** Paint (ntos-f1): pen, line, box, oval (Shift: filled), fill, eraser, 4 sizes, 16 colours, right-click
-  picks a colour, undo x8, opens PNG/JPEG/BMP, saves PNG (~5 KB). **done** text tool (T; 4 fonts). **idea** Paint: select/move/crop,
-  resize canvas, zoom. **done** Image Viewer > File > Edit in Paint (Ctrl+E).
+  picks a colour, undo x8, opens PNG/JPEG/BMP, saves PNG (~5 KB). **done** text tool (T; 4 fonts); zoom 100-800% (Ctrl+wheel, View menu). **idea** Paint: select/move/crop,
+  resize canvas, pixel grid at 800%. **done** Image Viewer > File > Edit in Paint (Ctrl+E).
 - **idea** Notes app; scientific calculator mode; calendar events/reminders.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
   **done** Alt+PrtSc for one window. **idea** a snipping tool, dynamic-Huffman PNG (~20% smaller files).
