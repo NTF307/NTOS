@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Paint: draw on a picture with a pen, lines, rectangles and ovals (Shift: filled), fill areas, erase; right-click
+/* Paint: draw on a picture with a pen, lines, rectangles and ovals (Shift: filled), fill areas, erase, write text
+ * (click, type; Enter = new line; Esc or a click elsewhere finishes; the size buttons pick the font); right-click
  * picks a colour from the picture. Opens PNG, JPEG and BMP, saves PNG. Undo keeps the last 8 steps. Colours you paint
  * with come from gui/theme.h (ntos_paint_palette). Portable: the host tests drive it with fake mouse events. */
 #include <string.h>
@@ -15,11 +16,13 @@
 #define NEW_H 400
 #define MAX_PIXELS (16u << 20)            /* 4096 x 4096 */
 
-enum { T_PEN, T_LINE, T_RECT, T_OVAL, T_FILL, T_ERASE, T_COUNT };
+enum { T_PEN, T_LINE, T_RECT, T_OVAL, T_FILL, T_ERASE, T_TEXT, T_COUNT };
 enum { C_NEW = 1, C_OPEN, C_SAVE, C_SAVEAS, C_UNDO, C_CLEAR };
 enum { D_OPEN = 1, D_SAVEAS, D_UNSAVED, D_ERROR };
 enum { PA_NONE, PA_NEW, PA_OPEN, PA_CLOSE };
-static const char *const TOOL_L[T_COUNT] = { "Pen", "Line", "Box", "Oval", "Fill", "Eraser" };
+static const char *const TOOL_L[T_COUNT] = { "Pen", "Line", "Box", "Oval", "Fill", "Eraser", "Text" };
+static const enum ntos_font_id TEXT_FONT[4] = { NTOS_FONT_UI_SMALL, NTOS_FONT_UI, NTOS_FONT_UI_BOLD, NTOS_FONT_UI_LARGE };
+#define TEXT_MAX 256
 static const int SIZES[4] = { 1, 3, 6, 12 };
 
 struct paint {
@@ -31,6 +34,8 @@ struct paint {
     int ox, oy;                            /* scroll */
     int dirty, has_path, pending;
     char path[FS_PATH_MAX];
+    int typing, tx, ty, tlen;              /* the text being written (UTF-8), drawn over the undo copy */
+    char text[TEXT_MAX];
 };
 #define PT(a) ((struct paint *)(a)->state)
 
@@ -60,7 +65,7 @@ static int set_picture(struct app *a, uint32_t *px, int w, int h)   /* takes px 
     drop_undo(a);
     if (p->px) app_free(a, p->px);
     p->px = px; p->w = w; p->h = h; p->ox = p->oy = 0;
-    p->drawing = 0;
+    p->drawing = 0; p->typing = 0;
     app_invalidate(a);
     return 0;
 }
@@ -326,6 +331,51 @@ static int close_request(struct app *a)
     return 0;
 }
 
+/* ---- text tool ------------------------------------------------------------------------------------------------ */
+static int text_lh(const struct ntos_font *f) { return ntos_font_height(f) + 2; }
+
+static void text_render(struct app *a)                  /* the picture before the text, then the text */
+{
+    struct paint *p = PT(a);
+    memcpy(p->px, p->undo[p->nundo - 1], (size_t)p->w * p->h * 4);
+    struct ntos_surface s = { p->px, p->w, p->h, p->w, 0 };
+    struct ntos_gc gc;
+    ntos_gc_init(&gc, &s);
+    const struct ntos_font *f = ntos_font_get(TEXT_FONT[p->size]);
+    int y = p->ty, st = 0;
+    for (int i = 0; i <= p->tlen; i++) {
+        if (i < p->tlen && p->text[i] != '\n') continue;
+        if (i > st) ntos_font_draw(&gc, f, p->tx, y, p->text + st, i - st, cur_color(p));
+        y += text_lh(f); st = i + 1;
+    }
+}
+
+static void text_end(struct app *a)                     /* keeps the text; nothing typed: no undo step */
+{
+    struct paint *p = PT(a);
+    if (!p->typing) return;
+    p->typing = 0;
+    if (!p->tlen && p->nundo) app_free(a, p->undo[--p->nundo]);
+    app_invalidate(a);
+}
+
+static void text_key(struct app *a, const struct ntos_event *e)
+{
+    struct paint *p = PT(a);
+    uint32_t cp = e->codepoint;
+    if (e->key == 0x28 || e->key == 0x58) cp = '\n';
+    if (e->key == 0x2A) {                                               /* Backspace: one character (UTF-8) */
+        while (p->tlen > 0 && ((uint8_t)p->text[--p->tlen] & 0xC0) == 0x80) {}
+    } else if (cp == '\n' || (cp >= 0x20 && cp <= 0xFF)) {
+        int need = cp >= 0x80 ? 2 : 1;
+        if (p->tlen + need >= TEXT_MAX) return;
+        if (cp >= 0x80) { p->text[p->tlen++] = (char)(0xC0 | cp >> 6); p->text[p->tlen++] = (char)(0x80 | (cp & 0x3F)); }
+        else p->text[p->tlen++] = (char)cp;
+    } else return;
+    text_render(a);
+    p->dirty = 1; sync_title(a); app_invalidate(a);
+}
+
 /* ---- layout --------------------------------------------------------------------------------------------------- */
 static struct ntos_rect tool_rect(struct app *a, int i) { return ntos_rect_make(a->content.x + 8 + i * 62, a->content.y + 6, 58, 32); }
 static struct ntos_rect size_rect(struct app *a, int i) { return ntos_rect_make(a->content.x + 8 + T_COUNT * 62 + 14 + i * 38, a->content.y + 6, 34, 32); }
@@ -374,6 +424,14 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         struct ntos_rect edge = ntos_rect_make(cx - 1, cy - 1, p->w + 2, p->h + 2);
         ntos_rect_outline(gc, &edge, th->border);
         ntos_blit(gc, cx, cy, &s, &sr);
+        if (p->typing) {                                                /* the text caret, after the last line */
+            const struct ntos_font *tf = ntos_font_get(TEXT_FONT[p->size]);
+            int ls = 0, lines = 0;
+            for (int i = 0; i < p->tlen; i++) if (p->text[i] == '\n') { ls = i + 1; lines++; }
+            int kx = cx + p->tx + ntos_font_width(tf, p->text + ls, p->tlen - ls), ky = cy + p->ty + lines * text_lh(tf);
+            struct ntos_rect caret = ntos_rect_make(kx, ky, 2, ntos_font_height(tf));
+            ntos_fill_rect(gc, &caret, th->accent);
+        }
         ntos_gc_restore_clip(gc, old);
     }
     struct ntos_rect cr = cur_rect(a);
@@ -384,7 +442,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     }
     struct ntos_rect last = swatch_rect(a, NTOS_PAINT_COLORS - 1);
     int hx = last.x + last.w + 14;
-    const char *hint = p->tool == T_RECT || p->tool == T_OVAL ? "Shift: filled" : "Right-click picks a colour";
+    const char *hint = p->tool == T_RECT || p->tool == T_OVAL ? "Shift: filled" : p->tool == T_TEXT ? "Click, then type. Esc finishes" : "Right-click picks a colour";
     if (hx + ntos_font_width(f, hint, -1) < a->content.x + a->content.w - 8)
         ntos_font_draw(gc, f, hx, last.y + (last.h - ntos_font_height(f)) / 2, hint, -1, th->text_dim);
 }
@@ -407,13 +465,21 @@ static int event(struct app *a, const struct ntos_event *e)
 {
     struct paint *p = PT(a);
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
-        for (int i = 0; i < T_COUNT; i++) { struct ntos_rect r = tool_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { p->tool = i; app_invalidate(a); return 1; } }
-        for (int i = 0; i < 4; i++) { struct ntos_rect r = size_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { p->size = i; app_invalidate(a); return 1; } }
-        for (int i = 0; i < NTOS_PAINT_COLORS; i++) { struct ntos_rect r = swatch_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { p->color = i; app_invalidate(a); return 1; } }
+        for (int i = 0; i < T_COUNT; i++) { struct ntos_rect r = tool_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { text_end(a); p->tool = i; app_invalidate(a); return 1; } }
+        for (int i = 0; i < 4; i++) { struct ntos_rect r = size_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { p->size = i; if (p->typing) text_render(a); app_invalidate(a); return 1; } }
+        for (int i = 0; i < NTOS_PAINT_COLORS; i++) { struct ntos_rect r = swatch_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { p->color = i; if (p->typing) text_render(a); app_invalidate(a); return 1; } }
         struct ntos_rect v = view_rect(a);
         if (!p->px || !ntos_rect_contains(&v, e->x, e->y)) return 0;
         int x, y;
         to_pic(a, e->x, e->y, &x, &y);
+        if (p->tool == T_TEXT) {                                        /* finish any text, start new text here */
+            text_end(a);
+            if (x < 0 || y < 0 || x >= p->w || y >= p->h) return 1;
+            if (push_undo(a) < 0) { error_box(a, "Not enough memory."); return 1; }
+            p->typing = 1; p->tx = x; p->ty = y; p->tlen = 0;
+            app_invalidate(a);
+            return 1;
+        }
         if (p->tool == T_FILL) {
             if (x < 0 || y < 0 || x >= p->w || y >= p->h) return 1;
             if (push_undo(a) < 0 || flood(a, x, y, cur_color(p)) < 0) { error_box(a, "Not enough memory."); return 1; }
@@ -456,9 +522,14 @@ static int event(struct app *a, const struct ntos_event *e)
         clamp_scroll(a); app_invalidate(a);
         return 1;
     }
+    if (e->type == NTOS_EV_KEY_DOWN && p->typing && !(e->mods & (NTOS_MOD_CTRL | NTOS_MOD_ALT))) {
+        if (e->key == 0x29) text_end(a);                                /* Esc */
+        else text_key(a, e);
+        return 1;
+    }
     if (e->type == NTOS_EV_KEY_DOWN && !(e->mods & (NTOS_MOD_CTRL | NTOS_MOD_ALT))) {
-        static const uint8_t K[T_COUNT] = { 0x13, 0x0F, 0x05, 0x12, 0x09, 0x08 };     /* P L B O F E (key positions) */
-        for (int i = 0; i < T_COUNT; i++) if (e->key == K[i]) { p->tool = i; app_invalidate(a); return 1; }
+        static const uint8_t K[T_COUNT] = { 0x13, 0x0F, 0x05, 0x12, 0x09, 0x08, 0x17 };     /* P L B O F E T (key positions) */
+        for (int i = 0; i < T_COUNT; i++) if (e->key == K[i]) { text_end(a); p->tool = i; app_invalidate(a); return 1; }
         if (e->key >= KEY_1 && e->key < KEY_1 + 4) { p->size = (int)(e->key - KEY_1); app_invalidate(a); return 1; }
     }
     return 0;
@@ -467,6 +538,7 @@ static int event(struct app *a, const struct ntos_event *e)
 static void command(struct app *a, int cmd)
 {
     struct paint *p = PT(a);
+    text_end(a);
     switch (cmd) {
     case C_NEW: guard(a, PA_NEW); break;
     case C_OPEN: guard(a, PA_OPEN); break;
@@ -525,6 +597,7 @@ void paint_info(struct app *a, int *w, int *h, int *tool, int *undos, int *dirty
     if (undos) *undos = p->nundo;
     if (dirty) *dirty = p->dirty;
 }
+int paint_typing(struct app *a) { return PT(a)->typing; }
 void paint_view_origin(struct app *a, int *x, int *y) { struct ntos_rect v = view_rect(a); *x = v.x + MARGIN - PT(a)->ox; *y = v.y + MARGIN - PT(a)->oy; }
 
 const struct app_def app_paint = {

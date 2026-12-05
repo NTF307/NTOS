@@ -30,6 +30,7 @@ void calc_display(struct app *a, char *out, size_t cap);              /* what th
 uint32_t paint_pixel(struct app *a, int x, int y);
 void paint_info(struct app *a, int *w, int *h, int *tool, int *undos, int *dirty);
 void paint_view_origin(struct app *a, int *x, int *y);
+int  paint_typing(struct app *a);                                     /* the text tool is taking keys */
 void mines_seed(struct app *a, uint32_t seed);
 void mines_info(struct app *a, int *state, int *opened, int *flags, int *cells_left);   /* state: 0 ready, 1 playing, 2 won, 3 lost */
 int  mines_cell(struct app *a, int x, int y);                         /* -1 mine, else the neighbour count */
