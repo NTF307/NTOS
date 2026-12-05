@@ -123,8 +123,12 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **done** CD Joliet names (UCS-2 to UTF-8; Rock Ridge preferred when both); El Torito boot catalogue read and logged
-  (information only); multi-extent files whose parts are contiguous. **planned** scattered multi-extent files (extent list
-  per vnode, ntos-51). **idea** booting from a CD; CD hot insertion. **planned** AHCI hot-plug (ntos-51, if QEMU can test it).
+  (information only); multi-extent files, contiguous or scattered (up to 8 extents after merging; ntos-51).
+  **idea** booting from a CD; CD hot insertion. **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
+  tested with a simulated unplug only: QEMU cannot hot-plug AHCI, the interrupt path is untested on real hardware).
+  **no** hot-plug for ATAPI drives and port multipliers. **done** "Saving N" counts save operations exactly (a /home
+  mirror counts as 1). **idea** count files in "Saving N" (per-tree file count for the /home op).
+- **doing** virtio-blk and NVMe completion interrupts instead of polling, with throughput/idle numbers (ntos-51, feat/storage4).
 - **no** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety): analysed by ntos-51,
   ~4 KiB / 0.3% of a floppy; a fix would reorder FAT flushes and leave non-standard disks after a crash. Not worth it.
 - **done** Save user files (/home) to disk: opt-in in Settings > Storage ("Save my files"), 1 MiB cap on a floppy /
