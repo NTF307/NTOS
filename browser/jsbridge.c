@@ -250,6 +250,17 @@ int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void 
     return count;
 }
 
+void b_js_send_event(int kind, unsigned id, const char *text, b_js_sink sink, void *user)
+{
+    char tmp[1024];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    char k[2] = { (char)kind, 0 };
+    puts_(&b, k); puts_(&b, " "); putnum(&b, id);
+    if (text) { puts_(&b, " "); put(&b, text, strlen(text), 1); }
+    puts_(&b, "\n");
+    flushb(&b);
+}
+
 void b_js_send_fetch(unsigned id, int status, const char *ctype, const char *body, size_t len, b_js_sink sink, void *user)
 {
     char tmp[1024];
@@ -349,7 +360,11 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
         if (n > 2) { size_t l = strlen(m->text); snprintf(m->text + l, sizeof m->text - l, " %s", tok[2]); }
         return tok[0][0] == 'l' ? B_JS_LOG : B_JS_ERROR;
     }
-    case 'h': return B_JS_HANDLER;
+    case 'h': m->flags = n > 1 ? atoi(tok[1]) : 1; return B_JS_HANDLER;
+    case 'V': case 'C':
+        if (n < 2) return B_JS_NONE;
+        m->flags = tok[0][0]; m->fetch[0] = tok[1]; m->fetch[1] = n > 2 ? tok[2] : "";
+        return B_JS_VALUE;
     case 'R': return B_JS_READY;
     case '.': m->flags = n > 1 ? atoi(tok[1]) : 0; return B_JS_FLUSH;
     }

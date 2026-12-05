@@ -10,9 +10,10 @@
 #include "../../browser/page.h"
 #include "../../browser/paint.h"
 
-enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD, BRE_JS, BRE_CLICK };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked.
+enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD, BRE_JS, BRE_CLICK, BRE_SUBMIT, BRE_VALUE };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked.
                                                      BRE_JS: the page's script process is running and wants clicks (final = 1) or is gone (0).
-                                                     BRE_CLICK: the script process answered a click (final = 1: it called preventDefault). */
+                                                     BRE_CLICK: the script process answered a click (final = 1: it called preventDefault).
+                                                     BRE_SUBMIT: the same for a form submission. BRE_VALUE: a script set a control: final = its node id, gen = 'V' (value, in err) or 'C' (checked, "1"/"0"). */
 
 struct br_event {
     int kind;
@@ -46,6 +47,9 @@ struct br_backend {
     void (*click)(void *ctx, uint32_t node);
     /* A download is in flight: returns 1 and the bytes received / expected (0 = unknown). May be NULL. */
     int (*dl_progress)(void *ctx, unsigned long *got, unsigned long *total);
+    /* An event for the page's scripts: kind 'i' input / 'g' change (node = the control, text = its value, "1"/"0" for a box), 'K' / 'k' key down /
+     * up (node = the focused control or 0, text = the key name), 's' submit (node = the form; answered by BRE_SUBMIT). May be NULL. */
+    void (*event)(void *ctx, int kind, uint32_t node, const char *text);
 };
 
 extern const struct br_backend *br_backend;

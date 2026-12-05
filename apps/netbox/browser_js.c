@@ -21,7 +21,8 @@ extern void br_qpush(const struct br_event *ev);
 static int pid = -1, fdw = -1, fdr = -1;
 static int waiting;                                      /* replies ("." lines) still due for what was sent */
 static int dirty;                                        /* the document changed since the last layout */
-static int clicking;                                     /* a click was sent and the UI waits for its answer */
+static int answering;                                    /* 'c' (click) or 's' (submit) was sent and the UI waits for its answer */
+static int hmask;                                        /* what the script listens for (BRE_JS): 1 click, 2 input/change, 4 keys, 8 submit */
 static uint64_t sent_at;
 static unsigned rep[16];                                 /* elements whose new children (innerHTML) are still to be sent back */
 static int nrep;
@@ -39,7 +40,9 @@ static struct jfetch fq[MAX_FQ];
 static int nfq;
 
 static ntos_mutex cmx;
-static uint32_t cq[8];
+#define MAX_EQ 16
+struct jev { int kind; uint32_t id; char *text; };           /* UI thread to script process: c click, i input, g change, K/k key, s submit */
+static struct jev cq[MAX_EQ];
 static int ncq;
 
 static void event(int kind, int final)
@@ -63,7 +66,12 @@ void js_stop(void)
     pid = fdw = fdr = -1; rn = 0; waiting = dirty = nrep = 0;
     for (int i = 0; i < nfq; i++) free(fq[i].body);
     nfq = 0;
-    if (clicking) { clicking = 0; event(BRE_CLICK, 0); }
+    if (answering) { int k = answering == 's' ? BRE_SUBMIT : BRE_CLICK; answering = 0; event(k, 0); }
+    hmask = 0;
+    ntos_mutex_lock(&cmx);
+    for (int i = 0; i < ncq; i++) free(cq[i].text);
+    ncq = 0;
+    ntos_mutex_unlock(&cmx);
     event(BRE_JS, 0);
     br_log("NTOS: js stopped");
 }
@@ -99,11 +107,19 @@ static void apply(char *line)
             nfq++;
         }
         break;
-    case B_JS_HANDLER: event(BRE_JS, 1); break;
+    case B_JS_VALUE: {
+        struct br_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = BRE_VALUE; ev.gen = (uint32_t)m.flags; ev.final = atoi(m.fetch[0]);
+        snprintf(ev.err, sizeof ev.err, "%s", m.fetch[1]);
+        br_qpush(&ev);
+        break;
+    }
+    case B_JS_HANDLER: hmask |= m.flags ? m.flags : 1; event(BRE_JS, hmask); break;
     case B_JS_FLUSH:
         if (waiting > 0) waiting--;
         if (dirty && waiting == 0) { dirty = 0; b_page_restyle(cld, cpg); }
-        if (clicking && waiting == 0) { clicking = 0; event(BRE_CLICK, m.flags & 1); }
+        if (answering && waiting == 0) { int k = answering == 's' ? BRE_SUBMIT : BRE_CLICK; answering = 0; event(k, m.flags & 1); }
         break;
     }
 }
@@ -265,23 +281,38 @@ void js_service(struct b_load *ld, struct b_page *pg)
             b_page_resp_free(ld, &r);
         }
     }
-    uint32_t c[8];
+    struct jev c[MAX_EQ];
     int k;
     ntos_mutex_lock(&cmx);
     k = ncq; memcpy(c, cq, sizeof c); ncq = 0;
     ntos_mutex_unlock(&cmx);
-    for (int i = 0; i < k && pid > 0; i++) {
-        char line[24];
-        int len = snprintf(line, sizeof line, "c %u\n", (unsigned)c[i]);
-        sent_at = sys_time_ms(); waiting++; clicking = 1;
-        jwrite(0, line, (size_t)len);
+    for (int i = 0; i < k; i++) {
+        if (pid > 0) {
+            sent_at = sys_time_ms(); waiting++;
+            if (c[i].kind == 'c' || c[i].kind == 's') answering = c[i].kind;
+            if (c[i].kind == 'c') {
+                char line[24];
+                int len = snprintf(line, sizeof line, "c %u\n", (unsigned)c[i].id);
+                jwrite(0, line, (size_t)len);
+            } else b_js_send_event(c[i].kind, c[i].id, c[i].text, jwrite, 0);
+        }
+        free(c[i].text);
     }
     if (pid > 0 && waiting > 0 && sys_time_ms() - sent_at > REPLY_MS) { br_log("NTOS: js unresponsive, killed"); js_stop(); }
 }
 
-void js_click(uint32_t node)                             /* UI thread */
+void js_event(int kind, uint32_t id, const char *text)      /* UI thread */
 {
+    char *t = 0;
+    if (text) { size_t n = strlen(text); t = malloc(n + 1); if (t) memcpy(t, text, n + 1); }
     ntos_mutex_lock(&cmx);
-    if (ncq < 8) cq[ncq++] = node;
+    if (ncq && (kind == 'i' || kind == 'g') && cq[ncq - 1].kind == kind && cq[ncq - 1].id == id) {      /* typing faster than we send: keep the latest */
+        free(cq[ncq - 1].text);
+        cq[ncq - 1].text = t;
+    } else if (ncq < MAX_EQ) {
+        cq[ncq].kind = kind; cq[ncq].id = id; cq[ncq].text = t; ncq++;
+    } else free(t);
     ntos_mutex_unlock(&cmx);
 }
+
+void js_click(uint32_t node) { js_event('c', node, 0); }                 /* UI thread */

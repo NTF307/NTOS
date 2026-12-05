@@ -97,7 +97,7 @@ def main():
                  "li.addEventListener('click', function(e){ console.log('li', e.target.tagName, e.currentTarget.tagName, this === li); });"
                  "ul.addEventListener('click', function(e){ console.log('ul', e.target.tagName); });"
                  "document.addEventListener('click', function(){ console.log('doc'); }); window.addEventListener('click', function(){ console.log('win'); });", click)
-    check("click bubbles", logs(out)[-4:] == ["li LI LI true", "ul LI", "doc", "win"] and "h" in out, out)
+    check("click bubbles", logs(out)[-4:] == ["li LI LI true", "ul LI", "doc", "win"] and "h 1" in out, out)
     check("click flag 0", out[-1] == ". 0", out)
 
     out, _ = run("var l=document.getElementById('lnk'); l.addEventListener('click', function(e){ e.preventDefault(); console.log('prevented'); });", ["c 12"])
@@ -161,6 +161,28 @@ def main():
     check("XHR json and POST body", "F 1 POST /p text/plain hi%20there" in out and logs(out) == ["7"], out)
     out, _ = run("var x=new XMLHttpRequest(); x.onerror=function(){ console.log('error', x.readyState); }; x.open('GET','/n'); x.send();", events=["f 1 0  nope"])
     check("XHR network error", logs(out) == ["error 4"], out)
+
+    # M3: form, keyboard and submit events
+    FORM = DOC + ["e 20 3 form id f action /go", "e 21 20 input id q type text value init", "e 22 20 input id cb type checkbox", "e 23 20 select id sel", "e 24 23 option value a", "t 25 24 A",
+                  "e 26 23 option value b selected ", "t 27 26 B", "e 28 20 textarea id ta", "t 29 28 hello"]
+    out, _ = run("var q=document.getElementById('q'); console.log(q.value, document.getElementById('cb').checked, document.getElementById('sel').value, document.getElementById('ta').value, document.getElementById('cb').value);", doc=FORM)
+    check("form control values from the document", logs(out) == ["init false b hello on"], out)
+    out, _ = run("var q=document.getElementById('q'); q.addEventListener('input', function(e){ console.log('input', e.target.value, q.value); }); q.onchange=function(e){ console.log('change', q.value); };",
+                 events=["i 21 ab", "i 21 abc", "g 21 abc"], doc=FORM)
+    check("input and change events", "h 2" in out and logs(out) == ["input ab ab", "input abc abc", "change abc"], out)
+    out, _ = run("var q=document.getElementById('q'); q.value='set'; var c=document.getElementById('cb'); c.checked=true; var s=document.getElementById('sel'); s.value='a'; console.log(q.value, c.checked, s.value);", doc=FORM)
+    check("setting value/checked goes to the browser", "V 21 set" in out and "C 22 1" in out and "V 23 a" in out and logs(out) == ["set true a"], out)
+    out, _ = run("var c=document.getElementById('cb'); c.addEventListener('change', function(){ console.log('ticked', c.checked); });", events=["g 22 1", "g 22 0"], doc=FORM)
+    check("checkbox change", logs(out) == ["ticked true", "ticked false"], out)
+    out, _ = run("document.addEventListener('keydown', function(e){ console.log('down', e.key, e.target.id || e.target.localName); }); window.onkeyup = function(e){ console.log('up', e.key); };",
+                 events=["K 0 a", "K 21 Enter", "k 21 Enter"], doc=FORM)
+    check("keyboard events", "h 4" in out and logs(out) == ["down a body", "down Enter q", "up Enter"], out)
+    out, _ = run("document.getElementById('f').addEventListener('submit', function(e){ console.log('submit'); e.preventDefault(); });", events=["s 20"], doc=FORM)
+    check("submit prevented", "h 8" in out and logs(out) == ["submit"] and out[-1] == ". 1", out)
+    out, _ = run("document.getElementById('f').addEventListener('submit', function(e){ console.log('submit'); });", events=["s 20"], doc=FORM)
+    check("submit goes ahead", out[-1] == ". 0" and logs(out) == ["submit"], out)
+    out, _ = run("document.body.onclick = function(){ console.log('onclick'); };", events=["c 3"], doc=FORM)
+    check("onclick property is forwarded", "h 1" in out and logs(out) == ["onclick"], out)
 
     out, _ = run("var s='\\u00e9\\u4e2d %x\\n'; document.getElementById('box').setAttribute('title', s); console.log(s.length)")
     check("escaping and unicode", "a 4 title é中%20%25x%0a" in out, out)

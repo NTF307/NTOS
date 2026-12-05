@@ -6,7 +6,7 @@
 (function (g) {
 'use strict';
 const esc = s => String(s).replace(/[%\x00-\x20\x7f]/g, c => '%' + ('0' + c.charCodeAt(0).toString(16)).slice(-2));
-let out = [], flags = 0, hasClick = false;
+let out = [], flags = 0, hsent = 0;
 const emit = (...a) => { out.push(a.map(esc).join(' ')); };
 const flush = () => { out.push('. ' + flags); flags = 0; __send(out.join('\n') + '\n'); out = []; };
 const errStr = e => (e && e.name ? e.name + ': ' + e.message : String(e)) + (e && e.stack ? '\n' + e.stack : '');
@@ -21,6 +21,8 @@ class Event {
   stopPropagation() { this._stop = true; }
   stopImmediatePropagation() { this._stop = true; this._stopNow = true; }
 }
+const HBIT = { click: 1, input: 2, change: 2, keydown: 4, keyup: 4, submit: 8 };   // what the browser has to forward: bits of "h <mask>"
+const need = type => { const b = HBIT[type]; if (b && !(hsent & b)) { hsent |= b; emit('h', b); } };
 class EventTarget {
   addEventListener(type, fn, opt) {
     if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
@@ -28,7 +30,7 @@ class EventTarget {
     const a = l[type] || (l[type] = []);
     const once = !!(opt && typeof opt === 'object' && opt.once);
     if (!a.some(x => x.fn === fn)) a.push({ fn, once });
-    if (type === 'click' && !hasClick) { hasClick = true; emit('h'); }
+    need(type);
   }
   removeEventListener(type, fn) { const a = this._ls && this._ls[type]; if (a) this._ls[type] = a.filter(x => x.fn !== fn); }
   _fire(ev) {
@@ -112,6 +114,8 @@ class Node extends EventTarget {
   }
 }
 class DocumentFragment extends Node { constructor() { super(++jid, null); this.nodeType = 11; this.nodeName = '#document-fragment'; } }
+for (const t of Object.keys(HBIT)) Object.defineProperty(EventTarget.prototype, 'on' + t, {
+  get() { return this['_on' + t] || null; }, set(fn) { this['_on' + t] = fn; if (typeof fn === 'function') need(t); }, configurable: true });
 class Text extends Node {
   constructor(id, parent, text) { super(id, parent); this._d = text; this.nodeType = 3; this.nodeName = '#text'; }
   get data() { return this._d; } set data(v) { this._d = String(v); if (conn(this)) emit('T', this._id, this._d); }
@@ -195,6 +199,23 @@ class Element extends Node {
   _cls(fn) { const l = this._classes(); fn(l); this.setAttribute('class', l.join(' ')); }
   _style() { return this._sm || (this._sm = cssMap(this._attrs.get('style'))); }
   _setStyle(n, v) { const m = this._style(); v === '' || v == null ? m.delete(n) : m.set(n, String(v)); this.setAttribute('style', [...m].map(([k, x]) => k + ':' + x).join(';'), true); }
+  get value() {
+    if (this._val !== undefined) return this._val;
+    const t = this.localName;
+    if (t === 'textarea') return this.textContent;
+    if (t === 'select') { const o = queryAll(this, 'option'); const s = o.find(x => x.hasAttribute('selected')) || o[0]; return s ? s.value : ''; }
+    if (t === 'option') { const v = this._attrs.get('value'); return v !== undefined ? v : this.textContent.trim(); }
+    const v = this._attrs.get('value');
+    return v !== undefined ? v : (t === 'input' && /^(checkbox|radio)$/i.test(this._attrs.get('type') || '') ? 'on' : '');
+  }
+  set value(v) {
+    v = String(v);
+    if (/^(input|textarea|select)$/.test(this.localName)) { this._val = v; if (conn(this)) emit('V', this._id, v); }
+    else this.setAttribute('value', v);
+  }
+  get checked() { return this._chk !== undefined ? this._chk : this.hasAttribute('checked'); }
+  set checked(v) { this._chk = !!v; if (conn(this)) emit('C', this._id, v ? 1 : 0); }
+  get disabled() { return this.hasAttribute('disabled'); } set disabled(v) { this.toggleAttribute('disabled', !!v); }
   get id() { return this._attrs.get('id') || ''; } set id(v) { this.setAttribute('id', v); }
   get className() { return this._attrs.get('class') || ''; } set className(v) { this.setAttribute('class', v); }
   getAttribute(n) { const v = this._attrs.get(String(n).toLowerCase()); return v === undefined ? null : v; }
@@ -352,6 +373,26 @@ g.__recv = t => {
     case 'f': {                                   // f id status content-type body: the answer to a fetch
       const cb = pending.get(+t[1]); pending.delete(+t[1]);
       if (cb) { try { cb(+t[2], t[3] || '', t[4] || ''); } catch (e) { emit('E', errStr(e)); } }
+      return true;
+    }
+    case 'i': case 'g': {                         // i/g id value: the user typed in / changed a control
+      const el = byId.get(+t[1]);
+      if (el) {
+        if (t[0] === 'g' && /^(checkbox|radio)$/i.test(el._attrs.get('type') || '')) el._chk = t[2] === '1'; else el._val = t[2] || '';
+        el.dispatchEvent(new Event(t[0] === 'i' ? 'input' : 'change', { bubbles: true }));
+      }
+      return true;
+    }
+    case 'K': case 'k': {                         // K/k id key: key down / up (id 0 = nothing focused)
+      const el = (+t[1] && byId.get(+t[1])) || document.body || document.documentElement;
+      const ev = new Event(t[0] === 'K' ? 'keydown' : 'keyup', { bubbles: true });
+      ev.key = t[2] || ''; ev.code = ''; ev.ctrlKey = ev.altKey = ev.shiftKey = ev.metaKey = false; ev.repeat = false;
+      if (el) el.dispatchEvent(ev);
+      return true;
+    }
+    case 's': {                                   // s id: a form is about to be submitted; preventDefault vetoes it
+      const el = byId.get(+t[1]);
+      if (el) { const ev = new Event('submit', { bubbles: true }); el.dispatchEvent(ev); if (ev.defaultPrevented) flags |= 1; }
       return true;
     }
     case 'L':

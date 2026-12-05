@@ -105,7 +105,7 @@ void br_navigate(struct app *a, const char *url, const struct b_req *post, int p
     if (!redact) b->warn[0] = 0;
     b->gen++;
     b->req_w = 0;
-    b->js_click = 0; b->pend_link = 0;
+    b->js_mask = 0; b->pend_link = 0; b->pend_form = 0;
     b->loading = 1; b->have_err = 0; b->got_first = 0;
     b->restore = restore; b->restore_on = restore >= 0;
     snprintf(b->want, sizeof b->want, "%s", u);
@@ -214,6 +214,25 @@ static void apply_scroll(struct br *b)
     else if (b->restore_on) set_scroll(b, b->restore);
 }
 
+/* keydown / keyup for the page's scripts (not cancelable: the key still does what it did) */
+static void key_event(struct app *a, const struct ntos_event *e, int kind)
+{
+    struct br *b = B(a);
+    if (!(b->js_mask & 4) || !br_backend->event || (b->focus != F_PAGE && b->focus != F_CTL)) return;
+    char buf[8];
+    const char *n = 0;
+    switch (e->key) {
+    case KEY_ENTER: n = "Enter"; break;       case KEY_ESC: n = "Escape"; break;      case KEY_BACKSPACE: n = "Backspace"; break;
+    case KEY_TAB: n = "Tab"; break;           case KEY_DELETE: n = "Delete"; break;   case KEY_HOME: n = "Home"; break;
+    case KEY_END: n = "End"; break;           case KEY_PGUP: n = "PageUp"; break;     case KEY_PGDN: n = "PageDown"; break;
+    case KEY_LEFT: n = "ArrowLeft"; break;    case KEY_RIGHT: n = "ArrowRight"; break; case KEY_UP: n = "ArrowUp"; break;
+    case KEY_DOWN: n = "ArrowDown"; break;    case KEY_SPACE: n = " "; break;
+    }
+    if (!n && e->codepoint >= 0x20 && e->codepoint != 0x7F) { buf[b_utf8_encode(e->codepoint, buf)] = 0; n = buf; }
+    if (!n && e->key >= KEY_A && e->key <= KEY_Z) { buf[0] = (char)('a' + e->key - KEY_A); buf[1] = 0; n = buf; }
+    if (n) br_backend->event(br_backend->ctx, kind, bf_cur_id(a), n);
+}
+
 static void take_event(struct app *a, struct br_event *ev)
 {
     struct br *b = B(a);
@@ -228,7 +247,14 @@ static void take_event(struct app *a, struct br_event *ev)
         app_invalidate(a);
         return;
     }
-    if (ev->kind == BRE_JS) { b->js_click = ev->final; if (!ev->final && b->pend_link) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); } return; }
+    if (ev->kind == BRE_JS) {
+        b->js_mask = ev->final;
+        if (!ev->final && b->pend_link) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); }
+        if (!ev->final && b->pend_form) { const struct b_node *f = b->pend_form, *s = b->pend_sub; b->pend_form = 0; bf_submit_now(a, f, s); }
+        return;
+    }
+    if (ev->kind == BRE_SUBMIT) { const struct b_node *f = b->pend_form, *s = b->pend_sub; b->pend_form = 0; if (f && !ev->final) bf_submit_now(a, f, s); return; }
+    if (ev->kind == BRE_VALUE) { bf_set_value(a, (uint32_t)ev->final, ev->gen, ev->err); return; }
     if (ev->kind == BRE_CLICK) { const struct b_node *l = b->pend_link; b->pend_link = 0; if (l && !ev->final) follow_link(a, l); return; }
     if (ev->gen != b->gen) {                                        /* stale: release what it carries */
         if (ev->lay) { b_layout_free(ev->lay); m->free(m->ctx, ev->lay); }
@@ -604,7 +630,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
                 memset(&b->sel_a, 0, sizeof b->sel_a); memset(&b->sel_b, 0, sizeof b->sel_b);
                 const struct b_node *l = b->down_link;
                 b->down_link = 0;
-                if (b->js_click && br_backend->click && b->down_el) {          /* the page's scripts see the click first */
+                if ((b->js_mask & 1) && br_backend->click && b->down_el) {          /* the page's scripts see the click first */
                     br_backend->click(br_backend->ctx, b->down_el);
                     if (l) { b->pend_link = l; b->pend_at = a->now; }
                 } else if (l) follow_link(a, l);
@@ -667,6 +693,7 @@ static int event(struct app *a, const struct ntos_event *e)
         return 0;
     }
     if (e->type == NTOS_EV_KEY_UP) {
+        key_event(a, e, 'k');
         if (b->focus == F_ADDR) te_event(&b->addr, e, a->now);
         else if (b->focus == F_FIND) te_event(&b->find, e, a->now);
         else if (b->focus == F_CTL) bf_key(a, e);
@@ -688,6 +715,7 @@ static int event(struct app *a, const struct ntos_event *e)
     if (alt && e->key == KEY_RIGHT) { go_hist(a, 1); return 1; }
     if (e->key == KEY_F3) { if (!b->find_open) open_find(a); else find_step(a, shift); return 1; }
     if (alt && e->key == KEY_HOME && b->home[0]) { b->focus = F_PAGE; start_nav(a, b->home, 1, -1); return 1; }
+    key_event(a, e, 'K');
     if (b->focus == F_CTL) { if (bf_key(a, e)) return 1; }
     if (e->key == KEY_TAB && b->focus == F_PAGE && bf_has_controls(a)) { if (bf_key(a, e)) return 1; }
 
@@ -760,6 +788,7 @@ static void tick(struct app *a, uint64_t now)
         if (on && g && !b->dl_logged) { b->dl_logged = 1; log_msg("NTOS: browser download progress"); }
         if (!on) b->dl_logged = 0;
     }
+    if (b->pend_form && now - b->pend_form_at > 800) { const struct b_node *f = b->pend_form, *s = b->pend_sub; b->pend_form = 0; bf_submit_now(a, f, s); }   /* no answer: send it */
     if (b->pend_link && now - b->pend_at > 800) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); }   /* no answer: follow it */
     if (b->loading) a->wants_fast = 0;
 }

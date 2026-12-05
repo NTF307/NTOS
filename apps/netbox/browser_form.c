@@ -13,7 +13,7 @@
 
 struct field {
     const struct b_node *node;
-    uint8_t kind, checked, number;
+    uint8_t kind, checked, number, changed;      /* changed: typed since the last "change" event of the page script */
     int maxlen;
     const struct b_node *opt;               /* select: the option the user picked (NULL = the document's choice) */
     struct textedit te;
@@ -36,6 +36,39 @@ static struct bf *BF(const struct app *a) { return B(a)->bf; }
 
 static int is_text(int k) { return k == B_CK_TEXT || k == B_CK_PASSWORD || k == B_CK_AREA; }
 static int is_button(int k) { return k == B_CK_SUBMIT || k == B_CK_RESET || k == B_CK_BUTTON; }
+
+/* ---- events for the page's scripts (only while its script process wants them: b->js_mask) ------------------------------------ */
+static void js_emit(struct app *a, int kind, uint32_t id, const char *text)
+{
+    struct br *b = B(a);
+    if ((b->js_mask & 2) && br_backend->event) br_backend->event(br_backend->ctx, kind, id, text);
+}
+
+static void sel_value(const struct field *fl, char *buf, size_t cap);
+static struct field *find_field(struct bf *f, const struct b_node *n);
+static void set_checked_q(struct app *a, struct field *fl, int on);
+
+static void notify(struct app *a, struct field *fl, int kind)                 /* kind 'i' (input) or 'g' (change) */
+{
+    if (!(B(a)->js_mask & 2)) return;
+    static char big[16384];
+    if (is_text(fl->kind)) {
+        size_t n = 0;
+        const char *t = te_flatten(&fl->te, &n);
+        if (n >= sizeof big) n = sizeof big - 1;
+        if (t && n) memcpy(big, t, n);
+        big[n] = 0;
+        js_emit(a, kind, fl->node->id, big);
+    } else if (fl->kind == B_CK_CHECK || fl->kind == B_CK_RADIO) js_emit(a, 'g', fl->node->id, fl->checked ? "1" : "0");
+    else if (fl->kind == B_CK_SELECT) { sel_value(fl, big, 512); js_emit(a, 'g', fl->node->id, big); }
+}
+
+static void flush_change(struct app *a)                                        /* the focused field loses focus: its "change" event */
+{
+    struct bf *f = BF(a);
+    struct field *fl = f && f->cur ? find_field(f, f->cur) : 0;
+    if (fl && fl->changed) { fl->changed = 0; notify(a, fl, 'g'); }
+}
 
 /* ---- options of a <select> ----------------------------------------------------------------------------------------- */
 static int options_of(const struct b_node *sel, const struct b_node **out, int max)
@@ -71,6 +104,15 @@ static void option_label(const struct b_node *o, char *buf, size_t cap)
 }
 
 /* ---- fields -------------------------------------------------------------------------------------------------------- */
+static void sel_value(const struct field *fl, char *buf, size_t cap)          /* the value of the chosen option: its value attribute, else its label */
+{
+    const struct b_node *o = chosen(fl);
+    const char *v = o ? b_attr(o, "value") : 0;
+    if (v) snprintf(buf, cap, "%s", v);
+    else if (o) option_label(o, buf, cap);
+    else buf[0] = 0;
+}
+
 static struct field *find_field(struct bf *f, const struct b_node *n)
 {
     for (int i = 0; i < f->nf; i++) if (f->f[i].node == n) return &f->f[i];
@@ -164,6 +206,8 @@ void bf_layout(struct app *a)
     if (!keep) { f->cur = 0; f->popup = 0; if (b->focus == F_CTL) b->focus = F_PAGE; }
 }
 
+uint32_t bf_cur_id(const struct app *a) { return BF(a) && BF(a)->cur ? BF(a)->cur->id : 0; }
+
 int bf_has_controls(const struct app *a) { return BF(a) && BF(a)->ncb > 0; }
 
 void bf_blur(struct app *a)
@@ -171,6 +215,7 @@ void bf_blur(struct app *a)
     struct br *b = B(a);
     struct bf *f = BF(a);
     if (!f) return;
+    flush_change(a);
     f->cur = 0; f->popup = 0; f->drag = 0;
     if (b->focus == F_CTL) b->focus = F_PAGE;
     app_invalidate(a);
@@ -186,6 +231,7 @@ static void focus_node(struct app *a, const struct b_node *n)
 {
     struct br *b = B(a);
     struct bf *f = BF(a);
+    if (f->cur && f->cur != n) flush_change(a);
     b->focus = F_CTL;
     f->cur = n;
     if (f->popup && f->popup != n) f->popup = 0;
@@ -237,10 +283,9 @@ static void reset_form(struct app *a, const struct b_node *form)
     app_invalidate(a);
 }
 
-static void submit(struct app *a, const struct b_node *form, const struct b_node *submitter)
+static void do_submit(struct app *a, const struct b_node *form, const struct b_node *submitter)
 {
     struct br *b = B(a);
-    if (!form) { br_say(a, "This button is not inside a form"); return; }
     static struct b_formreq rq;                                     /* 16 KB: not on the stack */
     struct b_form_state st = { a, st_text, st_checked, st_option };
     char base[URL_MAX];
@@ -267,6 +312,50 @@ static void submit(struct app *a, const struct b_node *form, const struct b_node
     br_navigate(a, rq.url, rq.post ? &req : 0, 1, -1, 1);
 }
 
+void bf_submit_now(struct app *a, const struct b_node *form, const struct b_node *submitter) { do_submit(a, form, submitter); }
+
+static void submit(struct app *a, const struct b_node *form, const struct b_node *submitter)
+{
+    struct br *b = B(a);
+    if (!form) { br_say(a, "This button is not inside a form"); return; }
+    if ((b->js_mask & 8) && br_backend->event) {                    /* the page's scripts may veto it (preventDefault) */
+        if (b->pend_form) return;
+        b->pend_form = form; b->pend_sub = submitter; b->pend_form_at = a->now;
+        br_backend->event(br_backend->ctx, 's', form->id, 0);
+        return;
+    }
+    do_submit(a, form, submitter);
+}
+
+/* A script set a control's value ('V': text, or the option whose value matches) or ticked box ('C'). */
+void bf_set_value(struct app *a, uint32_t id, int kind, const char *text)
+{
+    struct br *b = B(a);
+    if (!b->pg || !ensure(a)) return;
+    struct b_node *n = b->pg->doc->root;
+    while (n && n->id != id) {
+        if (n->first) { n = n->first; continue; }
+        while (n && !n->next) n = n->parent;
+        if (!n) break;
+        n = n->next;
+    }
+    struct field *fl = n ? get_field(a, n) : 0;
+    if (!fl) return;
+    if (kind == 'C') set_checked_q(a, fl, text[0] == '1');
+    else if (is_text(fl->kind)) { te_set_text(&fl->te, text, strlen(text)); fl->changed = 0; }
+    else if (fl->kind == B_CK_SELECT) {
+        const struct b_node *o[MAXOPT];
+        int cnt = options_of(n, o, MAXOPT);
+        for (int i = 0; i < cnt; i++) {
+            const char *v = b_attr(o[i], "value");
+            char lab[128];
+            if (!v) { option_label(o[i], lab, sizeof lab); v = lab; }
+            if (!strcmp(v, text)) { fl->opt = o[i]; break; }
+        }
+    }
+    app_invalidate(a);
+}
+
 static void activate(struct app *a, int i)
 {
     struct bf *f = BF(a);
@@ -277,7 +366,7 @@ static void activate(struct app *a, int i)
     else if (kind == B_CK_RESET) reset_form(a, b_form_owner(n));
 }
 
-static void set_checked(struct app *a, struct field *fl, int on)
+static void set_checked_q(struct app *a, struct field *fl, int on)
 {
     struct bf *f = BF(a);
     if (fl->kind == B_CK_RADIO) {
@@ -294,6 +383,12 @@ static void set_checked(struct app *a, struct field *fl, int on)
         fl->checked = 1;
     } else fl->checked = (uint8_t)on;
     app_invalidate(a);
+}
+
+static void set_checked(struct app *a, struct field *fl, int on)               /* by the user: the page's scripts hear of it */
+{
+    set_checked_q(a, fl, on);
+    notify(a, fl, 'g');
 }
 
 /* ---- the <select> popup -------------------------------------------------------------------------------------------- */
@@ -324,7 +419,7 @@ static void popup_choose(struct app *a, int idx)
     const struct b_node *o[MAXOPT];
     struct field *fl = find_field(f, f->popup);
     int n = fl ? options_of(f->popup, o, MAXOPT) : 0;
-    if (fl && idx >= 0 && idx < n && !b_attr(o[idx], "disabled")) fl->opt = o[idx];
+    if (fl && idx >= 0 && idx < n && !b_attr(o[idx], "disabled")) { fl->opt = o[idx]; notify(a, fl, 'g'); }
     f->popup = 0;
     app_invalidate(a);
 }
@@ -676,7 +771,7 @@ int bf_key(struct app *a, const struct ntos_event *e)
     }
     if (b_ctl_disabled(f->cur)) return 1;
     if (fl && is_text(kind)) {
-        if (enter && kind != B_CK_AREA) { submit(a, b_form_owner(f->cur), 0); return 1; }
+        if (enter && kind != B_CK_AREA) { flush_change(a); submit(a, b_form_owner(f->cur), 0); return 1; }
         if (!ctrl && !alt && e->codepoint >= 0x20 && e->codepoint != 0x7F) {
             if (fl->number && !number_char_ok(e->codepoint)) return 1;
             if (fl->maxlen > 0 && !te_has_selection(&fl->te) && te_cp_count(&fl->te) >= fl->maxlen) return 1;
@@ -693,6 +788,10 @@ int bf_key(struct app *a, const struct ntos_event *e)
             }
         }
         if (ci >= 0) { set_view_of(a, fl, ci); te_scroll_to_caret(&fl->te); }
+        if ((b->js_mask & 2) && ((!ctrl && !alt && e->codepoint >= 0x20 && e->codepoint != 0x7F) || e->key == KEY_BACKSPACE || e->key == KEY_DELETE || (ctrl && (e->codepoint == 'v' || e->codepoint == 'x' || e->codepoint == 'z' || e->codepoint == 'y')))) {
+            fl->changed = 1;
+            notify(a, fl, 'i');
+        }
         app_invalidate(a);
         return 1;
     }
@@ -706,8 +805,8 @@ int bf_key(struct app *a, const struct ntos_event *e)
         const struct b_node *ch = chosen(fl);
         for (int i = 0; i < n; i++) if (o[i] == ch) cur = i;
         if (enter || space || (alt && e->key == KEY_DOWN)) popup_open(a, f->cur);
-        else if (e->key == KEY_DOWN && cur + 1 < n) { fl->opt = o[cur + 1]; app_invalidate(a); }
-        else if (e->key == KEY_UP && cur > 0) { fl->opt = o[cur - 1]; app_invalidate(a); }
+        else if (e->key == KEY_DOWN && cur + 1 < n) { fl->opt = o[cur + 1]; notify(a, fl, 'g'); app_invalidate(a); }
+        else if (e->key == KEY_UP && cur > 0) { fl->opt = o[cur - 1]; notify(a, fl, 'g'); app_invalidate(a); }
         return 1;
     }
     if (is_button(kind)) {

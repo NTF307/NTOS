@@ -779,6 +779,15 @@ class MockWeb:
                             b"fetch('http://example.invalid/x').catch(function(e){console.log('blocked '+e.name);document.getElementById('c').style.backgroundColor='rgb(255,0,255)';});"
                             b"</script></body></html>")
                     return
+                if h.path == "/jsform.html":                    # M3: input event (red -> green when "hi" is typed), keydown, submit prevented (-> cyan, field set to "sent")
+                    h.reply(b"<html><body style=\"margin:0\"><div id=echo style=\"width:300px;height:40px;background:rgb(255,0,0)\">e</div>"
+                            b"<form id=f action=\"/go\" method=get><input id=q name=q type=text><input type=submit value=Go></form>"
+                            b"<script>var q=document.getElementById('q'),e=document.getElementById('echo');"
+                            b"q.addEventListener('input',function(ev){console.log('input '+q.value);if(q.value==='hi')e.style.backgroundColor='rgb(0,255,0)';});"
+                            b"document.addEventListener('keydown',function(ev){console.log('key '+ev.key);});"
+                            b"document.getElementById('f').addEventListener('submit',function(ev){if(q.value!=='hi'){console.log('submit allowed');return;}ev.preventDefault();console.log('submit prevented');q.value='sent';e.style.backgroundColor='rgb(0,255,255)';});"
+                            b"</script></body></html>")
+                    return
                 if h.path == "/jsloop.html":                    # a script that never returns is interrupted; later scripts and DOMContentLoaded still run; an external script is fetched
                     h.reply(b"<html><body style=\"margin:0\"><div id=box style=\"width:300px;height:60px;background:rgb(255,0,0)\">box</div><div id=ext style=\"width:300px;height:60px;background:rgb(0,0,255)\">e</div>"
                             b"<script>document.addEventListener('DOMContentLoaded',function(){document.getElementById('box').style.backgroundColor='rgb(0,255,0)';});</script>"
@@ -1258,7 +1267,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2452,6 +2461,66 @@ def main():
                 if C((255, 0, 0)): return False, "a box is still red"
                 return True, "fetch and XHR (GET, POST) answered by the browser, a cross-origin fetch refused"
             js_case("browserjsfetch", "jsfetch.html", None, "NTOS: js blocked TypeError", 40, chk)
+
+        if want("browserjsform"):                       # M3: typing fires input events, keys fire keydown, Enter fires submit and preventDefault holds the form back
+            subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
+            npk = (ROOT / "build" / "addons" / "JAVASCRI.NPK").read_bytes()
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserjsform.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/jsform.html", bimg,
+                             {"ADDONS/JAVASCRI.NPK": npk, "CONFIG/addons.conf": b"javascript=/disk/ADDONS/JAVASCRI.NPK" + bytes([10])})
+                for kind in ("bios-floppy", "uefi"):
+                    shots = {k: ROOT / "build" / "qemu" / f"browserjsform-{kind}-{k}.ppm" for k in ("start", "typed", "sent")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserjsform-{kind}.log"
+
+                    def drive(m, shots=shots, state=state, logp=logp, kind=kind):
+                        def waitlog(s, secs):
+                            end = time.time() + secs * (2 if kind == "uefi" else 1)
+                            while time.time() < end and s not in logp.read_text(errors="replace"):
+                                time.sleep(0.25)
+                        waitlog("NTOS: js start", 40)
+                        time.sleep(3.0)
+                        m.screendump(shots["start"])
+                        red = find_color(read_ppm(shots["start"]), (255, 0, 0), min_run=40)
+                        if red:
+                            m.move_abs(red[0] + 20, red[1] + 10)
+                            time.sleep(0.4)
+                            m.click()
+                            time.sleep(0.5)
+                            m.cmd("sendkey tab", 0.4)               # the first control: the text field
+                            m.type("hi")
+                            waitlog("NTOS: js input hi", 15)
+                            time.sleep(1.5)
+                            m.screendump(shots["typed"])
+                            m.cmd("sendkey ret", 0.4)               # Enter in the field: submit, vetoed by the page
+                            waitlog("NTOS: js submit prevented", 15)
+                            time.sleep(2.0)
+                            m.screendump(shots["sent"])
+                            m.cmd("sendkey ret", 0.4)               # the second Enter: the handler lets it through
+                            waitlog("NTOS: browser form get", 15)
+                            time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 200, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserjsform-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        seen = lambda k, c: find_color(read_ppm(shots[k]), c, min_run=40)
+                        if "NTOS: js start" not in text: ok, info = False, "the script process did not start"
+                        elif not seen("start", (255, 0, 0)): ok, info = False, "start: the red box is missing"
+                        elif "NTOS: js input hi" not in text or not seen("typed", (0, 255, 0)): ok, info = False, "typing 'hi' should have fired input events and turned the box green"
+                        elif "NTOS: js key h" not in text or "NTOS: js key Enter" not in text: ok, info = False, "keydown events for h and Enter are missing"
+                        elif "NTOS: js submit prevented" not in text or text.find("NTOS: browser form get") != -1 and text.find("NTOS: browser form get") < text.find("NTOS: js submit prevented"): ok, info = False, "the first submit event should have been vetoed (no form request before it)"
+                        elif "NTOS: js submit allowed" not in text or "NTOS: browser form get" not in text: ok, info = False, "the second submit (not prevented) should have been sent"
+                        elif not seen("sent", (0, 255, 255)): ok, info = False, "the submit handler's change (cyan) was not applied"
+                        else: ok, info = True, "typing fired input events and keydown, Enter fired submit, preventDefault held the form back, a script set the field and style, the next Enter went through"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser JavaScript form events {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
 
         if want("browserjsoff"):                        # without the add-on a page with scripts just loads: nothing starts, the box stays red
             mock = MockWeb()
