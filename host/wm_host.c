@@ -176,6 +176,44 @@ static const uint32_t *env_wall_image(void *ctx, int *w, int *hh, uint32_t *seri
 
 static void env_screenshot(void *ctx) { ((struct hostwm *)ctx)->screenshots++; }
 
+/* fake SYS_PROC_LIST / SYS_KILL / memory for the Task manager */
+static int env_proc_list(void *ctx, struct ntos_proc_info *out, int max)
+{
+    struct hostwm *h = ctx;
+    if (h->proc_fail) return h->proc_fail;
+    int n = h->nprocs < max ? h->nprocs : max;
+    memcpy(out, h->procs, (size_t)n * sizeof *out);
+    return n;
+}
+static int env_proc_kill(void *ctx, int pid)
+{
+    struct hostwm *h = ctx;
+    for (int i = 1; i < h->nprocs; i++)
+        if (h->procs[i].pid == pid) {
+            if (h->procs[i].flags & (NTOS_PROC_INIT | NTOS_PROC_DESKTOP)) return -NTOS_EPERM;
+            memmove(&h->procs[i], &h->procs[i + 1], (size_t)(h->nprocs - i - 1) * sizeof h->procs[0]);
+            h->nprocs--; h->proc_kills++;
+            return 0;
+        }
+    return -NTOS_ENOENT;
+}
+static int env_mem_info(void *ctx, uint64_t *total, uint64_t *free_b) { struct hostwm *h = ctx; *total = h->mem_total; *free_b = h->mem_free; return 0; }
+static void fake_procs(struct hostwm *h)
+{
+    static const struct { int pid, ppid, thr, flags; uint64_t mem; const char *name; } P[] = {
+        { 0, 0, 2, 0, 0, "idle" }, { 1, 0, 1, NTOS_PROC_INIT, 300 << 10, "init" }, { 2, 1, 1, NTOS_PROC_DESKTOP, 5u << 20, "desktop" },
+        { 3, 1, 1, 0, 200 << 10, "sh" }, { 4, 2, 3, 0, 12u << 20, "browser" }, { 5, 2, 1, 0, 3u << 20, "editor" },
+    };
+    h->nprocs = (int)(sizeof P / sizeof P[0]);
+    for (int i = 0; i < h->nprocs; i++) {
+        struct ntos_proc_info *o = &h->procs[i];
+        memset(o, 0, sizeof *o);
+        o->pid = P[i].pid; o->ppid = P[i].ppid; o->threads = (uint32_t)P[i].thr; o->flags = (uint32_t)P[i].flags; o->mem_bytes = P[i].mem;
+        memcpy(o->name, P[i].name, strlen(P[i].name));
+    }
+    h->mem_total = 256ull << 20; h->mem_free = 192ull << 20;
+}
+
 /* ------------------------------------------------------------------ lifecycle */
 int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, int with_shell)
 {
@@ -208,6 +246,8 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.utc_now = env_utc_now; h->env.time_config = env_time_config; h->env.time_set = env_time_set; h->env.time_sync = env_time_sync;
     h->env.input_config = env_input_config; h->env.persist_status = env_persist_status; h->env.sync = env_sync;
     h->env.dev_list = env_dev_list;
+    h->env.proc_list = env_proc_list; h->env.proc_kill = env_proc_kill; h->env.mem_info = env_mem_info;
+    fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
     h->icfg.speed = 5; h->icfg.accel = 1;
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");

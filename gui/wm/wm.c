@@ -553,8 +553,11 @@ static bool covers(const struct wm_win *w, const struct ntos_rect *r)
 static void blit_client(struct ntos_gc *gc, const struct wm_win *w, struct ntos_rect c)
 {
     if (!w->surf.pixels) return;
+    struct ntos_rect old = ntos_gc_push_clip(gc, &c);              /* a surface bigger than its window (resize not
+                                                                       settled yet) must not paint outside it */
     if (w->flags & NTOS_WIN_TRANSPARENT) ntos_blit_alpha(gc, c.x, c.y, &w->surf, NULL, 255);
     else ntos_blit(gc, c.x, c.y, &w->surf, NULL);
+    ntos_gc_restore_clip(gc, old);
 }
 
 static void draw_window(struct wm *wm, struct ntos_gc *gc, const struct wm_win *w)

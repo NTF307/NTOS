@@ -12,6 +12,7 @@
  *    finish_switch(); stealing and stack freeing respect it.
  *  - Wait queues are monitors: the waitq lock protects the condition. */
 #include "kernel.h"
+#include "proc.h"
 
 struct cpu *g_cpus[MAX_CPUS];
 uint32_t g_ncpus_online, g_ncpus;
@@ -174,7 +175,8 @@ void sched_tick(void)
         }
         raw_unlock(&c->rq_lock);
     }
-    if (c->cur == c->idle) { schedule(); return; }
+    if (c->cur == c->idle) { c->idle_ticks++; schedule(); return; }
+    if (c->cur->proc) __atomic_fetch_add(&c->cur->proc->cpu_ticks, 1, __ATOMIC_RELAXED);
     if (--c->cur->slice <= 0) {
         c->cur->slice = SLICE_TICKS;
         schedule();

@@ -1396,6 +1396,63 @@ static void test_screenshot(void)
     finish();
 }
 
+/* Task manager: CPU and memory from the (fake) process list, sorting, End task with confirmation, protected processes */
+static void test_taskmgr(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "taskmgr", NULL);
+    hostwm_settle(&H);
+    int n, sel, cpu, mem;
+    taskmgr_info(a, &n, &sel, &cpu, &mem);
+    CHECK(a && n == 5 && sel == -1 && cpu == 0 && mem == 25);
+    /* a second later: the idle time grew by a quarter of the CPU time, the browser used the rest */
+    H.now_ms += 300; hostwm_step(&H);                                 /* a refresh 1 s after the first */
+    H.procs[0].cpu_ms += 500; H.procs[4].cpu_ms += 1500;             /* next second, 2 CPUs = 2000 CPU-ms */
+    H.now_ms += 1000; hostwm_step(&H);
+    taskmgr_info(a, &n, &sel, &cpu, &mem);
+    CHECK(cpu == 75);
+    hostwm_press(&H, 0x4A, 0); hostwm_settle(&H);                     /* Home: the busiest process */
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(sel == 4);
+    shot("taskmgr");
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* End task asks first; Cancel keeps it */
+    hostwm_press(&H, 0x4C, 0); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && H.proc_kills == 0 && H.nprocs == 6);
+    /* the button, then Enter on "End task" */
+    struct ntos_rect c = a->content;
+    hostwm_app_click(&H, a, c.x + c.w - NTOS_SPACE_L - 55, c.y + c.h - 28, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(a->nov == 1);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(a->nov == 0 && H.proc_kills == 1 && H.nprocs == 5 && n == 4 && sel == -1);
+    /* the desktop (and init) cannot be ended: nothing happens */
+    hostwm_press(&H, 0x4A, 0); hostwm_settle(&H);                     /* by memory now: desktop first */
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(sel == 2);
+    hostwm_press(&H, 0x4C, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && H.proc_kills == 1);
+    /* clicking a row selects it: the second row is the editor */
+    hostwm_app_click(&H, a, c.x + 100, c.y + NTOS_SPACE_L + 96 + NTOS_SPACE_L + 26 + 26 + 13, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(sel == 5);
+    /* the list cannot be read: a message, no crash */
+    H.proc_fail = -NTOS_EIO;
+    hostwm_press(&H, 0x3E, 0); hostwm_settle(&H);
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(n == 0);
+    H.proc_fail = 0;
+    H.now_ms += 1500; hostwm_step(&H);
+    taskmgr_info(a, &n, NULL, NULL, NULL);
+    CHECK(n == 4);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
 static void test_settings_display(void)
 {
     fresh(&ntos_theme_light);
@@ -2343,8 +2400,9 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 9 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
-          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "claude-gui") && !strcmp(shell_apps[6].id, "video") && !strcmp(shell_apps[7].id, "about") && !strcmp(shell_apps[8].id, "power"));
+    CHECK(shell_app_count == 10 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "claude-gui") &&
+          !strcmp(shell_apps[7].id, "video") && !strcmp(shell_apps[8].id, "about") && !strcmp(shell_apps[9].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -2903,6 +2961,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_settings();
     test_wallpaper();
     test_screenshot();
+    test_taskmgr();
     test_netconf();
     test_settings_display();
     test_prefs();

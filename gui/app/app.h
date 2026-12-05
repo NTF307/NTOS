@@ -104,6 +104,11 @@ struct app_env {
     int (*sync)(void *ctx);
     /* optional: the hardware list (PCI devices with their drivers, disks) -> count, or -errno */
     int (*dev_list)(void *ctx, struct ntos_dev_info *out, int max);
+    /* optional: processes (entry 0 = idle time, see SYS_PROC_LIST) -> count or -errno; end one (0 or -errno);
+     * memory in bytes */
+    int (*proc_list)(void *ctx, struct ntos_proc_info *out, int max);
+    int (*proc_kill)(void *ctx, int pid);
+    int (*mem_info)(void *ctx, uint64_t *total, uint64_t *free);
 };
 
 /* menu bar / popup menu items */

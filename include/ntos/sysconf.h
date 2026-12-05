@@ -80,6 +80,16 @@ struct ntos_input_config {
 /* PCI: ids, class, bus:slot.func. USB: vendor/device = idVendor/idProduct, class/subclass/prog_if = the first
  * interface's class/subclass/protocol, bus = root port (1-based), slot = hub tier, func = speed (1 full, 2 low,
  * 3 high, 4+ super). Disks: name, size, flags. */
+/* SYS_PROC_LIST. cpu_ms: CPU time used since the process started (1 ms ticks); mem_bytes: user pages it has
+ * mapped (its code, data, heap and stacks, plus shared window buffers). */
+enum { NTOS_PROC_DESKTOP = 1, NTOS_PROC_EXITING = 2, NTOS_PROC_INIT = 4 };
+struct ntos_proc_info {
+    int32_t  pid, ppid;
+    uint32_t threads, flags;            /* NTOS_PROC_* */
+    uint64_t cpu_ms, mem_bytes;
+    char     name[16];
+};
+
 enum { NTOS_DEV_PCI = 1, NTOS_DEV_DISK = 2, NTOS_DEV_USB = 3 };
 struct ntos_dev_info {
     uint8_t  kind;                 /* NTOS_DEV_* */

@@ -1074,7 +1074,7 @@ def check_netcfg(text):
     return True, "static 10.0.2.50 set live, ping 2/2 from it, back to DHCP 10.0.2.15"
 
 
-SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
+SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\nps\nkill 1\ncat /sys/etc/version\n"
 
 
 def check_shell(text):
@@ -1090,7 +1090,15 @@ def check_shell(text):
             return False, f"ls /sys/bin output lacks '{name}'"
     if not any(l.startswith("ntos 0.") for l in lines):
         return False, "cat /sys/etc/version output missing"
-    return True, "typed 3 commands via sendkey; echo, ls and cat output seen on serial"
+    ps = [l.split() for l in lines if re.match(r"^\d+ +\d+ +\d+ +\d+\.\d +\d+ +\S", l)]
+    names = {p[5] for p in ps if len(p) > 5}
+    if not {"idle", "init", "sh"} <= names:
+        return False, f"ps lacks idle/init/sh (saw {sorted(names)})"
+    if not any(p[5] == "sh" and int(p[4]) > 0 for p in ps if len(p) > 5):
+        return False, "ps shows no memory for sh"
+    if "kill 1: not allowed" not in lines:
+        return False, "kill 1 (init) was not refused"
+    return True, "typed 5 commands via sendkey; echo, ls, ps (idle/init/sh with memory), kill 1 refused, cat seen on serial"
 
 
 # Keyboard layouts: layout=<id> keylog=1 on the command line; the kernel logs every character it makes ("NTOS: keylog U+00FC key=2F").
