@@ -21,6 +21,7 @@ struct blkdev {
     int  (*read)(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);          /* 0 = ok, <0 = error */
     int  (*write)(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);   /* NULL if ro */
     int  (*flush)(struct blkdev *d);                                              /* may be NULL */
+    int  (*panic_prep)(struct blkdev *d);                                         /* panic_ok drivers: get the controller into a known state before the panic dump (may be NULL); <0 = cannot write */
     int  (*changed)(struct blkdev *d);                                            /* floppy: 1 = the disk was swapped or removed since the last call; I/O fails until ack_change */
     void (*ack_change)(struct blkdev *d);                                         /* the new disk has been looked at: I/O may go on */
     void (*eject)(struct blkdev *d);                                              /* removable media: release after an orderly eject (may be NULL) */
@@ -53,7 +54,8 @@ int  usb_probing(void);                 /* kernel/usb/xhci.c: USB ports are stil
 /* where a file of the boot volume lives on the device, if its clusters are consecutive (log=disk panic dump) */
 int  diskfs_boot_panic_ok(void);         /* the boot volume is writable and its driver supports panic-time writes */
 int  diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uint32_t *nsect);
-void logdisk_panic(void);               /* kernel/logdisk.c: called by the panic handler, interrupts off */
+int  logdisk_armed(void);               /* log=disk: the panic dump file is set up */
+int  logdisk_panic(void);               /* kernel/logdisk.c: called by the panic handler, interrupts off */
 int  blk_changed(struct blkdev *d);          /* 0 = no, 1 = disk changed (see struct blkdev) */
 void blk_ack_change(struct blkdev *d);
 int  diskfs_boot_away(void);                 /* the boot floppy was taken out: /disk is gone until it comes back */

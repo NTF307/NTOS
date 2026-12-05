@@ -108,7 +108,11 @@ static void kmain(void)
     else if (dt && !strncmp(dt, "persist", 7)) diskfs_persist_test(strcmp(dt, "persist-nosync") != 0);
     else if (cmdline_has("disktest")) diskfs_selftest();
     const char *plate = cmdline_get("latepanic");          /* after the disks are up (log=disk panic dump test) */
-    if (plate) { sleep_ms(3000); panic_test(plate); }
+    if (plate) {
+        sleep_ms(3000);
+        if (cmdline_has("log")) for (int i = 0; i < 360 && !logdisk_armed(); i++) sleep_ms(500);     /* the panic file takes a while on a floppy */
+        panic_test(plate);
+    }
     int gui = gfx_available() && !cmdline_has("console");
     if (!gui) console_init();                                  /* console=1 (or no framebuffer): text console + shell */
     if (input_init() == 0) kprintf("NTOS: input ok\n");

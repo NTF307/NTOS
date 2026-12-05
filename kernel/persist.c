@@ -267,6 +267,19 @@ static void worker(void *arg)
         else if (o->kind == Q_MKDIR) do_mkdir(o->a);
         else if (o->kind == Q_REMOVED) do_removed(o->a);
         else do_renamed(o->a, o->b);
+        if (last_err && diskfs_boot_removable()) {       /* a floppy swap makes the driver refuse I/O a moment before the swap is noticed */
+            for (int i = 0; i < 8 && !diskfs_boot_away(); i++) sleep_ms(500);
+            if (diskfs_boot_away()) {                    /* the disk went away under this save: run it again when the boot disk is back */
+                last_err = 0;
+                spin_lock(&qwq.lock);
+                o->next = qhead;
+                qhead = o;
+                if (!qtail) qtail = o;
+                qlen++;
+                spin_unlock(&qwq.lock);
+                continue;
+            }
+        }
         kfree(o);
         spin_lock(&qwq.lock);
         int drained = !qhead;

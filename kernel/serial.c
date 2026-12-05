@@ -24,6 +24,16 @@ size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost)
     return n;
 }
 
+/* the last max bytes of the log (panic dump: lock-free) */
+size_t klog_tail(char *out, size_t max)
+{
+    uint64_t total = klog_total;
+    uint64_t n = total < KLOG_SIZE ? total : KLOG_SIZE;
+    if (n > max) n = max;
+    for (uint64_t i = 0; i < n; i++) out[i] = klog[(total - n + i) % KLOG_SIZE];
+    return (size_t)n;
+}
+
 void serial_init(void)
 {
     outb(COM1 + 1, 0x00);   /* no interrupts */

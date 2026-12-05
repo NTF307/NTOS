@@ -20,14 +20,19 @@ size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost);          /* s
  * earlier boot is kept as PANIC.OLD. */
 #define PANIC_FILE "/disk/PANIC.LOG"
 #define PANIC_OLD  "/disk/PANIC.OLD"
-#define PANIC_SECT 128
+#define PANIC_SECT_MAX 128
+#define PANIC_SECT_SLOW 36                       /* floppy: two tracks (writing 64 KiB there takes minutes) */
 static struct blkdev *pdev;
 static uint64_t plba;
-static char pbuf[PANIC_SECT * 512];
+static unsigned psect;                  /* sectors of PANIC.LOG */
+static char pbuf[PANIC_SECT_MAX * 512];
+size_t console_screen_text(char *out, size_t max);                           /* console.c */
+size_t klog_tail(char *out, size_t max);                                      /* serial.c */
 
 static void panic_setup(void)
 {
-    if (!diskfs_boot_panic_ok()) return;                                   /* e.g. floppy/USB: no polled write path, and 64 KiB would take minutes */
+    if (!diskfs_boot_panic_ok()) return;                                   /* the boot disk has no polled write path */
+    unsigned want = diskfs_boot_slow() ? PANIC_SECT_SLOW : PANIC_SECT_MAX;
     struct ntos_stat st;
     if (vfs_stat(0, PANIC_FILE, &st) == 0) {
         size_t n = 0;
@@ -36,40 +41,51 @@ static void panic_setup(void)
         for (size_t i = 0; b && i < n && i < 512; i++) if (b[i]) used = 1;
         kfree(b);
         if (used) { vfs_unlink(0, PANIC_OLD); vfs_rename(0, PANIC_FILE, PANIC_OLD); kprintf("NTOS: log=disk: the previous boot panicked: its last log is in PANIC.OLD\n"); }
-        else if (st.size != sizeof pbuf) vfs_unlink(0, PANIC_FILE);
+        else if (st.size != want * 512u) vfs_unlink(0, PANIC_FILE);
     }
     if (vfs_stat(0, PANIC_FILE, &st)) {
         struct file *f;
         if (vfs_open(0, PANIC_FILE, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f)) return;
-        memset(pbuf, 0, sizeof pbuf);
-        ssize_t w = file_write(f, pbuf, sizeof pbuf, 0);
+        memset(pbuf, 0, want * 512u);
+        ssize_t w = file_write(f, pbuf, want * 512u, 0);
         file_unref(f);
-        if (w != (ssize_t)sizeof pbuf) { vfs_unlink(0, PANIC_FILE); return; }
+        if (w != (ssize_t)(want * 512u)) { vfs_unlink(0, PANIC_FILE); return; }
         vfs_sync();
     }
     struct blkdev *dev;
     uint64_t lba;
     uint32_t nsect;
-    if (diskfs_boot_extent("PANIC.LOG", &dev, &lba, &nsect) || nsect != PANIC_SECT || !dev->panic_ok || dev->ro || !dev->write) {
-        kprintf("NTOS: log=disk: no panic dump (needs an ATA/AHCI/NVMe boot disk and a contiguous PANIC.LOG)\n");
+    if (diskfs_boot_extent("PANIC.LOG", &dev, &lba, &nsect) || nsect != want || !dev->panic_ok || dev->ro || !dev->write) {
+        kprintf("NTOS: log=disk: no panic dump (needs a boot disk with a polled write path and a contiguous PANIC.LOG)\n");
         return;
     }
     plba = lba;
+    psect = want;
     __atomic_store_n(&pdev, dev, __ATOMIC_SEQ_CST);
     kprintf("NTOS: log=disk: panic dump armed (" PANIC_FILE ")\n");
 }
 
-void logdisk_panic(void)                    /* interrupts off, other CPUs stopped: only polled I/O, no locks, no allocation */
+int logdisk_armed(void) { return __atomic_load_n(&pdev, __ATOMIC_SEQ_CST) != 0; }
+
+/* 1 = saved, 0 = no dump armed, -1 = the write failed. Layout: a header, the text on the screen (text console), then the end of the
+ * kernel log (which holds the register dump and stack trace printed just before). */
+int logdisk_panic(void)                     /* interrupts off, other CPUs stopped: only polled I/O, no locks, no allocation */
 {
     struct blkdev *dev = __atomic_load_n(&pdev, __ATOMIC_SEQ_CST);
-    if (!dev) return;
-    uint64_t pos = 0;
-    int lost;
-    size_t n = klog_read(&pos, pbuf, sizeof pbuf, &lost);
-    memset(pbuf + n, 0, sizeof pbuf - n);
-    for (unsigned i = 0; i < PANIC_SECT; i += 32)
-        if (dev->write(dev, plba + i, 32, pbuf + i * 512)) { kprintf("NTOS: log=disk: panic dump write failed\n"); return; }
+    if (!dev) return 0;
+    if (dev->panic_prep && dev->panic_prep(dev) < 0) { kprintf("NTOS: log=disk: panic dump: the disk is not usable\n"); return -1; }
+    size_t total = (size_t)psect * 512, n;
+    memset(pbuf, 0, total);
+    static const char h1[] = "NTOS panic log\n--- screen ---\n", h2[] = "\n--- kernel log (end) ---\n";
+    memcpy(pbuf, h1, sizeof h1 - 1); n = sizeof h1 - 1;
+    size_t smax = total / 4 < 6144 ? total / 4 : 6144;
+    n += console_screen_text(pbuf + n, smax);
+    memcpy(pbuf + n, h2, sizeof h2 - 1); n += sizeof h2 - 1;
+    klog_tail(pbuf + n, total - n);
+    for (unsigned i = 0; i < psect; i += 32)
+        if (dev->write(dev, plba + i, psect - i < 32 ? psect - i : 32, pbuf + i * 512)) { kprintf("NTOS: log=disk: panic dump write failed\n"); return -1; }
     kprintf("NTOS: log=disk: panic log saved to " PANIC_FILE "\n");
+    return 1;
 }
 
 static void logd(void *arg)
@@ -88,7 +104,7 @@ static void logd(void *arg)
     char *buf = kmalloc(CHUNK);
     if (!buf) { file_unref(f); return; }
     kprintf("NTOS: log=disk: writing the log to " DISK_LOG "\n");
-    panic_setup();
+    int armed = 0;                                                          /* the panic file is set up once the log has caught up (slow on a floppy) */
     uint64_t pos = 0;
     int errors = 0;
     for (;;) {
@@ -100,6 +116,7 @@ static void logd(void *arg)
             if (w != (ssize_t)n && ++errors == 3) { kprintf("NTOS: log=disk: write failed, giving up\n"); break; }
             continue;                                                       /* more may be waiting: no sleep */
         }
+        if (!armed) { armed = 1; panic_setup(); continue; }
         sleep_ms(200);
     }
     file_unref(f);
