@@ -124,6 +124,9 @@ struct app_env {
     void (*io_stop)(void *ctx, int h);
     /* optional: "safe to remove" for a USB stick mounted at mount ("/usb"): flush, unmount (SYS_MEDIA_EJECT). 0 or -NTOS_E* */
     int  (*media_eject)(void *ctx, const char *mount);
+    /* optional: the NTOS_MEDIA_* flags of the medium mounted at mount (SYS_MEDIA_LIST), -NTOS_ENOENT if it is not listed.
+     * The NTOS disk ("/disk") is listed (NTOS_MEDIA_BOOT) only on a floppy or USB stick; its eject is asynchronous (BUSY) */
+    int  (*media_flags)(void *ctx, const char *mount);
     /* optional: count as user input now, so the screen does not lock while something is being watched (SYS_INPUT_IDLE) */
     void (*keep_awake)(void *ctx);
 };

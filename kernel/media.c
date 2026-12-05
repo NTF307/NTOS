@@ -3,6 +3,7 @@
 /* Removable media: the table behind SYS_MEDIA_LIST, auto-mount at /usb, /usb2, ..., and NTOS_EV_MEDIA for the desktop shell. */
 #include "blk.h"
 #include "proc.h"
+#include "vfs.h"
 #include <ntos/gfx.h>
 
 void gfxsrv_shell_event(const struct ntos_event *ev);
@@ -46,8 +47,10 @@ void media_inserted(struct blkdev *b)
     for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].b == b) { mutex_unlock(&mx); return; }
     mutex_unlock(&mx);
     int mr = diskfs_media_mount(b, mnt, sizeof mnt - 1, label, sizeof label, &ro);
-    if (mr > 0) return;
-    mounted = mr == 0;
+    if (mr == 1) return;                                                    /* the boot volume of a hard disk */
+    int boot = mr >= 2;
+    mounted = mr == 0 || boot;
+    if (boot) { diskfs_boot_device(label, sizeof label); strcpy(mnt, "disk"); ro = b->ro; }
     mutex_lock(&mx);
     expire();
     struct media *m = 0;
@@ -66,11 +69,11 @@ void media_inserted(struct blkdev *b)
         strncpy(m->i.mount, path, sizeof m->i.mount - 1);
         strncpy(m->i.label, label, sizeof m->i.label - 1);
     }
-    m->i.flags = (mounted ? NTOS_MEDIA_MOUNTED : NTOS_MEDIA_NOFS) | (ro || b->ro ? NTOS_MEDIA_RO : 0);
+    m->i.flags = (mounted ? NTOS_MEDIA_MOUNTED : NTOS_MEDIA_NOFS) | (ro || b->ro ? NTOS_MEDIA_RO : 0) | (boot ? NTOS_MEDIA_BOOT : 0);
     uint32_t id = m->i.id;
     mutex_unlock(&mx);
-    kprintf("NTOS: media: %s inserted%s%s\n", b->name, mounted ? ", mounted at " : ", no FAT volume", mounted ? m->i.mount : "");
-    post(NTOS_MEDIA_INSERTED, id);
+    kprintf("NTOS: media: %s inserted%s%s%s\n", b->name, mounted ? ", mounted at " : ", no FAT volume", mounted ? m->i.mount : "", boot ? " (the NTOS disk)" : "");
+    if (mr != 2) post(NTOS_MEDIA_INSERTED, id);                              /* the boot disk found at start-up is no news; coming back is */
 }
 
 static void gone(struct blkdev *b, int what, int flush)
@@ -119,16 +122,70 @@ int media_list(struct ntos_media_info *out, int max)
     return n;
 }
 
-/* Only a mount point of a listed, present medium: never /disk, /config or anything else */
+/* The NTOS disk is ejected from the desktop: the queued /config and /home saves are written first (minutes on a floppy), so this runs
+ * in a thread. The entry is BUSY meanwhile; when it is done /disk is unmounted (saves wait for the disk from now on) and EJECTED is sent. */
+static volatile int ej_running;
+
+static void boot_eject_thread(void *arg)
+{
+    uint32_t id = (uint32_t)(uintptr_t)arg;
+    struct blkdev *b = 0;
+    persist_flush();                                                        /* the queue first: /config, then /home */
+    vfs_sync();                                                             /* and the FAT with the "clean" mark */
+    mutex_lock(&mx);
+    for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].i.id == id) b = tab[i].b;
+    mutex_unlock(&mx);
+    if (!b) { ej_running = 0; return; }                                     /* pulled meanwhile: REMOVED was sent */
+    kprintf("NTOS: media: the NTOS disk is saved, ejecting %s\n", b->name);
+    diskfs_boot_removed(b);                                                 /* /disk away, saves wait for it */
+    mutex_lock(&mx);
+    for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].i.id == id) {
+        tab[i].b = 0; tab[i].gone_at = time_ms();
+        tab[i].i.flags = (tab[i].i.flags & ~(NTOS_MEDIA_MOUNTED | NTOS_MEDIA_BUSY)) | NTOS_MEDIA_GONE;
+    }
+    mutex_unlock(&mx);
+    if (b->eject) b->eject(b);
+    ej_running = 0;
+    post(NTOS_MEDIA_EJECTED, id);
+}
+
+static int refuse_open(const char *mount, int skip)
+{
+    char p[96];
+    char nm[16];
+    strncpy(nm, mount + 1, sizeof nm - 1); nm[sizeof nm - 1] = 0;
+    if (!vfs_disk_busy(nm, skip, p, sizeof p)) return 0;
+    kprintf("NTOS: media: eject %s refused: %s is open\n", mount, p);
+    return -NTOS_EBUSY;
+}
+
+/* Only a mount point of a listed, present medium: never /config or anything else; /disk only as the listed NTOS disk */
 int media_eject(const char *mount)
 {
     struct blkdev *b = 0;
+    int boot = 0;
+    uint32_t id = 0;
     mutex_lock(&mx);
     for (int i = 0; i < NTOS_MEDIA_MAX; i++)
-        if (tab[i].used && tab[i].b && (tab[i].i.flags & NTOS_MEDIA_MOUNTED) && !strcmp(tab[i].i.mount, mount)) b = tab[i].b;
+        if (tab[i].used && tab[i].b && (tab[i].i.flags & NTOS_MEDIA_MOUNTED) && !strcmp(tab[i].i.mount, mount)) {
+            b = tab[i].b; boot = (tab[i].i.flags & NTOS_MEDIA_BOOT) != 0; id = tab[i].i.id;
+            if (boot && (ej_running || (tab[i].i.flags & NTOS_MEDIA_BUSY))) { mutex_unlock(&mx); return -NTOS_EBUSY; }
+        }
     mutex_unlock(&mx);
     if (!b) return -NTOS_ENOENT;
-    gone(b, NTOS_MEDIA_EJECTED, 1);
-    if (b->eject) b->eject(b);                                              /* the driver keeps the medium quiet until re-plug */
+    int r = refuse_open(mount, boot);
+    if (r) return r;
+    if (!boot) {
+        gone(b, NTOS_MEDIA_EJECTED, 1);
+        if (b->eject) b->eject(b);                                          /* the driver keeps the medium quiet until re-plug */
+        return 0;
+    }
+    mutex_lock(&mx);
+    if (ej_running) { mutex_unlock(&mx); return -NTOS_EBUSY; }
+    ej_running = 1;
+    for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].i.id == id) tab[i].i.flags |= NTOS_MEDIA_BUSY;
+    mutex_unlock(&mx);
+    kprintf("NTOS: media: ejecting the NTOS disk %s: writing the queued saves first\n", b->name);
+    thread_create("eject", boot_eject_thread, (void *)(uintptr_t)id);
     return 0;
 }

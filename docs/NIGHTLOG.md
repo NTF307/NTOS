@@ -48,6 +48,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 21 | feat/persist (ntos-51) + include/ntos (ntos-f1) | Storage: **/home in the floppy swap**, deleted-during-restore files stay deleted, vanished files are not save errors, **USB boot stick pulled and plugged back** remounts /disk and the queued saves land; headers for "Safely remove" (NTOS_MEDIA_BOOT/BUSY, async boot-disk eject) | qemutest 185/0, usbtest 34/0, vmware 7/0, host 357/0 (apps 1577), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 825,856 |
 | 22 | feat/apps5 (ntos-f1) | **Terminal ANSI colours** (per-theme palettes), **Paint text tool** | qemutest 185/0, usbtest 34/0, vmware 7/0, host 357/0 (apps 1590), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 824,832 |
 | 23 | feat/js1 (ntos-e1) | **JavaScript add-on** M1 (QuickJS-ng in its own process on the add-on disk; classes/attributes/styles/text, clicks, timers, watchdog), **bookmark list as start page** | qemutest 189/1 (browserjsloop uefi failed under full-suite load; passed 4/4 alone, BIOS+UEFI), usbtest 34/0, vmware 7/0, host 357/0 (apps 1590), browser 1147/0, js 23/0, fat 44/0, ntlz 76/0, iso 8/0 | 821,248 |
+| 24 | feat/eject (ntos-51) + feat/apps6 (ntos-f1) | **Safely remove** (eject refused while files are open; the NTOS disk on floppy/USB ejectable, saves first, async), **CD Joliet names**; Files Eject for the NTOS disk + desktop toasts, Settings **JavaScript on/off** | qemutest 190/0, usbtest 36/0, vmware 7/0, host 357/0 (apps 1601), browser 1147/0, js 23/0, fat 44/0, ntlz 76/0, iso 12/0 | 818,688 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -261,6 +262,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 63. **Paint's text tool reuses the UI fonts** (12, 14, 14 bold, 20 px on the four size buttons) instead of shipping
     a scalable font: no extra bytes on the floppy. Text stays editable until Esc or a click, then it is pixels, like
     the other tools; an empty text box leaves no undo step.
+64. **Files offers Eject for the NTOS disk only when the kernel lists it as removable** (a new optional env hook,
+    media_flags), so a PC that boots NTOS from a hard disk never shows a button that would fail. The toasts say what
+    happens to your changes ("saved when you put it back"), because that is what people worry about when the disk
+    NTOS started from goes away.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -285,9 +290,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/eject (ntos-51) | "Safely remove" kernel side + boot-disk events (headers approved, decision 61), then CD Joliet names | starts after batch 21 |
+| feat/persist2 (ntos-51) | stuck-eject Cancel/timeout, dir handles, El Torito + multi-extent, FAT12 cluster loss | working |
 | feat/js2 (ntos-e1) | JS M2: DOM mutation, <noscript>, browser.conf js switch, kill-path test, harden browserjsloop timing | working |
-| (ntos-f1) | Settings: JavaScript switch, Eject UI (after feat/eject) | next |
+| (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

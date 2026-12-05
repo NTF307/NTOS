@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* ISO 9660 reader (CD-ROM / DVD images), read only. Portable: no kernel includes, I/O through callbacks.
- * Plain ISO 9660 names (";1" version and trailing "." stripped) and Rock Ridge "NM" long names; no Joliet, no multi-extent
- * files, no El Torito. The device is addressed in 512-byte sectors (an ISO block is 2048 bytes = 4 sectors). */
+ * Plain ISO 9660 names (";1" version and trailing "." stripped), Rock Ridge "NM" long names and Joliet (UCS-2 names, returned as UTF-8;
+ * used when the disc has a Joliet tree and no Rock Ridge); no multi-extent files, no El Torito. The device is addressed in 512-byte sectors (an ISO block is 2048 bytes = 4 sectors). */
 #ifndef NTOS_ISO9660_H
 #define NTOS_ISO9660_H
 
@@ -27,6 +27,7 @@ struct iso_vol {
     uint32_t blocks;             /* volume size in 2048-byte blocks */
     uint32_t root_extent, root_size;
     char     label[33];          /* volume identifier, trailing spaces trimmed */
+    uint8_t  joliet;             /* root_extent/root_size are the Joliet tree: names are UCS-2BE */
 };
 
 struct iso_dirent {

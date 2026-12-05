@@ -969,6 +969,37 @@ int vfs_disk_unmount(const char *name, void **fs)
     return r;
 }
 
+/* Is a file (or directory) open on the disk volume `name`? Returns the count of open nodes and the first one's path. skip_persist: the
+ * boot disk's /CONFIG and /HOME trees are the save queue's own business and do not count. */
+static int busy_walk(struct vnode *v, int skip, char *path, size_t psz, int depth)
+{
+    int n = 0;
+    if (depth > 40) return 0;
+    for (struct vnode *c = v->child; c; c = c->sibling) {
+        if (c->refs) {
+            char p[PATH_MAX];
+            if (node_path(c, p, sizeof p) == 0 &&
+                !(skip && (!strncmp(p, "/disk/CONFIG", 12) || !strncmp(p, "/disk/HOME", 10) || !strncmp(p, "/disk/config", 12) || !strncmp(p, "/disk/home", 10)))) {
+                if (path && !path[0]) { strncpy(path, p, psz - 1); path[psz - 1] = 0; }
+                n++;
+            }
+        }
+        n += busy_walk(c, skip, path && !path[0] ? path : 0, psz, depth + 1);
+    }
+    return n;
+}
+
+int vfs_disk_busy(const char *name, int skip_persist, char *path, size_t psz)
+{
+    int n = 0;
+    if (path) path[0] = 0;
+    mutex_lock(&vfs_mx);
+    int i = vol_find(name);
+    if (i >= 0 && vols[i].root) n = busy_walk(vols[i].root, skip_persist, path, psz, 0);
+    mutex_unlock(&vfs_mx);
+    return n;
+}
+
 struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64_t size, uint64_t mtime, uint32_t fcl, uint32_t eidx, uint8_t nlfn)
 {
     struct vnode *v = node_new(dir, name, strlen(name), type);

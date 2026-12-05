@@ -43,7 +43,17 @@ static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, 
     for (long i = 0; i < n; i++) {
         if (mi[i].id != id) continue;
         const char *name = mi[i].label[0] ? mi[i].label : "USB stick";
-        if (event == NTOS_MEDIA_INSERTED && (mi[i].flags & NTOS_MEDIA_MOUNTED)) {
+        if (mi[i].flags & NTOS_MEDIA_BOOT) {                     /* the NTOS disk itself: settings and /home saves wait for it */
+            struct ntos_persist_status ps;
+            int waiting = sys_call6(SYS_PERSIST_STATUS, (long)&ps, 0, 0, 0, 0, 0) == 0 ? (int)ps.pending : 0;
+            if (event == NTOS_MEDIA_INSERTED) {
+                snprintf(text, tn, "The NTOS disk is back");
+                if (waiting) snprintf(sub, sn, "Saving %d waiting change%s to it", waiting, waiting == 1 ? "" : "s");
+            } else {
+                snprintf(text, tn, event == NTOS_MEDIA_EJECTED ? "The NTOS disk can be taken out now" : "The NTOS disk was taken out");
+                snprintf(sub, sn, "NTOS keeps running. Changes are saved when you put it back");
+            }
+        } else if (event == NTOS_MEDIA_INSERTED && (mi[i].flags & NTOS_MEDIA_MOUNTED)) {
             snprintf(text, tn, "%s is ready (%s)", name, mi[i].mount);
             snprintf(path, pn, "%s", mi[i].mount);
             struct ntos_stat st;

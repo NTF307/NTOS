@@ -447,6 +447,8 @@ def main():
                                   False, "usb-media-change", script=(r"NTOS: usb mouse ok|NTOS: input ok", media_script))
         need = [(r"usbmedia ok 1 'hello-from-stick'", "stick plugged at runtime: /usb/HELLO.TXT readable"),
                 (r"NTOS: media: usb0 inserted, mounted at /usb", "media table: mounted at /usb"),
+                (r"usbmedia busy -16 still=1", "eject refused (-EBUSY) while a file is open, the stick stays mounted"),
+                (r"NTOS: media: eject /usb refused: /usb/HELLO.TXT is open", "the refusal names the open file"),
                 (r"usbmedia eject 0", "eject accepted"), (r"usbmedia quiet", "ejected stick stays unmounted"),
                 (r"usbmedia ok 2 'hello-from-stick'", "second stick mounted at /usb again"),
                 (r"usbmedia gone 2", "unplug: /usb gone")]
@@ -549,6 +551,63 @@ def main():
         if not ok:
             for line in text.splitlines():
                 if "bootback" in line or "usb" in line.lower() or "disk" in line or "persist" in line or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
+        # ---- "Safely remove" of the NTOS disk (boot stick) with saves queued: BUSY, EJECTED, saves wait, stick back ----
+        ej_img = Path(tmp) / "usb-bootejt.img"
+        qemutest.with_cmdline(img, "console=1 disktest=bootback homesave bootejt", ej_img)
+
+        def bootejt_script(m):
+            time.sleep(1.0)
+            m.cmd("device_del bootstick", 1.0)
+            time.sleep(4.0)
+            m.cmd(f"drive_add 0 if=none,id=stick3,format=raw,file={ej_img},snapshot=on", 0.5)
+            m.cmd("device_add usb-storage,bus=xhci.0,drive=stick3,id=bootstick3", 1.0)
+            time.sleep(4.0)
+
+        qemutest.SNAPSHOT = "on"
+        text, err = qemutest.boot("bios-usb", ej_img, 2, 180, tmp, lambda t: "bootback restored" in t or "bootback FAIL" in t or "PANIC" in t,
+                                  False, "usb-bootejt", script=(r"NTOS: bootback ejected", bootejt_script))
+        need = [(r"NTOS: bootback eject-open -16", "eject refused while a file on /disk is open"),
+                (r"NTOS: media: eject /disk refused: /disk/NTOS.SYS is open", "refusal names the open file"),
+                (r"NTOS: bootback eject-again -16", "a second eject while one runs is refused"),
+                (r"NTOS: bootback ejected r=0 listed=1 busy=1", "eject returned 0 at once, NTOS disk listed with BOOT, BUSY seen while saving"),
+                (r"NTOS: media: the NTOS disk is saved, ejecting", "queue written before the unmount"),
+                (r"NTOS: bootback queued pending=[1-9]", "saves made after the eject wait in the queue"),
+                (r"NTOS: disk: the boot disk is back", "same stick recognised after re-plug"),
+                (r"NTOS: bootback restored ok", "queued saves reached the stick")]
+        missing = [what for rx, what in need if not re.search(rx, text)]
+        ok = not missing and "PANIC" not in text and "bootback FAIL" not in text
+        print(f"{'PASS' if ok else 'FAIL'}  usb-bootejt-bios-usb   " + ("ok: NTOS disk safely removed (BUSY then EJECTED, saves written first), plugged in again, later saves landed" if ok else "missing: " + ", ".join(missing)))
+        if not ok:
+            for line in text.splitlines():
+                if "bootback" in line or "media" in line or "disk" in line or "persist" in line or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
+        # ---- the same with the desktop running: the NTOS disk coming back shows its toast (the eject itself happens before the
+        #      desktop is up, so only the "back" toast is checked) ----
+        eg_img = Path(tmp) / "usb-bootejt-gui.img"
+        qemutest.with_cmdline(img, "disktest=bootback homesave bootejt", eg_img)
+
+        def bootejt_gui_script(m):
+            time.sleep(1.0)
+            m.cmd("device_del bootstick", 1.0)
+            time.sleep(4.0)
+            m.cmd(f"drive_add 0 if=none,id=stick4,format=raw,file={eg_img},snapshot=on", 0.5)
+            m.cmd("device_add usb-storage,bus=xhci.0,drive=stick4,id=bootstick4", 1.0)
+            time.sleep(6.0)
+
+        text, err = qemutest.boot("bios-usb", eg_img, 2, 180, tmp,
+                                  lambda t: ("bootback restored" in t and "toast: The NTOS disk is back" in t) or "bootback FAIL" in t or "PANIC" in t,
+                                  False, "usb-bootejt-gui", script=(r"NTOS: bootback ejected", bootejt_gui_script))
+        ok = "NTOS: desktop: toast: The NTOS disk is back" in text and "NTOS: bootback restored ok" in text and "PANIC" not in text
+        print(f"{'PASS' if ok else 'FAIL'}  usb-bootejt-gui-bios-usb " + ("ok: desktop toast \"The NTOS disk is back\" after the boot stick returned" if ok else
+              "missing: " + ("toast" if "toast: The NTOS disk is back" not in text else "restore")))
+        if not ok:
+            for line in text.splitlines():
+                if "bootback" in line or "toast" in line or "desktop" in line:
                     print("      | " + line)
         passed += ok
         failed += not ok

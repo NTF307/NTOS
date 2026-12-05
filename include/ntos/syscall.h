@@ -115,7 +115,11 @@ enum ntos_syscall {
                                   NTOS_MEDIA_BUSY while the /config and /home queue is written to the disk (minutes on a floppy), then /disk
                                   is unmounted, NTOS_MEDIA_BUSY goes away and the EJECTED event says "safe to remove". Saves made afterwards
                                   wait until the disk is back (SYS_PERSIST_STATUS: state 3, pending > 0). -EBUSY while an eject of the boot
-                                  disk is already running */
+                                  disk is already running.
+                                  Second argument, flags: NTOS_MEDIA_EJECT_CANCEL with "/disk" cancels a running NTOS-disk eject: returns 0,
+                                  BUSY goes away, /disk stays mounted, an EJECT_FAILED event is sent; -ENOENT if none is running. The kernel
+                                  also gives up by itself when the queued saves make no progress for 60 s (queue length unchanged and nothing
+                                  written), with the same result. Cancelling or giving up never loses a save: what is queued is written as usual */
     SYS_INPUT_CONFIG  = 0x47,  /* (const struct ntos_input_config *set or NULL, struct ntos_input_config *get or NULL)
                                   -> 0: pointer speed, acceleration, left-handed buttons, scroll direction */
     SYS_INPUT_IDLE    = 0x4C,  /* (int keep_awake) -> ms since the last keyboard or mouse event from any device (or since

@@ -271,9 +271,20 @@ static int env_media_eject(void *ctx, const char *mount)
 {
     struct hostwm *h = ctx;
     snprintf(h->ejected, sizeof h->ejected, "%s", mount);
+    if (h->eject_rc) return h->eject_rc;
+    if (!strcmp(mount, "/disk") && h->boot_removable) { h->boot_busy = 1; return 0; }   /* async: BUSY, the toast follows */
     if (strcmp(mount, "/usb")) return -NTOS_ENOENT;
     hostfs_remove_disk(mount);                       /* as the kernel unmounts it */
     return 0;
+}
+
+static int env_media_flags(void *ctx, const char *mount)
+{
+    struct hostwm *h = ctx;
+    struct fs_stat st;
+    if (!strcmp(mount, "/disk") && h->boot_removable) return NTOS_MEDIA_MOUNTED | NTOS_MEDIA_BOOT | (h->boot_busy ? NTOS_MEDIA_BUSY : 0);
+    if (!strncmp(mount, "/usb", 4) && !h->fs.stat(h->fs.ctx, mount, &st)) return NTOS_MEDIA_MOUNTED;
+    return -NTOS_ENOENT;
 }
 
 static int env_proc_list(void *ctx, struct ntos_proc_info *out, int max)
@@ -349,6 +360,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.proc_list = env_proc_list; h->env.proc_kill = env_proc_kill; h->env.mem_info = env_mem_info;
     h->env.io_start = env_io_start; h->env.io_read = env_io_read; h->env.io_write = env_io_write; h->env.io_pid = env_io_pid; h->env.io_stop = env_io_stop;
     h->env.media_eject = env_media_eject;
+    h->env.media_flags = env_media_flags;
     h->env.keep_awake = env_keep_awake;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */

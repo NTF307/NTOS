@@ -66,7 +66,7 @@ struct st {
     int16_t drow[NTOS_DEV_MAX + NTOS_DEVGRP_COUNT]; int ndrow, dscroll;
     char devmsg[96];
     /* add-ons: packages found on disks (and their paths), the installed ones, one install waiting for tick */
-    struct addon_info ad[ADD_MAX], ai[ADD_MAX]; char adp[ADD_MAX][FS_PATH_MAX]; int nad, nai, a_keep, a_pending, aerr;
+    struct addon_info ad[ADD_MAX], ai[ADD_MAX]; char adp[ADD_MAX][FS_PATH_MAX]; int nad, nai, a_keep, a_pending, aerr, a_js;   /* a_js: -1 = the JavaScript add-on is not installed */
     uint64_t a_scan_at; char amsg[128];
 };
 #define ST(a) ((struct st *)(a)->state)
@@ -628,6 +628,8 @@ static const char *const ADD_MOUNTS[] = { "/disk", "/floppy", "/cdrom", "/usb", 
 #define ADD_ROW 44
 #define ADD_SHOW 3
 
+static void js_load(struct app *a);
+
 static void addons_scan(struct app *a)
 {
     struct st *s = ST(a);
@@ -640,6 +642,7 @@ static void addons_scan(struct app *a)
         s->nad += addon_list_disk(fs, ADD_MOUNTS[i], s->ad + s->nad, s->adp + s->nad, ADD_MAX - s->nad);
     }
     s->nai = addon_list_installed(fs, ADDON_ROOT, s->ai, ADD_MAX);
+    js_load(a);
     s->a_scan_at = app_now(a);
     app_invalidate(a);
 }
@@ -654,6 +657,17 @@ static struct ntos_rect ad_row(struct app *a, int i)  { struct ntos_rect m = mai
 static struct ntos_rect ai_row(struct app *a, int i)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 260 + i * ADD_ROW, m.w, ADD_ROW - 4); }
 static struct ntos_rect add_btn(struct ntos_rect row) { return ntos_rect_make(row.x + row.w - 112, row.y + (row.h - NTOS_CTRL_H) / 2, 104, NTOS_CTRL_H); }
 static struct ntos_rect add_keep(struct app *a)       { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 418, m.w, 22); }
+static struct ntos_rect add_js(struct app *a)         { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 448, m.w, 22); }
+#define JS_BIN "/addons/javascript/bin/qjs"
+
+static void js_load(struct app *a)                     /* /config/browser.conf js=1|0 (missing = on), only with the add-on */
+{
+    struct st *s = ST(a);
+    struct fs_stat st;
+    char v[8];
+    if (!a->env->fs || a->env->fs->stat(a->env->fs->ctx, JS_BIN, &st)) { s->a_js = -1; return; }
+    s->a_js = !(a->env->pref_get && !a->env->pref_get(a->env->ctx, "browser", "js", v, sizeof v) && v[0] == '0');
+}
 
 static void addon_row(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, struct ntos_rect r, const struct addon_info *ai,
                       const char *where, const char *btn)
@@ -697,6 +711,10 @@ static void paint_addons(struct app *a, struct ntos_gc *gc, const struct ntos_th
     if (s->amsg[0]) ntos_font_draw(gc, f, m->x, m->y + 394, s->amsg, ntos_font_fit(f, s->amsg, -1, m->w), s->aerr ? th->danger : th->text_dim);
     struct ntos_rect c = add_keep(a);
     ntos_ui_checkbox(gc, th, c.x, c.y, "Copy add-ons to the NTOS disk, so they come back after a restart", s->a_keep ? NTOS_UI_CHECKED : 0);
+    if (s->a_js >= 0) {
+        struct ntos_rect j = add_js(a);
+        ntos_ui_checkbox(gc, th, j.x, j.y, "Run JavaScript on web pages (from the next page you open)", s->a_js ? NTOS_UI_CHECKED : 0);
+    }
 }
 
 /* the boot-time list in /config/addons.conf: name=package path (empty value: removed) */
@@ -772,6 +790,15 @@ static int addons_click(struct app *a, int x, int y)
     if (ntos_rect_contains(&c, x, y)) {
         s->a_keep = !s->a_keep;
         if (a->env->pref_set) a->env->pref_set(a->env->ctx, "addons", "_keep", s->a_keep ? "1" : "0");
+        app_invalidate(a);
+        return 1;
+    }
+    struct ntos_rect j = add_js(a);
+    if (s->a_js >= 0 && ntos_rect_contains(&j, x, y)) {
+        s->a_js = !s->a_js;
+        if (a->env->pref_set && a->env->pref_set(a->env->ctx, "browser", "js", s->a_js ? "1" : "0")) {
+            s->aerr = 1; app_copy(s->amsg, sizeof s->amsg, "Could not save the JavaScript setting.");
+        } else if (a->env->log) a->env->log(a->env->ctx, s->a_js ? "NTOS: settings: javascript on" : "NTOS: settings: javascript off");
         app_invalidate(a);
         return 1;
     }
