@@ -169,6 +169,23 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     live, a mode the monitor cannot show must not stick. If nobody presses Keep, Settings goes back by itself.
 40. **Merged browser5, apps3 and zip as one batch** (one full-suite run instead of three, since zip was branched
     from apps3 and browser5 merged cleanly on top).
+41. **Add-on packages are one file each: a plain-text manifest, then one LZMA stream.** The manifest stays outside
+    the compressed part so Settings can list a disk without unpacking anything. LZMA (the boot files' own decoder,
+    already in lib/) packs ~20% smaller than ZIP's deflate, which matters on floppies. Packages are untrusted:
+    names, sizes, CRC and limits are checked, the install goes into a temporary folder that only replaces the old
+    copy when it is complete, and 14 hostile test packages plus 300 randomly damaged ones are in the host tests.
+42. **Add-ons install into RAM (/addons), and come back after a restart by being installed again.** /sys is the
+    read-only RAM disk, and the boot floppy has little room, so the package (not the unpacked files) is copied to
+    the NTOS disk when there is room, and /config/addons.conf lists what to install at start. The desktop runs
+    `settings --addons-boot` at start, the same way it already runs `imgview --wallpaper`.
+43. **Add-on programs run with the same rights as every NTOS app.** There are no user accounts or permissions in
+    NTOS yet, so an add-on is as trusted as what the user puts on the disk. The start menu only starts paths under
+    /addons that the package format allows, and documents in a package open in their viewer, not as programs.
+44. **The first add-on is a Games pack with Snake**, because it shows the whole path (build, pack, disk, install,
+    Start menu, play) with something people can try, and the game is our own design. The AMD-Driver add-on still
+    waits for the owner's GPU model.
+45. **/floppy and the boot-floppy swap went to ntos-51** (storage owner): the kernel only mounts the boot volume
+    today, so an add-on floppy needs a kernel change. Add-ons already work from USB sticks, CDs and the boot disk.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):

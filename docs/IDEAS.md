@@ -55,8 +55,15 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **no** CUDA (proprietary, impossible); full GPU stacks (5-25 MB per vendor).
 
 ## Add-on disks
-- **planned** Add-on format (`ADDONS/` folder, compressed packages + manifest) and Settings > Add-ons to install
-  into RAM or `/disk`. NTOS runs from RAM, so the boot floppy can be swapped for an add-on floppy after boot.
+- **done** Add-on format: `ADDONS/<NAME>.NPK` (manifest + one LZMA stream, `gui/app/addon.h`), `tools/mkaddon.py`,
+  `python build.py addons` (packages + a 1.44 MB add-on floppy `build/addons/ADDONS.IMG`). Settings > Add-ons lists
+  packages on /disk, /floppy, /cdrom, /usb*, installs into /addons (RAM), removes; add-on apps appear in the Start
+  menu; "copy to the NTOS disk" + /config/addons.conf bring them back after a restart (ntos-f1).
+- **done** First add-on: **Games** (Snake, our own design), 45 KB packed. **idea** more games for it (solitaire,
+  falling blocks), a "Fonts" add-on, a "Demo videos" add-on.
+- **doing** /floppy for non-boot floppies and swapping the boot floppy for an add-on floppy after boot (ntos-51).
+- **idea** Add-ons spread over several floppies (for firmware packs over 1.4 MB); signed packages; an add-on that
+  adds a driver (kernel modules do not exist yet: drivers would need a module loader first).
 - **planned** AMD-Driver add-on: AMD GPU firmware + loader (`docs/design/amd-driver.md`; waiting for the GPU model).
 - **idea** Wi-Fi add-on, Bluetooth add-on, Intel SOF audio add-on (all need vendor firmware).
 - **idea** Extras that may not fit the main floppy: full font set, demo videos, more apps.
