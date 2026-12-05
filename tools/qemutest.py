@@ -2307,9 +2307,14 @@ def main():
                     logp = Path(tmp) / f"browserjsloop-{kind}.log"
 
                     def drive(m, shot=shot, state=state):
-                        end = time.time() + 40
-                        while time.time() < end and "NTOS: js ext ran" not in logp.read_text(errors="replace"):
+                        end = time.time() + (120 if kind == "uefi" else 60)      # UEFI under load is slow: wait for both markers
+                        while time.time() < end:
+                            t = logp.read_text(errors="replace")
+                            if "interrupted" in t and "NTOS: js ext ran" in t:
+                                break
                             time.sleep(0.25)
+                        else:
+                            state["timeout"] = True
                         time.sleep(1.5)
                         m.screendump(shot)
                         state["done"] = True
@@ -2319,7 +2324,11 @@ def main():
                     ok, info = False, "the test script did not finish"
                     if state["done"]:
                         img = read_ppm(shot)
-                        if "NTOS: js error InternalError:_interrupted" not in text and "interrupted" not in text:
+                        if state.get("timeout") and "interrupted" not in text:
+                            ok, info = False, "timed out waiting: the endless loop was never reported as interrupted"
+                        elif state.get("timeout") and "NTOS: js ext ran" not in text:
+                            ok, info = False, "timed out waiting: the external script never ran after the interrupt"
+                        elif "interrupted" not in text:
                             ok, info = False, "the endless loop was not reported as interrupted"
                         elif not find_color(img, (0, 255, 0), min_run=40):
                             ok, info = False, "DOMContentLoaded after the interrupted script should have turned the box green"
