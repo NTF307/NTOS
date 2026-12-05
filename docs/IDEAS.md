@@ -48,7 +48,7 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **idea** VMware "fit guest to window" (needs the VMware tools RPC protocol).
 - **idea** UI scaling 1.5x/2x for high-DPI screens.
 - **idea** SIMD (SSE2/AVX2) for compositing, image/video decoding and fonts: 2-4x faster drawing.
-- **idea** virtio-gpu driver.
+- **done** virtio-gpu driver (2D): live mode changes in QEMU/KVM guests with virtio-vga (ntos-f1). **idea** virtio-gpu cursor queue (hardware pointer).
 - **idea** Intel display control on real PCs (~30 KB; Haiku `intel_extreme`, MIT, as reference).
 - **idea** VRAM drive: spare memory of AMD/NVIDIA cards as a RAM drive (~3 KB, no firmware).
 - **idea** Intel blitter (2D on the GPU) and hand-written Intel compute kernels: showpieces, low value.

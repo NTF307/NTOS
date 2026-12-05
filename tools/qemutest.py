@@ -1577,7 +1577,8 @@ def main():
                     report(f"display {kind} {what}", ok, info, text, err)
                 # live switch after boot (bochs DISPI driver): the device mode really changes, the desktop follows
                 for kind, vga, dname in (("bios-floppy", "VGA,edid=off", "bochs-dispi"), ("uefi", "VGA,edid=off", "bochs-dispi"),
-                                         ("bios-floppy", "vmware-svga", "vmware-svga"), ("uefi", "vmware-svga", "vmware-svga")):
+                                         ("bios-floppy", "vmware-svga", "vmware-svga"), ("uefi", "vmware-svga", "vmware-svga"),
+                                         ("bios-floppy", "virtio-vga,edid=off", "virtio-gpu"), ("uefi", "virtio-vga,edid=off", "virtio-gpu")):
                     VGA = vga
                     limg = Path(tmp) / "ntos-mode.img"
                     with_cmdline(IMG, "mode=1280x720", limg)
