@@ -113,8 +113,9 @@ int  bf_key(struct app *a, const struct ntos_event *e);          /* focus is a c
 void bf_blur(struct app *a);
 uint32_t bf_cur_id(const struct app *a);                         /* node id of the focused control, 0 = none */
 void bf_submit_now(struct app *a, const struct b_node *form, const struct b_node *submitter);   /* the scripts did not veto it */
+int br_same_origin(const char *x, const char *y);                                               /* same scheme, host and port */
 void bf_submit_id(struct app *a, uint32_t id);                                                  /* a script called form.submit() */
-void bf_set_value(struct app *a, uint32_t id, int kind, const char *text);                       /* a script set a value ('V') or ticked box ('C') */
+void bf_set_value(struct app *a, uint32_t id, int kind, const char *text, size_t len);                       /* a script set a value ('V') or ticked box ('C') */
 int  bf_has_controls(const struct app *a);
 
 #endif

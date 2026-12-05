@@ -169,7 +169,7 @@ static void go_hist(struct app *a, int delta)
         b_url_strip_fragment(b->url);
         set_addr_text(a, b->hist[np].url);
         set_scroll(b, b->hist[np].scroll);
-        if ((b->js_mask & 16) && br_backend->event) br_backend->event(br_backend->ctx, 'p', b->hist[np].st, b->hist[np].url);
+        if ((b->js_mask & 48) && br_backend->event) br_backend->event(br_backend->ctx, 'p', b->hist[np].st, b->hist[np].url);
         app_invalidate(a);
         return;
     }
@@ -195,8 +195,9 @@ static void resolve_link(const struct br *b, const struct b_node *link, char *ou
     out[0] = 0;
     if (!href || !b->pg) return;
     char base[URL_MAX];
-    snprintf(base, sizeof base, "%s", b->pg->url);
-    if (b->pg->doc->base_href && *b->pg->doc->base_href) { char t[URL_MAX]; if (b_url_resolve(b->pg->url, b->pg->doc->base_href, t, sizeof t) == 0) snprintf(base, sizeof base, "%s", t); }
+    const char *docu = b->url[0] ? b->url : b->pg->url;               /* the address pushState set, not the one the page was loaded from */
+    snprintf(base, sizeof base, "%s", docu);
+    if (b->pg->doc->base_href && *b->pg->doc->base_href) { char t[URL_MAX]; if (b_url_resolve(docu, b->pg->doc->base_href, t, sizeof t) == 0) snprintf(base, sizeof base, "%s", t); }
     if (b_url_resolve(base, href, out, cap) != 0) out[0] = 0;
 }
 
@@ -227,6 +228,7 @@ static void go_url(struct app *a, const char *u, int replace)
         if (b_layout_anchor_y(b->lay, frag, &y)) set_scroll(b, y);
         if (replace) snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u);
         else { hist_push(b); snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u); b->hist[b->hpos].scroll = b->scroll; b->hist[b->hpos].doc = b->docser; }
+        if ((b->js_mask & 48) && br_backend->event) br_backend->event(br_backend->ctx, 'p', 0, u);      /* popstate / hashchange for the page's scripts */
         app_invalidate(a);
         return;
     }
@@ -265,7 +267,7 @@ static void key_event(struct app *a, const struct ntos_event *e, int kind)
 }
 
 /* Scripts may only stay on their own site: the address of the page on screen and the target share scheme, host and port. */
-static int same_origin(const char *x, const char *y)
+int br_same_origin(const char *x, const char *y)
 {
     const char *p = strstr(x, "://");
     const char *q = strstr(y, "://");
@@ -284,7 +286,7 @@ static void js_nav(struct app *a, const struct br_event *ev)
     if (!b->pg || !b->got_first) return;
     if (ev->kind == BRE_NAV && ev->final == 2) { reload(a); return; }
     if (ev->kind == BRE_NAV && ev->final == 3) { int d = atoi(u); if (d) go_hist(a, d); else reload(a); return; }
-    if (!b_url_is_http(b->url) || !b_url_is_http(u) || !same_origin(u, b->url)) {
+    if (!b_url_is_http(b->url) || !b_url_is_http(u) || !br_same_origin(u, b->url)) {
         snprintf(b->status, sizeof b->status, "Blocked: a script tried to leave this site");
         log_msg("NTOS: browser blocked script navigation");
         app_invalidate(a);
@@ -326,7 +328,7 @@ static void take_event(struct app *a, struct br_event *ev)
     if (ev->kind == BRE_NOJS) { b->nojs = ev->final; log_msg(ev->final == 1 ? "NTOS: browser scripts off (switched off)" : "NTOS: browser scripts off (no add-on)"); app_invalidate(a); return; }
     if (ev->kind == BRE_FORM) { bf_submit_id(a, (uint32_t)ev->final); return; }
     if (ev->kind == BRE_NAV || ev->kind == BRE_PUSH) { js_nav(a, ev); return; }
-    if (ev->kind == BRE_VALUE) { bf_set_value(a, (uint32_t)ev->final, ev->gen, ev->err); return; }
+    if (ev->kind == BRE_VALUE) { bf_set_value(a, (uint32_t)ev->final, ev->gen, ev->blob ? ev->blob : ev->err, ev->blob ? strlen(ev->blob) : strlen(ev->err)); return; }
     if (ev->kind == BRE_CLICK) { const struct b_node *l = b->pend_link; b->pend_link = 0; if (l && !ev->final) follow_link(a, l); return; }
     if (ev->gen != b->gen) {                                        /* stale: release what it carries */
         if (ev->lay) { b_layout_free(ev->lay); m->free(m->ctx, ev->lay); }
@@ -853,7 +855,7 @@ static void tick(struct app *a, uint64_t now)
     struct br *b = B(a);
     struct br_event ev;
     int guard = 0;
-    while (guard++ < 8 && br_backend->poll(br_backend->ctx, &ev)) take_event(a, &ev);
+    while (guard++ < 8 && br_backend->poll(br_backend->ctx, &ev)) { take_event(a, &ev); free(ev.blob); ev.blob = 0; }
     /* resize: lay the page out again (no fetch, no parse) 150 ms after the width stopped changing, and only between loads */
     if (b->view_w != b->w_seen) { b->w_seen = b->view_w; b->w_seen_at = now; }
     else if (b->lay && !b->loading && b->view_w != b->lay->viewport_w && b->view_w != b->req_w && now - b->w_seen_at >= 150) {

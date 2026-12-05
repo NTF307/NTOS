@@ -789,6 +789,16 @@ class MockWeb:
                             b"document.getElementById('f').addEventListener('submit',function(ev){if(q.value!=='hi'){console.log('submit allowed');return;}ev.preventDefault();console.log('submit prevented');q.value='sent';e.style.backgroundColor='rgb(0,255,255)';});"
                             b"</script></body></html>")
                     return
+                if h.path == "/jsm5.html":                      # M5: a script's form.submit() to another site is blocked, hashchange, a 5000-byte value, a radio group, a relative form action after pushState
+                    h.reply(b"<html><body style=\"margin:0\"><div style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
+                            b"<form id=x action=\"http://example.invalid/steal\" method=post><input name=s value=1></form>"
+                            b"<form id=g action=b5 method=post><input id=t name=t type=text><input id=r1 type=radio name=r value=1 checked><input id=r2 type=radio name=r value=2></form>"
+                            b"<script>window.addEventListener('hashchange',function(e){console.log('hashchange '+e.newURL.split('#')[1]+' '+location.hash);});"
+                            b"setTimeout(function(){document.getElementById('x').submit();console.log('after blocked');},300);"
+                            b"setTimeout(function(){location.hash='sec';},700);"
+                            b"setTimeout(function(){document.getElementById('t').value='x'.repeat(5000);document.getElementById('r2').checked=true;history.pushState(null,'','/dir/x/p');document.getElementById('g').submit();},1400);"
+                            b"</script></body></html>")
+                    return
                 if h.path == "/jsnav.html":                     # M4: pushState + history.back() = popstate without a reload (green), then form.submit() leaves for /jsnav2.html
                     h.reply(b"<html><body style=\"margin:0\"><div id=a style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
                             b"<form id=f action=\"/jsnav2.html\" method=get><input name=q value=hi><input type=checkbox name=c checked><select name=s><option value=x><option value=y selected></select></form>"
@@ -1288,7 +1298,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2446,7 +2456,7 @@ def main():
                         if state.get("timeout"):
                             ok, info = False, f"timed out waiting for {wait_for!r} in the serial log"
                         else:
-                            ok, info = check(text, read_ppm(shot))
+                            ok, info = check(text, read_ppm(shot), mock) if check.__code__.co_argcount == 3 else check(text, read_ppm(shot))
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser JavaScript {name} {kind} smp=2", ok, info, text, err)
@@ -2497,6 +2507,21 @@ def main():
                 if C((255, 0, 0)): return False, "a box is still red"
                 return True, "fetch and XHR (GET, POST) answered by the browser, a cross-origin fetch refused"
             js_case("browserjsfetch", "jsfetch.html", None, "NTOS: js blocked TypeError", 40, chk)
+
+        if want("browserjsm5"):                        # M5: script submit stays on the site, hashchange, long value, radio group, relative action after pushState
+            def chk(text, img, mock):
+                if "NTOS: browser blocked script form" not in text: return False, "form.submit() to another site should have been blocked"
+                if "NTOS: js hashchange sec #sec" not in text: return False, "location.hash = 'sec' should have fired hashchange (newURL ...#sec, location.hash #sec)"
+                if text.count("NTOS: browser form post") != 1: return False, "only the same-site form should have been sent (%d form posts)" % text.count("NTOS: browser form post")
+                posts = [x for x in mock.posts if x[0].endswith("/b5")]
+                if not posts: return False, "the relative form action after pushState did not go to /dir/x/b5: %r" % [x[0] for x in mock.posts]
+                path, body = posts[-1][0], posts[-1][1]
+                if path != "/dir/x/b5": return False, "the form went to %s, not /dir/x/b5" % path
+                if "t=" + "x" * 5000 + "&" not in body and not body.startswith("t=" + "x" * 5000): return False, "the 5000-byte value set by the script was cut (body %d bytes)" % len(body)
+                if "r=2" not in body or "r=1" in body: return False, "the radio group should send only r=2: %r" % body[-20:]
+                if any(x[0].endswith("/steal") for x in mock.posts): return False, "the blocked form reached the other site"
+                return True, "script submit to another site blocked, hashchange fired, 5000-byte value sent, only the ticked radio sent, relative action followed pushState"
+            js_case("browserjsm5", "jsm5.html", None, "NTOS: browser form post", 60, chk)
 
         if want("browserjsnav"):                       # M4: FormData/URLSearchParams, pushState and popstate (no reload), form.submit(), location.replace, a script cannot leave the site
             def chk(text, img):

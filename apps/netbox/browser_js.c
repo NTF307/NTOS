@@ -26,7 +26,7 @@ static int hmask;                                        /* what the script list
 static uint64_t sent_at;
 static unsigned rep[16];                                 /* elements whose new children (innerHTML) are still to be sent back */
 static int nrep;
-static char rb[8192];
+static char rb[1 << 18];                                  /* one line from the process: up to a 64 KB value or request body, escaped (x3) */
 static size_t rn;
 static struct b_load *cld;                               /* the page being served (valid while a pump runs) */
 static struct b_page *cpg;
@@ -35,6 +35,7 @@ static struct b_page *cpg;
 #define MAX_FQ    16
 #define MAX_FBODY (256u << 10)                           /* response bytes handed to the script (more is cut) */
 #define MAX_REQBODY (64u << 10)
+#define MAX_VALUE (64u << 10)                            /* a control's value set by a script */
 struct jfetch { unsigned id; char method[8]; char url[B_URL_MAX]; char ctype[96]; char *body; size_t blen; int refuse; };
 static struct jfetch fq[MAX_FQ];
 static int nfq;
@@ -113,7 +114,10 @@ static void apply(char *line)
         struct br_event ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = BRE_VALUE; ev.gen = (uint32_t)m.flags; ev.final = atoi(m.fetch[0]);
-        snprintf(ev.err, sizeof ev.err, "%s", m.fetch[1]);
+        size_t vl = strlen(m.fetch[1]);
+        if (vl > MAX_VALUE) vl = MAX_VALUE;
+        if (vl >= sizeof ev.err && (ev.blob = malloc(vl + 1)) != 0) { memcpy(ev.blob, m.fetch[1], vl); ev.blob[vl] = 0; }
+        else snprintf(ev.err, sizeof ev.err, "%s", m.fetch[1]);
         br_qpush(&ev);
         break;
     }

@@ -21,7 +21,7 @@ class Event {
   stopPropagation() { this._stop = true; }
   stopImmediatePropagation() { this._stop = true; this._stopNow = true; }
 }
-const HBIT = { click: 1, input: 2, change: 2, keydown: 4, keyup: 4, submit: 8, popstate: 16 };   // what the browser has to forward: bits of "h <mask>"
+const HBIT = { click: 1, input: 2, change: 2, keydown: 4, keyup: 4, submit: 8, popstate: 16, hashchange: 32 };   // what the browser has to forward: bits of "h <mask>"
 const need = type => { const b = HBIT[type]; if (b && !(hsent & b)) { hsent |= b; emit('h', b); } };
 class EventTarget {
   addEventListener(type, fn, opt) {
@@ -210,7 +210,7 @@ class Element extends Node {
   }
   set value(v) {
     v = String(v);
-    if (/^(input|textarea|select)$/.test(this.localName)) { this._val = v; if (conn(this)) emit('V', this._id, v); }
+    if (/^(input|textarea|select)$/.test(this.localName)) { this._val = v; if (conn(this)) emit('V', this._id, v.length > 65536 ? v.slice(0, 65536) : v); }
     else this.setAttribute('value', v);
   }
   get name() { return this._attrs.get('name') || ''; } set name(v) { this.setAttribute('name', v); }
@@ -243,7 +243,13 @@ class Element extends Node {
   set selected(v) { if (this.localName !== 'option') return; const s = this.closest('select'); if (s && v) s.value = this.value; else if (!s) this.toggleAttribute('selected', !!v); }
   get text() { return this.localName === 'option' ? this.textContent : undefined; }
   get checked() { return this._chk !== undefined ? this._chk : this.hasAttribute('checked'); }
-  set checked(v) { this._chk = !!v; if (conn(this)) emit('C', this._id, v ? 1 : 0); }
+  set checked(v) { this._chk = !!v; if (this._chk) this._ungroup(); if (conn(this)) emit('C', this._id, v ? 1 : 0); }
+  _ungroup() {                                    // a radio button turned on turns the rest of its group off (same form, same name)
+    if (this.localName !== 'input' || (this._attrs.get('type') || '').toLowerCase() !== 'radio') return;
+    const nm = this._attrs.get('name'), fm = this.form;
+    if (!nm || !document.documentElement) return;
+    for (const o of queryAll(document.documentElement, 'input')) if (o !== this && (o._attrs.get('type') || '').toLowerCase() === 'radio' && o._attrs.get('name') === nm && o.form === fm) o._chk = false;
+  }
   get disabled() { return this.hasAttribute('disabled'); } set disabled(v) { this.toggleAttribute('disabled', !!v); }
   get id() { return this._attrs.get('id') || ''; } set id(v) { this.setAttribute('id', v); }
   get className() { return this._attrs.get('class') || ''; } set className(v) { this.setAttribute('class', v); }
@@ -354,7 +360,7 @@ const resolveURL = (rel, base) => {
   if (/\/\.\.?$/.test(path)) out.push('');
   return b.protocol + '//' + b.host + '/' + out.join('/') + q + h;
 };
-let curURL = '', hlen = 1, sseq = 0, hstate = null;
+let curURL = '', baseURL = '', hlen = 1, sseq = 0, hstate = null;     // baseURL: the address the browser last told us (hashchange compares with it)
 const states = new Map();
 const sameSite = (a, b) => { const x = parseURL(a), y = parseURL(b); return !!x && !!y && x.protocol === y.protocol && x.host === y.host; };
 const navTo = (u, mode) => {
@@ -379,7 +385,7 @@ const pushRep = (mode, state, title, url) => {
   }
   const seq = ++sseq; states.set(seq, state);
   if (states.size > 256) states.delete(states.keys().next().value);
-  curURL = r; hstate = state; if (mode === 0) hlen++;
+  curURL = baseURL = r; hstate = state; if (mode === 0) hlen++;
   emit('P', mode, r, seq);
 };
 g.history = { get length() { return hlen; }, get state() { return hstate; }, scrollRestoration: 'auto',
@@ -524,6 +530,23 @@ class XMLHttpRequest extends EventTarget {
 }
 g.Response = Response; g.XMLHttpRequest = XMLHttpRequest;
 
+// key -> code ("KeyA") and keyCode (65), US layout
+const KNAMED = { Enter: ['Enter', 13], Escape: ['Escape', 27], Backspace: ['Backspace', 8], Tab: ['Tab', 9], Delete: ['Delete', 46], Home: ['Home', 36], End: ['End', 35],
+  PageUp: ['PageUp', 33], PageDown: ['PageDown', 34], ArrowLeft: ['ArrowLeft', 37], ArrowUp: ['ArrowUp', 38], ArrowRight: ['ArrowRight', 39], ArrowDown: ['ArrowDown', 40], ' ': ['Space', 32] };
+const KPUNCT = { ';': ['Semicolon', 186], '=': ['Equal', 187], ',': ['Comma', 188], '-': ['Minus', 189], '.': ['Period', 190], '/': ['Slash', 191], '`': ['Backquote', 192],
+  '[': ['BracketLeft', 219], '\\': ['Backslash', 220], ']': ['BracketRight', 221], "'": ['Quote', 222] };
+const KSHIFT = { '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0', '_': '-', '+': '=', ':': ';', '<': ',', '>': '.', '?': '/', '~': '`', '{': '[', '|': '\\', '}': ']', '"': "'" };
+function keyInfo(k) {
+  let c = KNAMED[k];
+  if (!c && k.length === 1) {
+    const u = k.toUpperCase();
+    if (u >= 'A' && u <= 'Z') c = ['Key' + u, u.charCodeAt(0)];
+    else if (k >= '0' && k <= '9') c = ['Digit' + k, k.charCodeAt(0)];
+    else { const m = KSHIFT[k] || k; c = m >= '0' && m <= '9' ? ['Digit' + m, m.charCodeAt(0)] : KPUNCT[m]; }
+  }
+  return c ? { code: c[0], keyCode: c[1], which: c[1] } : { code: '', keyCode: 0, which: 0 };
+}
+
 // ---- lines from the browser ------------------------------------------------------------------------------------------
 g.__recv = t => {
   switch (t[0]) {
@@ -543,22 +566,24 @@ g.__recv = t => {
     case 'i': case 'g': {                         // i/g id value: the user typed in / changed a control
       const el = byId.get(+t[1]);
       if (el) {
-        if (t[0] === 'g' && /^(checkbox|radio)$/i.test(el._attrs.get('type') || '')) el._chk = t[2] === '1'; else el._val = t[2] || '';
+        if (t[0] === 'g' && /^(checkbox|radio)$/i.test(el._attrs.get('type') || '')) { el._chk = t[2] === '1'; if (el._chk) el._ungroup(); } else el._val = t[2] || '';
         el.dispatchEvent(new Event(t[0] === 'i' ? 'input' : 'change', { bubbles: true }));
       }
       return true;
     }
-    case 'u': curURL = t[1] || ''; break;          // u url: the page's address
+    case 'u': curURL = baseURL = t[1] || ''; break;          // u url: the page's address
     case 'p': {                                    // p seq url: back/forward to an entry of this document
-      curURL = t[2] || curURL; hstate = states.has(+t[1]) ? states.get(+t[1]) : null;
+      const old = baseURL, nu = t[2] || curURL;
+      curURL = baseURL = nu; hstate = states.has(+t[1]) ? states.get(+t[1]) : null;
       const ev = new Event('popstate', { bubbles: false }); ev.state = hstate; g._fire(ev);
+      if (old.split('#')[0] === nu.split('#')[0] && old !== nu) { const h = new Event('hashchange', { bubbles: false }); h.oldURL = old; h.newURL = nu; g._fire(h); }
       return true;
     }
     case 'K': case 'k': {                         // K/k id key mods: key down / up (id 0 = nothing focused; mods: 1 shift, 2 ctrl, 4 alt, 8 meta)
       const el = (+t[1] && byId.get(+t[1])) || document.body || document.documentElement;
       const ev = new Event(t[0] === 'K' ? 'keydown' : 'keyup', { bubbles: true });
       const md = +t[3] || 0;
-      ev.key = t[2] || ''; ev.code = ''; ev.shiftKey = !!(md & 1); ev.ctrlKey = !!(md & 2); ev.altKey = !!(md & 4); ev.metaKey = !!(md & 8); ev.repeat = false;
+      ev.key = t[2] || ''; Object.assign(ev, keyInfo(ev.key)); ev.shiftKey = !!(md & 1); ev.ctrlKey = !!(md & 2); ev.altKey = !!(md & 4); ev.metaKey = !!(md & 8); ev.repeat = false;
       if (el) el.dispatchEvent(ev);
       return true;
     }

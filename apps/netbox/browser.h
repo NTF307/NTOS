@@ -24,6 +24,7 @@ struct br_event {
     struct b_page *pg;                      /* BRE_PAGE: a reference the UI owns and must release */
     struct b_layout *lay;                   /* BRE_PAGE: owned by the UI, freed with b_layout_free + mem->free */
     int final;                              /* BRE_PAGE: nothing more will follow for this navigation */
+    char *blob;                             /* BRE_VALUE: the value (malloc'd by the sender, freed by the UI after the event; NULL = none) */
     char err[1024];                         /* BRE_ERROR; the URL of BRE_NAV / BRE_PUSH */
 };
 
