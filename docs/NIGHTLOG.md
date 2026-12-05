@@ -50,6 +50,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 23 | feat/js1 (ntos-e1) | **JavaScript add-on** M1 (QuickJS-ng in its own process on the add-on disk; classes/attributes/styles/text, clicks, timers, watchdog), **bookmark list as start page** | qemutest 189/1 (browserjsloop uefi failed under full-suite load; passed 4/4 alone, BIOS+UEFI), usbtest 34/0, vmware 7/0, host 357/0 (apps 1590), browser 1147/0, js 23/0, fat 44/0, ntlz 76/0, iso 8/0 | 821,248 |
 | 24 | feat/eject (ntos-51) + feat/apps6 (ntos-f1) | **Safely remove** (eject refused while files are open; the NTOS disk on floppy/USB ejectable, saves first, async), **CD Joliet names**; Files Eject for the NTOS disk + desktop toasts, Settings **JavaScript on/off** | qemutest 190/0, usbtest 36/0, vmware 7/0, host 357/0 (apps 1601), browser 1147/0, js 23/0, fat 44/0, ntlz 76/0, iso 12/0 | 818,688 |
 | 25 | feat/js2 (ntos-e1) | **JavaScript M2**: scripts create/insert/remove nodes, innerHTML; <noscript> hidden; browser.conf js switch honoured; unresponsive qjs killed (tested); add-on install race at boot fixed (the real cause of the browserjsloop flake) | qemutest 196/0, usbtest 36/0, vmware 7/0, host 357/0 (apps 1601), browser 1163/0, js 30/0, fat 44/0, ntlz 76/0, iso 12/0 | 817,664 |
+| 26 | feat/persist2 (ntos-51) + feat/apps7 (ntos-f1) | NTOS-disk eject **Cancel** + 60 s give-up (Files "Cancel eject", toast), dir handles no longer block eject, **El Torito** info, contiguous **multi-extent** CD files | qemutest 196/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1603), browser 1163/0, js 30/0, fat 44/0, ntlz 76/0, iso 16/0 | 815,616 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -297,7 +298,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/js3 (ntos-e1) | JS M3: fetch/XHR through the browser, form/input/keyboard events; id/cap/head-body hardening | working |
-| feat/persist2 (ntos-51) | eject Cancel/timeout, El Torito info, contiguous multi-extent | reviewed, batch 26 |
+| feat/storage3 (ntos-51) | scattered multi-extent, "saving N files" count, AHCI hot-plug | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
