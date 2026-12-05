@@ -146,6 +146,24 @@ void test_paint(void)
     L = run("<div style='width:30px;height:30px;background:rgb(255,0,0);visibility:hidden'></div>", "");
     render(L, &v);
     CHECK(pix[10 * SW + 10] == white);
+    {   /* positioned boxes are painted after the in-flow content of the stacking context, by z-index, across blocks */
+        L = run("<div style='position:relative;height:20px'>Menu<div id=dd style='position:absolute;top:20px;left:0;width:40px;height:30px;background:rgb(255,0,0)'></div></div><div style='height:60px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == red && pix[30 * SW + 60] == blue && pix[60 * SW + 10] == blue);   /* the dropdown covers the later sibling */
+        struct b_hit h;
+        CHECK(b_hit_test(L, 10, 30, &h) && h.box->node && !strcmp(b_attr(h.box->node, "id") ? b_attr(h.box->node, "id") : "", "dd"));
+        CHECK(b_hit_test(L, 60, 30, &h) && !(h.box->node && b_attr(h.box->node, "id")));
+        /* z-index orders positioned boxes that sit in different blocks; a child cannot leave its parent's stacking level */
+        L = run("<div style='position:relative'><div style='position:absolute;z-index:2;left:0;top:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div>"
+                "<div style='position:relative'><div style='position:absolute;z-index:1;left:0;top:0;width:30px;height:30px;background:rgb(0,0,255)'></div></div>", "");
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == red);                                                           /* z-index 2 beats the later z-index 1 */
+        L = run("<div style='position:absolute;z-index:1;left:0;top:0;width:30px;height:30px;background:rgb(0,0,255)'><div style='position:absolute;z-index:99;left:0;top:0;width:30px;height:30px;background:rgb(0,255,0)'></div></div>"
+                "<div style='position:absolute;z-index:2;left:0;top:0;width:30px;height:30px;background:rgb(255,0,0)'></div>", "");
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == red);                                                           /* z-index 99 stays inside its parent's level */
+        CHECK(b_hit_test(L, 10, 10, &h) && h.box->style && h.box->style->bg == red);
+    }
     {   /* overflow:auto box with taller content: a bar is drawn, the wheel and the thumb scroll the content */
         L = run("<div style='width:100px;height:50px;overflow:auto'><div style='height:30px;background:rgb(255,0,0)'></div><div style='height:170px;background:rgb(0,0,255)'></div></div>", "");
         render(L, &v);
