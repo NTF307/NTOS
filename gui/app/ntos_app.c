@@ -71,6 +71,7 @@ static uint32_t e_get_theme(void *ctx)
 }
 
 static int e_pref_set(void *ctx, const char *file, const char *key, const char *value);
+static int e_random(void *ctx, void *buf, size_t n) { (void)ctx; return sys_random(buf, n) < 0 ? -NTOS_EIO : 0; }
 
 static void e_set_theme(void *ctx, uint32_t code)       /* global: the compositor redraws every window */
 {
@@ -250,6 +251,56 @@ static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_
 
 static int e_proc_list(void *ctx, struct ntos_proc_info *out, int max) { (void)ctx; return sys_proc_list(out, max); }
 static int e_proc_kill(void *ctx, int pid) { (void)ctx; return sys_kill(pid); }
+/* Terminal: a child on two pipes (its stdin; its stdout + stderr) */
+#define IO_MAX 4
+static struct { int used, pid, in_w, out_r, ended; } io[IO_MAX];
+static int e_io_start(void *ctx, const char *path, const char *const *argv)
+{
+    (void)ctx;
+    int h = 0;
+    while (h < IO_MAX && io[h].used) h++;
+    if (h == IO_MAX) return -NTOS_EBUSY;
+    int pin[2], pout[2];
+    if (sys_pipe(pin) < 0) return -NTOS_ENOMEM;
+    if (sys_pipe(pout) < 0) { sys_close(pin[0]); sys_close(pin[1]); return -NTOS_ENOMEM; }
+    int fds[3] = { pin[0], pout[1], pout[1] };
+    int pid = sys_spawn_ex(path, argv, fds);
+    sys_close(pin[0]); sys_close(pout[1]);                    /* the child holds its own copies */
+    if (pid < 0) { sys_close(pin[1]); sys_close(pout[0]); return pid; }
+    io[h].used = 1; io[h].pid = pid; io[h].in_w = pin[1]; io[h].out_r = pout[0]; io[h].ended = 0;
+    return h;
+}
+static int io_ok(int h) { return h >= 0 && h < IO_MAX && io[h].used; }
+static long e_io_read(void *ctx, int h, char *buf, size_t n)
+{
+    (void)ctx;
+    if (!io_ok(h)) return -1;
+    struct ntos_pollfd p = { io[h].out_r, NTOS_POLLIN, 0 };
+    if (sys_poll(&p, 1, 0) > 0) {
+        long k = sys_read(io[h].out_r, buf, n);
+        if (k > 0) return k;
+        if (k == 0) return -1;                                 /* every writer is gone */
+    }
+    int st;
+    if (!io[h].ended && sys_wait_ex(io[h].pid, &st, 0) > 0) io[h].ended = 1;
+    if (io[h].ended && sys_poll(&p, 1, 0) <= 0) return -1;      /* ended and drained (a child it left may keep the pipe) */
+    return 0;
+}
+static long e_io_write(void *ctx, int h, const char *buf, size_t n)
+{
+    (void)ctx;
+    return io_ok(h) ? sys_write(io[h].in_w, buf, n) : -NTOS_EBADF;
+}
+static int e_io_pid(void *ctx, int h) { (void)ctx; return io_ok(h) ? io[h].pid : -1; }
+static void e_io_stop(void *ctx, int h)
+{
+    (void)ctx;
+    if (!io_ok(h)) return;
+    if (!io[h].ended) { int st; sys_kill(io[h].pid); sys_wait_ex(io[h].pid, &st, 1000); }
+    sys_close(io[h].in_w); sys_close(io[h].out_r);
+    io[h].used = 0;
+}
+
 static int e_mem_info(void *ctx, uint64_t *total, uint64_t *free_b)
 {
     (void)ctx;
@@ -277,10 +328,12 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.net_info = e_net_info; env.net_config = e_net_config; env.master_volume = e_master_volume;
     env.display_modes = e_display_modes; env.display_set = e_display_set;
     env.pref_get = e_pref_get; env.pref_set = e_pref_set;
+    env.random = e_random;
     env.utc_now = e_utc_now; env.time_config = e_time_config; env.time_set = e_time_set; env.time_sync = e_time_sync;
     env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync; env.dev_list = e_dev_list;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
     env.proc_list = e_proc_list; env.proc_kill = e_proc_kill; env.mem_info = e_mem_info;
+    env.io_start = e_io_start; env.io_read = e_io_read; env.io_write = e_io_write; env.io_pid = e_io_pid; env.io_stop = e_io_stop;
     if (argc > 2 && !strcmp(argv[1], "--wallpaper")) {          /* headless: the desktop runs this at boot (wallpaper.h) */
         struct ntos_screen_info si;
         memset(&si, 0, sizeof si);

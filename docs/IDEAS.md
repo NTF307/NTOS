@@ -19,13 +19,16 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   margin/padding/border, colspan fix, CSS grid (columns, fr, minmax, repeat/auto-fill, span), calc() with %,
   gradient first stop as background, bookmarks (Ctrl+D / Ctrl+B, /config/bookmarks.txt), mouse back/forward +
   Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
-- **planned** Positioned boxes painted by global z-order (dropdowns over later siblings); position:fixed relative to
-  the viewport (today it scrolls with the page).
-- **idea** overflow:auto/scroll scrollbars (content is clipped today), text-overflow:ellipsis, multi-column, inline
-  SVG, real gradients, details/summary toggle.
+- **done** position:fixed stays put while the page scrolls; text-overflow:ellipsis (ntos-e1, feat/browser5).
+- **planned** Positioned boxes painted by global z-order across stacking contexts (dropdowns over later siblings).
+- **done** position:sticky for block boxes with `top` (ntos-e1). **idea** sticky bottom/left/right; sticky inside an inner scroll box; inline sticky.
+- **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **planned** overflow-x scrolling. **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
+- **idea** multi-column, inline SVG, real gradients, details/summary toggle.
 - **idea** Bookmarks on the start page; bookmark import/export; download progress/cancel; Content-Disposition names.
-- **planned** JavaScript size test: QuickJS-ng (MIT) built freestanding, report size + RAM; then decide main
-  floppy vs add-on. Expect simple scripts only; big sites (Google, YouTube, Gmail) will still not work.
+- **idea** JavaScript: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
+  LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
+  lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still
+  not work. Alternative idea: a tiny custom JS subset interpreter.
 - **idea** More CSS: grid, better floats, @media range syntax and height queries.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **idea** File inputs in forms; select popup with more than 8 rows.
@@ -40,12 +43,12 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** VMware SVGA II driver: live modes in VMware and QEMU `-vga vmware`, FIFO UPDATE per blit (tested in
   real VMware Workstation and QEMU, BIOS + UEFI).
 - **idea** VMware SVGA hardware cursor (smoother pointer, no software cursor redraws).
-- **idea** "Keep this resolution?" with a 15 s automatic revert (matters once real-PC drivers can switch modes).
+- **done** "Keep this resolution?": after a mode change Settings asks Keep / Go back and reverts by itself after 15 s.
 - **idea** UEFI: OVMF does not publish EDID to loaders, real firmware usually does; check on the owner's PCs.
 - **idea** VMware "fit guest to window" (needs the VMware tools RPC protocol).
 - **idea** UI scaling 1.5x/2x for high-DPI screens.
 - **idea** SIMD (SSE2/AVX2) for compositing, image/video decoding and fonts: 2-4x faster drawing.
-- **idea** virtio-gpu driver.
+- **done** virtio-gpu driver (2D): live mode changes in QEMU/KVM guests with virtio-vga (ntos-f1). **idea** virtio-gpu cursor queue (hardware pointer).
 - **idea** Intel display control on real PCs (~30 KB; Haiku `intel_extreme`, MIT, as reference).
 - **idea** VRAM drive: spare memory of AMD/NVIDIA cards as a RAM drive (~3 KB, no firmware).
 - **idea** Intel blitter (2D on the GPU) and hand-written Intel compute kernels: showpieces, low value.
@@ -75,15 +78,22 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
 - **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
-- **idea** USB storage: UAS, READ/WRITE(16) for disks over 2 TB, card insertion polling (TEST UNIT READY), a quirks
-  table for odd readers, UEFI multi-LUN test.
+- **doing** USB storage (ntos-51, feat/persist in review): READ/WRITE(16) for disks over 2 TB, card insertion polling
+  (TEST UNIT READY) with back-off, multi-LUN.
+- **planned** Media change events (SYS_MEDIA_LIST / SYS_MEDIA_EJECT, NTOS_EV_MEDIA): a desktop toast and a Files
+  drive entry when a card or stick goes in; auto-mount. A quirks table for odd readers.
+- **idea** UASP (USB Attached SCSI) for fast USB 3 disks; UEFI multi-LUN test.
 - **done** EHCI (USB 2.0) controller driver (ntos-f1): high-speed devices on old PCs and on QEMU's usb-ehci, hubs
   with split transactions; full/low-speed devices handed to the companion UHCI/OHCI (no driver yet).
 - **done** UHCI + OHCI drivers (ntos-f1): USB 1.1 controllers, standalone and as EHCI companions; keyboards, mice,
   full-speed hubs, storage.
 - **idea** Isochronous on EHCI/UHCI/OHCI (USB audio on old PCs), interrupt-driven completion on all controllers.
 - **doing** USB audio class 1 (ntos-e1, in review); CDC-ECM USB Ethernet (ntos-e1) + netdev_unregister for hot-unplug.
-- **planned** USB audio: Feature Unit volume/mute, microphone input. **idea** UAC2; mixer unregister for unplugged DACs.
+- **idea** ECM link-state notifications; RTL8152 / ASIX USB Ethernet chips. **no** (for now) CDC-NCM: QEMU has no
+  NCM device to test against, and we do not ship untested drivers.
+- **done** virtio-sound playback driver for QEMU/KVM guests (ntos-f1). **idea** virtio-sound capture.
+- **planned** USB audio: Feature Unit volume/mute, microphone input.
+- **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
@@ -106,23 +116,27 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** USB core: interrupt-driven transfer completion instead of polling in usb_bulk, once xHCI has MSI.
 - **idea** Play/pause/next/previous keys have no consumer yet (a music player would use them).
 - **idea** Horizontal wheel (AC Pan), touchscreens/digitizers, multi-touch. Per-key repeat state for several keys.
-- **idea** Double-click speed setting (the wm's DOUBLE_CLICK_MS).
+- **done** Double-click speed in Settings > Mouse (200-900 ms, with a test box); compositor and apps follow it.
 - **idea** Check VMware typed paste again with the bigger queues (owner to test).
 - **idea** Audio test "3-stream mix" failed once under heavy host load (11924 of ~16000): make it more tolerant.
 
 ## Apps
 Candidates discussed (sizes are compressed estimates):
-- **idea** Terminal app in a window (shell + ANSI colours), ~10-15 KB.
+- **done** Terminal app in a window (Start menu): runs /sys/bin/sh over pipes, line editing + history, Ctrl+C ends the running program, Ctrl+L, paste, scrollback 1000 lines; closes on `exit`. ANSI colours: **idea** (escape codes are skipped for now).
 - **done** Task Manager (ntos-f1): CPU graph (last minute), memory, processes with CPU time + memory, End task;
   shell `ps` / `kill`. **idea** per-thread view, priorities, disk/network graphs.
-- **idea** Calculator, clock/calendar, notes, paint, ~5-20 KB each.
+- **done** Calculator (ntos-f1): decimal arithmetic (16 digits, 0.1+0.2=0.3), %, sqrt, x², 1/x, keyboard, Ctrl+C/V; ~3.5 KB.
+- **idea** Clock/calendar, notes, paint, ~5-20 KB each; scientific calculator mode.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
   **idea** Alt+PrtSc for one window, a snipping tool, dynamic-Huffman PNG (~20% smaller files).
-- **idea** ZIP/GZIP extract in Files (inflate exists), ~10 KB.
+- **done** ZIP in Files: extract (double-click / Extract here) and Compress to ZIP; hostile archives refused.
+- **idea** GZIP/TAR, ZIP64, an archive icon in Files.
 - **idea** Music player: MP3 + OGG, ~30-50 KB.
 - **idea** MPEG-1 video, ~30-40 KB (was on hold).
 - **idea** PDF viewer (text + images), ~60-100 KB.
-- **idea** Games: minesweeper, solitaire, snake, falling blocks, ~5-15 KB each.
+- **done** Mines (ntos-f1): 3 board sizes, safe first click, marks, chording; ~3 KB.
+- **done** Best times for Mines (per size, /config/mines.conf).
+- **idea** More games: solitaire, snake, falling blocks, ~5-15 KB each.
 - **done** Picture wallpapers: any PNG/JPEG/BMP from Settings or Image Viewer (ntos-f1). Bundled pictures on the
   add-on disk: **idea**.
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
@@ -144,8 +158,11 @@ Candidates discussed (sizes are compressed estimates):
 - **done** USB devices in the Devices page and `devices`: port, vendor:product, vendor name, kind, speed, driver.
 - **done** Picture wallpaper: Settings > Appearance "Picture" tile and Image Viewer "File > Set as wallpaper";
   the picture is remembered (desktop.conf picture=) and made again at boot.
-- **idea** Picture tile in Settings showing the chosen picture instead of a drawn landscape.
-- **idea** Users/password lock screen; default apps; notifications settings.
+- **done** Picture tile in Settings shows the chosen picture (follows Image Viewer's Set as wallpaper too).
+- **done** Lock screen: Win+L or Shut down > Lock; password set/changed/removed in Settings > Lock screen (salted,
+  iterated SHA-256 in /config/lock.conf, never the password); optional lock when NTOS starts (ntos-f1).
+- **idea** Lock after N minutes idle; several user accounts; a picture on the lock screen.
+- **idea** Default apps; notifications settings.
 
 ## System / power
 - **idea** ACPI interpreter: power button, battery, AC, lid; then sleep (S3).

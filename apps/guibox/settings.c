@@ -11,10 +11,12 @@
 #include "../../gui/icons.h"
 #include "../../gui/about.h"
 #include "../../gui/logo.h"
+#include "../../gui/app/wallpaper.h"
+#include "../../lib/include/pwhash.h"
 
-enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_ABOUT, P_COUNT };
+enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_LOCK, P_ABOUT, P_COUNT };
 static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
-                                            "Devices", "About" };
+                                            "Devices", "Lock screen", "About" };
 
 /* layout ids are the kernel's (kernel/keymap.c) */
 static const struct { const char *id, *label; } KB[] = {
@@ -24,13 +26,18 @@ static const struct { const char *id, *label; } KB[] = {
 };
 #define NKB ((int)(sizeof KB / sizeof KB[0]))
 #define KB_ROW 36
-enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_NET_FIELD /* + field index */ };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_DKEEP, D_NET_FIELD /* + field index */ };
 
 #define SIDE_W 184
 #define SIDE_ROW 38
 
+#define THUMB_W 88
+#define THUMB_H 50
 struct st {
     int page;
+    int dk_left; uint64_t dk_deadline; int dk_old_w, dk_old_h;   /* "Keep this resolution?": seconds shown, revert time */
+    char lk_pw[2][NTOS_PW_MAX + 1]; int lk_len[2], lk_focus, lk_has, lk_atstart, lk_err; const char *lk_msg;   /* Lock screen page */
+    uint32_t thumb[THUMB_W * THUMB_H], thumb_serial; int thumb_state;   /* the chosen picture, small: 0 not read, 1 ok, -1 none */
     struct fs_drive drv[FS_DRIVES_MAX]; int ndrv, sel, scroll, reserve, resizing;
     char pname[FS_NAME_MAX];
     uint64_t ram_total, ram_free;
@@ -46,7 +53,8 @@ struct st {
     struct ntos_time_config tc; int tc_ok, ntp, sync_pending; uint64_t shown_s;
     char tmsg[96];
     /* mouse */
-    struct ntos_input_config ic; int ic_ok, spd_drag;
+    struct ntos_input_config ic; int ic_ok, spd_drag, dbl_drag;
+    uint64_t dbl_last, dbl_ok_until;   /* the double-click test box */
     /* storage: where /config is saved */
     struct app_persist ps; int ps_ok;
     /* devices: the hardware list, display rows (group headers are rows too), scroll, a result line */
@@ -139,8 +147,44 @@ static void set_theme_part(struct app *a, int accent, int wall)    /* -1 = keep 
     app_invalidate(a);
 }
 
+/* the Picture tile shows the picture itself: read the desktop's wallpaper file once and shrink its middle */
+static void thumb_load(struct app *a)
+{
+    struct st *s = ST(a);
+    char *d = NULL; size_t n = 0;
+    s->thumb_state = -1;
+    if (!a->env->fs || fs_read_file(a->env->fs, a->env->realloc, a->env->ctx, NTOS_WALLPAPER_FILE, &d, &n) < 0) return;
+    const struct ntos_wall_hdr *h = (const struct ntos_wall_hdr *)d;
+    s->thumb_serial = n >= sizeof *h ? h->serial : 0;
+    if (n >= sizeof *h && h->magic == NTOS_WALLPAPER_MAGIC && h->width > 0 && h->height > 0 &&
+        h->width <= 8192 && h->height <= 8192 && (n - sizeof *h) / 4 / h->width >= h->height) {
+        const uint32_t *px = (const uint32_t *)(d + sizeof *h);
+        uint32_t cw = h->width, ch = h->width * THUMB_H / THUMB_W;          /* crop to the tile's shape, centred */
+        if (ch > h->height) { ch = h->height; cw = h->height * THUMB_W / THUMB_H; }
+        uint32_t x0 = (h->width - cw) / 2, y0 = (h->height - ch) / 2;
+        for (int y = 0; y < THUMB_H; y++)
+            for (int x = 0; x < THUMB_W; x++)
+                s->thumb[y * THUMB_W + x] = px[(y0 + (uint32_t)y * ch / THUMB_H) * h->width + x0 + (uint32_t)x * cw / THUMB_W];
+        s->thumb_state = 1;
+    }
+    a->env->realloc(a->env->ctx, d, 0);
+}
+
+/* re-read the picture when the desktop's file changed (Settings or Image Viewer set a new one): its header has a serial */
+static void thumb_check(struct app *a)
+{
+    struct st *s = ST(a);
+    const struct app_fs *fs = a->env->fs;
+    struct ntos_wall_hdr h; memset(&h, 0, sizeof h);
+    int fd = fs ? fs->open(fs->ctx, NTOS_WALLPAPER_FILE, FS_READ) : -1;
+    long k = fd >= 0 ? fs->read(fs->ctx, fd, &h, sizeof h) : -1;
+    if (fd >= 0) fs->close(fs->ctx, fd);
+    if (k != (long)sizeof h || h.magic != NTOS_WALLPAPER_MAGIC) { s->thumb_state = -1; s->thumb_serial = 0; return; }
+    if (s->thumb_state == 0 || h.serial != s->thumb_serial) thumb_load(a);
+}
+
 /* a small picture of each wallpaper style in the current theme (the shell draws the real one) */
-static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r, int style)
+static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *r, int style, const uint32_t *thumb)
 {
     struct ntos_rect old = ntos_gc_push_clip(gc, r);
     if (style == NTOS_WALL_SOLID) ntos_fill_rect(gc, r, th->desktop_bottom);
@@ -155,7 +199,10 @@ static void wall_preview(struct ntos_gc *gc, const struct ntos_theme *th, const 
         struct ntos_rect g = ntos_rect_make(r->x + r->w / 2 - lh, r->y + r->h / 2 - lh, lh * 2, lh * 2);
         ntos_round_rect(gc, &g, g.w / 2, ntos_scale_alpha(th->accent_soft, 110), 0);
         ntos_logo_draw(gc, th, th->is_dark ? NTOS_LOGO_DARK : NTOS_LOGO_LIGHT, r->x + r->w / 2 - lw / 2, r->y + r->h / 2 - lh / 2, lh);
-    } else if (style == NTOS_WALL_PICTURE) {                     /* a little landscape: sun and two hills */
+    } else if (style == NTOS_WALL_PICTURE && thumb) {
+        struct ntos_surface t = { (uint32_t *)thumb, THUMB_W, THUMB_H, THUMB_W, 0 };
+        ntos_blit(gc, r->x, r->y, &t, NULL);                      /* the tile is THUMB_W x THUMB_H */
+    } else if (style == NTOS_WALL_PICTURE) {                     /* none chosen yet: a little landscape, sun and two hills */
         struct ntos_rect sun = ntos_rect_make(r->x + r->w * 68 / 100, r->y + r->h / 6, r->h / 4, r->h / 4);
         struct ntos_rect h1 = ntos_rect_make(r->x - r->w / 4, r->y + r->h * 55 / 100, r->w * 3 / 4, r->h);
         struct ntos_rect h2 = ntos_rect_make(r->x + r->w * 35 / 100, r->y + r->h * 62 / 100, r->w * 4 / 5, r->h);
@@ -472,12 +519,32 @@ static void mouse_apply(struct app *a)
         a->env->pref_set(a->env->ctx, "mouse", "accel", s->ic.accel ? "1" : "0");
         a->env->pref_set(a->env->ctx, "mouse", "left", s->ic.left_handed ? "1" : "0");
         a->env->pref_set(a->env->ctx, "mouse", "natural", s->ic.natural_scroll ? "1" : "0");
+        char d[6] = "";
+        app_cat_u(d, sizeof d, s->ic.dblclick_ms);
+        a->env->pref_set(a->env->ctx, "mouse", "dblclick", d);
     }
+    a->dbl_ms = s->ic.dblclick_ms;                                          /* this window follows at once; others at their next start */
     app_invalidate(a);
 }
 
 static struct ntos_rect spd_rect(struct app *a)         { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 112, m.w > 320 ? 320 : m.w, 24); }
 static struct ntos_rect mchk_rect(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 176 + i * 34, m.w > 460 ? 460 : m.w, 24); }
+
+/* double-click speed: 8 steps, Slow (900 ms) on the left to Fast (200 ms) on the right */
+static struct ntos_rect dbl_rect(struct app *a)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 330, m.w > 320 ? 320 : m.w, 24); }
+static struct ntos_rect dtest_rect(struct app *a) { struct ntos_rect r = dbl_rect(a); return ntos_rect_make(r.x + r.w + 24, r.y - 30, 120, 60); }
+static int dbl_step(int ms) { int i = (NTOS_DBLCLICK_MAX - ms + 50) / 100; return i < 0 ? 0 : i > 7 ? 7 : i; }
+
+static void dbl_at(struct app *a, int x)
+{
+    struct st *s = ST(a);
+    struct ntos_rect r = dbl_rect(a);
+    int i = ((x - r.x) * 7 + r.w / 2) / (r.w > 0 ? r.w : 1);
+    if (i < 0) i = 0;
+    if (i > 7) i = 7;
+    int ms = NTOS_DBLCLICK_MAX - i * 100;
+    if (ms != s->ic.dblclick_ms) { s->ic.dblclick_ms = (uint16_t)ms; mouse_apply(a); }
+}
 
 static void spd_at(struct app *a, int x)
 {
@@ -487,6 +554,120 @@ static void spd_at(struct app *a, int x)
     if (v < 1) v = 1;
     if (v > 10) v = 10;
     if (v != s->ic.speed) { s->ic.speed = (uint8_t)v; mouse_apply(a); }
+}
+
+/* ---- Lock screen: a password (salted hash in /config/lock.conf), lock at start ---- */
+static struct ntos_rect lk_field(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 140 + i * 64, 260, NTOS_CTRL_H); }
+static struct ntos_rect lk_btn(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x + i * 172, m.y + 268, 160, NTOS_CTRL_H); }
+static struct ntos_rect lk_chk(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 346, m.w > 460 ? 460 : m.w, 24); }
+
+static void lk_wipe(struct st *s)
+{
+    memset(s->lk_pw, 0, sizeof s->lk_pw);
+    s->lk_len[0] = s->lk_len[1] = 0;
+}
+
+static void lock_load(struct app *a)
+{
+    struct st *s = ST(a);
+    char h[72] = "", v[8] = "";
+    s->lk_has = a->env->pref_get && !a->env->pref_get(a->env->ctx, "lock", "hash", h, sizeof h) && strlen(h) == 64;
+    s->lk_atstart = s->lk_has && a->env->pref_get && !a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) && v[0] == '1';
+    s->lk_focus = 0; s->lk_msg = NULL; s->lk_err = 0;
+    lk_wipe(s);
+}
+
+static void lk_say(struct app *a, const char *msg, int err) { ST(a)->lk_msg = msg; ST(a)->lk_err = err; app_invalidate(a); }
+
+static void lock_set(struct app *a)
+{
+    struct st *s = ST(a);
+    uint8_t salt[16];
+    if (!s->lk_len[0]) { lk_say(a, "Type a password first.", 1); s->lk_focus = 1; return; }
+    if (strcmp(s->lk_pw[0], s->lk_pw[1])) { lk_say(a, "The two passwords are different. Type them again.", 1); lk_wipe(s); s->lk_focus = 1; return; }
+    if (!a->env->pref_set || !a->env->random || a->env->random(a->env->ctx, salt, sizeof salt)) { lk_say(a, "Could not save the password.", 1); return; }
+    static const char hex[] = "0123456789abcdef";
+    char sh[33], h[65];
+    for (int i = 0; i < 16; i++) { sh[2 * i] = hex[salt[i] >> 4]; sh[2 * i + 1] = hex[salt[i] & 15]; }
+    sh[32] = 0;
+    ntos_pw_hash(sh, s->lk_pw[0], h);
+    lk_wipe(s);
+    if (a->env->pref_set(a->env->ctx, "lock", "salt", sh) || a->env->pref_set(a->env->ctx, "lock", "hash", h)) { lk_say(a, "Could not save the password.", 1); return; }
+    s->lk_has = 1; s->lk_focus = 0;
+    if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: lock password set");
+    lk_say(a, "Password saved. Press Win+L to lock the screen.", 0);
+}
+
+static void lock_remove(struct app *a)
+{
+    struct st *s = ST(a);
+    if (!a->env->pref_set || a->env->pref_set(a->env->ctx, "lock", "hash", "") || a->env->pref_set(a->env->ctx, "lock", "atstart", "0")) {
+        lk_say(a, "Could not remove the password.", 1);
+        return;
+    }
+    s->lk_has = 0; s->lk_atstart = 0;
+    lk_say(a, "Password removed: Enter opens the lock screen.", 0);
+}
+
+static void paint_lock(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY);
+    heading(gc, th, m, "Lock screen", "Win+L, or Lock in the Shut down window, locks the screen.");
+    ntos_font_draw(gc, f, m->x, m->y + 78, s->lk_has ? "A password is set." : "No password is set: Enter opens the lock screen.", -1, th->text);
+    static const char *const L[2] = { "New password", "Type it again" };
+    for (int i = 0; i < 2; i++) {
+        struct ntos_rect r = lk_field(a, i);
+        char dots[sizeof s->lk_pw[0]];
+        for (int k = 0; k < s->lk_len[i]; k++) dots[k] = '*';
+        dots[s->lk_len[i]] = 0;
+        ntos_font_draw(gc, f, r.x, r.y - 22, L[i], -1, th->text_dim);
+        ntos_ui_textfield(gc, th, &r, dots, NULL, s->lk_focus == i + 1 ? s->lk_len[i] : -1, s->lk_focus == i + 1 ? NTOS_UI_FOCUS : 0);
+    }
+    struct ntos_rect b0 = lk_btn(a, 0), b1 = lk_btn(a, 1);
+    ntos_ui_button(gc, th, &b0, s->lk_has ? "Change password" : "Set password", NTOS_UI_DEFAULT | (app_hot(a, &b0) ? NTOS_UI_HOVER : 0));
+    if (s->lk_has) ntos_ui_button(gc, th, &b1, "Remove password", app_hot(a, &b1) ? NTOS_UI_HOVER : 0);
+    if (s->lk_msg) ntos_font_draw(gc, f, m->x, b0.y + b0.h + 12, s->lk_msg, -1, s->lk_err ? th->danger : th->text_dim);
+    struct ntos_rect c = lk_chk(a);
+    ntos_ui_checkbox(gc, th, c.x, c.y, "Ask for the password when NTOS starts",
+                     (s->lk_atstart ? NTOS_UI_CHECKED : 0) | (s->lk_has ? 0 : NTOS_UI_DISABLED));
+    note(gc, th, m->x, m->y + 392, m->w > 460 ? 460 : m->w,
+         "Only a salted hash of the password is kept, in /config/lock.conf. The lock keeps others away from your screen; it does not encrypt your files.");
+}
+
+static int lock_click(struct app *a, int x, int y)
+{
+    struct st *s = ST(a);
+    for (int i = 0; i < 2; i++) { struct ntos_rect r = lk_field(a, i); if (ntos_rect_contains(&r, x, y)) { s->lk_focus = i + 1; app_invalidate(a); return 1; } }
+    struct ntos_rect b0 = lk_btn(a, 0), b1 = lk_btn(a, 1), c = lk_chk(a);
+    if (ntos_rect_contains(&b0, x, y)) { lock_set(a); return 1; }
+    if (s->lk_has && ntos_rect_contains(&b1, x, y)) { lock_remove(a); return 1; }
+    if (s->lk_has && ntos_rect_contains(&c, x, y) && a->env->pref_set) {
+        s->lk_atstart = !s->lk_atstart;
+        a->env->pref_set(a->env->ctx, "lock", "atstart", s->lk_atstart ? "1" : "0");
+        app_invalidate(a);
+        return 1;
+    }
+    if (s->lk_focus) { s->lk_focus = 0; app_invalidate(a); }
+    return 0;
+}
+
+static int lock_key(struct app *a, const struct ntos_event *e)      /* typing into a password field */
+{
+    struct st *s = ST(a);
+    if (!s->lk_focus) return 0;
+    int i = s->lk_focus - 1;
+    if (e->key == KEY_TAB) s->lk_focus = s->lk_focus == 1 ? 2 : 1;
+    else if (e->key == KEY_ENTER) { if (s->lk_focus == 1) s->lk_focus = 2; else lock_set(a); }
+    else if (e->key == KEY_ESC) s->lk_focus = 0;
+    else if (e->key == KEY_BACKSPACE) { if (s->lk_len[i]) s->lk_pw[i][--s->lk_len[i]] = 0; }
+    else if (e->codepoint >= 0x20 && !(e->mods & (NTOS_MOD_CTRL | NTOS_MOD_ALT))) {
+        if (e->codepoint >= 0x7F) { lk_say(a, "Use letters, digits and symbols without accents (the lock screen takes those).", 1); return 1; }
+        if (s->lk_len[i] < (int)sizeof s->lk_pw[0] - 1) { s->lk_pw[i][s->lk_len[i]++] = (char)e->codepoint; s->lk_pw[i][s->lk_len[i]] = 0; }
+    } else return 0;
+    s->lk_msg = NULL;
+    app_invalidate(a);
+    return 1;
 }
 
 static void paint_mouse(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
@@ -512,7 +693,27 @@ static void paint_mouse(struct app *a, struct ntos_gc *gc, const struct ntos_the
         struct ntos_rect c = mchk_rect(a, i);
         ntos_ui_checkbox(gc, th, c.x, c.y, L[i], on[i] ? NTOS_UI_CHECKED : 0);
     }
-    note(gc, th, m->x, m->y + 290, m->w > 460 ? 460 : m->w,
+    struct ntos_rect d = dbl_rect(a);
+    int step = dbl_step(s->ic.dblclick_ms ? s->ic.dblclick_ms : NTOS_DBLCLICK_DEFAULT);
+    char ms[12] = "";
+    app_cat_u(ms, sizeof ms, (unsigned)(NTOS_DBLCLICK_MAX - step * 100));
+    app_cat(ms, sizeof ms, " ms");
+    ntos_font_draw(gc, f, m->x, d.y - 28, "Double-click speed", -1, th->text);
+    ntos_font_draw(gc, f, d.x + d.w - ntos_font_width(f, ms, -1), d.y - 28, ms, -1, th->text_dim);
+    struct ntos_rect dt = ntos_rect_make(d.x, d.y + (d.h - NTOS_PROGRESS_H) / 2, d.w, NTOS_PROGRESS_H);
+    ntos_ui_progress(gc, th, &dt, step, 7);
+    circle(gc, d.x + d.w * step / 7, d.y + d.h / 2, 9, th->accent, th->bg);
+    ntos_font_draw(gc, cap, d.x, d.y + d.h + 4, "Slow", -1, th->text_dim);
+    ntos_font_draw(gc, cap, d.x + d.w - ntos_font_width(cap, "Fast", -1), d.y + d.h + 4, "Fast", -1, th->text_dim);
+    struct ntos_rect tb = dtest_rect(a);
+    if (tb.x + tb.w <= m->x + m->w) {                                       /* test box, when the window is wide enough */
+        int ok = a->now < s->dbl_ok_until;
+        ntos_fill_rect(gc, &tb, ok ? th->accent : th->surface);
+        ntos_rect_outline(gc, &tb, th->border);
+        const char *t = ok ? "It works!" : "Double-click";
+        ntos_font_draw(gc, f, tb.x + (tb.w - ntos_font_width(f, t, -1)) / 2, tb.y + (tb.h - ntos_font_height(f)) / 2, t, -1, ok ? th->accent_text : th->text);
+    }
+    note(gc, th, m->x, m->y + 390, m->w > 460 ? 460 : m->w,
          "Speed and acceleration do not change pointers that report a position, such as VMware's mouse or a tablet.");
 }
 
@@ -522,6 +723,17 @@ static int mouse_click(struct app *a, int x, int y)
     if (!s->ic_ok) return 0;
     struct ntos_rect r = ntos_rect_inset(spd_rect(a), -6);
     if (ntos_rect_contains(&r, x, y)) { s->spd_drag = 1; spd_at(a, x); return 1; }
+    struct ntos_rect dr = ntos_rect_inset(dbl_rect(a), -6);
+    if (ntos_rect_contains(&dr, x, y)) { s->dbl_drag = 1; dbl_at(a, x); return 1; }
+    struct ntos_rect tb = dtest_rect(a);
+    if (ntos_rect_contains(&tb, x, y)) {
+        if (s->dbl_last && a->now - s->dbl_last <= (uint64_t)(s->ic.dblclick_ms ? s->ic.dblclick_ms : NTOS_DBLCLICK_DEFAULT)) {
+            s->dbl_ok_until = a->now + 1200; s->dbl_last = 0;
+            if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: double-click test ok");
+        } else s->dbl_last = a->now;
+        app_invalidate(a);
+        return 1;
+    }
     for (int i = 0; i < 3; i++) {
         struct ntos_rect c = mchk_rect(a, i);
         if (!ntos_rect_contains(&c, x, y)) continue;
@@ -851,10 +1063,31 @@ static void paint_display(struct app *a, struct ntos_gc *gc, const struct ntos_t
     }
 }
 
+#define DKEEP_S 15
+static void dk_text(struct app *a, char *msg, size_t cap)
+{
+    app_copy(msg, cap, "Keep this resolution?\nIt goes back to ");
+    app_cat_u(msg, cap, (unsigned)ST(a)->dk_old_w); app_cat(msg, cap, " x "); app_cat_u(msg, cap, (unsigned)ST(a)->dk_old_h);
+    app_cat(msg, cap, " in "); app_cat_u(msg, cap, (unsigned)ST(a)->dk_left); app_cat(msg, cap, " seconds.");
+}
+
+static void dk_revert(struct app *a)
+{
+    struct st *s = ST(a);
+    s->dk_deadline = 0;
+    int r = a->env->display_set(a->env->ctx, s->dk_old_w, s->dk_old_h);
+    app_copy(s->dmsg, sizeof s->dmsg, r < 0 ? "Could not go back to the old resolution." : "Went back to the old resolution.");
+    if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: display mode reverted");
+    app_invalidate(a);
+}
+
 static void disp_pick(struct app *a, int i)
 {
     struct st *s = ST(a);
-    if (i < 0 || i >= s->ndm || !a->env->display_set) return;
+    if (i < 0 || i >= s->ndm || !a->env->display_set || s->dk_deadline) return;
+    struct ntos_screen_info si;
+    a->env->wm.screen_info(a->env->wm.ctx, &si);
+    if ((int)s->dm[i].width == si.width && (int)s->dm[i].height == si.height) return;
     int r = a->env->display_set(a->env->ctx, s->dm[i].width, s->dm[i].height);
     if (r < 0) {
         char msg[APP_RESULT_TEXT];
@@ -863,7 +1096,12 @@ static void disp_pick(struct app *a, int i)
         app_msgbox(a, D_ERR, "Display", msg, "OK", 0, 0);
         return;
     }
-    app_copy(s->dmsg, sizeof s->dmsg, "Saved: NTOS starts with this resolution next time.");
+    s->dmsg[0] = 0;
+    s->dk_old_w = si.width; s->dk_old_h = si.height;            /* a mode the monitor cannot show must not stick: */
+    s->dk_left = DKEEP_S; s->dk_deadline = app_now(a) + DKEEP_S * 1000;   /* without "Keep" it goes back by itself */
+    char msg[APP_RESULT_TEXT];
+    dk_text(a, msg, sizeof msg);
+    app_msgbox(a, D_DKEEP, "Display", msg, "Keep", "Go back", 0);
     app_invalidate(a);
 }
 
@@ -1128,6 +1366,7 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
         if (r < 0) storage_error(a, s->resizing ? "Could not resize the drive." : "Could not create the drive.", r);
     } else if (id == D_WALL_PICK && result == 1) {
         int r = app_set_wallpaper(a, text);
+        s->thumb_state = 0;                                       /* read the new picture at the next paint */
         if (r < 0) {
             char msg[FS_PATH_MAX + 64];
             app_copy(msg, sizeof msg, "Could not use \"");
@@ -1135,6 +1374,9 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
             app_cat(msg, sizeof msg, r == -NTOS_ENOMEM ? "\" as wallpaper: the picture is too big." : "\" as wallpaper: not a PNG, JPEG or BMP picture.");
             app_msgbox(a, D_WALL_ERR, "Wallpaper", msg, "OK", 0, 0);
         }
+    } else if (id == D_DKEEP) {
+        if (result == 0) { s->dk_deadline = 0; app_copy(s->dmsg, sizeof s->dmsg, "Saved: NTOS starts with this resolution next time."); }
+        else dk_revert(a);
     } else if (id == D_TIME_SET) {
         if (result == 1) time_set_done(a, text);
     } else if (id >= D_NET_FIELD && id < D_NET_FIELD + NF_COUNT) {
@@ -1187,13 +1429,14 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
             if (sel) circle(gc, cx, cy, 4, v->accent_text, 0);
         }
         ntos_font_draw(gc, bold, m.x, m.y + 74 + CARD_H + 118, "Wallpaper", -1, th->text);
+        thumb_check(a);
         for (int i = 0; i < NTOS_WALL_COUNT; i++) {
             struct ntos_rect r = wall_rect(a, i);
             int sel = (int)NTOS_THEME_WALL(code) == i;
             struct ntos_rect outer = ntos_rect_inset(r, -3);
             if (sel) ntos_round_rect(gc, &outer, 8, 0, th->accent);
             else if (app_hot(a, &r)) ntos_round_rect(gc, &outer, 8, 0, th->border);
-            wall_preview(gc, th, &r, i);
+            wall_preview(gc, th, &r, i, s->thumb_state > 0 ? s->thumb : NULL);
             const struct ntos_font *cf = ntos_font_get(NTOS_FONT_CAPTION);
             ntos_font_draw(gc, cf, r.x, r.y + r.h + 6, ntos_wall_names[i], -1, sel ? th->text : th->text_dim);
         }
@@ -1233,6 +1476,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     case P_DEVICES:
         paint_devices(a, gc, th, &m);
         break;
+    case P_LOCK:
+        paint_lock(a, gc, th, &m);
+        break;
     default:
         ntos_about_paint(gc, th, is_dark(a), m.x, m.y, m.w > 480 ? 480 : m.w);
         break;
@@ -1244,10 +1490,12 @@ static void page_enter(struct app *a, int page)
 {
     struct st *s = ST(a);
     s->page = page;
+    if (page == P_APPEARANCE) s->thumb_state = 0;
     if (page == P_STORAGE) { refresh_drives(a); persist_load(a); }
     if (page == P_TIME) time_load(a);
     if (page == P_MOUSE) mouse_load(a);
     if (page == P_DEVICES) dev_load(a);
+    if (page == P_LOCK) lock_load(a); else lk_wipe(s);
     if (page == P_NETWORK) net_load(a);
     if (page == P_DISPLAY) disp_load(a);
     if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
@@ -1265,15 +1513,21 @@ static void tick(struct app *a, uint64_t now)
         if (t != s->shown_s) { s->shown_s = t; app_invalidate(a); }         /* the seconds tick */
     }
     if (s->page == P_STORAGE && s->ps_ok && s->ps.pending) { persist_load(a); app_invalidate(a); }
+    if (s->dk_deadline) {
+        int left = now >= s->dk_deadline ? 0 : (int)((s->dk_deadline - now + 999) / 1000);
+        if (left == 0) app_dialog_close(a, D_DKEEP, 1);          /* as if "Go back" was chosen */
+        else if (left != s->dk_left) { char msg[APP_RESULT_TEXT]; s->dk_left = left; dk_text(a, msg, sizeof msg); app_dialog_text(a, D_DKEEP, msg); }
+    }
     tone_feed(a);
 }
 
 static int event(struct app *a, const struct ntos_event *e)
 {
     struct st *s = ST(a);
-    if (e->type == NTOS_EV_MOUSE_UP) s->vol_drag = s->spd_drag = 0;
+    if (e->type == NTOS_EV_MOUSE_UP) s->vol_drag = s->spd_drag = s->dbl_drag = 0;
     if (e->type == NTOS_EV_MOUSE_MOVE && s->vol_drag) { vol_at(a, e->x); return 1; }
     if (e->type == NTOS_EV_MOUSE_MOVE && s->spd_drag) { spd_at(a, e->x); return 1; }
+    if (e->type == NTOS_EV_MOUSE_MOVE && s->dbl_drag) { dbl_at(a, e->x); return 1; }
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
         for (int i = 0; i < P_COUNT; i++) { struct ntos_rect r = side_row(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { page_enter(a, i); return 1; } }
         if (s->page == P_NETWORK && a->env->net_config && s->ni_ok) {
@@ -1324,6 +1578,7 @@ static int event(struct app *a, const struct ntos_event *e)
             for (int i = 0; i < NKB; i++) { struct ntos_rect r = kb_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { kb_set(a, i); return 1; } }
         if (s->page == P_TIME && time_click(a, e->x, e->y)) return 1;
         if (s->page == P_MOUSE && mouse_click(a, e->x, e->y)) return 1;
+        if (s->page == P_LOCK && lock_click(a, e->x, e->y)) return 1;
         if (s->page == P_DEVICES && s->ndev > 0) {
             struct ntos_rect sv = dsave_rect(a);
             if (ntos_rect_contains(&sv, e->x, e->y)) { dev_save(a); return 1; }
@@ -1338,6 +1593,8 @@ static int event(struct app *a, const struct ntos_event *e)
         s->scroll -= e->wheel;
         if (s->scroll > s->ndrv - srows(a)) s->scroll = s->ndrv - srows(a);
         if (s->scroll < 0) s->scroll = 0;
+        return 1;
+    } else if (e->type == NTOS_EV_KEY_DOWN && s->page == P_LOCK && lock_key(a, e)) {
         return 1;
     } else if (e->type == NTOS_EV_KEY_DOWN && e->key) {
         if (e->key == KEY_DOWN) { page_enter(a, (s->page + 1) % P_COUNT); return 1; }
@@ -1370,6 +1627,7 @@ static void done(struct app *a)
 {
     struct st *s = ST(a);
     if (s->tone_h >= 0 && a->env->audio) a->env->audio->close(a->env->audio->ctx, s->tone_h);
+    lk_wipe(s);
 }
 
 const struct app_def app_settings = {

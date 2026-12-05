@@ -41,6 +41,8 @@ struct ntos_surface {
 #define NTOS_WIN_TOPMOST     0x8   /* panels, menus, notifications */
 #define NTOS_WIN_NOFOCUS     0x10
 #define NTOS_WIN_DESKTOP     0x20  /* the desktop/wallpaper layer */
+#define NTOS_WIN_LOCK        0x40  /* lock screen (desktop process only, one at a time): above every window, gets
+                                      every key and click, keeps the focus, Alt+F4 does not close it */
 
 struct ntos_win_desc {
     const char *title;

@@ -9,8 +9,8 @@
 #include <ntos/syscall.h>
 
 const struct shell_app shell_apps[] = {
-    { "Browser", "browser" }, { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" },
-    { "Settings", "settings" }, { "Task Manager", "taskmgr" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" }, { "Shut Down...", "power" },
+    { "Browser", "browser" }, { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" }, { "Terminal", "terminal" },
+    { "Settings", "settings" }, { "Task Manager", "taskmgr" }, { "Calculator", "calc" }, { "Mines", "mines" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" }, { "Shut Down...", "power" },
 };
 const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 
@@ -22,6 +22,7 @@ const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 #define POWER_H     214
 
 /* ------------------------------------------------------------------ helpers */
+static void draw_lock(struct shell *s);
 static bool get_gc(struct shell *s, int id, struct ntos_surface *surf, struct ntos_gc *gc)
 {
     if (!id || s->wm.surface(s->wm.ctx, id, surf) || !surf->pixels) return false;
@@ -343,13 +344,14 @@ static void about_event(struct shell *s, const struct ntos_event *e)
 }
 
 /* ------------------------------------------------------------------ shut down sheet */
-enum { PB_SHUT, PB_RESTART, PB_CANCEL, PB_COUNT };
+enum { PB_SHUT, PB_RESTART, PB_CANCEL, PB_LOCK, PB_COUNT };   /* Lock sits on the left: Tab goes round left to right */
 
 static struct ntos_rect power_btn(int i)
 {
-    static const int W[PB_COUNT] = { 116, 104, 96 };
+    static const int W[PB_COUNT] = { 116, 104, 96, 80 };
+    if (i == PB_LOCK) return ntos_rect_make(NTOS_SPACE_L, POWER_H - NTOS_SPACE_L - NTOS_CTRL_H, W[i], NTOS_CTRL_H);
     int x = POWER_W - NTOS_SPACE_L;
-    for (int k = PB_COUNT - 1; k >= i; k--) x -= W[k] + (k == PB_COUNT - 1 ? 0 : NTOS_SPACE_S);
+    for (int k = PB_CANCEL; k >= i; k--) x -= W[k] + (k == PB_CANCEL ? 0 : NTOS_SPACE_S);
     return ntos_rect_make(x, POWER_H - NTOS_SPACE_L - NTOS_CTRL_H, W[i], NTOS_CTRL_H);
 }
 
@@ -380,7 +382,7 @@ static void draw_power(struct shell *s)
     ntos_font_draw(&gc, f, tx, y + 2 + ntos_font_height(h1) + 10, l1, -1, th->text_dim);
     if (l2[0]) ntos_font_draw(&gc, f, tx, y + 2 + ntos_font_height(h1) + 10 + ntos_font_line(f), l2, -1, th->text_dim);
     if (!s->power_action) {
-        static const char *const L[PB_COUNT] = { "Shut down", "Restart", "Cancel" };
+        static const char *const L[PB_COUNT] = { "Shut down", "Restart", "Cancel", "Lock" };
         for (int i = 0; i < PB_COUNT; i++) {
             if (s->power_error && i != PB_CANCEL) continue;
             struct ntos_rect r = power_btn(i);
@@ -412,7 +414,7 @@ void shell_show_power(struct shell *s)
 
 static int shell_own_window(const struct shell *s, int id)
 {
-    return id == s->wall || id == s->bar || id == s->menu || id == s->about || id == s->power_win;
+    return id == s->wall || id == s->bar || id == s->menu || id == s->about || id == s->power_win || id == s->lock_win;
 }
 
 void shell_power(struct shell *s, int action)
@@ -461,6 +463,7 @@ static void power_step(struct shell *s)
 static void power_pick(struct shell *s, int i)
 {
     if (i == PB_CANCEL) close_power(s);
+    else if (i == PB_LOCK) { close_power(s); shell_lock(s); }
     else shell_power(s, i == PB_SHUT ? NTOS_POWER_OFF : NTOS_POWER_RESTART);
 }
 
@@ -543,6 +546,10 @@ static void screen_resized(struct shell *s)
     if (s->menu) close_menu(s);
     draw_wallpaper(s);
     draw_taskbar(s);
+    if (s->lock_win) {
+        s->wm.set(s->wm.ctx, s->lock_win, NTOS_WINP_SIZE, (uint64_t)(uint32_t)s->w | (uint64_t)(uint32_t)s->h << 32);
+        draw_lock(s);
+    }
 }
 
 /* ------------------------------------------------------------------ public */
@@ -576,6 +583,106 @@ int shell_init(struct shell *s, const struct ntos_wm_client *wm, const struct sh
     return 0;
 }
 
+/* ------------------------------------------------------------------ lock screen */
+#define LOCK_FIELD_W 280
+static void time_text(const struct shell *s, char *t)
+{
+    int n = 0, hr = s->time.hour;
+    if (!s->clock24) hr = hr % 12 ? hr % 12 : 12;
+    if (s->clock24) n += fmt2(t + n, hr);
+    else { if (hr >= 10) t[n++] = (char)('0' + hr / 10); t[n++] = (char)('0' + hr % 10); }
+    t[n++] = ':'; n += fmt2(t + n, s->time.min);
+    if (!s->clock24) { t[n++] = ' '; t[n++] = s->time.hour >= 12 ? 'P' : 'A'; t[n++] = 'M'; }
+    t[n] = 0;
+}
+
+static struct ntos_rect lock_field(const struct shell *s)
+{
+    return ntos_rect_make((s->w - LOCK_FIELD_W) / 2, s->h / 2 + 40, LOCK_FIELD_W, 34);
+}
+
+static void draw_lock(struct shell *s)
+{
+    struct ntos_surface surf; struct ntos_gc gc;
+    if (!get_gc(s, s->lock_win, &surf, &gc)) return;
+    const struct ntos_theme *th = s->th;
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *h1 = ntos_font_get(NTOS_FONT_HEADING);
+    struct ntos_rect all = ntos_rect_make(0, 0, surf.width, surf.height);
+    ntos_gradient_v(&gc, &all, th->desktop_top, th->desktop_bottom);
+    int cx = surf.width / 2, lh = 72, lw = ntos_logo_width(lh);
+    struct ntos_rect glow = ntos_rect_make(cx - lh, surf.height / 2 - 150 - lh / 2, lh * 2, lh * 2);
+    ntos_round_rect(&gc, &glow, glow.w / 2, ntos_scale_alpha(th->accent_soft, 110), 0);
+    ntos_logo_draw(&gc, th, th->is_dark ? NTOS_LOGO_DARK : NTOS_LOGO_LIGHT, cx - lw / 2, surf.height / 2 - 150, lh);
+    char t[12];
+    time_text(s, t);
+    char d[40]; int dn = 0;
+    const char *dw = k_days[(unsigned)s->time.wday % 7], *mo = k_months[(unsigned)s->time.mon % 12];
+    for (int i = 0; dw[i]; i++) d[dn++] = dw[i];
+    d[dn++] = ' ';
+    if (s->time.mday >= 10) d[dn++] = (char)('0' + s->time.mday / 10);
+    d[dn++] = (char)('0' + s->time.mday % 10);
+    d[dn++] = ' ';
+    for (int i = 0; mo[i]; i++) d[dn++] = mo[i];
+    d[dn] = 0;
+    int y = surf.height / 2 - 30;
+    ntos_font_draw(&gc, h1, cx - ntos_font_width(h1, t, -1) / 2, y, t, -1, th->text);
+    ntos_font_draw(&gc, f, cx - ntos_font_width(f, d, -1) / 2, y + ntos_font_height(h1) + 4, d, -1, th->text_dim);
+    struct ntos_rect fr = lock_field(s);
+    const char *msg;
+    if (s->lock_haspw) {
+        char dots[SHELL_PW_MAX + 1];
+        for (int i = 0; i < s->lock_len; i++) dots[i] = '*';
+        dots[s->lock_len] = 0;
+        ntos_ui_textfield(&gc, th, &fr, dots, "Password", s->lock_len, NTOS_UI_FOCUS);
+        msg = s->lock_err ? "Wrong password. Try again." : "Type your password and press Enter.";
+    } else msg = "Locked. Press Enter to unlock.";
+    ntos_font_draw(&gc, f, cx - ntos_font_width(f, msg, -1) / 2, fr.y + fr.h + 14, msg, -1, s->lock_err ? th->danger : th->text_dim);
+    present(s, s->lock_win);
+}
+
+void shell_lock(struct shell *s)
+{
+    if (s->lock_win) return;
+    if (s->menu) close_menu(s);
+    struct ntos_win_desc d = { "Locked", 0, 0, s->w, s->h, NTOS_WIN_LOCK, 0 };
+    int id = s->wm.create(s->wm.ctx, &d);
+    if (id <= 0) return;
+    s->lock_win = id;
+    s->lock_len = 0; s->lock_pw[0] = 0; s->lock_err = 0;
+    s->lock_haspw = s->env.lock_has_password ? s->env.lock_has_password(s->env.ctx) : 0;
+    draw_lock(s);
+}
+
+int shell_locked(const struct shell *s) { return s->lock_win != 0; }
+
+static void lock_try(struct shell *s)
+{
+    if (s->lock_haspw && !(s->env.lock_check && s->env.lock_check(s->env.ctx, s->lock_pw))) {
+        s->lock_err = 1;
+    } else {
+        s->wm.destroy(s->wm.ctx, s->lock_win);
+        s->lock_win = 0;
+    }
+    for (int i = 0; i < (int)sizeof s->lock_pw; i++) s->lock_pw[i] = 0;    /* never keep the typed password */
+    s->lock_len = 0;
+    if (s->lock_win) draw_lock(s);
+}
+
+static void lock_event(struct shell *s, const struct ntos_event *e)
+{
+    if (e->type != NTOS_EV_KEY_DOWN) return;
+    if (e->key == 0x28 || e->key == 0x58) { lock_try(s); return; }                  /* Enter */
+    if (e->key == 0x2A) { if (s->lock_len) s->lock_pw[--s->lock_len] = 0; }        /* Backspace */
+    else if (e->key == 0x29) { s->lock_len = 0; s->lock_pw[0] = 0; }               /* Esc */
+    else if (e->codepoint >= 0x20 && e->codepoint < 0x7F && !(e->mods & (NTOS_MOD_CTRL | NTOS_MOD_ALT | NTOS_MOD_SUPER)) &&
+             s->lock_len < SHELL_PW_MAX) {
+        s->lock_pw[s->lock_len++] = (char)e->codepoint;
+        s->lock_pw[s->lock_len] = 0;
+    } else return;
+    s->lock_err = 0;
+    draw_lock(s);
+}
+
 void shell_set_theme(struct shell *s, const struct ntos_theme *th)
 {
     s->th = th;
@@ -584,6 +691,7 @@ void shell_set_theme(struct shell *s, const struct ntos_theme *th)
     if (s->menu) draw_menu(s);
     if (s->about) draw_about(s);
     if (s->power_win) draw_power(s);
+    if (s->lock_win) draw_lock(s);
 }
 
 void shell_set_clock24(struct shell *s, int clock24)
@@ -591,6 +699,7 @@ void shell_set_clock24(struct shell *s, int clock24)
     if (s->clock24 == clock24) return;
     s->clock24 = clock24;
     draw_taskbar(s);
+    if (s->lock_win) draw_lock(s);
 }
 
 void shell_shutdown(struct shell *s)
@@ -598,6 +707,8 @@ void shell_shutdown(struct shell *s)
     if (s->menu) s->wm.destroy(s->wm.ctx, s->menu);
     if (s->about) s->wm.destroy(s->wm.ctx, s->about);
     if (s->power_win) s->wm.destroy(s->wm.ctx, s->power_win);
+    if (s->lock_win) s->wm.destroy(s->wm.ctx, s->lock_win);
+    s->lock_win = 0;
     if (s->bar) s->wm.destroy(s->wm.ctx, s->bar);
     if (s->wall) s->wm.destroy(s->wm.ctx, s->wall);
     s->menu = s->about = s->bar = s->wall = s->power_win = 0;
@@ -611,9 +722,11 @@ void shell_poll(struct shell *s)
     while (s->menu && s->wm.next_event(s->wm.ctx, s->menu, &e)) menu_event(s, &e);
     while (s->about && s->wm.next_event(s->wm.ctx, s->about, &e)) about_event(s, &e);
     while (s->power_win && s->wm.next_event(s->wm.ctx, s->power_win, &e)) power_event(s, &e);
+    while (s->lock_win && s->wm.next_event(s->wm.ctx, s->lock_win, &e)) lock_event(s, &e);
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e))
         if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) s->env.screenshot(s->env.ctx);
+        else if (e.type == NTOS_EV_KEY_DOWN && e.key == 0x0F && (e.mods & NTOS_MOD_SUPER)) shell_lock(s);   /* Win+L */
 
     if (s->wm.get_theme) {                                /* system theme changed (Settings) */
         uint32_t code = s->wm.get_theme(s->wm.ctx);
@@ -635,6 +748,6 @@ void shell_poll(struct shell *s)
         }
     }
     refresh_snapshot(s, &changed);
-    if (changed) draw_taskbar(s);
+    if (changed) { draw_taskbar(s); if (s->lock_win) draw_lock(s); }
     power_step(s);
 }

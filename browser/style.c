@@ -148,6 +148,7 @@ static uint8_t *kw_field(struct b_style *s, int p)
     case P_WHITE_SPACE: return &s->white_space;
     case P_VERTICAL_ALIGN: return &s->vertical_align;
     case P_DIRECTION: return &s->direction;
+    case P_TEXT_OVERFLOW: return &s->text_overflow;
     case P_LIST_STYLE_TYPE: return &s->list_style_type;
     case P_FLEX_DIRECTION: return &s->flex_dir;
     case P_FLEX_WRAP: return &s->flex_wrap;

@@ -379,6 +379,18 @@ void app_msgbox(struct app *a, int id, const char *title, const char *text, cons
     o->cancel_idx = o->nbtn - 1;
 }
 
+void app_dialog_text(struct app *a, int id, const char *text)
+{
+    if (!a->nov || a->ov[a->nov - 1].id != id || a->ov[a->nov - 1].kind != OV_MSG) return;
+    scpy(a->ov[a->nov - 1].text, sizeof a->ov[a->nov - 1].text, text);
+    a->dirty = 1;
+}
+
+void app_dialog_close(struct app *a, int id, int result)
+{
+    if (a->nov && a->ov[a->nov - 1].id == id && a->ov[a->nov - 1].kind == OV_MSG) ov_done(a, result, NULL);
+}
+
 static struct ntos_surface cur_surf(struct app *a)
 {
     struct ntos_surface s;
@@ -675,7 +687,7 @@ static void file_event(struct app *a, const struct ntos_event *e)
             int i = o->scroll + (e->y - l.list.y) / FD_ROW_H;
             o->focus_name = 0;
             if (i >= 0 && i < o->ents.n) {
-                int dbl = i == o->last_click_row && a->now - o->last_click_ms < 450;
+                int dbl = i == o->last_click_row && a->now - o->last_click_ms <= (uint64_t)a->dbl_ms;
                 o->last_click_row = i; o->last_click_ms = a->now;
                 fd_select(a, o, i);
                 if (dbl) fd_activate(a, o, i);
@@ -892,6 +904,9 @@ struct app *app_create(const struct app_env *env, const struct app_def *def, con
     a->env = env; a->def = def; a->state = (char *)a + hdr;
     a->bar_hover = -1; a->mx = a->my = -1000; a->focused = 1;
     a->now = env->now_ms(env->ctx);
+    a->dbl_ms = NTOS_DBLCLICK_DEFAULT;
+    struct ntos_input_config ic;
+    if (env->input_config && env->input_config(env->ctx, 0, &ic) == 0 && ic.dblclick_ms) a->dbl_ms = ic.dblclick_ms;
     struct ntos_win_desc d;
     memset(&d, 0, sizeof d);
     d.title = def->name; d.x = NTOS_WIN_POS_AUTO; d.y = NTOS_WIN_POS_AUTO;

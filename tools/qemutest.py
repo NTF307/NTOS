@@ -42,6 +42,8 @@ Exit status is non-zero if any run fails.
 """
 import argparse
 import json
+import os
+import hashlib
 import re
 import shutil
 import socket
@@ -956,6 +958,7 @@ AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
     "usb-audio": ["-device", "qemu-xhci,id=xhci", "-device", "usb-audio,bus=xhci.0,audiodev=snd0"],
+    "virtio-sound": ["-device", "virtio-sound-pci,audiodev=snd0"],
 }
 
 
@@ -1176,7 +1179,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1525,6 +1528,29 @@ def main():
                    f"{line.group(0) if line else 'no theme line'} | {pic.group(0) if pic else 'no picture line'} | "
                    f"{shot.group(0)[6:] if shot else 'no screenshot line'} | "
                    f"{zone.group(0) if zone else 'no zone line'}", text, err)
+        if want("lock"):                         # Settings > Lock screen: lock.conf (salt + hash) and atstart=1: locked at boot
+            lk_img = Path(tmp) / "ntos-lock.img"
+            salt = "00112233445566778899aabbccddeeff"
+            d = bytes(32)
+            for _ in range(20000):                # lib/pwhash.c: SHA-256 over (previous, salt, password), 20000 times
+                d = hashlib.sha256(d + salt.encode() + b"fox").digest()
+            with_cmdline(IMG, "", lk_img, {"CONFIG/lock.conf": f"salt={salt}\nhash={d.hex()}\natstart=1\n".encode()})
+
+            def unlock(m):
+                time.sleep(1.0)
+                for k in ("z", "ret"):            # wrong first
+                    m.cmd("sendkey " + k, 0.3)
+                time.sleep(2.0)
+                for k in ("f", "o", "x", "ret"):
+                    m.cmd("sendkey " + k, 0.3)
+            text, err = boot("bios-floppy", lk_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: unlocked" in t, a.verbose, "lock",
+                             script=(r"NTOS: desktop: locked at start", unlock))
+            ok = ("NTOS: desktop: locked at start" in text and "NTOS: desktop: wrong password" in text
+                  and "NTOS: desktop: unlocked" in text and text.index("wrong password") < text.index("unlocked"))
+            report("lock screen at start (wrong password refused, right one unlocks)", ok,
+                   "locked at start; 'z' refused; 'fox' unlocked" if ok else
+                   f"log: {[l for l in text.splitlines() if 'desktop' in l][-5:]}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
@@ -1553,7 +1579,8 @@ def main():
                     report(f"display {kind} {what}", ok, info, text, err)
                 # live switch after boot (bochs DISPI driver): the device mode really changes, the desktop follows
                 for kind, vga, dname in (("bios-floppy", "VGA,edid=off", "bochs-dispi"), ("uefi", "VGA,edid=off", "bochs-dispi"),
-                                         ("bios-floppy", "vmware-svga", "vmware-svga"), ("uefi", "vmware-svga", "vmware-svga")):
+                                         ("bios-floppy", "vmware-svga", "vmware-svga"), ("uefi", "vmware-svga", "vmware-svga"),
+                                         ("bios-floppy", "virtio-vga,edid=off", "virtio-gpu"), ("uefi", "virtio-vga,edid=off", "virtio-gpu")):
                     VGA = vga
                     limg = Path(tmp) / "ntos-mode.img"
                     with_cmdline(IMG, "mode=1280x720", limg)
@@ -1858,13 +1885,19 @@ def main():
                 ("ac97", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("usb-audio", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("usb-audio", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("virtio-sound", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("virtio-sound", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("virtio-sound", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("usb-audio", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("intel-hda", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "uefi", "wav", lambda w: analyze_wav(w, 800), "WAV file (22.05 kHz mono)"),
                 ("intel-hda", "bios-floppy", "sat", analyze_sat, "saturation"),
             ]
+            only_card = os.environ.get("QEMUTEST_AUDIO_CARD")     # e.g. virtio-sound: just that card's cases
             for card, kind, pt, checker, what in plan:
+                if only_card and card != only_card:
+                    continue
                 wav = Path(tmp) / f"cap-{card}-{kind}-{pt}.wav"
                 aimg = Path(tmp) / f"ntos-audio-{card}-{kind}-{pt}.img"
                 with_cmdline(IMG, "playtest=" + pt, aimg)
@@ -1984,7 +2017,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                m.move_abs(94, 504)                                      # "Settings": three above Video Player (Task Manager between)
+                m.move_abs(94, 436)                                      # "Settings": five above Video Player (Task Manager, Calculator, Mines between)
                 m.click()
                 time.sleep(2.0)
                 for k in ("down", "down", "right", "right"):             # Appearance > Date & time > Keyboard; US > UK > German

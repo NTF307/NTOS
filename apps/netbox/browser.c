@@ -63,7 +63,8 @@ static void clear_selection(struct br *b)
 static void drop_page(struct app *a)
 {
     struct br *b = B(a);
-    if (b->lay) { b_layout_free(b->lay); br_backend->mem->free(br_backend->mem->ctx, b->lay); b->lay = 0; }
+    b->in_drag = 0;
+        if (b->lay) { b_layout_free(b->lay); br_backend->mem->free(br_backend->mem->ctx, b->lay); b->lay = 0; }
     if (b->pg) { b_page_unref(b->pg); b->pg = 0; }
     clear_selection(b);
     b->hover_link = b->down_link = 0;
@@ -244,6 +245,7 @@ static void take_event(struct app *a, struct br_event *ev)
     int new_doc = !b->pg || b->pg != ev->pg;
     struct b_layout *old_lay = b->lay;
     struct b_page *old_pg = b->pg;
+    b->in_drag = 0;                                                 /* its scroll box dies with the old layout */
     b->lay = ev->lay; b->pg = ev->pg;                               /* takes over the event's reference */
     if (old_lay) { b_layout_free(old_lay); m->free(m->ctx, old_lay); }
     if (old_pg) b_page_unref(old_pg);
@@ -423,6 +425,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         struct ntos_rect pc = ntos_rect_make(pr.x, pr.y, pr.w - SB_W, pr.h);
         struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
         struct b_paint_env env = { img_pixels, b->pg };
+        b_layout_scroll(b->lay, 0, b->scroll);
         b_paint(gc, b->lay, &v, &env);
         bf_paint(a, gc, th, &pr);
         ntos_gc_restore_clip(gc, o2);
@@ -486,6 +489,7 @@ static void hover_at(struct app *a, int x, int y)
     const struct b_node *l = 0;
     if (b->lay && x >= pr.x && x < pr.x + pr.w - SB_W && y >= pr.y && y < pr.y + pr.h) {
         struct b_hit h;
+        b_layout_scroll(b->lay, 0, b->scroll);
         if (b_hit_test(b->lay, x - pr.x, y - pr.y + b->scroll, &h)) l = h.link;
     }
     if (l != b->hover_link) {
@@ -502,6 +506,10 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
     int inside = ntos_rect_contains(&pr, e->x, e->y);
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (!inside) return 0;
+        if (b->lay && e->x < pr.x + pr.w - SB_W) {                               /* an inner scroll box under the pointer takes it first */
+            b_layout_scroll(b->lay, 0, b->scroll);
+            if (b_scroll_wheel(b->lay, e->x - pr.x, e->y - pr.y + b->scroll, -e->wheel * LINE_STEP)) { app_invalidate(a); return 1; }
+        }
         set_scroll(b, b->scroll - e->wheel * LINE_STEP);
         b->anchor_on = b->restore_on = 0;
         app_invalidate(a);
@@ -522,6 +530,9 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
         if (!b->lay) return 1;
         struct b_hit h;
         int px = e->x - pr.x, py = e->y - pr.y + b->scroll;
+        b_layout_scroll(b->lay, 0, b->scroll);
+        int sp = b_scroll_press(b->lay, px, py, &b->in_sd);
+        if (sp) { b->in_drag = sp == 1; app_invalidate(a); return 1; }
         b->down_x = e->x; b->down_y = e->y; b->moved = 0;
         b->down_link = b_hit_test(b->lay, px, py, &h) ? h.link : 0;
         struct b_pos p;
@@ -530,6 +541,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
         return 1;
     }
     if (e->type == NTOS_EV_MOUSE_MOVE) {
+        if (b->in_drag && b->lay) { b_scroll_drag(&b->in_sd, e->y - pr.y + b->scroll); app_invalidate(a); return 1; }
         if (b->sb_drag) {
             int ty, th_h;
             thumb(b, &tr, &ty, &th_h);
@@ -553,6 +565,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
         return 0;
     }
     if (e->type == NTOS_EV_MOUSE_UP && e->button == 1) {
+        if (b->in_drag) { b->in_drag = 0; return 1; }
         if (b->sb_drag) { b->sb_drag = 0; return 1; }
         if (b->selecting) {
             b->selecting = 0;

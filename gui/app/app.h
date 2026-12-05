@@ -89,6 +89,8 @@ struct app_env {
      * pref_set writes the file at once (and so to the boot disk). */
     int (*pref_get)(void *ctx, const char *file, const char *key, char *out, size_t n);
     int (*pref_set)(void *ctx, const char *file, const char *key, const char *value);
+    /* optional: n random bytes (the kernel's RDRAND/RDSEED pool), 0 or -errno */
+    int (*random)(void *ctx, void *buf, size_t n);
     /* optional: time. utc_now: unix seconds, UTC. time_config: get and/or apply the zone and hardware clock mode (not
      * saved: use pref_set). time_set: sets the PC's hardware clock. time_sync: internet time (SNTP); corrects only
      * NTOS's clock, *delta = seconds it moved. All 0 or -errno. */
@@ -109,6 +111,14 @@ struct app_env {
     int (*proc_list)(void *ctx, struct ntos_proc_info *out, int max);
     int (*proc_kill)(void *ctx, int pid);
     int (*mem_info)(void *ctx, uint64_t *total, uint64_t *free);
+    /* optional: run a program with stdin/stdout/stderr on pipes (Terminal). io_start returns a handle >= 0 or -errno.
+     * io_read never blocks: bytes read, 0 = nothing yet, -1 = the program has ended and all its output was read.
+     * io_pid gives the program's pid (to find and stop what it runs); io_stop kills it and frees the handle. */
+    int  (*io_start)(void *ctx, const char *path, const char *const *argv);
+    long (*io_read)(void *ctx, int h, char *buf, size_t n);
+    long (*io_write)(void *ctx, int h, const char *buf, size_t n);
+    int  (*io_pid)(void *ctx, int h);
+    void (*io_stop)(void *ctx, int h);
 };
 
 /* menu bar / popup menu items */
@@ -169,6 +179,7 @@ struct app {
     int bar_hover;                  /* hovered menu bar title, -1 none */
     uint32_t theme_seen; int blink_on, wants_blink; uint64_t blink_phase;
     uint64_t now;
+    int dbl_ms;                     /* double-click time (Settings > Mouse), read at start */
     struct app_ov ov[APP_MAX_OV]; int nov;
     char result_text[APP_RESULT_TEXT];
     char title_buf[64];
@@ -213,6 +224,9 @@ const char *app_err_text(int err);                                      /* human
 void app_popup_menu(struct app *a, int x, int y, const struct app_menu_item *items, int n);
 /* result: button index, or -1 (Esc / closed). Up to 3 buttons; the first is the default. */
 void app_msgbox(struct app *a, int id, const char *title, const char *text, const char *b0, const char *b1, const char *b2);
+/* the open message box `id` (the top dialog): change its text, or close it as if button `result` was chosen */
+void app_dialog_text(struct app *a, int id, const char *text);
+void app_dialog_close(struct app *a, int id, int result);
 /* result 1 + text, or 0 */
 void app_prompt(struct app *a, int id, const char *title, const char *label, const char *initial);
 /* result 1 + path in text, or 0. filter: "png,jpg" or "" for all files. */

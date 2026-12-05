@@ -14,10 +14,10 @@
 #define CORNER    14
 #define MIN_OUTER_W 150
 #define MIN_OUTER_H (NTOS_TITLEBAR_H + 2 + 40)
-#define DOUBLE_CLICK_MS 400
+#define DOUBLE_CLICK_MS 400                       /* when the embedder does not say (wm_backend.dblclick_ms) */
 #define CUR_MAX 20
 
-enum { LAYER_DESKTOP = 0, LAYER_NORMAL = 1, LAYER_TOP = 2 };
+enum { LAYER_DESKTOP = 0, LAYER_NORMAL = 1, LAYER_TOP = 2, LAYER_LOCK = 3 };
 enum { Z_NONE, Z_CLIENT, Z_TITLE, Z_BTN, Z_EDGE };
 enum { G_NONE, G_MOVE, G_RESIZE, G_CLIENT, G_BTN };
 
@@ -44,6 +44,7 @@ struct wm {
     struct wm_win *order[WM_MAX_WINDOWS];   /* bottom -> top */
     int n, next_id, cascade;
     struct wm_win *focus;
+    struct wm_win *lock;                  /* the lock screen (NTOS_WIN_LOCK) while it exists */
     int mx, my, mods;
     uint8_t buttons;
     struct { int mode; struct wm_win *w; int sx, sy, edge, btn; struct ntos_rect r0; } g;
@@ -192,6 +193,7 @@ static bool focusable(const struct wm_win *w)
 
 static void focus_set(struct wm *wm, struct wm_win *w)
 {
+    if (wm->lock && w != wm->lock) { if (w) raise(wm, w); return; }   /* locked: the lock screen keeps the focus */
     struct wm_win *old = wm->focus;
     if (w) raise(wm, w);
     if (old == w) return;
@@ -313,6 +315,7 @@ static int edge_cursor(int edge)
 static struct hit hit_test(const struct wm *wm, int x, int y)
 {
     struct hit h = { NULL, Z_NONE, 0, 0 };
+    if (wm->lock) { h.w = wm->lock; h.zone = Z_CLIENT; return h; }     /* locked: every click goes to the lock screen */
     for (int i = wm->n - 1; i >= 0; i--) {
         struct wm_win *w = wm->order[i];
         if (!visible(w)) continue;
@@ -455,7 +458,7 @@ static void button_down(struct wm *wm, int button)
         if (button != NTOS_BTN_LEFT) break;
         {
             uint64_t now = wm->be.now_ms ? wm->be.now_ms(wm->be.ctx) : 0;
-            if (wm->last_click_id == w->id && wm->last_click_ms && now - wm->last_click_ms <= DOUBLE_CLICK_MS &&
+            if (wm->last_click_id == w->id && wm->last_click_ms && now - wm->last_click_ms <= (uint64_t)(wm->be.dblclick_ms ? wm->be.dblclick_ms(wm->be.ctx) : DOUBLE_CLICK_MS) &&
                 (w->flags & NTOS_WIN_RESIZABLE)) {
                 set_maximized(wm, w, !w->maximized);
                 wm->last_click_ms = 0;
@@ -505,12 +508,13 @@ void wm_input(struct wm *wm, const struct wm_raw *in)
 {
     if (in->kind == WM_RAW_KEY) {
         wm->mods = in->mods;
-        if (in->down && in->key == 0x3D && (in->mods & NTOS_MOD_ALT) && wm->focus) {   /* Alt+F4 */
+        if (in->down && in->key == 0x3D && (in->mods & NTOS_MOD_ALT) && wm->focus && !wm->lock) {   /* Alt+F4 */
             post_simple(wm, wm->focus, NTOS_EV_CLOSE, 0, 0, 0);
             return;
         }
-        struct wm_win *to = wm->focus;
-        if (in->key == NTOS_KEY_PRINTSCREEN)                   /* PrtSc is global: the desktop takes the screenshot */
+        struct wm_win *to = wm->focus;                         /* PrtSc (screenshot) and Win+L (lock) go to the desktop */
+        if (wm->lock) to = wm->lock;                           /* locked: every key goes to the lock screen */
+        else if (in->key == NTOS_KEY_PRINTSCREEN || (in->key == 0x0F && (in->mods & NTOS_MOD_SUPER)))   /* PrtSc and Win+L */
             for (int i = 0; i < wm->n; i++) if (wm->order[i]->flags & NTOS_WIN_DESKTOP) { to = wm->order[i]; break; }
         if (!to) return;
         struct ntos_event e;
@@ -774,6 +778,7 @@ int wm_create(struct wm *wm, const struct ntos_win_desc *d)
 {
     if (wm->n >= WM_MAX_WINDOWS) return -NTOS_EMFILE;
     if (!d || d->width < 1 || d->height < 1 || d->width > 16384 || d->height > 16384) return -NTOS_EINVAL;
+    if ((d->flags & NTOS_WIN_LOCK) && wm->lock) return -NTOS_EBUSY;
     struct wm_win *w = wm->be.alloc(wm->be.ctx, sizeof *w);
     if (!w) return -NTOS_ENOMEM;
     memset(w, 0, sizeof *w);
@@ -796,7 +801,8 @@ int wm_create(struct wm *wm, const struct ntos_win_desc *d)
         if (y < 0) y = 0;
     }
     w->r = ntos_rect_make(x, y, ow, oh);
-    w->layer = (d->flags & NTOS_WIN_DESKTOP) ? LAYER_DESKTOP : (d->flags & NTOS_WIN_TOPMOST) ? LAYER_TOP : LAYER_NORMAL;
+    w->layer = (d->flags & NTOS_WIN_LOCK) ? LAYER_LOCK : (d->flags & NTOS_WIN_DESKTOP) ? LAYER_DESKTOP :
+               (d->flags & NTOS_WIN_TOPMOST) ? LAYER_TOP : LAYER_NORMAL;
     if (d->title) {
         size_t i = 0;
         for (; i < sizeof w->title - 1 && d->title[i]; i++) w->title[i] = d->title[i];
@@ -809,7 +815,12 @@ int wm_create(struct wm *wm, const struct ntos_win_desc *d)
     wm->order[pos] = w;
     wm->n++;
     dmg_win(wm, w);
-    if (!(d->flags & (NTOS_WIN_NOFOCUS | NTOS_WIN_DESKTOP))) focus_set(wm, w);
+    if (d->flags & NTOS_WIN_LOCK) {                   /* drop any drag; the lock screen takes the focus */
+        wm->g.mode = G_NONE; wm->g.w = NULL;
+        focus_set(wm, w);
+        wm->lock = w;
+        update_hover(wm);
+    } else if (!(d->flags & (NTOS_WIN_NOFOCUS | NTOS_WIN_DESKTOP))) focus_set(wm, w);
     return w->id;
 }
 
@@ -823,6 +834,7 @@ void wm_destroy(struct wm *wm, int id)
     while (wm->order[i] != w) i++;
     memmove(&wm->order[i], &wm->order[i + 1], (size_t)(wm->n - i - 1) * sizeof w);
     wm->n--;
+    if (wm->lock == w) wm->lock = NULL;
     if (wm->focus == w) {
         wm->focus = NULL;
         struct wm_win *nf = pick_focus(wm, w);
@@ -896,7 +908,7 @@ int wm_set(struct wm *wm, int id, int prop, uint64_t v)
         return w->r.w == r.w && w->r.h == r.h ? 0 : -NTOS_ENOMEM;
     }
     case NTOS_WINP_FLAGS: {
-        uint32_t nf = (uint32_t)v;
+        uint32_t nf = ((uint32_t)v & ~(uint32_t)NTOS_WIN_LOCK) | (w->flags & NTOS_WIN_LOCK);   /* lock: at create only */
         bool wasdec = decorated(w);
         struct ntos_rect c = client_of(w);
         dmg_win(wm, w);

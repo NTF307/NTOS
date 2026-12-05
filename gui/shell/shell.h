@@ -30,7 +30,12 @@ struct shell_env {
      * NULL = no picture (the shell draws the gradient). Called on every poll while that style is on: keep it cheap. */
     const uint32_t *(*wall_image)(void *ctx, int *w, int *h, uint32_t *serial);
     void (*screenshot)(void *ctx);                           /* optional: PrtSc was pressed (any app focused) */
+    /* optional lock screen (Win+L, Settings, at start): lock_has_password 1 if one is set (else Enter unlocks);
+     * lock_check 1 if pw is right. Without them the lock screen still works, with no password. */
+    int  (*lock_has_password)(void *ctx);
+    int  (*lock_check)(void *ctx, const char *pw);
 };
+#define SHELL_PW_MAX 63
 
 struct shell_app { const char *name; const char *id; };
 
@@ -52,6 +57,8 @@ struct shell {
     uint64_t power_deadline; int power_polls;
     struct shell_time time, drawn_time;
     int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
+    int lock_win;                          /* the lock screen (0 = unlocked) */
+    char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
     struct { int id; struct ntos_rect r; } task[SHELL_MAX_TASKS];
     int ntask;
     struct wm_win_info snap[SHELL_MAX_WINS];
@@ -70,6 +77,8 @@ void shell_power(struct shell *s, int action);                /* ask every app t
 void shell_set_clock24(struct shell *s, int clock24);
 void shell_toggle_menu(struct shell *s);
 void shell_shutdown(struct shell *s);
+void shell_lock(struct shell *s);                             /* show the lock screen (no-op if already locked) */
+int  shell_locked(const struct shell *s);
 
 extern const struct shell_app shell_apps[];
 extern const int shell_app_count;

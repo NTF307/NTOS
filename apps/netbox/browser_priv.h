@@ -43,6 +43,8 @@ struct br {
     int selecting, moved, down_x, down_y;
     const struct b_node *down_link, *hover_link;
     int sb_drag, sb_grab;
+    int in_drag;                            /* dragging the bar of an inner overflow box */
+    struct b_sdrag in_sd;
     int find_open, find_count, find_ver;
     char find_text[128];
     char hover_url[URL_MAX];

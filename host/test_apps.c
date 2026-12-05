@@ -13,6 +13,8 @@
 #include "../lib/include/prefs.h"
 #include "../lib/include/sntp.h"
 #include "../lib/include/devnames.h"
+#include "../lib/include/pwhash.h"
+#include "../gui/app/zip.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
@@ -912,6 +914,144 @@ static void click_row(struct app *a, int row, int dbl)
     hostwm_settle(&H);
 }
 
+/* ZIP extraction (gui/app/zip.c): a good archive with folders, stored + deflate; hostile archives are refused
+ * without writing outside the target; random damage never crashes; Files extracts next to the archive */
+static uint8_t *zip_fixture(const char *name, size_t *n)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/../zips/%s", g_extra ? g_extra : ".", name);
+    FILE *fp = fopen(path, "rb");
+    *n = 0;
+    if (!fp) { printf("  missing fixture %s\n", path); return NULL; }
+    fseek(fp, 0, SEEK_END); long l = ftell(fp); fseek(fp, 0, SEEK_SET);
+    uint8_t *d = malloc((size_t)l + 1);
+    *n = fread(d, 1, (size_t)l, fp);
+    fclose(fp);
+    return d;
+}
+
+static int zip_try(const char *fixture, const char *dst, struct zip_result *zr)
+{
+    size_t n; uint8_t *d = zip_fixture(fixture, &n);
+    if (!d) return 1;
+    H.fs.mkdir(H.fs.ctx, dst);
+    int r = zip_extract_mem(&H.fs, ra, NULL, d, n, dst, zr);
+    free(d);
+    return r;
+}
+
+static int exists_h(const char *p) { struct fs_stat st; return H.fs.stat(H.fs.ctx, p, &st) == 0; }
+
+static void test_zip(void)
+{
+    fresh(&ntos_theme_light);
+    struct zip_result zr;
+    CHECK(zip_crc32(0, "123456789", 9) == 0xCBF43926u);
+    CHECK(zip_try("good.zip", "/documents/z1", &zr) == 0 && zr.files == 5 && zr.dirs == 1 && !zr.bad[0]);
+    size_t fn; char *f = slurp_h("/documents/z1/readme.txt", &fn);
+    CHECK(f && fn == 17 && !memcmp(f, "hello from a zip\n", 17)); free(f);
+    f = slurp_h("/documents/z1/docs/long.txt", &fn);
+    CHECK(f && fn == 400 * 19 && !memcmp(f + 19 * 399, "NTOS zip test line\n", 19)); free(f);
+    f = slurp_h("/documents/z1/docs/deep/x.bin", &fn);
+    CHECK(f && fn == 2048 && (uint8_t)f[255] == 255 && f[256] == 0); free(f);
+    f = slurp_h("/documents/z1/stored.txt", &fn);
+    CHECK(f && fn == 22 && !memcmp(f, "stored, not compressed", 22)); free(f);
+    CHECK(exists_h("/documents/z1/empty.txt"));
+    CHECK(zip_try("backslash.zip", "/documents/z2", &zr) == 0 && exists_h("/documents/z2/win/path.txt"));
+    /* hostile names: refused, nothing outside the target */
+    CHECK(zip_try("dotdot.zip", "/documents/z3", &zr) == -NTOS_EINVAL && !strcmp(zr.bad, "../evil.txt"));
+    CHECK(!exists_h("/documents/evil.txt"));
+    CHECK(zip_try("absolute.zip", "/documents/z4", &zr) == -NTOS_EINVAL && !exists_h("/etc/evil.txt"));
+    CHECK(zip_try("drive.zip", "/documents/z5", &zr) == -NTOS_EINVAL);
+    /* unsupported and damaged */
+    CHECK(zip_try("encrypted.zip", "/documents/z6", &zr) == -NTOS_ENOSYS);
+    CHECK(zip_try("bzip2.zip", "/documents/z7", &zr) == -NTOS_ENOSYS && !strcmp(zr.bad, "readme.txt"));
+    CHECK(zip_try("badcrc.zip", "/documents/z8", &zr) == -NTOS_EINVAL && !strcmp(zr.bad, "stored.txt"));
+    CHECK(zip_try("liar.zip", "/documents/z9", &zr) == -NTOS_EINVAL && !strcmp(zr.bad, "docs/long.txt"));
+    CHECK(zip_try("truncated.zip", "/documents/za", &zr) == -NTOS_EINVAL);
+    CHECK(zip_try("notazip.zip", "/documents/zb", &zr) == -NTOS_EINVAL);
+    /* random damage: every result is an error code or success, never a crash or a write outside /documents/zf */
+    size_t gn; uint8_t *good = zip_fixture("good.zip", &gn);
+    if (good) {
+        uint32_t seed = 12345;
+        int fails = 0;
+        for (int it = 0; it < 400; it++) {
+            uint8_t *d = malloc(gn);
+            memcpy(d, good, gn);
+            for (int k = 0; k < 1 + it % 6; k++) { seed = seed * 1103515245u + 12345u; d[(seed >> 8) % gn] ^= (uint8_t)(1u << (seed >> 28 & 7)); }
+            size_t len = it % 5 == 4 ? (seed >> 4) % gn : gn;
+            fs_remove_tree(&H.fs, ra, NULL, "/documents/zf");
+            H.fs.mkdir(H.fs.ctx, "/documents/zf");
+            int r = zip_extract_mem(&H.fs, ra, NULL, d, len, "/documents/zf", &zr);
+            if (r < 0) fails++;
+            free(d);
+        }
+        CHECK(fails > 100 && !exists_h("/documents/evil.txt"));
+        free(good);
+    }
+    /* writing: z1 (from good.zip) packed again and read back by the extractor: same files, deflate used */
+    CHECK(zip_create(&H.fs, ra, NULL, "/documents/z1", "/documents/z1.zip", &zr) == 0 && zr.files == 5 && zr.dirs == 3);
+    {
+        size_t zn; char *zd = slurp_h("/documents/z1.zip", &zn);
+        CHECK(zd && zn > 100 && zn < 400 * 19);                          /* long.txt shrank */
+        const char *dump = getenv("NTOS_ZIP_DUMP");                      /* for checking with other zip tools */
+        if (zd && dump) { FILE *df = fopen(dump, "wb"); if (df) { fwrite(zd, 1, zn, df); fclose(df); } }
+        H.fs.mkdir(H.fs.ctx, "/documents/zr");
+        CHECK(zd && zip_extract_mem(&H.fs, ra, NULL, (const uint8_t *)zd, zn, "/documents/zr", &zr) == 0 && zr.files == 5);
+        free(zd);
+        size_t n1, n2; char *f1 = slurp_h("/documents/z1/docs/long.txt", &n1), *f2 = slurp_h("/documents/zr/z1/docs/long.txt", &n2);
+        CHECK(f1 && f2 && n1 == n2 && !memcmp(f1, f2, n1)); free(f1); free(f2);
+        f1 = slurp_h("/documents/z1/docs/deep/x.bin", &n1); f2 = slurp_h("/documents/zr/z1/docs/deep/x.bin", &n2);
+        CHECK(f1 && f2 && n1 == n2 && !memcmp(f1, f2, n1)); free(f1); free(f2);
+        CHECK(exists_h("/documents/zr/z1/empty.txt"));
+    }
+    CHECK(zip_create(&H.fs, ra, NULL, "/documents/z1/readme.txt", "/documents/one.zip", &zr) == 0 && zr.files == 1 && zr.dirs == 0);
+    H.fs.unlink(H.fs.ctx, "/documents/z1.zip"); H.fs.unlink(H.fs.ctx, "/documents/one.zip"); fs_remove_tree(&H.fs, ra, NULL, "/documents/zr");
+    /* Files: double-click extracts into "good", then "good 2"; a hostile archive leaves nothing behind */
+    size_t n; uint8_t *d = zip_fixture("good.zip", &n);
+    CHECK(d && fs_write_file(&H.fs, "/documents/good.zip", d, n) == 0); free(d);
+    d = zip_fixture("dotdot.zip", &n);
+    CHECK(d && fs_write_file(&H.fs, "/documents/bad.zip", d, n) == 0); free(d);
+    for (int k = 0; k < 13; k++) { char p[64]; snprintf(p, sizeof p, "/documents/z%c", "123456789abfz"[k]); fs_remove_tree(&H.fs, ra, NULL, p); }
+    struct app *a = hostwm_launch_app(&H, "files", "/documents");
+    hostwm_settle(&H);
+    for (int round = 0; round < 2; round++) {
+        struct fs_dirent *v; int cnt, row = -1;
+        fs_list_dir(&H.fs, ra, NULL, "/documents", &v, &cnt);
+        for (int i = 0; i < cnt; i++) if (!strcmp(v[i].name, "good.zip")) row = i;
+        free(v);
+        click_row(a, row, 1);
+        hostwm_settle(&H);
+    }
+    CHECK(exists_h("/documents/good/readme.txt") && exists_h("/documents/good 2/docs/deep/x.bin"));
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "Extracted 5 files into good 2"));
+    shot("files_zip");
+    {
+        struct fs_dirent *v; int cnt, row = -1;
+        fs_list_dir(&H.fs, ra, NULL, "/documents", &v, &cnt);
+        for (int i = 0; i < cnt; i++) if (!strcmp(v[i].name, "bad.zip")) row = i;
+        free(v);
+        click_row(a, row, 1);
+        hostwm_settle(&H);
+    }
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG && strstr(a->ov[0].text, "unsafe file name") && strstr(a->ov[0].text, "../evil.txt"));
+    CHECK(!exists_h("/documents/bad") && !exists_h("/documents/evil.txt"));
+    shot("files_zip_bad");
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0);
+    /* Compress to ZIP: the folder "good" -> good.zip exists, so "good 2.zip" */
+    {
+        struct fs_dirent *v; int cnt, row = -1;
+        fs_list_dir(&H.fs, ra, NULL, "/documents", &v, &cnt);
+        for (int i = 0; i < cnt; i++) if (!strcmp(v[i].name, "good")) row = i;
+        free(v);
+        click_row(a, row, 0); hostwm_settle(&H);
+        a->def->command(a, 13); hostwm_settle(&H);                      /* C_COMPRESS */
+        CHECK(exists_h("/documents/good 2.zip") && H.nlog > 0 && strstr(H.logs[H.nlog - 1], "Compressed 5 files into good 2.zip"));
+    }
+    CHECK(hostwm_verify_full(&H) == 0);
+}
+
 static void test_files(void)
 {
     fresh(&ntos_theme_light);
@@ -1324,6 +1464,14 @@ static void test_wallpaper(void)
     for (int i = 0; i < 5; i++) hostwm_step(&H);
     CHECK(H.wall_reads == reads);                                     /* unchanged serial: no reload, no redraw */
     shot("desktop_picture");
+    /* Settings' Picture tile shows the picture: 1536 x 768 cropped to the tile's shape, red left, blue right */
+    app_invalidate(a); hostwm_settle(&H);
+    {
+        int tx, ty;
+        hostwm_app_pos(&H, a, m.x + 4 * 100, m.y + 74 + 128 + 144, &tx, &ty);
+        CHECK((H.screen.pixels[(ty + 20) * H.screen.stride + tx + 10] & 0xFFFFFFu) == 0xFF0000u && (H.screen.pixels[(ty + 20) * H.screen.stride + tx + 78] & 0xFFFFFFu) == 0x0000FFu);
+    }
+    shot("settings_wallpaper_thumb");
 
     /* a small picture is kept at its size and stretched by the shell; the new serial redraws the desktop */
     H.now_ms += 1000;
@@ -1342,6 +1490,95 @@ static void test_wallpaper(void)
     hostwm_settle(&H);
     CHECK(H.sh.wall_style == NTOS_WALL_SHAPES);
     finish();
+}
+
+/* Settings > Lock screen: the password is checked twice, saved as salt + hash (never the text), removed again */
+static void test_lock_settings(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Lock screen");
+    hostwm_settle(&H);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);
+#define LCLICK(x, y) hostwm_app_click(&H, a, (x), (y), NTOS_BTN_LEFT)
+    char salt[64] = "", hash[80] = "", v[16] = "";
+    LCLICK(m.x + 100, m.y + 140 + 10); hostwm_settle(&H);          /* New password */
+    hostwm_type(&H, "fox 42"); hostwm_press(&H, KEY_TAB, 0); hostwm_type(&H, "fox 41\n"); hostwm_settle(&H);
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "hash", hash, sizeof hash) != 0);     /* different: nothing saved */
+    shot("settings_lock_differ");
+    hostwm_type(&H, "fox 42\nfox 42\n"); hostwm_settle(&H);         /* Enter in the first field moves to the second */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "hash", hash, sizeof hash) == 0 && strlen(hash) == 64);
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "salt", salt, sizeof salt) == 0 && strlen(salt) == 32);
+    CHECK(ntos_pw_check(salt, hash, "fox 42") == 1 && ntos_pw_check(salt, hash, "fox 41") == 0);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "lock password set"));
+    CHECK(!strstr(hash, "fox") && !strstr(salt, "fox"));
+    LCLICK(m.x + 20, m.y + 346 + 12); hostwm_settle(&H);           /* Ask for the password when NTOS starts */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "1"));
+    shot("settings_lock");
+    CHECK(hostwm_verify_full(&H) == 0);
+    LCLICK(m.x + 172 + 80, m.y + 268 + 12); hostwm_settle(&H);    /* Remove password */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "hash", hash, sizeof hash) == 0 && hash[0] == 0);
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
+    LCLICK(m.x + 20, m.y + 346 + 12); hostwm_settle(&H);           /* no password: the box cannot be ticked */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
+#undef LCLICK
+}
+
+/* lock screen: Win+L, nothing reaches the apps while locked, wrong / right password, the Shut down sheet's Lock */
+static void test_lock(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", "/documents/notes.txt");
+    hostwm_settle(&H);
+    strcpy(H.lock_pw, "fox 42");
+    hostwm_key(&H, 0x0F, 'l', NTOS_MOD_SUPER, 1); hostwm_key(&H, 0x0F, 'l', NTOS_MOD_SUPER, 0); hostwm_settle(&H);   /* Win+L */
+    CHECK(shell_locked(&H.sh) && wm_focus_id(H.wm) == H.sh.lock_win);
+    size_t tn; int dirty;
+    hostwm_type(&H, "abc"); hostwm_settle(&H);                         /* typed into the password field, not the editor */
+    editor_text(ed, &tn, &dirty, 0, 0);
+    CHECK(!dirty && H.sh.lock_len == 3);
+    hostwm_key(&H, 0x3D, 0, NTOS_MOD_ALT, 1); hostwm_settle(&H);        /* Alt+F4 does not close it */
+    CHECK(shell_locked(&H.sh) && hostwm_find_app(&H, "editor") == ed);
+    int tx, ty;
+    hostwm_app_pos(&H, ed, 40, 40, &tx, &ty);
+    hostwm_click(&H, tx, ty); hostwm_settle(&H);                        /* a click on the editor goes to the lock screen */
+    CHECK(wm_focus_id(H.wm) == H.sh.lock_win);
+    struct app *calc = hostwm_launch_app(&H, "calc", NULL);            /* a new window cannot take the focus either */
+    hostwm_settle(&H);
+    CHECK(calc && wm_focus_id(H.wm) == H.sh.lock_win);
+    hostwm_type(&H, "\n"); hostwm_settle(&H);                           /* "abc": wrong */
+    CHECK(shell_locked(&H.sh) && H.sh.lock_err && H.sh.lock_len == 0 && H.lock_checks == 1);
+    shot("lock_wrong");
+    hostwm_press(&H, NTOS_KEY_PRINTSCREEN, 0); hostwm_settle(&H);     /* every key is the lock screen's while locked */
+    CHECK(H.screenshots == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* a display mode change: the lock screen still covers the whole screen */
+    CHECK(H.env.display_set(H.env.ctx, 800, 600) == 0);
+    hostwm_settle(&H);
+    struct wm_win_info li; wm_window_info(H.wm, H.sh.lock_win, &li);
+    CHECK(li.rect.w == 800 && li.rect.h == 600);
+    CHECK(H.env.display_set(H.env.ctx, 1024, 768) == 0);
+    hostwm_settle(&H);
+    hostwm_type(&H, "fox 42\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh) && H.sh.lock_pw[0] == 0);
+    hostwm_type(&H, "Q"); hostwm_settle(&H);                            /* the focus is back on an app */
+    CHECK(wm_focus_id(H.wm) != 0);
+    /* no password: the sheet's Lock button, then Enter unlocks */
+    H.lock_pw[0] = 0;
+    shell_show_power(&H.sh); hostwm_settle(&H);
+    struct wm_win_info pw; wm_window_info(H.wm, H.sh.power_win, &pw);
+    struct ntos_rect pc = ntos_ui_window_client(&pw.rect);
+    hostwm_click(&H, pc.x + NTOS_SPACE_L + 40, pc.y + 214 - NTOS_SPACE_L - NTOS_CTRL_H / 2); hostwm_settle(&H);
+    CHECK(H.sh.power_win == 0 && shell_locked(&H.sh) && !H.sh.lock_haspw);
+    shot("lock_nopw");
+    hostwm_type(&H, "\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    CHECK(hostwm_verify_full(&H) == 0);
+    strcpy(H.lock_pw, "x");
+    shell_lock(&H.sh); hostwm_settle(&H);
+    shot("lock");
+    hostwm_type(&H, "x\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    H.lock_pw[0] = 0;
 }
 
 /* screenshots: PrtSc goes to the desktop whatever is focused; the PNG writer round-trips through our decoder */
@@ -1397,6 +1634,192 @@ static void test_screenshot(void)
 }
 
 /* Task manager: CPU and memory from the (fake) process list, sorting, End task with confirmation, protected processes */
+/* Calculator: decimal arithmetic (no binary rounding), pocket-calculator order, keys, errors, copy */
+static int calc_is(struct app *a, const char *keys, const char *want)
+{
+    char got[64];
+    hostwm_press(&H, 0x29, 0);                                   /* Escape: C */
+    hostwm_type(&H, keys);
+    hostwm_step(&H);
+    calc_display(a, got, sizeof got);
+    if (strcmp(got, want)) { printf("    calc \"%s\": got \"%s\", want \"%s\"\n", keys, got, want); return 0; }
+    return 1;
+}
+
+static void test_calc(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "calc", NULL);
+    hostwm_settle(&H);
+    CHECK(calc_is(a, "12+7=", "19"));
+    CHECK(calc_is(a, "0.1+0.2=", "0.3"));                         /* decimal: exact */
+    CHECK(calc_is(a, "1/3=", "0.3333333333333333"));
+    CHECK(calc_is(a, "2/3=", "0.6666666666666667"));              /* rounded half up in the last digit */
+    CHECK(calc_is(a, "2+3*4=", "20"));                            /* pocket calculator: left to right */
+    CHECK(calc_is(a, "99999999*99999999=", "9,999,999,800,000,001"));   /* exact 16-digit product */
+    CHECK(calc_is(a, "1234567.5", "1,234,567.5"));                /* while typing */
+    CHECK(calc_is(a, "5-8=", "-3"));
+    CHECK(calc_is(a, "2+3==", "8"));                              /* = again repeats + 3 */
+    CHECK(calc_is(a, "50+10%=", "55"));
+    CHECK(calc_is(a, "50*10%=", "5"));
+    CHECK(calc_is(a, "9r", "3"));                                 /* r = square root key */
+    CHECK(calc_is(a, "2r", "1.414213562373095"));
+    CHECK(calc_is(a, "5/0=", "Cannot divide by zero"));
+    CHECK(calc_is(a, "7", "7"));                                  /* a digit after an error starts afresh */
+    CHECK(calc_is(a, "10000000000*10000000000=", "1e+20"));
+    CHECK(calc_is(a, "0.000001/1000=", "1e-9"));
+    CHECK(calc_is(a, "1.5*2=", "3"));
+    char got[64];
+    hostwm_press(&H, 0x29, 0);
+    hostwm_type(&H, "123");
+    hostwm_press(&H, 0x2A, 0);                                    /* Backspace */
+    hostwm_step(&H);
+    calc_display(a, got, sizeof got);
+    CHECK(!strcmp(got, "12"));
+    hostwm_type(&H, "*1000=");
+    hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 1); hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 0);   /* Ctrl+C: plain number */
+    hostwm_step(&H);
+    char clip[32] = "";
+    size_t cn = H.env.clip->get(H.env.clip->ctx, clip, sizeof clip - 1);
+    clip[cn < sizeof clip ? cn : sizeof clip - 1] = 0;
+    CHECK(!strcmp(clip, "12000"));
+    /* the buttons: 7 x 6 = by mouse */
+    hostwm_press(&H, 0x29, 0);
+    struct ntos_rect m = a->content;
+    int gw = m.w - 16, gh = m.h - 84 - 16, kw = (gw - 12) / 4, kh = (gh - 20) / 6;
+#define KEY(col, row) hostwm_app_click(&H, a, m.x + 8 + (col) * (kw + 4) + kw / 2, m.y + 84 + 8 + (row) * (kh + 4) + kh / 2, NTOS_BTN_LEFT)
+    KEY(0, 2); KEY(3, 2); KEY(2, 3); KEY(3, 5);                   /* 7 × 6 = */
+#undef KEY
+    hostwm_step(&H);
+    calc_display(a, got, sizeof got);
+    CHECK(!strcmp(got, "42"));
+    CHECK(hostwm_verify_full(&H) == 0);
+    shot("calc");
+}
+
+/* Terminal: a shell in a window (host fake shell: echo, clear, spam, exit); history, Ctrl+C, scrolling, close */
+static int term_is(struct app *a, int from_end, const char *want)
+{
+    char got[256];
+    term_line(a, from_end, got, sizeof got);
+    if (strcmp(got, want)) { printf("  terminal line %d: \"%s\", want \"%s\"\n", from_end, got, want); return 0; }
+    return 1;
+}
+
+static void test_term(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "terminal", NULL);
+    hostwm_settle(&H);
+    CHECK(a && H.io.started);
+    CHECK(term_is(a, 1, "NTOS shell - type help") && term_is(a, 0, "ntos:/> "));
+    hostwm_type(&H, "echo hi\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 2, "ntos:/> echo hi") && term_is(a, 1, "hi") && term_is(a, 0, "ntos:/> "));
+    hostwm_type(&H, "nope\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 1, "nope: not found"));
+    hostwm_press(&H, 0x52, 0); hostwm_press(&H, 0x52, 0); hostwm_step(&H);       /* Up twice: "echo hi" */
+    CHECK(term_is(a, 0, "ntos:/> echo hi"));
+    hostwm_press(&H, 0x51, 0); hostwm_step(&H);                                   /* Down: "nope" */
+    CHECK(term_is(a, 0, "ntos:/> nope"));
+    hostwm_press(&H, 0x2A, 0); hostwm_press(&H, 0x2A, 0); hostwm_step(&H);        /* Backspace */
+    CHECK(term_is(a, 0, "ntos:/> no"));
+    hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 1); hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 0);
+    hostwm_settle(&H);                                                            /* Ctrl+C at the prompt: ^C, a fresh prompt */
+    CHECK(term_is(a, 1, "ntos:/> no^C") && term_is(a, 0, "ntos:/> "));
+    /* Ctrl+C with a program running: its process (a child of the shell) is ended */
+    H.procs[H.nprocs] = H.procs[3]; H.procs[H.nprocs].pid = 78; H.procs[H.nprocs].ppid = 77; H.nprocs++;
+    int kills0 = H.proc_kills, lines0 = H.io.lines;
+    hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 1); hostwm_key(&H, 0x06, 'c', NTOS_MOD_CTRL, 0);
+    hostwm_settle(&H);
+    CHECK(H.proc_kills == kills0 + 1 && H.io.lines == lines0);
+    hostwm_type(&H, "\n"); hostwm_settle(&H);
+    hostwm_type(&H, "clear\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 0, "ntos:/> "));
+    char l1[64]; term_line(a, 1, l1, sizeof l1);
+    CHECK(l1[0] == 0);
+    hostwm_type(&H, "spam\n"); hostwm_settle(&H);
+    CHECK(term_is(a, 1, "line 999") && term_is(a, 0, "ntos:/> "));
+    shot("terminal");
+    hostwm_press(&H, 0x4B, 0); hostwm_step(&H);                                   /* PgUp: scrolled back, output stays put */
+    CHECK(hostwm_verify_full(&H) == 0);
+    hostwm_press(&H, 0x4D, 0); hostwm_step(&H);
+    hostwm_type(&H, "exit\n"); hostwm_settle(&H);                                 /* the shell ends: the window closes */
+    CHECK(hostwm_find_app(&H, "terminal") == NULL);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "terminal: shell ended"));
+    CHECK(H.io.stops == 1);
+}
+
+/* Mines: first click safe and opens an area, flags, win by clearing every safe cell, loss on a mine, sizes */
+static void mines_click(struct app *a, int x, int y, int button)
+{
+    int px, py;
+    mines_cell_center(a, x, y, &px, &py);
+    hostwm_app_click(&H, a, px, py, button);
+}
+
+static void test_mines(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "mines", NULL);
+    hostwm_settle(&H);
+    int st, opened, flags, left;
+    for (uint32_t seed = 1; seed <= 20; seed++) {               /* the first click is never a mine, and opens its area */
+        a->def->command(a, 2); hostwm_step(&H);                                      /* Game > Beginner: a new game */
+        mines_seed(a, seed * 7919);
+        mines_click(a, 4, 4, NTOS_BTN_LEFT);
+        mines_info(a, &st, &opened, NULL, NULL);
+        if (st != 1 && st != 2) { CHECK(0); break; }
+        CHECK(opened >= 9);
+    }
+    a->def->command(a, 2); hostwm_step(&H);
+    mines_seed(a, 12345);
+    mines_click(a, 0, 0, NTOS_BTN_LEFT);
+    int mx = -1, my = -1;
+    for (int y = 0; y < 9 && mx < 0; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) < 0) { mx = x; my = y; break; }
+    CHECK(mx >= 0);
+    mines_click(a, mx, my, NTOS_BTN_RIGHT);                     /* mark it */
+    mines_info(a, &st, NULL, &flags, NULL);
+    CHECK(st == 1 && flags == 1);
+    mines_click(a, mx, my, NTOS_BTN_LEFT);                      /* a marked cell cannot be uncovered */
+    mines_info(a, &st, NULL, NULL, NULL);
+    CHECK(st == 1);
+    for (int y = 0; y < 9; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) >= 0) mines_click(a, x, y, NTOS_BTN_LEFT);
+    mines_info(a, &st, NULL, &flags, &left);
+    CHECK(st == 2 && left == 0 && flags == 10);                 /* won: every mine marked */
+    hostwm_step(&H);
+    shot("mines-won");
+    {                                                             /* the first win is the best time, saved per size */
+        char bv[16] = "";
+        CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "new best time"));
+        CHECK(a->env->pref_get(a->env->ctx, "mines", "easy", bv, sizeof bv) == 0 && bv[0] >= '0' && bv[0] <= '9');
+        a->def->command(a, 2); hostwm_step(&H);                   /* the same board again, 100 s slower: no new best */
+        mines_seed(a, 12345);
+        mines_click(a, 0, 0, NTOS_BTN_LEFT);
+        H.now_ms += 100000;
+        for (int y = 0; y < 9; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) >= 0) mines_click(a, x, y, NTOS_BTN_LEFT);
+        mines_info(a, &st, NULL, NULL, NULL);
+        char bv2[16] = "";
+        CHECK(st == 2 && H.nlog > 0 && !strstr(H.logs[H.nlog - 1], "new best"));
+        CHECK(a->env->pref_get(a->env->ctx, "mines", "easy", bv2, sizeof bv2) == 0 && !strcmp(bv, bv2));
+    }
+    a->def->command(a, 2); hostwm_step(&H);                                          /* lose */
+    mines_seed(a, 999);
+    mines_click(a, 8, 8, NTOS_BTN_LEFT);
+    for (int y = 0; y < 9 && mx >= 0; y++) for (int x = 0; x < 9; x++) if (mines_cell(a, x, y) < 0) { mines_click(a, x, y, NTOS_BTN_LEFT); mx = -1; break; }
+    mines_info(a, &st, NULL, NULL, NULL);
+    CHECK(st == 3);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "mines: lost"));
+    hostwm_step(&H);
+    CHECK(hostwm_verify_full(&H) == 0);
+    shot("mines-lost");
+    a->def->command(a, 4); hostwm_step(&H);                                          /* Expert: 30 x 16 */
+    mines_seed(a, 4242);
+    mines_click(a, 29, 15, NTOS_BTN_LEFT);
+    mines_info(a, &st, &opened, NULL, &left);
+    CHECK((st == 1 || st == 2) && opened >= 4 && opened + left == 30 * 16 - 99);
+    CHECK(hostwm_verify_full(&H) == 0);
+}
+
 static void test_taskmgr(void)
 {
     fresh(&ntos_theme_light);
@@ -1465,6 +1888,14 @@ static void test_settings_display(void)
     hostwm_app_click(&H, a, DM(3), NTOS_BTN_LEFT);                                   /* 1280 x 720 */
     hostwm_settle(&H);
     CHECK(H.disp_sets == 1 && H.screen.width == 1280 && H.screen.height == 720);
+    CHECK(a->nov == 1 && strstr(a->ov[0].text, "Keep this resolution?") && strstr(a->ov[0].text, "1024 x 768 in 15 seconds"));
+    shot("settings_display_keep");
+    H.now_ms += 3000; hostwm_settle(&H);                                              /* the countdown runs (settle adds 0.7 s each: 4.4 s gone) */
+    CHECK(a->nov == 1 && strstr(a->ov[0].text, "in 11 seconds"));
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);                                /* Keep */
+    CHECK(a->nov == 0 && H.screen.width == 1280);
+    H.now_ms += 20000; hostwm_settle(&H);
+    CHECK(H.disp_sets == 1 && H.screen.width == 1280);                                /* kept: no revert later */
     CHECK(H.sh.w == 1280 && H.sh.h == 720);                                           /* the shell moved its taskbar */
     struct ntos_screen_info si;
     wm_screen_info(H.wm, &si);
@@ -1474,6 +1905,7 @@ static void test_settings_display(void)
     hostwm_app_click(&H, a, DM(0), NTOS_BTN_LEFT);                                   /* 1920 x 1080: bigger */
     hostwm_settle(&H);
     CHECK(H.disp_sets == 2 && H.screen.width == 1920 && H.sh.w == 1920);
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
     my = a->content.y + 20;
     hostwm_app_click(&H, a, DM(5), NTOS_BTN_LEFT);                                   /* 800 x 600: the window must stay on screen */
@@ -1481,6 +1913,15 @@ static void test_settings_display(void)
     CHECK(H.screen.width == 800 && H.screen.height == 600);
     struct wm_win_info wi;
     CHECK(wm_window_info(H.wm, a->win, &wi) == 0 && wi.rect.x >= 0 && wi.rect.y >= 0 && wi.rect.x + wi.rect.w <= 800 && wi.rect.y + wi.rect.h <= 600);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+    H.now_ms += 16000; hostwm_settle(&H);                                             /* no answer: back to 1920 x 1080 by itself */
+    CHECK(a->nov == 0 && H.disp_sets == 4 && H.screen.width == 1920 && H.screen.height == 1080);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "display mode reverted"));
+    my = a->content.y + 20;
+    hostwm_app_click(&H, a, DM(3), NTOS_BTN_LEFT); hostwm_settle(&H);                /* 1280 x 720, then "Go back" (Esc) */
+    CHECK(H.screen.width == 1280 && a->nov == 1);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && H.screen.width == 1920 && H.disp_sets == 6);
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
     #undef DM
     hostwm_shutdown(&H);
@@ -1496,6 +1937,32 @@ static void test_settings_display(void)
 }
 
 /* lib/prefs.c: key=value settings files */
+/* lib/pwhash.c: SHA-256 known answers (FIPS 180-4 examples), the iterated password hash */
+static void hexs(const uint8_t *d, char *o) { for (int i = 0; i < 32; i++) sprintf(o + 2 * i, "%02x", d[i]); }
+static void test_pwhash(void)
+{
+    uint8_t d[32]; char h[65];
+    ntos_sha256("abc", 3, d); hexs(d, h);
+    CHECK(!strcmp(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    ntos_sha256("", 0, d); hexs(d, h);
+    CHECK(!strcmp(h, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    const char *m = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    ntos_sha256(m, strlen(m), d); hexs(d, h);
+    CHECK(!strcmp(h, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    static char mil[1000000]; memset(mil, 'a', sizeof mil);
+    ntos_sha256(mil, sizeof mil, d); hexs(d, h);
+    CHECK(!strcmp(h, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    char a[65], b[65];
+    ntos_pw_hash("00112233445566778899aabbccddeeff", "fox 42", a);
+    ntos_pw_hash("00112233445566778899aabbccddeeff", "fox 43", b);
+    CHECK(strlen(a) == 64 && strcmp(a, b));
+    ntos_pw_hash("ffeeddccbbaa99887766554433221100", "fox 42", b);
+    CHECK(strcmp(a, b));                                              /* the salt matters */
+    CHECK(ntos_pw_check("00112233445566778899aabbccddeeff", a, "fox 42") == 1);
+    CHECK(ntos_pw_check("00112233445566778899aabbccddeeff", a, "fox 4") == 0);
+    CHECK(ntos_pw_check("00112233445566778899aabbccddeeff", "abc", "fox 42") == 0);
+}
+
 static void test_prefs(void)
 {
     char t[128] = "# NTOS\ntheme = dark\nclock=24\n";
@@ -1629,6 +2096,22 @@ static void test_settings_time_mouse(void)
     CHECK(H.icfg.left_handed == 1 && H.icfg.natural_scroll == 1 && H.icfg.accel == 0);
     CHECK(H.env.pref_get(&H, "mouse", "left", v, sizeof v) == 0 && !strcmp(v, "1"));
     CHECK(H.env.pref_get(&H, "mouse", "accel", v, sizeof v) == 0 && !strcmp(v, "0"));
+    hostwm_app_click(&H, a, mx + 320, my + 330 + 12, NTOS_BTN_LEFT);                     /* double-click: Fast end = 200 ms */
+    hostwm_settle(&H);
+    CHECK(H.icfg.dblclick_ms == 200 && a->dbl_ms == 200);
+    CHECK(H.env.pref_get(&H, "mouse", "dblclick", v, sizeof v) == 0 && !strcmp(v, "200"));
+    hostwm_app_click(&H, a, mx, my + 330 + 12, NTOS_BTN_LEFT);                           /* Slow end = 900 ms */
+    hostwm_settle(&H);
+    CHECK(H.icfg.dblclick_ms == 900 && H.icfg.speed == 10);                              /* the other settings are kept */
+    int nlog0 = H.nlog;
+    hostwm_app_click(&H, a, mx + 320 + 24 + 60, my + 300 + 30, NTOS_BTN_LEFT);           /* test box: one click... */
+    H.now_ms += 1000;
+    hostwm_app_click(&H, a, mx + 320 + 24 + 60, my + 300 + 30, NTOS_BTN_LEFT);           /* ...too slow for 900 ms */
+    CHECK(H.nlog == nlog0);
+    H.now_ms += 300;
+    hostwm_app_click(&H, a, mx + 320 + 24 + 60, my + 300 + 30, NTOS_BTN_LEFT);           /* a real double-click */
+    hostwm_step(&H);
+    CHECK(H.nlog == nlog0 + 1 && strstr(H.logs[H.nlog - 1], "double-click test ok"));
     CHECK(hostwm_verify_full(&H) == 0);
     shot("settings-mouse");
     /* Storage: where settings go, Save now */
@@ -2400,11 +2883,12 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 10 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
-          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "claude-gui") &&
-          !strcmp(shell_apps[7].id, "video") && !strcmp(shell_apps[8].id, "about") && !strcmp(shell_apps[9].id, "power"));
+    CHECK(shell_app_count == 13 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "terminal") && !strcmp(shell_apps[5].id, "settings") && !strcmp(shell_apps[6].id, "taskmgr") &&
+          !strcmp(shell_apps[7].id, "calc") && !strcmp(shell_apps[8].id, "mines") && !strcmp(shell_apps[9].id, "claude-gui") &&
+          !strcmp(shell_apps[10].id, "video") && !strcmp(shell_apps[11].id, "about") && !strcmp(shell_apps[12].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
-    static const char *const ids[] = { "files", "editor", "imgview", "settings" };
+    static const char *const ids[] = { "files", "editor", "imgview", "terminal" };
     for (int i = 0; i < 4; i++) {
         hostwm_click(&H, sx, sy); hostwm_settle(&H);
         CHECK(H.sh.menu != 0);
@@ -2958,13 +3442,20 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_editor();
     test_imgview();
     test_files();
+    test_zip();
     test_settings();
     test_wallpaper();
     test_screenshot();
+    test_lock();
+    test_lock_settings();
     test_taskmgr();
+    test_calc();
+    test_mines();
+    test_term();
     test_netconf();
     test_settings_display();
     test_prefs();
+    test_pwhash();
     test_sntp();
     test_dst();
     test_settings_time_mouse();

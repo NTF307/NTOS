@@ -5,8 +5,9 @@
 #include <string.h>
 #include "../../gui/app/apps.h"
 #include "../../gui/icons.h"
+#include "../../gui/app/zip.h"
 
-enum { C_OPEN = 1, C_UP, C_NEWDIR, C_RENAME, C_DELETE, C_COPY, C_PASTE, C_REFRESH, C_CLOSE, C_PC, C_CUT };
+enum { C_OPEN = 1, C_UP, C_NEWDIR, C_RENAME, C_DELETE, C_COPY, C_PASTE, C_REFRESH, C_CLOSE, C_PC, C_CUT, C_EXTRACT, C_COMPRESS };
 enum { D_NEWDIR = 1, D_RENAME, D_DELETE, D_ERROR };
 
 #define TOOL_H 44
@@ -44,7 +45,11 @@ static const struct app_menu_item VIEW_ITEMS[] = {
 static const struct app_menu MENUS[] = { { "File", FILE_ITEMS, 6 }, { "Edit", EDIT_ITEMS, 3 }, { "View", VIEW_ITEMS, 3 } };
 static const struct app_menu_item CTX_ITEM[] = {
     { "Open", 0, C_OPEN, 0, 0 }, { "Rename", "F2", C_RENAME, 0, 0 }, { "Cut", "Ctrl+X", C_CUT, 0, 0 }, { "Copy", "Ctrl+C", C_COPY, 0, 0 },
-    { "Delete", "Delete", C_DELETE, 0, 0 },
+    { "Delete", "Delete", C_DELETE, 0, 0 }, { "Compress to ZIP", 0, C_COMPRESS, 0, 0 },
+};
+static const struct app_menu_item CTX_ZIP[] = {
+    { "Extract here", "Enter", C_EXTRACT, 0, 0 }, { "Rename", "F2", C_RENAME, 0, 0 }, { "Cut", "Ctrl+X", C_CUT, 0, 0 },
+    { "Copy", "Ctrl+C", C_COPY, 0, 0 }, { "Delete", "Delete", C_DELETE, 0, 0 },
 };
 static const struct app_menu_item CTX_BG[] = {
     { "New Folder", 0, C_NEWDIR, 0, 0 }, { "Paste", "Ctrl+V", C_PASTE, 0, 0 }, { "Refresh", "F5", C_REFRESH, 0, 0 },
@@ -142,6 +147,83 @@ static void select_row(struct app *a, int i)
 
 static int full_path(struct fl *f, const char *name, char *out, size_t cap) { return fs_join(out, cap, f->dir, name); }
 
+/* a .zip: its files go into a new folder next to it, named after it ("photos.zip" -> "photos", "photos 2", ...);
+ * on any error the half-made folder is removed again */
+static void extract_entry(struct app *a, int i)
+{
+    struct fl *f = FL(a);
+    if (f->pc || i < 0 || i >= f->n || ro(f)) return;
+    char src[FS_PATH_MAX], stem[FS_NAME_MAX], name[FS_NAME_MAX], dst[FS_PATH_MAX];
+    if (full_path(f, f->ents[i].name, src, sizeof src)) return;
+    app_copy(stem, sizeof stem, f->ents[i].name);
+    stem[sizeof stem - 1] = 0;
+    size_t sl = strlen(stem);
+    if (sl > 4 && fs_ext_is(stem, "zip")) stem[sl - 4] = 0;
+    for (char *p = stem; *p; p++) if (*p == '.') *p = '_';        /* fs_unique_name would split at a dot */
+    int r = fs_unique_name(a->env->fs, f->dir, stem, "", name, sizeof name);
+    if (r < 0 || fs_join(dst, sizeof dst, f->dir, name)) { error_box(a, "Could not extract.", r < 0 ? r : -NTOS_EINVAL); return; }
+    if ((r = a->env->fs->mkdir(a->env->fs->ctx, dst)) < 0) { error_box(a, "Could not extract.", r); return; }
+    say(f, "Extracting...");
+    struct zip_result zr;
+    r = zip_extract(a->env->fs, a->env->realloc, a->env->ctx, src, dst, &zr);
+    if (r < 0) {
+        fs_remove_tree(a->env->fs, a->env->realloc, a->env->ctx, dst);
+        char msg[APP_RESULT_TEXT];
+        app_copy(msg, sizeof msg, r == -NTOS_ENOSYS ? "This archive uses a feature NTOS cannot open (encryption, ZIP64 or another compression)."
+                                  : r == -NTOS_EINVAL ? "The archive is damaged or contains an unsafe file name."
+                                  : r == -NTOS_ENOSPC ? "The archive is too big to extract here." : "Could not extract the archive.");
+        if (zr.bad[0] && (r == -NTOS_EINVAL || r == -NTOS_ENOSYS)) { app_cat(msg, sizeof msg, "\nAt: "); app_cat(msg, sizeof msg, zr.bad); }
+        else if (r != -NTOS_ENOSYS && r != -NTOS_EINVAL && r != -NTOS_ENOSPC) { app_cat(msg, sizeof msg, "\n"); app_cat(msg, sizeof msg, app_err_text(r)); }
+        app_msgbox(a, D_ERROR, "Extract", msg, "OK", 0, 0);
+        char keep[FS_NAME_MAX];
+        app_copy(keep, sizeof keep, f->ents[i].name);              /* load_dir frees the list */
+        load_dir(a, f->dir, keep);
+        say(f, "Nothing was extracted");
+        return;
+    }
+    load_dir(a, f->dir, name);
+    select_row(a, f->sel);
+    char st[96];
+    app_copy(st, sizeof st, "Extracted ");
+    app_cat_u(st, sizeof st, (unsigned)zr.files);
+    app_cat(st, sizeof st, zr.files == 1 ? " file into " : " files into ");
+    app_cat(st, sizeof st, name);
+    say(f, st);
+    if (a->env->log) { char l[128]; app_copy(l, sizeof l, "NTOS: files: "); app_cat(l, sizeof l, st); a->env->log(a->env->ctx, l); }
+}
+
+/* a file or folder -> "name.zip" next to it ("name 2.zip" if that exists) */
+static void compress_entry(struct app *a, int i)
+{
+    struct fl *f = FL(a);
+    if (f->pc || i < 0 || i >= f->n || ro(f)) return;
+    char src[FS_PATH_MAX], base[FS_NAME_MAX], name[FS_NAME_MAX], dst[FS_PATH_MAX];
+    if (full_path(f, f->ents[i].name, src, sizeof src)) return;
+    app_copy(base, sizeof base, f->ents[i].name);
+    base[sizeof base - 6] = 0;
+    if (!f->ents[i].st.is_dir) { char *dot = strrchr(base, '.'); if (dot && dot != base) *dot = 0; }
+    for (char *p = base; *p; p++) if (*p == '.') *p = '_';
+    app_cat(base, sizeof base, ".zip");
+    int r = fs_unique_name(a->env->fs, f->dir, base, "", name, sizeof name);
+    if (r < 0 || fs_join(dst, sizeof dst, f->dir, name)) { error_box(a, "Could not compress.", r < 0 ? r : -NTOS_EINVAL); return; }
+    struct zip_result zr;
+    r = zip_create(a->env->fs, a->env->realloc, a->env->ctx, src, dst, &zr);
+    if (r < 0) {
+        a->env->fs->unlink(a->env->fs->ctx, dst);
+        error_box(a, r == -NTOS_ENOSPC ? "Too much to put in one ZIP archive." : "Could not compress.", r);
+        return;
+    }
+    load_dir(a, f->dir, name);
+    select_row(a, f->sel);
+    char st[96];
+    app_copy(st, sizeof st, "Compressed ");
+    app_cat_u(st, sizeof st, (unsigned)zr.files);
+    app_cat(st, sizeof st, zr.files == 1 ? " file into " : " files into ");
+    app_cat(st, sizeof st, name);
+    say(f, st);
+    if (a->env->log) { char l[128]; app_copy(l, sizeof l, "NTOS: files: "); app_cat(l, sizeof l, st); a->env->log(a->env->ctx, l); }
+}
+
 static void open_entry(struct app *a, int i)
 {
     struct fl *f = FL(a);
@@ -150,6 +232,7 @@ static void open_entry(struct app *a, int i)
     if (f->pc) { app_copy(path, sizeof path, f->drv[i].path); load_dir(a, path, NULL); return; }
     if (full_path(f, f->ents[i].name, path, sizeof path)) return;
     if (f->ents[i].st.is_dir) { load_dir(a, path, NULL); return; }
+    if (fs_ext_is(f->ents[i].name, "zip")) { extract_entry(a, i); return; }
     const char *app = app_for_file(f->ents[i].name);
     if (!app) { app_msgbox(a, D_ERROR, "Files", "No application is available for this type of file.", "OK", 0, 0); return; }
     if (a->env->launch) a->env->launch(a->env->ctx, app, path);
@@ -202,6 +285,8 @@ static void command(struct app *a, int cmd)
     switch (cmd) {
     case C_OPEN: if (f->pc ? f->sel >= 0 : e != NULL) open_entry(a, f->sel); break;
     case C_PC: load_pc(a); break;
+    case C_EXTRACT: if (e) extract_entry(a, f->sel); break;
+    case C_COMPRESS: if (e) compress_entry(a, f->sel); break;
     case C_UP: {
         char up[FS_PATH_MAX];
         if (f->pc) break;
@@ -252,6 +337,8 @@ static unsigned cmd_state(struct app *a, int cmd)
     int has = f->sel >= 0 && f->sel < f->n;
     switch (cmd) {
     case C_OPEN: return has ? 0 : APP_CMD_DISABLED;
+    case C_EXTRACT: return has && !ro(f) && fs_ext_is(f->ents[f->sel].name, "zip") ? 0 : APP_CMD_DISABLED;
+    case C_COMPRESS: return has && !f->pc && !ro(f) ? 0 : APP_CMD_DISABLED;
     case C_COPY: return has && !f->pc ? 0 : APP_CMD_DISABLED;
     case C_CUT: case C_RENAME: case C_DELETE: return has && !ro(f) ? 0 : APP_CMD_DISABLED;
     case C_NEWDIR: return ro(f) ? APP_CMD_DISABLED : 0;
@@ -460,13 +547,14 @@ static int event(struct app *a, const struct ntos_event *e)
             if (e->button == NTOS_BTN_LEFT) {
                 f->sel = i;
                 if (i >= 0) {
-                    int dbl = i == f->last_click_row && a->now - f->last_click_ms < 450;
+                    int dbl = i == f->last_click_row && a->now - f->last_click_ms <= (uint64_t)a->dbl_ms;
                     f->last_click_row = i; f->last_click_ms = a->now;
                     if (dbl) { open_entry(a, i); f->last_click_row = -1; }
                 }
             } else if (e->button == NTOS_BTN_RIGHT) {
                 f->sel = i;
-                if (f->pc) { /* no menu on drives */ } else if (i >= 0) app_popup_menu(a, e->x, e->y, CTX_ITEM, 5); else app_popup_menu(a, e->x, e->y, CTX_BG, 3);
+                if (f->pc) { /* no menu on drives */ } else if (i >= 0 && fs_ext_is(f->ents[i].name, "zip")) app_popup_menu(a, e->x, e->y, CTX_ZIP, 5);
+                else if (i >= 0) app_popup_menu(a, e->x, e->y, CTX_ITEM, 6); else app_popup_menu(a, e->x, e->y, CTX_BG, 3);
             }
             return 1;
         }

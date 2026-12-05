@@ -9,3 +9,4 @@ gui/about.c
 gui/shell/shell.c
 lib/u/wmclient.c
 gui/image/pngenc.c
+lib/pwhash.c
