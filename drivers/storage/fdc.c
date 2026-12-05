@@ -32,6 +32,7 @@ struct fdd {
     int unit, cyl, motor;
     int empty;                      /* no disk in the drive (last probe) */
     int stale;                      /* the disk changed: refuse I/O until ack_change */
+    int unreported;                 /* ... and a transfer noticed it before changed() did: changed() still has to report it */
     int wp;
     uint64_t probe_at;              /* empty drive: next probe */
 };
@@ -166,7 +167,7 @@ static int run(struct fdd *f, uint64_t lba, uint32_t n, uint8_t *data, int write
     cur = f;
     if (f->stale || f->empty) return -1;
     motor_on();
-    if (inb(DIR_R) & 0x80) { f->stale = 1; return -1; }                      /* the disk was changed behind our back */
+    if (inb(DIR_R) & 0x80) { f->stale = f->unreported = 1; return -1; }                      /* the disk was changed behind our back */
     while (n) {
         int cyl = (int)(lba / (SPT * HEADS)), head = (int)(lba / SPT) % HEADS, s = (int)(lba % SPT);
         int c = SPT - s < (int)n ? SPT - s : (int)n;
@@ -204,14 +205,17 @@ static int fd_changed(struct blkdev *b)
 {
     struct fdd *f = b->drv;
     cur = f;
-    if (f->stale) return 0;                                                  /* already reported, waiting for ack_change */
+    if (f->stale && !f->unreported) return 0;                                /* already reported, waiting for ack_change */
     select_cur();
     int line = dsk_line();
-    if (!line && !f->empty) return 0;                                        /* same disk */
-    if (f->empty && time_ms() < f->probe_at) return 0;
-    if (!line) {                                                             /* the line is clear but we thought it empty */
-        f->empty = 0; f->stale = 1; return 1;
+    if (!f->unreported) {
+        if (!line && !f->empty) return 0;                                    /* same disk */
+        if (f->empty && time_ms() < f->probe_at) return 0;
+        if (!line) {                                                         /* the line is clear but we thought it empty */
+            f->empty = 0; f->stale = 1; return 1;
+        }
     }
+    f->unreported = 0;
     motor_on();
     cur->cyl = -1;
     int ok = recalibrate() == 0 && seek(1) == 0;
@@ -226,6 +230,15 @@ static int fd_changed(struct blkdev *b)
     }
     f->empty = 0; f->blk.nomedia = 0; f->stale = 1;
     return 1;
+}
+
+/* panic dump: another CPU may have been in the middle of a command; start from a reset controller */
+static int fd_panic_prep(struct blkdev *b)
+{
+    struct fdd *f = b->drv;
+    if (f->stale || f->empty) return -1;
+    cur = f;
+    return reset();
 }
 
 static void fd_ack(struct blkdev *b)
@@ -261,6 +274,7 @@ static void probe_drive(int u)
     f->blk.nsect = NSECT; f->blk.removable = 1; f->blk.slow = 1; f->blk.ro = (uint8_t)wp; f->blk.nomedia = (uint8_t)f->empty;
     f->blk.read = fd_read; f->blk.write = wp ? 0 : fd_write; f->blk.flush = fd_flush;
     f->blk.changed = fd_changed; f->blk.ack_change = fd_ack;
+    f->blk.panic_ok = 1; f->blk.panic_prep = fd_panic_prep;       /* polled, no locks (the DMA bounce buffer is ours alone) */
     blk_register(&f->blk);
 }
 

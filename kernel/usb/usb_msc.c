@@ -105,15 +105,37 @@ static struct mutex pool_mx = MUTEX_INIT;      /* slot allocation / release, and
 static int poller_started;
 
 /* 0 = ok, -1 error/timeout, -2 gone, -3 stall (endpoint recovered) */
+/* Panic dump (blkdev.panic_prep): interrupts are off and the other CPUs are stopped, so nothing may sleep or wait for a lock. Transfers
+ * are polled without the pipe bookkeeping of usb_bulk(), and the per-device mutex is not taken. */
+static volatile int panic_mode;
+
+static int panic_bulk(struct msc *m, int out, paddr_t buf, uint32_t len, uint32_t *actual, uint32_t timeout_ms)
+{
+    struct usb_pipe *p = out ? m->out : m->in;
+    struct usb_dev *d = p->dev;
+    p->sync_done = 0;
+    if (usb_submit(p, buf, len) < 0) return -1;
+    uint64_t t0 = time_ms();
+    for (;;) {
+        d->hc->ops->poll(d->hc);
+        if (p->sync_done) break;
+        if (time_ms() - t0 > timeout_ms) return -1;
+        udelay(20);
+    }
+    if (p->sync_status == USB_OK) { if (actual) *actual = p->sync_len; return 0; }
+    return p->sync_status == USB_ESTALL ? -3 : -1;
+}
+
 static int msc_bulk(struct msc *m, int out, paddr_t buf, uint32_t len, uint32_t *actual, uint32_t timeout_ms)
 {
     if (m->gone) return -2;
+    if (panic_mode) return panic_bulk(m, out, buf, len, actual, timeout_ms);
     return usb_bulk(out ? m->out : m->in, buf, len, actual, timeout_ms);
 }
 
 static void msc_reset_recovery(struct msc *m)
 {
-    if (m->gone) return;
+    if (m->gone || panic_mode) return;
     usb_control(m->d, 0x21, 0xFF, 0, m->iface, 0, 0);                            /* Bulk-Only Mass Storage Reset */
     usb_pipe_reset(m->in);
     usb_control(m->d, 0x02, 1, 0, m->in->ep.addr, 0, 0);
@@ -205,7 +227,7 @@ static int msc_rw(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, int wri
     struct msc *m = lu->m;
     uint8_t *p = buf;
     uint32_t per = 1u << lu->shift, bsz = 512u * per;
-    mutex_lock(&m->mx);
+    if (!panic_mode) mutex_lock(&m->mx);
     int rc = 0;
     while (n && !rc) {
         uint32_t sub = (uint32_t)(lba & (per - 1));                              /* 512-byte sectors into the first block */
@@ -224,8 +246,16 @@ static int msc_rw(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, int wri
         }
         p += (size_t)c * 512; lba += c; n -= c;
     }
-    mutex_unlock(&m->mx);
+    if (!panic_mode) mutex_unlock(&m->mx);
     return rc;
+}
+
+static int msc_panic_prep(struct blkdev *b)
+{
+    struct msc_lun *lu = b->drv;
+    if (lu->m->gone || lu->absent || !lu->m->buf) return -1;
+    panic_mode = 1;
+    return 0;
 }
 
 static int msc_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf) { return msc_rw(b, lba, n, buf, 0); }
@@ -330,6 +360,7 @@ static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
     lu->blk.nsect = blocks << lu->shift;
     lu->blk.removable = 1;
     lu->blk.read = msc_read; lu->blk.write = msc_write; lu->blk.flush = msc_flush; lu->blk.eject = msc_eject;
+    lu->blk.panic_ok = 1; lu->blk.panic_prep = msc_panic_prep;
     int idx = (int)(m - msc_pool);
     int k = 0;
     lu->blk.name[k++] = 'u'; lu->blk.name[k++] = 's'; lu->blk.name[k++] = 'b'; lu->blk.name[k++] = (char)('0' + idx);

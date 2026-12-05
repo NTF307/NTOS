@@ -1335,12 +1335,30 @@ def main():
             addon.write_bytes(mkfat.make({"HELLO.TXT": b"hello-from-addon"}, fat=12, sectors=2880, spc=1, label="ADDON"))
             fimg = Path(tmp) / "ntos-floppytest.img"
             with_cmdline(IMG, "console=1 disktest=floppy", fimg)
-            text, err = boot("bios-hdd", fimg, 2, a.timeout or 100, tmp, lambda t: "floppytest ok" in t or "PANIC" in t, a.verbose, "floppy-b",
+            text, err = boot("bios-hdd", fimg, 2, a.timeout or 100, tmp, lambda t: "floppytest readonly" in t or "PANIC" in t, a.verbose, "floppy-b",
                              extra=["-drive", f"if=floppy,index=1,format=raw,file={addon},snapshot=on"])
-            ok = "NTOS: floppytest ok 1 'hello-from-addon'" in text and "NTOS: disk: /disk = " in text
-            report("floppy B: at /floppy bios-hdd", ok, "data floppy in drive B mounted at /floppy, HELLO.TXT readable" if ok else "no floppytest ok / no /floppy mount", text, err)
+            ok = "NTOS: floppytest ok 1 'hello-from-addon'" in text and "NTOS: disk: /disk = " in text and "floppytest readonly=1" in text
+            report("floppy B: at /floppy bios-hdd", ok, "data floppy in drive B mounted at /floppy (read-only: a write is refused), HELLO.TXT readable" if ok else "no floppytest ok / no /floppy mount", text, err)
+            addon_rw = Path(tmp) / "addon-rw.img"
+            addon_rw.write_bytes(addon.read_bytes())
+            rimg = Path(tmp) / "ntos-floppyrw.img"
+            with_cmdline(IMG, "console=1 disktest=floppy floppyrw=1", rimg)
+            import fatcheck
+            SNAPSHOT = "off"
+            try:
+                text, err = boot("bios-hdd", rimg, 2, a.timeout or 150, tmp, lambda t: "floppytest wrote" in t or "PANIC" in t, a.verbose, "floppy-rw",
+                                 extra=["-drive", f"if=floppy,index=1,format=raw,file={addon_rw},snapshot=off"], stall=120)
+                time.sleep(0.5)
+            finally:
+                SNAPSHOT = "on"
+            errs, tree, _ = fatcheck.check(addon_rw.read_bytes(), strict=False)
+            wrote = next((v for k, v in tree.items() if k.upper() == "WROTE.TXT"), b"")
+            hello = next((v for k, v in tree.items() if k.upper() == "HELLO.TXT"), b"")
+            ok = "floppytest wrote 0" in text and wrote == b"written-by-ntos" and hello == b"hello-from-addon" and not errs
+            report("floppy B: writable bios-hdd", ok, "floppyrw=1: a file written to /floppy and synced is on the add-on disk, fatcheck clean, old file intact" if ok else
+                   f"wrote={wrote!r} hello={hello!r} fatcheck={errs[:2]} | {[l for l in text.splitlines() if 'floppytest' in l]}", text, err)
             bootcopy = Path(tmp) / "ntos-floppyswap.img"
-            with_cmdline(IMG, "console=1 disktest=floppy", bootcopy)
+            with_cmdline(IMG, "console=1 disktest=floppy floppyburst", bootcopy)
             keep = Path(tmp) / "ntos-floppyswap-keep.img"
             keep.write_bytes(bootcopy.read_bytes())
 
@@ -1355,7 +1373,7 @@ def main():
                              "floppy-swap", script=(r"NTOS: persist: /config", swap_script), stall=300)
             need = [("NTOS: disk: the boot floppy was taken out", "swap seen"), ("NTOS: floppytest ok 1 'hello-from-addon'", "/floppy/HELLO.TXT readable after the swap"),
                     ("floppytest away pending=", "a save was queued while away"), ("addon-clean=1", "nothing written to the add-on disk"),
-                    ("NTOS: disk: the boot floppy is back", "boot floppy recognised"), ("floppytest restored pending=0", "queued /config save reached /disk")]
+                    ("NTOS: disk: the boot floppy is back", "boot floppy recognised"), ("floppytest burst=8", "all 8 queued saves (one of them in flight at the swap) reached /disk"), ("floppytest restored pending=0", "queued /config save reached /disk")]
             missing = [w for s, w in need if s not in text]
             m_pend = re.search(r"floppytest away pending=(\d+)", text)
             if m_pend and int(m_pend.group(1)) == 0: missing.append("pending count was 0 while away")
@@ -1420,21 +1438,22 @@ def main():
                 report(f"log=disk {kind}", ok, info, t1 + t2, e1 + e2)
         if want("panicdump"):                    # log=disk + a kernel panic: the panic handler writes the log tail into /disk/PANIC.LOG
             import fatcheck
-            for kind in ("bios-hdd", "bios-q35", "bios-nvme"):
+            for kind in ("bios-hdd", "bios-q35", "bios-nvme", "bios-floppy", "bios-usb", "uefi-usb"):    # the floppy and USB sticks too (polled FDC / xHCI writes)
                 pimg = Path(tmp) / f"ntos-pdump-{kind}.img"
-                with_cmdline(IMG, "log=disk latepanic=1", pimg)
+                with_cmdline(IMG, "console=1 log=disk latepanic=1", pimg)
                 SNAPSHOT = "off"
                 try:
-                    text, err = boot(kind, pimg, 2, a.timeout or 120, tmp, lambda t: "system halted" in t and "panic log saved" in t or "panic dump write failed" in t,
-                                     a.verbose, f"pdump-{kind}")
+                    text, err = boot(kind, pimg, 2, a.timeout or (900 if kind == "bios-floppy" else 180), tmp, lambda t: "system halted" in t and "panic log saved" in t or "panic dump write failed" in t,
+                                     a.verbose, f"pdump-{kind}", stall=300 if kind == "bios-floppy" else None)
                     time.sleep(0.5)
                     errs, tree, _ = fatcheck.check(pimg.read_bytes(), strict=False)
                 finally:
                     SNAPSHOT = "on"
                 pl = next((v for k, v in tree.items() if k.upper() == "PANIC.LOG"), b"").decode("utf-8", "replace")
                 lt = next((v for k, v in tree.items() if k.upper() == "LOG.TXT"), b"").decode("utf-8", "replace")
-                need = ["NTOS: PANIC: page fault", "stack trace:", "system halted"]
+                need = ["NTOS: PANIC: page fault", "stack trace:", "system halted", "--- screen ---"]
                 miss = [n for n in need if n not in pl]
+                if "log saved to disk (PANIC.LOG)" not in text: miss.append("panic screen line 'log saved to disk'")
                 ok = not errs and not miss
                 ok = bool(ok) and "armed" in text
                 info = (f"panic at boot: PANIC.LOG holds the last {len(pl.rstrip(chr(0)))} bytes of log incl. the register dump and 'system halted' (LOG.TXT has {len(lt)}); fatcheck clean") if ok else                        f"PANIC.LOG missing {miss} | armed={'armed' in text} | fatcheck {errs[:2]} | tail: {pl.rstrip(chr(0))[-120:]!r}"

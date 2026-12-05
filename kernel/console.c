@@ -38,6 +38,22 @@ static void draw_cell(uint32_t col, uint32_t row, uint8_t c, int cursor)
     fb_cell(col * cw, row * ch, cw, ch, cov, fg, bg);
 }
 
+/* The text on the screen, rows joined by newlines, trailing blanks cut. Lock-free (panic dump); 0 when the text console is not on. */
+size_t console_screen_text(char *out, size_t max)
+{
+    if (!con_on || !cells || !max) return 0;
+    size_t n = 0;
+    for (uint32_t r = 0; r < rows; r++) {
+        uint32_t e = cols;
+        while (e && (cells[r * cols + e - 1] == ' ' || !cells[r * cols + e - 1])) e--;
+        if (n + e + 1 >= max) break;
+        for (uint32_t c = 0; c < e; c++) { uint8_t ch0 = cells[r * cols + c]; out[n++] = ch0 >= 32 && ch0 < 127 ? (char)ch0 : '?'; }
+        out[n++] = '\n';
+    }
+    while (n > 1 && out[n - 1] == '\n' && out[n - 2] == '\n') n--;
+    return n;
+}
+
 static void flush(void)
 {
     for (uint32_t r = 0; r < rows; r++)

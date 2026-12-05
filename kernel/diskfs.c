@@ -313,6 +313,12 @@ void diskfs_sync(void *fs)
 static struct diskvol *rvols[MAX_RVOLS];                                 /* mounted removable volumes (zombies included until released) */
 static struct mutex rv_mx = MUTEX_INIT;
 
+static int floppy_writable(void)
+{
+    const char *v = cmdline_get("floppyrw");
+    return v && v[0] == '1' && (v[1] == 0 || v[1] == ' ');
+}
+
 /* Mounts the first FAT volume of `dev` (no NTOS.SYS needed). 0 = mounted (mnt, label filled), -1 none, 1 = the boot volume (not ours). */
 int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
 {
@@ -325,7 +331,7 @@ int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, s
         dv = scan_device(dev, 0);
     }
     if (!dv) { blk_unpin(dev); return -1; }
-    if (floppy) dv->fat.ro = 1;
+    if (floppy && !floppy_writable()) dv->fat.ro = 1;                    /* floppyrw=1 on the command line: add-on disks can be written */
     mutex_lock(&rv_mx);
     int slot = -1;
     for (int i = 0; i < MAX_RVOLS && slot < 0; i++) if (!rvols[i]) slot = i;
@@ -464,6 +470,8 @@ int diskfs_boot_panic_ok(void) { return boot_vol && !boot_vol->iso && !boot_vol-
 int diskfs_boot_slow(void) { return (boot_vol && boot_vol->dev->slow) || boot_away; }
 
 int diskfs_boot_away(void) { return boot_away; }
+
+int diskfs_boot_removable(void) { return boot_dev != 0; }
 
 void diskfs_persist_status(struct ntos_persist_status *out)
 {
@@ -863,6 +871,14 @@ static void floppy_test_thread(void *arg)
     (void)arg;
     char buf[64];
     int round = 0, was_away = 0, shown = 0;
+    if (cmdline_has("floppyburst")) {                     /* a pile of saves: the swap lands in the middle of the queue */
+        for (int i = 0; i < 8; i++) {
+            char nm[40];
+            struct file *w;
+            ksnprintf(nm, sizeof nm, "/config/burst%d.txt", i);
+            if (vfs_open(0, nm, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &w) == 0) { file_write(w, "burst-data", 10, 0); file_unref(w); }
+        }
+    }
     for (;;) {
         sleep_ms(250);
         struct file *f;
@@ -875,6 +891,17 @@ static void floppy_test_thread(void *arg)
         if (have && !shown) {
             shown = 1;
             kprintf("NTOS: floppytest ok %d '%s'\n", ++round, buf);
+            if (cmdline_has("floppyrw")) {                    /* a writable /floppy: write a file and flush it */
+                struct file *w;
+                int e = vfs_open(0, "/floppy/WROTE.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &w);
+                if (!e) { file_write(w, "written-by-ntos", 15, 0); file_unref(w); vfs_sync(); }
+                kprintf("NTOS: floppytest wrote %d\n", e);
+            } else if (!diskfs_boot_away()) {                 /* read-only by default */
+                struct file *w;
+                int e = vfs_open(0, "/floppy/WROTE.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &w);
+                if (!e) file_unref(w);
+                kprintf("NTOS: floppytest readonly=%d\n", e != 0);
+            }
             if (diskfs_boot_away()) {
                 struct file *w;
                 if (vfs_open(0, "/config/swap.txt", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &w) == 0) {
@@ -894,8 +921,15 @@ static void floppy_test_thread(void *arg)
             struct ntos_persist_status ps;
             struct ntos_stat st;
             for (int i = 0; i < 240; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(500); }
-            int there = vfs_stat(0, "/disk/CONFIG/SWAP.TXT", &st) == 0;
-            kprintf("NTOS: floppytest %s pending=%u\n", there && !ps.pending ? "restored" : "FAIL not saved", ps.pending);
+            int there = vfs_stat(0, "/disk/CONFIG/SWAP.TXT", &st) == 0, burst = 0;
+            if (cmdline_has("floppyburst"))
+                for (int i = 0; i < 8; i++) {
+                    char nm[48];
+                    ksnprintf(nm, sizeof nm, "/disk/CONFIG/BURST%d.TXT", i);
+                    burst += vfs_stat(0, nm, &st) == 0;
+                }
+            kprintf("NTOS: floppytest burst=%d\n", burst);
+            kprintf("NTOS: floppytest %s pending=%u\n", there && !ps.pending && (burst == 8 || !cmdline_has("floppyburst")) ? "restored" : "FAIL not saved", ps.pending);
             was_away = 0;
         }
     }
