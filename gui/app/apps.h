@@ -7,7 +7,7 @@
 
 #include "app.h"
 
-extern const struct app_def app_editor, app_imgview, app_files, app_settings, app_video;
+extern const struct app_def app_editor, app_imgview, app_files, app_settings, app_video, app_taskmgr;
 
 /* Introspection hooks (tests, automation). Each takes an app created from the matching definition. */
 /* text of the buffer (valid until the next edit), dirty flag, current path ("" if none) */
@@ -23,6 +23,8 @@ struct video_info {
 };
 void video_info(struct app *a, struct video_info *vi);
 void files_info(struct app *a, char *dir, size_t cap, int *nitems, int *sel, int *readonly);
+/* task manager: processes shown, selected pid (-1 none), total CPU percent, memory used percent */
+void taskmgr_info(struct app *a, int *nprocs, int *sel_pid, int *cpu_pct, int *mem_pct);
 
 /* id ("editor", "imgview", "files", "settings") -> definition, NULL if unknown */
 const struct app_def *app_find(const char *id);

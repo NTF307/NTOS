@@ -1087,7 +1087,7 @@ def check_netcfg(text):
     return True, "static 10.0.2.50 set live, ping 2/2 from it, back to DHCP 10.0.2.15"
 
 
-SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
+SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\nps\nkill 1\ncat /sys/etc/version\n"
 
 
 def check_shell(text):
@@ -1103,7 +1103,15 @@ def check_shell(text):
             return False, f"ls /sys/bin output lacks '{name}'"
     if not any(l.startswith("ntos 0.") for l in lines):
         return False, "cat /sys/etc/version output missing"
-    return True, "typed 3 commands via sendkey; echo, ls and cat output seen on serial"
+    ps = [l.split() for l in lines if re.match(r"^\d+ +\d+ +\d+ +\d+\.\d +\d+ +\S", l)]
+    names = {p[5] for p in ps if len(p) > 5}
+    if not {"idle", "init", "sh"} <= names:
+        return False, f"ps lacks idle/init/sh (saw {sorted(names)})"
+    if not any(p[5] == "sh" and int(p[4]) > 0 for p in ps if len(p) > 5):
+        return False, "ps shows no memory for sh"
+    if "kill 1: not allowed" not in lines:
+        return False, "kill 1 (init) was not refused"
+    return True, "typed 5 commands via sendkey; echo, ls, ps (idle/init/sh with memory), kill 1 refused, cat seen on serial"
 
 
 # Keyboard layouts: layout=<id> keylog=1 on the command line; the kernel logs every character it makes ("NTOS: keylog U+00FC key=2F").
@@ -1483,16 +1491,21 @@ def main():
                 bmp += bytes((0, 0, 255)) * (bw // 2) + bytes((255, 0, 0)) * (bw // 2)
             with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=4\npicture=/config/wall.bmp\n",
                                            "CONFIG/time.conf": b"tz=60\nntp=0\n", "CONFIG/wall.bmp": bytes(bmp)})
+            # then PrtSc: the desktop saves the screen as a PNG in /pictures
             text, err = boot("bios-floppy", th_img, 2, a.timeout or 120, tmp,
-                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: picture wallpaper" in t, a.verbose, "theme")
-            ok = ("NTOS: desktop: theme dark accent=teal wallpaper=Picture" in text
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: screenshot" in t, a.verbose, "theme",
+                             script=(r"NTOS: desktop: picture wallpaper", lambda m: m.cmd("sendkey print", 0.5)))
+            shot = re.search(r"NTOS: screenshot /pictures/screenshot-\d{4}-\d\d-\d\d-\d{6}\.png (\d+)x(\d+) (\d+) bytes", text)
+            ok = (shot is not None and 1000 < int(shot.group(3)) < int(shot.group(1)) * int(shot.group(2))
+                  and "NTOS: desktop: theme dark accent=teal wallpaper=Picture" in text
                   and "NTOS: wallpaper /config/wall.bmp: ok" in text and "NTOS: desktop: picture wallpaper 64x32" in text
                   and "NTOS: time: zone UTC+1:00, summer time EU, hardware clock in UTC" in text)
             line = re.search(r"NTOS: desktop: theme.*", text)
             zone = re.search(r"NTOS: time: zone.*", text)
             pic = re.search(r"NTOS: (desktop: picture wallpaper|wallpaper /config).*", text)
-            report("desktop.conf + time.conf at boot (theme, accent, picture wallpaper, summer time)", ok,
+            report("desktop.conf + time.conf at boot (theme, accent, picture wallpaper, summer time) + PrtSc screenshot", ok,
                    f"{line.group(0) if line else 'no theme line'} | {pic.group(0) if pic else 'no picture line'} | "
+                   f"{shot.group(0)[6:] if shot else 'no screenshot line'} | "
                    f"{zone.group(0) if zone else 'no zone line'}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
@@ -1923,7 +1936,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                m.move_abs(94, 538)                                      # "Settings": two above Video Player
+                m.move_abs(94, 504)                                      # "Settings": three above Video Player (Task Manager between)
                 m.click()
                 time.sleep(2.0)
                 for k in ("down", "down", "right", "right"):             # Appearance > Date & time > Keyboard; US > UK > German

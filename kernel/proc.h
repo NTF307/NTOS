@@ -25,6 +25,7 @@ struct proc {
     char cwd[PATH_LEN];
     char name[16];
     volatile int state, exit_code, killed, nthreads;
+    uint64_t cpu_ticks;                /* 1 ms timer ticks its threads were running (atomic add from sched_tick) */
     uint64_t mmap_next;
     struct thread *threads;            /* all live threads (under lock) */
     int shell;                         /* owns the desktop window: may use the privileged window calls */
@@ -46,6 +47,8 @@ extern volatile int g_user_ok;
 
 /* proc.c */
 int  proc_spawn(struct proc *parent, const char *path, const struct kargs *args);   /* pid or -errno */
+struct ntos_proc_info;
+int  proc_list(struct ntos_proc_info *out, int max);      /* SYS_PROC_LIST, kernel buffer */
 int  proc_wait(struct proc *me, int pid, int *status);
 int  proc_wait_to(struct proc *me, int pid, int *status, int64_t timeout_ms);
 int  proc_spawn_ex(struct proc *parent, const char *path, const struct kargs *args, struct file **over);

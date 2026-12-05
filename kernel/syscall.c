@@ -349,6 +349,17 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         kfree(buf);
         return r;
     }
+    case SYS_PROC_LIST: {
+        int max = (int)a1;
+        if (max <= 0) return 0;
+        if (max > 256) max = 256;
+        struct ntos_proc_info *buf = kmalloc((size_t)max * sizeof *buf);
+        if (!buf) return -NTOS_ENOMEM;
+        int n = proc_list(buf, max);
+        int r = copy_to_user((void *)a0, buf, (size_t)n * sizeof *buf) ? -NTOS_EFAULT : n;
+        kfree(buf);
+        return r;
+    }
     case SYS_INPUT_CONFIG: {
         struct ntos_input_config in, out;
         if (a0 && copy_from_user(&in, (const void *)a0, sizeof in)) return -NTOS_EFAULT;
@@ -383,7 +394,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         return 0;
     }
     default:
-        if ((nr >= SYS_WIN_CREATE && nr <= SYS_DISPLAY_SET)) return gfx_syscall(p, nr, a0, a1, a2, a3);
+        if ((nr >= SYS_WIN_CREATE && nr <= SYS_SCREEN_GRAB)) return gfx_syscall(p, nr, a0, a1, a2, a3);
         if (nr >= SYS_SOCKET && nr <= SYS_NET_CONFIG) return net_syscall(p, nr, a0, a1, a2, a3, a4, a5);
         if (nr >= SYS_AUDIO_OPEN && nr <= SYS_AUDIO_STATUS) return audio_syscall(p, nr, a0, a1, a2);
         return -NTOS_ENOSYS;

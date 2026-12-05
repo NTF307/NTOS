@@ -93,6 +93,7 @@ int  sys_persist_status(struct ntos_persist_status *st);
 int  ntos_time_sync(const char *server, int timeout_ms, int64_t *delta_out);
 #include <prefs.h>                                                  /* key=value /config files (lib/prefs.c) */
 int  sys_dev_list(struct ntos_dev_info *out, int max);              /* PCI devices + drivers, disks -> count */
+int  sys_proc_list(struct ntos_proc_info *out, int max);            /* idle time, then every process -> count */
 #include <devnames.h>                                               /* readable device names (lib/devnames.c) */
 int  sys_ping(uint32_t ip_be, uint16_t seq, uint16_t payload_len, uint32_t timeout_ms, uint32_t *rtt_ms);
 

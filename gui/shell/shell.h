@@ -29,6 +29,7 @@ struct shell_env {
     /* optional: the NTOS_WALL_PICTURE pixels (w x h ARGB, rows packed) and a serial that changes with the picture;
      * NULL = no picture (the shell draws the gradient). Called on every poll while that style is on: keep it cheap. */
     const uint32_t *(*wall_image)(void *ctx, int *w, int *h, uint32_t *serial);
+    void (*screenshot)(void *ctx);                           /* optional: PrtSc was pressed (any app focused) */
 };
 
 struct shell_app { const char *name; const char *id; };

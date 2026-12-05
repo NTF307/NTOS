@@ -248,6 +248,18 @@ static int e_dev_list(void *ctx, struct ntos_dev_info *out, int max) { (void)ctx
 
 static struct app_audio audio = { 0, au_open, au_status, au_write, au_close, au_volume };
 
+static int e_proc_list(void *ctx, struct ntos_proc_info *out, int max) { (void)ctx; return sys_proc_list(out, max); }
+static int e_proc_kill(void *ctx, int pid) { (void)ctx; return sys_kill(pid); }
+static int e_mem_info(void *ctx, uint64_t *total, uint64_t *free_b)
+{
+    (void)ctx;
+    struct ntos_sysinfo si;
+    int r = sys_sysinfo(&si);
+    if (r < 0) return r;
+    *total = si.total_ram; *free_b = si.free_ram;
+    return 0;
+}
+
 int ntos_app_main(const struct app_def *def, int argc, char **argv)
 {
     struct app_env env;
@@ -268,6 +280,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.utc_now = e_utc_now; env.time_config = e_time_config; env.time_set = e_time_set; env.time_sync = e_time_sync;
     env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync; env.dev_list = e_dev_list;
     env.launch = e_launch; env.settings_changed = e_settings_changed;
+    env.proc_list = e_proc_list; env.proc_kill = e_proc_kill; env.mem_info = e_mem_info;
     if (argc > 2 && !strcmp(argv[1], "--wallpaper")) {          /* headless: the desktop runs this at boot (wallpaper.h) */
         struct ntos_screen_info si;
         memset(&si, 0, sizeof si);

@@ -359,6 +359,30 @@ int proc_wait_to(struct proc *me, int pid, int *status, int64_t timeout_ms)
     }
 }
 
+/* SYS_PROC_LIST: idle time first, then every process (kernel copy; the caller copies it out) */
+int proc_list(struct ntos_proc_info *out, int max)
+{
+    if (max < 1) return 0;
+    memset(out, 0, (size_t)max * sizeof *out);
+    uint64_t idle = 0;
+    for (uint32_t i = 0; i < g_ncpus; i++) if (g_cpus[i]) idle += g_cpus[i]->idle_ticks;
+    out[0].cpu_ms = idle; out[0].threads = g_ncpus_online;
+    memcpy(out[0].name, "idle", 5);
+    int n = 1;
+    spin_lock(&proc_lock);
+    for (struct proc *q = procs; q && n < max; q = q->next, n++) {
+        struct ntos_proc_info *o = &out[n];
+        o->pid = q->pid; o->ppid = q->ppid; o->threads = (uint32_t)q->nthreads;
+        o->flags = (q->shell ? NTOS_PROC_DESKTOP : 0) | (q->state != PS_ALIVE || q->killed ? NTOS_PROC_EXITING : 0) |
+                   (q == g_init ? NTOS_PROC_INIT : 0);
+        o->cpu_ms = __atomic_load_n(&q->cpu_ticks, __ATOMIC_RELAXED);
+        o->mem_bytes = q->as ? __atomic_load_n(&q->as->pages, __ATOMIC_RELAXED) * PAGE_SIZE : 0;
+        memcpy(o->name, q->name, sizeof o->name - 1);
+    }
+    spin_unlock(&proc_lock);
+    return n;
+}
+
 int proc_kill(int pid)
 {
     int r = -NTOS_ENOENT;

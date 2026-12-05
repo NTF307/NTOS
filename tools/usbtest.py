@@ -31,6 +31,9 @@ HUB_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=
             "-device", "usb-kbd,bus=xhci.0,port=1.1", "-device", "usb-hub,bus=xhci.0,port=1.2,id=hub2",
             "-device", "usb-mouse,bus=xhci.0,port=1.2.1,id=umouse"]
 TABLET_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0,id=utablet"]
+# EHCI (USB 2.0 controller): QEMU's HID devices and sticks attach at high speed
+EHCI_DEVS = ["-device", "usb-ehci,id=ntehci", "-device", "usb-kbd,bus=ntehci.0", "-device", "usb-mouse,bus=ntehci.0,id=umouse"]
+BUS = "xhci.0"                                 # where storage_script plugs the stick back in
 devs = USB_DEVS
 
 _orig_machine_args = qemutest.machine_args
@@ -63,6 +66,13 @@ def check(text):
     if "NTOS stopped" in text or "PANIC" in text:
         missing.append("kernel panic")
     return (not missing), ("ok" if not missing else "missing: " + ", ".join(missing))
+
+
+def check_ehci(text):
+    ok, why = check(text.replace("NTOS: usb ehci ok", "NTOS: usb xhci ok").replace("NTOS: ehci: port", "NTOS: usb: port"))
+    if ok and not re.search(r"NTOS: usb kbd ok port=\d+ dev=\S+ speed=3", text):
+        ok, why = False, "keyboard did not enumerate at high speed"
+    return ok, ("EHCI: keyboard + mouse at high speed, typed command ran, mouse input, hot-unplug" if ok else why)
 
 
 def check_hub(text):
@@ -99,7 +109,7 @@ def storage_script(m):
     m.cmd("device_del ustick", 1.0)               # hot-unplug while the I/O thread is reading
     time.sleep(3.0)
     m.cmd(f"drive_add 0 if=none,id=scratch2,format=raw,file={SCRATCH},snapshot=on", 0.5)       # the unplugged device took its drive with it
-    m.cmd("device_add usb-storage,bus=xhci.0,drive=scratch2,id=ustick2", 1.0)      # plug it in again: the blk slot and name are reused
+    m.cmd(f"device_add usb-storage,bus={BUS},drive=scratch2,id=ustick2", 1.0)      # plug it in again: the blk slot and name are reused
     time.sleep(4.0)
     m.type("echo alive-after-unplug\n")
 
@@ -129,6 +139,74 @@ def bootstick_script(m):
     m.type("echo alive-after-unplug\n")
 
 
+# USB 1.1 controllers: UHCI (Intel/VIA) and OHCI (AMD/NVIDIA/SiS), each on its own and as the companion of an EHCI,
+# which hands full-speed devices over (QEMU's HID devices are full speed only with usb_version=1)
+UHCI_DEVS = ["-device", "piix3-usb-uhci,id=ntuhci", "-device", "usb-kbd,bus=ntuhci.0", "-device", "usb-mouse,bus=ntuhci.0,id=umouse"]
+UHCI_COMPANION = ["-device", "ich9-usb-ehci1,id=ntehci", "-device", "ich9-usb-uhci1,masterbus=ntehci.0,firstport=0",
+                  "-device", "ich9-usb-uhci2,masterbus=ntehci.0,firstport=2",
+                  "-device", "usb-kbd,bus=ntehci.0,port=1,usb_version=1", "-device", "usb-mouse,bus=ntehci.0,port=3,id=umouse,usb_version=1"]
+OHCI_DEVS = ["-device", "pci-ohci,id=ntohci", "-device", "usb-kbd,bus=ntohci.0", "-device", "usb-mouse,bus=ntohci.0,id=umouse"]
+OHCI_COMPANION = ["-device", "ich9-usb-ehci1,id=ntehci", "-device", "pci-ohci,masterbus=ntehci.0,firstport=0,num-ports=6",
+                  "-device", "usb-kbd,bus=ntehci.0,port=1,usb_version=1", "-device", "usb-mouse,bus=ntehci.0,port=4,id=umouse,usb_version=1"]
+
+
+def check_usb11(text, hc, companion=False):
+    norm = re.sub(rf"NTOS: {hc}: device removed from hub port (\d+)", r"NTOS: usb: port \1: device removed", text)   # QEMU may add a hub
+    ok, why = check(norm.replace(f"NTOS: usb {hc} ok", "NTOS: usb xhci ok").replace(f"NTOS: {hc}: port", "NTOS: usb: port"))
+    if ok and not re.search(r"NTOS: usb kbd ok port=\d+ dev=\S+ speed=1", text):
+        ok, why = False, "keyboard did not enumerate at full speed"
+    if ok and companion and not re.search(r"NTOS: ehci: port \d+: full-speed device, handed to the companion controller", text):
+        ok, why = False, "EHCI did not hand the devices to its companion"
+    what = f"EHCI handed keyboard + mouse to the {hc.upper()} companion" if companion else f"{hc.upper()}: keyboard + mouse at full speed"
+    return ok, (what + ", typed command ran, mouse input, hot-unplug" if ok else why)
+
+
+def usb11_cases(tmp, img, which=("uhci", "ohci")):
+    """UHCI / OHCI cases; returns (passed, failed)."""
+    global devs, BUS, SCRATCH
+    passed = failed = 0
+    shell_img = Path(tmp) / "usb11-console.img"
+    qemutest.with_cmdline(img, "console=1", shell_img)
+    io_img = Path(tmp) / "usb11-io.img"
+    qemutest.with_cmdline(img, "console=1 disktest=usbio", io_img)
+    scratch = Path(tmp) / "scratch-usb11.img"
+    scratch.write_bytes(bytes(8 * 1024 * 1024))
+    SCRATCH = str(scratch)
+    for hc in which:
+        alone, comp, ctl = (UHCI_DEVS, UHCI_COMPANION, "piix3-usb-uhci") if hc == "uhci" else (OHCI_DEVS, OHCI_COMPANION, "pci-ohci")
+        for label, kind, d, c in ((f"usb-{hc}-bios-hdd", "bios-hdd", alone, False), (f"usb-{hc}-uefi", "uefi", alone, False),
+                                  (f"usb-{hc}-companion", "bios-hdd", comp, True), (f"usb-{hc}-companion-uefi", "uefi", comp, True)):
+            devs = d
+            text, err = qemutest.boot(kind, shell_img, 2, 60, tmp, lambda t: "usb-ntos-ok" in t and "device removed" in t,
+                                      False, label, script=(r"NTOS: usb mouse ok", script))
+            ok, why = check_usb11(text, hc, c)
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            if not ok:
+                for line in text.splitlines():
+                    if "usb" in line.lower() or "hci" in line.lower() or "panic" in line.lower():
+                        print("      | " + line)
+                if err.strip():
+                    print("      qemu: " + err.strip()[:300])
+            passed += ok
+            failed += not ok
+        BUS = f"nt{hc}.0"
+        devs = ["-device", f"{ctl},id=nt{hc}", "-drive", f"if=none,id=scratch,format=raw,file={scratch},snapshot=on",
+                "-device", f"usb-storage,bus=nt{hc}.0,drive=scratch,id=ustick"]
+        label = f"usb-{hc}-storage"
+        text, err = qemutest.boot("bios-hdd", io_img, 2, 120, tmp, lambda t: "alive-after-unplug" in t or "PANIC" in t or "usbio FAIL" in t,
+                                  False, label, script=(r"NTOS: usbio running", storage_script))
+        ok, why = storage_check(text)
+        print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+        if not ok:
+            for line in text.splitlines():
+                if "usb" in line.lower() or "hci" in line.lower() or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
+    BUS = "xhci.0"
+    return passed, failed
+
+
 def main():
     global devs
     qemutest.machine_args = machine_args_usb
@@ -137,6 +215,12 @@ def main():
         print("usbtest: build the image first (python build.py image)")
         return 2
     passed = failed = 0
+    only = [hc for hc in ("uhci", "ohci") if "--" + hc in sys.argv]   # only those cases (quick check after uhci.c / ohci.c changes)
+    if only:
+        with tempfile.TemporaryDirectory() as tmp:
+            passed, failed = usb11_cases(tmp, img, only)
+        print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
+        return 1 if failed else 0
     with tempfile.TemporaryDirectory() as tmp:
         shell_img = Path(tmp) / "usb-console.img"
         qemutest.with_cmdline(img, "console=1", shell_img)
@@ -303,6 +387,39 @@ def main():
                     print("      | " + line)
         passed += ok
         failed += not ok
+        # ---- EHCI ----
+        global BUS
+        devs = EHCI_DEVS
+        for kind in ("bios-hdd", "uefi"):
+            label = f"usb-ehci-{kind}"
+            text, err = qemutest.boot(kind, shell_img, 2, 60, tmp, lambda t: "usb-ntos-ok" in t and "device removed" in t,
+                                      False, label, script=(r"NTOS: usb mouse ok", script))
+            ok, why = check_ehci(text)
+            print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+            if not ok:
+                for line in text.splitlines():
+                    if "usb" in line.lower() or "ehci" in line.lower() or "panic" in line.lower():
+                        print("      | " + line)
+            passed += ok
+            failed += not ok
+        BUS = "ntehci.0"
+        devs = ["-device", "usb-ehci,id=ntehci", "-drive", f"if=none,id=scratch,format=raw,file={scratch},snapshot=on",
+                "-device", "usb-storage,bus=ntehci.0,drive=scratch,id=ustick"]
+        label = "usb-ehci-storage"
+        text, err = qemutest.boot("bios-hdd", io_img, 2, 90, tmp, lambda t: "alive-after-unplug" in t or "PANIC" in t or "usbio FAIL" in t,
+                                  False, label, script=(r"NTOS: usbio running", storage_script))
+        ok, why = storage_check(text)
+        print(f"{'PASS' if ok else 'FAIL'}  {label:22} {why}")
+        if not ok:
+            for line in text.splitlines():
+                if "usb" in line.lower() or "ehci" in line.lower() or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
+        BUS = "xhci.0"
+        p, f = usb11_cases(tmp, img)
+        passed += p
+        failed += f
         devs = []
         qemutest.machine_args = _orig_machine_args                  # these boot FROM the stick: the machine kinds define it
         bs_img = Path(tmp) / "usb-bootstick.img"

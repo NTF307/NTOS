@@ -10,7 +10,7 @@
 
 const struct shell_app shell_apps[] = {
     { "Browser", "browser" }, { "Files", "files" }, { "Text Editor", "editor" }, { "Image Viewer", "imgview" },
-    { "Settings", "settings" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" }, { "Shut Down...", "power" },
+    { "Settings", "settings" }, { "Task Manager", "taskmgr" }, { "Claude", "claude-gui" }, { "Video Player", "video" }, { "About NTOS", "about" }, { "Shut Down...", "power" },
 };
 const int shell_app_count = (int)(sizeof shell_apps / sizeof shell_apps[0]);
 
@@ -613,6 +613,7 @@ void shell_poll(struct shell *s)
     while (s->power_win && s->wm.next_event(s->wm.ctx, s->power_win, &e)) power_event(s, &e);
     while (s->wall && s->wm.next_event(s->wm.ctx, s->wall, &e))
         if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
+        else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) s->env.screenshot(s->env.ctx);
 
     if (s->wm.get_theme) {                                /* system theme changed (Settings) */
         uint32_t code = s->wm.get_theme(s->wm.ctx);

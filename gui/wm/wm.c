@@ -509,12 +509,15 @@ void wm_input(struct wm *wm, const struct wm_raw *in)
             post_simple(wm, wm->focus, NTOS_EV_CLOSE, 0, 0, 0);
             return;
         }
-        if (!wm->focus) return;
+        struct wm_win *to = wm->focus;
+        if (in->key == NTOS_KEY_PRINTSCREEN)                   /* PrtSc is global: the desktop takes the screenshot */
+            for (int i = 0; i < wm->n; i++) if (wm->order[i]->flags & NTOS_WIN_DESKTOP) { to = wm->order[i]; break; }
+        if (!to) return;
         struct ntos_event e;
         memset(&e, 0, sizeof e);
         e.type = in->down ? NTOS_EV_KEY_DOWN : NTOS_EV_KEY_UP;
-        e.window = wm->focus->id; e.key = in->key; e.codepoint = in->codepoint; e.mods = in->mods;
-        post(wm, wm->focus, &e);
+        e.window = to->id; e.key = in->key; e.codepoint = in->codepoint; e.mods = in->mods;
+        post(wm, to, &e);
         return;
     }
     int nx = in->kind == WM_RAW_MOUSE_REL ? wm->mx + in->x : in->x;
@@ -550,8 +553,11 @@ static bool covers(const struct wm_win *w, const struct ntos_rect *r)
 static void blit_client(struct ntos_gc *gc, const struct wm_win *w, struct ntos_rect c)
 {
     if (!w->surf.pixels) return;
+    struct ntos_rect old = ntos_gc_push_clip(gc, &c);              /* a surface bigger than its window (resize not
+                                                                       settled yet) must not paint outside it */
     if (w->flags & NTOS_WIN_TRANSPARENT) ntos_blit_alpha(gc, c.x, c.y, &w->surf, NULL, 255);
     else ntos_blit(gc, c.x, c.y, &w->surf, NULL);
+    ntos_gc_restore_clip(gc, old);
 }
 
 static void draw_window(struct wm *wm, struct ntos_gc *gc, const struct wm_win *w)

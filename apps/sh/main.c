@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Minimal shell. Usage: sh [-c line]. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig net.
+/* Minimal shell. Usage: sh [-c line]. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig net ps kill.
  * `echo text > file` and `>>` redirect echo/cat output. Anything else runs /sys/bin/<name> (or a path). */
 #include <ntos.h>
 #include <stdio.h>
@@ -159,6 +159,28 @@ static int cmd_timesync(int argc, char **argv)
 }
 
 /* devices: what NTOS found (PCI devices with their drivers, disks); `devices > /disk/DEVICES.TXT` keeps a copy */
+static int cmd_ps(void)
+{
+    static struct ntos_proc_info pl[64];
+    int n = sys_proc_list(pl, 64);
+    if (n < 0) { printf("ps: error %d\n", n); return 1; }
+    printf("  PID  PPID THR      CPU s   MEM KiB  NAME\n");
+    for (int i = 0; i < n; i++)
+        printf("%5d %5d %3u %10llu.%01llu %9llu  %s%s\n", pl[i].pid, pl[i].ppid, pl[i].threads,
+               (unsigned long long)(pl[i].cpu_ms / 1000), (unsigned long long)(pl[i].cpu_ms / 100 % 10),
+               (unsigned long long)(pl[i].mem_bytes >> 10), pl[i].name,
+               pl[i].flags & NTOS_PROC_EXITING ? " (exiting)" : pl[i].flags & NTOS_PROC_DESKTOP ? " (desktop)" : "");
+    return 0;
+}
+
+static int cmd_kill(int argc, char **argv)
+{
+    if (argc < 2) { puts("usage: kill PID"); return 1; }
+    int pid = atoi(argv[1]), r = pid > 0 ? sys_kill(pid) : -NTOS_EINVAL;
+    if (r < 0) printf("kill %s: %s\n", argv[1], r == -NTOS_EPERM ? "not allowed" : r == -NTOS_ENOENT ? "no such process" : "failed");
+    return r < 0;
+}
+
 static int cmd_devices(void)
 {
     static struct ntos_dev_info d[NTOS_DEV_MAX];
@@ -248,7 +270,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse devices");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse devices ps kill");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -325,6 +347,8 @@ static int exec_line(char *line)
     else if (!strcmp(c, "timesync")) rc = cmd_timesync(argc, argv);
     else if (!strcmp(c, "mouse")) rc = cmd_mouse(argc, argv);
     else if (!strcmp(c, "devices") || !strcmp(c, "lspci")) rc = cmd_devices();
+    else if (!strcmp(c, "ps")) rc = cmd_ps();
+    else if (!strcmp(c, "kill")) rc = cmd_kill(argc, argv);
     else if (!strcmp(c, "clear")) out("\f");
     else if (!strcmp(c, "exit")) exit(argc > 1 ? atoi(argv[1]) : 0);
     else rc = run_program(argc, argv);
