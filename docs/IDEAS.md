@@ -103,8 +103,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** ECM link-state notifications; RTL8152 / ASIX USB Ethernet chips. **no** (for now) CDC-NCM: QEMU has no
   NCM device to test against, and we do not ship untested drivers.
 - **done** virtio-sound playback driver for QEMU/KVM guests (ntos-f1). **idea** virtio-sound capture.
-- **done** USB audio Feature Unit volume/mute (ntos-e1). **doing** the master volume reaches devices with a hardware volume
-  control (`hw_volume`). **planned** microphone input (UAC). **idea** UAC2, per-channel balance.
+- **done** USB audio Feature Unit volume/mute (ntos-e1). **done** the master volume drives devices with a hardware volume
+  control (`hw_volume`). **doing** microphone input (UAC). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
