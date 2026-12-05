@@ -1597,7 +1597,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                for k in ("up", "up", "up", "up", "ret"):               # Shut Down, About NTOS, Solitaire, Snake (add-on apps)
+                for k in ("up", "up", "up", "up", "up", "ret"):         # Shut Down, About NTOS, Blocks, Solitaire, Snake (add-on apps)
                     m.cmd("sendkey " + k, 0.4)
                 time.sleep(2.5)
                 m.cmd("sendkey up", 0.3)                                 # go: straight up into the wall
@@ -1607,7 +1607,7 @@ def main():
                              lambda t: "FAIL" in t or "PANIC" in t or "NTOS: screenshot" in t, a.verbose, "addons",
                              script=("NTOS: addons: at start: 1 installed", play))
             shot = re.search(r"NTOS: screenshot \S+ (\d+)x(\d+) \d+ bytes", text)
-            ok = ("NTOS: addons: games installed at start, version 1.0" in text and "NTOS: desktop: started add-on app /addons/games/bin/snake" in text
+            ok = ("NTOS: addons: games installed at start, version 1.1" in text and "NTOS: desktop: started add-on app /addons/games/bin/snake" in text
                   and "NTOS: snake: started" in text and "NTOS: snake: game over" in text
                   and shot is not None and 400 < int(shot.group(1)) < 1024 and 300 < int(shot.group(2)) < 768)
             report("add-ons (installed at start from /disk/ADDONS, Snake from the start menu) + Alt+PrtSc", ok,

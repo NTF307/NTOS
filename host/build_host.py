@@ -24,7 +24,7 @@ GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob
        sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
        [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +
        [ROOT / "apps" / "guibox" / (d + ".c") for d in HOST_APPS] +
-       [ROOT / "addons" / "games" / "snake.c", ROOT / "addons" / "games" / "solitaire.c"] +
+       [ROOT / "addons" / "games" / "snake.c", ROOT / "addons" / "games" / "solitaire.c", ROOT / "addons" / "games" / "blocks.c"] +
        [ROOT / "apps" / "netbox" / "claude_gui.c", ROOT / "http" / "http.c", ROOT / "host" / "tls_stub.c"] +
        sorted((ROOT / "apps" / "claude" / "src").glob("*.c")))
 INC = [f"-I{ROOT / 'http'}", f"-I{ROOT / 'tls'}", f"-I{ROOT / 'third_party' / 'bearssl' / 'inc'}"]
