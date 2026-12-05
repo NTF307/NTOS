@@ -22,6 +22,8 @@ void input_post(const struct ntos_event *ev);          /* any context */
 void input_set_notify(void (*fn)(void));               /* called after every posted event (compositor wake-up) */
 int  input_get(struct ntos_event *ev, int wait);       /* 1 = got one; wait != 0 blocks (thread context) */
 void input_set_screen(int w, int h);
+uint64_t input_idle_ms(void);                         /* ms since the last key/mouse event (SYS_INPUT_IDLE) */
+void input_touch(void);                               /* count as input now (a video playing keeps the screen awake) */
 int input_config(const struct ntos_input_config *set, struct ntos_input_config *get);   /* SYS_INPUT_CONFIG */
 int input_dblclick_ms(void);                                                              /* for the compositor */
 

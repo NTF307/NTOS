@@ -3,17 +3,25 @@
 /* USB Audio Class 1 output (headsets, DACs, QEMU `usb-audio`) on the USB core. The AudioStreaming interface is scanned for an
  * alternate setting with a 16-bit PCM isochronous OUT endpoint that takes 48 kHz (stereo preferred, mono as a fallback); that
  * setting is selected and fed 1 ms of 48 kHz s16 stereo from the mixer (audiodev_fill) per isochronous packet. The stream runs
- * from enumeration on and plays silence while no application writes, as the other sound drivers do. Volume stays at unity in
- * hardware: the mixer scales. Everything runs in the USB controller's thread (probe, start, completions), which keeps the
- * transfer rings single-threaded; the audio device ops are no-ops. */
+ * from enumeration on and plays silence while no application writes, as the other sound drivers do. The streaming itself runs
+ * in the USB controller's thread (probe, start, completions), which keeps the transfer rings single-threaded.
+ * Hardware volume: the feature unit that feeds the speaker output terminal is found in the AudioControl interface; its mute and
+ * volume controls are driven with SET_CUR (volume in 1/256 dB, mapped linearly in dB onto the GET_MIN..GET_MAX range, rounded to
+ * GET_RES; 0% mutes). The ops run in the caller's thread: control transfers on endpoint 0 do not touch the isochronous ring. */
 #include "usb.h"
 #include <ntos/audio.h>
+#include "../vfs.h"
 
 #define NSLOTS 96                                  /* 1 ms packets in flight: the output latency, and how long the controller thread may stall (it shares the CPU with busy threads: gaps of 30 ms were seen) */
 #define FRAMES 48                                  /* frames per packet at 48 kHz */
 
 struct uac {
     uint8_t  ifnum, alt, rate_ctl, channels;
+    struct usb_dev *dev;
+    uint8_t  ac_if, unit;                          /* AudioControl interface and feature unit id (unit 0 = no hardware volume) */
+    uint8_t  mute_ch, vol_ch, vol_nch;             /* mute channel (0xFF = none); first volume channel and how many (0 = master only) */
+    int16_t  vmin, vmax, vres;                     /* 1/256 dB */
+    int      hw_pct;                               /* last percentage sent, -1 = none yet */
     struct usb_ep ep;
     uint32_t pkt;                                  /* bytes per packet */
     struct usb_pipe *pipe;
@@ -27,8 +35,13 @@ static int registered;
 
 static int uop_start(struct ntos_audiodev *dev) { (void)dev; return 0; }          /* already streaming */
 static void uop_stop(struct ntos_audiodev *dev) { (void)dev; }
-static void uop_vol(struct ntos_audiodev *dev, uint8_t percent) { (void)dev; (void)percent; }
-static const struct ntos_audiodev_ops uac_ops = { uop_start, uop_stop, uop_vol };
+static void uac_hw_volume(struct uac *u, uint8_t percent);
+static void uop_vol(struct ntos_audiodev *dev, uint8_t percent)
+{
+    struct uac *u = dev->priv;
+    if (u && u->dev) uac_hw_volume(u, percent);
+}
+static const struct ntos_audiodev_ops uac_ops = { uop_start, uop_stop, uop_vol, 0, 0 };
 
 /* ---- descriptors ---------------------------------------------------------------------------------------------------- */
 /* 16-bit PCM format descriptor of the alternate setting that lists 48 kHz; returns the channel count or 0 */
@@ -54,6 +67,88 @@ static int alt_channels(const struct usb_iface *ifc)
         off += b[0];
     }
     return 0;
+}
+
+/* ---- hardware volume (feature unit) ---------------------------------------------------------------------------------- */
+/* Finds the feature unit in front of the speaker output terminal (or the first one) in the AudioControl interface. */
+static void find_feature_unit(struct usb_dev *d, struct uac *u)
+{
+    u->mute_ch = 0xFF;
+    for (uint8_t n = 0; n < 16; n++) {
+        struct usb_iface a;
+        if (usb_find_alt(d, n, 0, &a) < 0) continue;
+        if (a.cls != 1 || a.sub != 1) continue;
+        const uint8_t *fu = 0;
+        uint8_t want = 0;
+        for (uint32_t off = 0; off + 3 <= a.len; ) {                                          /* output terminal that is not USB streaming */
+            const uint8_t *b = a.d + off;
+            if (b[0] < 2 || off + b[0] > a.len) break;
+            if (b[1] == 0x24 && b[2] == 3 && b[0] >= 8 && (b[4] | b[5] << 8) != 0x0101) { want = b[7]; break; }
+            off += b[0];
+        }
+        for (uint32_t off = 0; off + 7 <= a.len; ) {
+            const uint8_t *b = a.d + off;
+            if (b[0] < 2 || off + b[0] > a.len) break;
+            if (b[1] == 0x24 && b[2] == 6 && b[0] >= 7 && b[5] && (!fu || (want && b[3] == want))) { fu = b; if (want && b[3] == want) break; }
+            off += b[0];
+        }
+        if (!fu) continue;
+        uint8_t size = fu[5];
+        unsigned nch = (unsigned)(fu[0] - 7) / size;                                         /* master + logical channels */
+        if (nch < 1) continue;
+        nch -= 1;
+        #define CTL(ch) ((unsigned)((ch) + 1 <= nch + 1 ? (fu[6 + size * (ch)] | (size > 1 ? fu[7 + size * (ch)] << 8 : 0)) : 0))
+        u->ac_if = n; u->unit = fu[3];
+        if (CTL(0) & 1) u->mute_ch = 0;
+        else for (unsigned c = 1; c <= nch; c++) if (CTL(c) & 1) { u->mute_ch = (uint8_t)c; break; }
+        if (CTL(0) & 2) { u->vol_ch = 0; u->vol_nch = 0; }
+        else {
+            for (unsigned c = 1; c <= nch; c++) if (CTL(c) & 2) { if (!u->vol_nch) u->vol_ch = (uint8_t)c; u->vol_nch++; }
+            if (!u->vol_nch) u->unit = 0;                                                    /* nothing adjustable */
+        }
+        #undef CTL
+        return;
+    }
+}
+
+static int fu_get(struct uac *u, uint8_t req, uint8_t sel, uint8_t ch, void *data, uint16_t len)
+{
+    return usb_control(u->dev, 0xA1, req, (uint16_t)(sel << 8 | ch), (uint16_t)(u->unit << 8 | u->ac_if), data, len);
+}
+
+static int fu_set(struct uac *u, uint8_t sel, uint8_t ch, int value, uint16_t len)
+{
+    uint8_t b[2] = { (uint8_t)value, (uint8_t)(value >> 8) };
+    return usb_control(u->dev, 0x21, 0x01, (uint16_t)(sel << 8 | ch), (uint16_t)(u->unit << 8 | u->ac_if), b, len);
+}
+
+static void read_volume_range(struct uac *u)
+{
+    uint8_t b[2];
+    u->vmin = -25600; u->vmax = 0; u->vres = 256;                                           /* defaults: -100..0 dB in 1 dB steps */
+    if (!u->unit) return;
+    uint8_t ch = u->vol_ch;
+    if (fu_get(u, 0x82, 2, ch, b, 2) >= 0) u->vmin = (int16_t)(b[0] | b[1] << 8);
+    if (fu_get(u, 0x83, 2, ch, b, 2) >= 0) u->vmax = (int16_t)(b[0] | b[1] << 8);
+    if (fu_get(u, 0x84, 2, ch, b, 2) >= 0) { int16_t r = (int16_t)(b[0] | b[1] << 8); if (r > 0) u->vres = r; }
+    if (u->vmax < u->vmin) { int16_t t = u->vmin; u->vmin = u->vmax; u->vmax = t; }
+}
+
+static void uac_hw_volume(struct uac *u, uint8_t percent)
+{
+    if (!u->unit || percent > 100 || percent == u->hw_pct) return;
+    int top = u->vmax < 0 || u->vmin > 0 ? u->vmax : 0;                                     /* 100% is unity (0 dB): never boost, the mixer already uses the full scale */
+    int v = top;
+    if (percent < 100) {
+        v = u->vmin + (int)((long)(top - u->vmin) * percent / 100);
+        v = u->vmin + (v - u->vmin) / u->vres * u->vres;                                    /* a multiple of the resolution */
+    }
+    int rc = 0;
+    if (u->mute_ch != 0xFF) rc |= fu_set(u, 1, u->mute_ch, percent == 0, 1);
+    if (u->vol_nch == 0) rc |= fu_set(u, 2, u->vol_ch, v, 2);
+    else for (uint8_t c = 0; c < u->vol_nch; c++) rc |= fu_set(u, 2, (uint8_t)(u->vol_ch + c), v, 2);
+    u->hw_pct = percent;
+    kprintf("NTOS: usb audio: hardware volume %u%% -> %d/256 dB (range %d..%d step %d)%s\n", percent, v, u->vmin, u->vmax, u->vres, rc < 0 ? " [device refused]" : "");
 }
 
 /* ---- streaming ------------------------------------------------------------------------------------------------------ */
@@ -101,6 +196,9 @@ static int uac_probe(struct usb_dev *d, const struct usb_iface *ifc, void **priv
     }
     if (!best) { kfree(u); return -1; }
     u->ifnum = ifc->num;
+    u->dev = d;
+    u->hw_pct = -1;
+    find_feature_unit(d, u);
     *priv = u;
     return 0;
 }
@@ -128,6 +226,9 @@ static void uac_start(struct usb_dev *d, const struct usb_iface *ifc, void *priv
         registered = 1;
     }
     adev.priv = u;
+    read_volume_range(u);
+    adev.hw_volume = u->unit != 0;                                          /* the device applies the master volume (else the mixer scales) */
+    audio_sync_volume(&adev);
     u->running = 1;
     u->pipe->defer_kick = 1;                                                /* fill the whole ring first: the controller must never find it empty */
     for (int i = 0; i < NSLOTS; i++) queue_slot(u);
@@ -142,9 +243,10 @@ static void uac_disconnect(struct usb_dev *d, void *priv)
     struct uac *u = priv;
     (void)d;
     u->running = 0;
+    u->dev = 0;
     if (u->pipe) u->pipe->done = 0;
     if (u->pcm) dma_free(u->pcm, u->pcm_size);
-    if (registered && adev.priv == u) adev.priv = 0;                        /* the mixer keeps the (dead) device: there is no unregister */
+    if (registered && adev.priv == u) { adev.priv = 0; adev.hw_volume = 0; }                        /* the mixer keeps the (dead) device: there is no unregister */
     kfree(u);
 }
 

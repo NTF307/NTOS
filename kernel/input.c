@@ -18,10 +18,12 @@ static uint32_t qhead, qtail;
 static struct waitq qwait = WAITQ_INIT;
 
 static void (*notify)(void);
+static volatile uint64_t last_input;                /* time_ms() of the last posted event (SYS_INPUT_IDLE) */
 void input_set_notify(void (*fn)(void)) { notify = fn; }
 
 void input_post(const struct ntos_event *ev)
 {
+    last_input = time_ms();
     spin_lock(&qwait.lock);
     if (((qhead + 1) % QLEN) != qtail) {                  /* full: drop the newest */
         queue[qhead] = *ev;
@@ -31,6 +33,9 @@ void input_post(const struct ntos_event *ev)
     spin_unlock(&qwait.lock);
     if (notify) notify();
 }
+
+void input_touch(void) { last_input = time_ms(); }
+uint64_t input_idle_ms(void) { uint64_t now = time_ms(), l = last_input; return now > l ? now - l : 0; }
 
 int input_get(struct ntos_event *ev, int wait)
 {

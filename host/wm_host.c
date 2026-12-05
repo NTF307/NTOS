@@ -208,6 +208,7 @@ static int env_media_text(void *ctx, uint32_t id, int event, char *text, size_t 
 }
 static void env_open_path(void *ctx, const char *path) { struct hostwm *h = ctx; snprintf(h->opened_path, sizeof h->opened_path, "%s", path); }
 
+static uint64_t env_idle(void *ctx) { return ((struct hostwm *)ctx)->idle_ms; }
 static int env_lock_has_password(void *ctx) { return ((struct hostwm *)ctx)->lock_pw[0] != 0; }
 static int env_lock_check(void *ctx, const char *pw) { struct hostwm *h = ctx; h->lock_checks++; return !strcmp(pw, h->lock_pw); }
 
@@ -262,6 +263,7 @@ static long env_io_write(void *ctx, int hd, const char *buf, size_t n)
 }
 static int env_io_pid(void *ctx, int hd) { (void)ctx; return hd == 3 ? 77 : -1; }
 static void env_io_stop(void *ctx, int hd) { struct hostwm *h = ctx; if (hd == 3) h->io.stops++; }
+static void env_keep_awake(void *ctx) { struct hostwm *h = ctx; h->idle_ms = 0; h->keep_awakes++; }
 static int env_media_eject(void *ctx, const char *mount)
 {
     struct hostwm *h = ctx;
@@ -343,13 +345,14 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.proc_list = env_proc_list; h->env.proc_kill = env_proc_kill; h->env.mem_info = env_mem_info;
     h->env.io_start = env_io_start; h->env.io_read = env_io_read; h->env.io_write = env_io_write; h->env.io_pid = env_io_pid; h->env.io_stop = env_io_stop;
     h->env.media_eject = env_media_eject;
+    h->env.keep_awake = env_keep_awake;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
     h->icfg.speed = 5; h->icfg.accel = 1; h->icfg.dblclick_ms = NTOS_DBLCLICK_DEFAULT;
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path, env_idle };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

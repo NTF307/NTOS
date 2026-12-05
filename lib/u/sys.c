@@ -116,11 +116,14 @@ int  sys_audio_open(uint32_t rate, int channels) { return (int)S2(SYS_AUDIO_OPEN
 long sys_audio_write(int fd, const void *buf, size_t n) { return (long)S3(SYS_AUDIO_WRITE, fd, buf, n); }
 int  sys_audio_volume(int fd, int percent) { return (int)S2(SYS_AUDIO_VOLUME, fd, percent); }   /* fd -1 = master */
 int  sys_audio_status(int fd, struct ntos_audio_status *st) { return (int)S2(SYS_AUDIO_STATUS, fd, st); }
+int  sys_audio_capture(uint32_t rate, int channels) { return (int)S2(SYS_AUDIO_CAPTURE, rate, channels); }
+long sys_audio_read(int fd, void *buf, size_t n) { return (long)S3(SYS_AUDIO_READ, fd, buf, n); }
 int  sys_audio_volume_get(int fd) { return (int)S2(SYS_AUDIO_VOLUME, fd, NTOS_AUDIO_VOLUME_GET); }
 int  sys_net_config(const struct ntos_net_config *c) { return (int)S1(SYS_NET_CONFIG, c); }
 int  sys_time_config(const struct ntos_time_config *set, struct ntos_time_config *get) { return (int)S2(SYS_TIME_CONFIG, set, get); }
 int  sys_rtc_set(uint64_t utc, int flags) { return (int)S2(SYS_RTC_SET, utc, flags); }
 int  sys_input_config(const struct ntos_input_config *set, struct ntos_input_config *get) { return (int)S2(SYS_INPUT_CONFIG, set, get); }
+uint64_t sys_input_idle(int keep_awake) { return (uint64_t)S1(SYS_INPUT_IDLE, keep_awake); }
 int  sys_sync(void) { return (int)S0(SYS_SYNC); }
 int  sys_dev_list(struct ntos_dev_info *out, int max) { return (int)S2(SYS_DEV_LIST, out, max); }
 int  sys_proc_list(struct ntos_proc_info *out, int max) { return (int)S2(SYS_PROC_LIST, out, max); }

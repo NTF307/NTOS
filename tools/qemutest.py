@@ -956,6 +956,7 @@ def check_restart(text):
 
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
+    "hda-duplex": ["-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
     "usb-audio": ["-device", "qemu-xhci,id=xhci", "-device", "usb-audio,bus=xhci.0,audiodev=snd0"],
     "virtio-sound": ["-device", "virtio-sound-pci,audiodev=snd0"],
@@ -1612,7 +1613,7 @@ def main():
             d = bytes(32)
             for _ in range(20000):                # lib/pwhash.c: SHA-256 over (previous, salt, password), 20000 times
                 d = hashlib.sha256(d + salt.encode() + b"fox").digest()
-            with_cmdline(IMG, "", lk_img, {"CONFIG/lock.conf": f"salt={salt}\nhash={d.hex()}\natstart=1\n".encode()})
+            with_cmdline(IMG, "", lk_img, {"CONFIG/lock.conf": f"salt={salt}\nhash={d.hex()}\natstart=1\nidle=5\n".encode()})
 
             def unlock(m):
                 time.sleep(1.0)
@@ -1622,12 +1623,14 @@ def main():
                 for k in ("f", "o", "x", "ret"):
                     m.cmd("sendkey " + k, 0.3)
             text, err = boot("bios-floppy", lk_img, 2, a.timeout or 120, tmp,
-                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: unlocked" in t, a.verbose, "lock",
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: locked after idle" in t, a.verbose, "lock",
                              script=(r"NTOS: desktop: locked at start", unlock))
             ok = ("NTOS: desktop: locked at start" in text and "NTOS: desktop: wrong password" in text
-                  and "NTOS: desktop: unlocked" in text and text.index("wrong password") < text.index("unlocked"))
-            report("lock screen at start (wrong password refused, right one unlocks)", ok,
-                   "locked at start; 'z' refused; 'fox' unlocked" if ok else
+                  and "NTOS: desktop: unlocked" in text and text.index("wrong password") < text.index("unlocked")
+                  and "NTOS: desktop: lock after 5 s idle" in text and "NTOS: desktop: locked after idle" in text
+                  and text.index("unlocked") < text.index("locked after idle"))
+            report("lock screen at start (wrong password refused, right one unlocks) + idle lock", ok,
+                   "locked at start; 'z' refused; 'fox' unlocked; locked again after 5 s idle" if ok else
                    f"log: {[l for l in text.splitlines() if 'desktop' in l][-5:]}", text, err)
         if want("addons"):                       # add-on package on the boot disk + /config/addons.conf: installed at start, Snake from the start menu
             subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
@@ -1641,7 +1644,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                for k in ("up", "up", "up", "up", "ret"):               # Shut Down, About NTOS, Solitaire, Snake (add-on apps)
+                for k in ("up", "up", "up", "up", "up", "ret"):         # Shut Down, About NTOS, Blocks, Solitaire, Snake (add-on apps)
                     m.cmd("sendkey " + k, 0.4)
                 time.sleep(2.5)
                 m.cmd("sendkey up", 0.3)                                 # go: straight up into the wall
@@ -1651,7 +1654,7 @@ def main():
                              lambda t: "FAIL" in t or "PANIC" in t or "NTOS: screenshot" in t, a.verbose, "addons",
                              script=("NTOS: addons: at start: 1 installed", play))
             shot = re.search(r"NTOS: screenshot \S+ (\d+)x(\d+) \d+ bytes", text)
-            ok = ("NTOS: addons: games installed at start, version 1.0" in text and "NTOS: desktop: started add-on app /addons/games/bin/snake" in text
+            ok = ("NTOS: addons: games installed at start, version 1.1" in text and "NTOS: desktop: started add-on app /addons/games/bin/snake" in text
                   and "NTOS: snake: started" in text and "NTOS: snake: game over" in text
                   and shot is not None and 400 < int(shot.group(1)) < 1024 and 300 < int(shot.group(2)) < 768)
             report("add-ons (installed at start from /disk/ADDONS, Snake from the start menu) + Alt+PrtSc", ok,
@@ -2019,7 +2022,47 @@ def main():
                     ok, info = checker(wav) if wav.exists() else (False, "no capture file")
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
+                if ok and card == "usb-audio":              # the feature unit's GET_MIN/MAX/RES and SET_CUR went out and were accepted
+                    m = re.search(r"NTOS: usb audio: hardware volume 100% -> (-?\d+)/256 dB \(range (-?\d+)\.\.(-?\d+) step (\d+)\)(.*)", text)
+                    if not m: ok, info = False, "no 'hardware volume' line: the feature unit was not driven"
+                    elif m.group(5).strip(): ok, info = False, "device refused the volume control: " + m.group(5)
+                    elif int(m.group(1)) != min(int(m.group(3)), 0): ok, info = False, f"100% should be unity (0 dB) or the range maximum, got {m.group(1)} of {m.group(2)}..{m.group(3)}"
+                    else: info += f"; hardware volume 100% = {m.group(1)}/256 dB (range {m.group(2)}..{m.group(3)}, step {m.group(4)})"
                 report(f"audio {card} {kind} {what}", ok, info, text, err)
+        if want("audio"):                                       # microphone path through the kernel: SYS_AUDIO_CAPTURE/READ with the built-in micsim source
+            for kind in ("bios-floppy", "uefi"):
+                rimg = Path(tmp) / f"ntos-rec-{kind}.img"
+                with_cmdline(IMG, "micsim playtest=rec", rimg)
+                text, err = boot(kind, rimg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or "NTOS: rec ok" in t, a.verbose, f"rec-{kind}")
+                m = re.search(r"NTOS: rec ok frames=(\d+) ms=(\d+) hz=(\d+) peak=(\d+)", text)
+                if not m:
+                    ok, info = False, "rec did not finish: " + ("; ".join(l for l in text.splitlines() if "rec" in l or "audio" in l) or "no rec lines")
+                else:
+                    fr, ms, hz, pk = (int(x) for x in m.groups())
+                    ok = 43200 <= fr <= 52800 and 900 <= ms <= 1300 and 430 <= hz <= 450 and pk > 10000
+                    info = f"1 s recorded from micsim: {fr} frames in {ms} ms (wanted 48000 +-10%), {hz} Hz (440), peak {pk}; transport, timing and content only: no real input device"
+                report(f"audio capture {kind} micsim", ok, info, text, err)
+            for kind in ("bios-floppy", "uefi"):                        # a real input device: HDA duplex codec (QEMU feeds silence), checks transport and timing
+                himg = Path(tmp) / f"ntos-rec-hda-{kind}.img"
+                with_cmdline(IMG, "playtest=rec", himg)
+                text, err = boot(kind, himg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or "NTOS: rec ok" in t, a.verbose, f"rec-hda-{kind}",
+                                 cpu="max", extra=["-audiodev", "none,id=snd0,in.frequency=48000,out.frequency=48000"] + AUDIO_CARDS["hda-duplex"])        # the wav backend has no input; "none" feeds silence at real-time pace
+                m = re.search(r"NTOS: rec ok frames=(\d+) ms=(\d+) hz=(\d+) peak=(\d+)", text)
+                if not m or "NTOS: hda: microphone pin" not in text:
+                    ok, info = False, "no HDA recording: " + ("; ".join(l for l in text.splitlines() if "rec" in l or "hda" in l) or "no lines")
+                else:
+                    fr, ms, hz, pk = (int(x) for x in m.groups())
+                    ok = 43200 <= fr <= 52800 and 900 <= ms <= 1300
+                    info = f"1 s recorded from the HDA mic: {fr} frames in {ms} ms (wanted 48000 +-10%), peak {pk}; QEMU feeds silence, so this proves transport and timing only"
+                report(f"audio capture {kind} hda", ok, info, text, err)
+            nimg = Path(tmp) / "ntos-rec-nodev.img"                    # no micsim and a sound card without a microphone (AC'97 driver): -ENODEV, clean failure
+            with_cmdline(IMG, "playtest=rec", nimg)
+            text, err = boot("bios-floppy", nimg, 2, a.timeout or 150, tmp, lambda t: "NTOS: rec" in t or "PANIC" in t, a.verbose, "rec-nodev",
+                             extra=audio_args("ac97", Path(tmp) / "cap-nodev.wav"))
+            ok = "NTOS: rec FAIL no device" in text and "PANIC" not in text
+            report("audio capture bios-floppy no input device", ok, "SYS_AUDIO_CAPTURE gave -ENODEV and rec failed cleanly" if ok else "unexpected result", text, err)
         if want("mediakeys"):                                   # volume keys work globally; PS/2 5-button mouse found
             wav = Path(tmp) / "cap-media.wav"
 
@@ -2036,6 +2079,25 @@ def main():
             report("mediakeys bios-floppy", ok,
                    "Volume -/-/Mute/Mute/+ gave 95 90 0 90 95 %; PS/2 IntelliMouse Explorer (back/forward buttons) detected"
                    if ok else f"volumes {vols}, 5-button mouse {'5-button' in text}", text, err)
+        if want("mediakeys"):                                   # USB audio with hardware volume: the master reaches the feature unit
+            wav = Path(tmp) / "cap-media-usb.wav"
+
+            def ukeys(m):
+                time.sleep(1.0)
+                for k in ["volumedown"] * 10 + ["audiomute", "audiomute"]:
+                    m.cmd("sendkey " + k, 0.3)
+                time.sleep(1.5)
+            text, err = boot("bios-floppy", IMG, 1, a.timeout or 90, tmp,
+                             lambda t: "PANIC" in t or t.count("NTOS: audio: volume") >= 12, a.verbose, "mediakeys-usb",
+                             extra=audio_args("usb-audio", wav), script=(r"NTOS: desktop ok", ukeys))
+            hw = re.findall(r"NTOS: usb audio: hardware volume (\d+)% -> (-?\d+)/256 dB \(range (-?\d+)\.\.(-?\d+) step (\d+)\)(.*)", text)
+            pcts = [int(x[0]) for x in hw]
+            h50 = [x for x in hw if x[0] == "50"]
+            want_seq = [100] + list(range(95, 49, -5)) + [0, 50]
+            ok = pcts == want_seq and not any(x[5].strip() for x in hw) and h50 and int(h50[0][2]) < int(h50[0][1]) < min(int(h50[0][3]), 0)
+            report("mediakeys usb-audio bios-floppy", bool(ok),
+                   f"master 100 -> 50 (10 steps), mute, unmute: {len(hw)} hardware volume requests, 50% = {h50[0][1]}/256 dB inside {h50[0][2]}..0"
+                   if ok else f"hardware volume lines {pcts} (wanted {want_seq}); refusals {[x[5] for x in hw if x[5].strip()]}", text, err)
         if want("tls"):
             if not internet_up():
                 print("SKIP  fetch https              host cannot reach api.anthropic.com:443 (offline?)")

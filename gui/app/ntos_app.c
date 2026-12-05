@@ -292,6 +292,7 @@ static long e_io_write(void *ctx, int h, const char *buf, size_t n)
     return io_ok(h) ? sys_write(io[h].in_w, buf, n) : -NTOS_EBADF;
 }
 static int e_io_pid(void *ctx, int h) { (void)ctx; return io_ok(h) ? io[h].pid : -1; }
+static void e_keep_awake(void *ctx) { (void)ctx; sys_call6(SYS_INPUT_IDLE, 1, 0, 0, 0, 0, 0); }
 static int e_media_eject(void *ctx, const char *mount) { (void)ctx; return (int)sys_call6(SYS_MEDIA_EJECT, (long)mount, 0, 0, 0, 0, 0); }
 
 static void e_io_stop(void *ctx, int h)
@@ -337,6 +338,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.proc_list = e_proc_list; env.proc_kill = e_proc_kill; env.mem_info = e_mem_info;
     env.io_start = e_io_start; env.io_read = e_io_read; env.io_write = e_io_write; env.io_pid = e_io_pid; env.io_stop = e_io_stop;
     env.media_eject = e_media_eject;
+    env.keep_awake = e_keep_awake;
     if (argc > 2 && !strcmp(argv[1], "--wallpaper")) {          /* headless: the desktop runs this at boot (wallpaper.h) */
         struct ntos_screen_info si;
         memset(&si, 0, sizeof si);

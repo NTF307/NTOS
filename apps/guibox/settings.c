@@ -38,7 +38,7 @@ enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WA
 struct st {
     int page;
     int dk_left; uint64_t dk_deadline; int dk_old_w, dk_old_h;   /* "Keep this resolution?": seconds shown, revert time */
-    char lk_pw[2][NTOS_PW_MAX + 1]; int lk_len[2], lk_focus, lk_has, lk_atstart, lk_err; const char *lk_msg;   /* Lock screen page */
+    char lk_pw[2][NTOS_PW_MAX + 1]; int lk_len[2], lk_focus, lk_has, lk_atstart, lk_err, lk_idle; const char *lk_msg;   /* Lock screen page */
     uint32_t thumb[THUMB_W * THUMB_H], thumb_serial; int thumb_state;   /* the chosen picture, small: 0 not read, 1 ok, -1 none */
     struct fs_drive drv[FS_DRIVES_MAX]; int ndrv, sel, scroll, reserve, resizing;
     char pname[FS_NAME_MAX];
@@ -564,6 +564,10 @@ static void spd_at(struct app *a, int x)
 /* ---- Lock screen: a password (salted hash in /config/lock.conf), lock at start ---- */
 static struct ntos_rect lk_field(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 140 + i * 64, 260, NTOS_CTRL_H); }
 static struct ntos_rect lk_btn(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x + i * 172, m.y + 268, 160, NTOS_CTRL_H); }
+#define LK_IDLE_N 6
+static const int lk_idle_s[LK_IDLE_N] = { 0, 60, 300, 600, 900, 1800 };
+static const char *const lk_idle_l[LK_IDLE_N] = { "Never", "1 min", "5 min", "10 min", "15 min", "30 min" };
+static struct ntos_rect lk_idle_btn(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x + 96 + i * 66, m.y + 380, 60, 28); }
 static struct ntos_rect lk_chk(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 346, m.w > 460 ? 460 : m.w, 24); }
 
 static void lk_wipe(struct st *s)
@@ -578,6 +582,9 @@ static void lock_load(struct app *a)
     char h[72] = "", v[8] = "";
     s->lk_has = a->env->pref_get && !a->env->pref_get(a->env->ctx, "lock", "hash", h, sizeof h) && strlen(h) == 64;
     s->lk_atstart = s->lk_has && a->env->pref_get && !a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) && v[0] == '1';
+    s->lk_idle = 0;
+    if (a->env->pref_get && !a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v))
+        for (const char *p = v; *p >= '0' && *p <= '9' && s->lk_idle < 100000; p++) s->lk_idle = s->lk_idle * 10 + (*p - '0');
     s->lk_focus = 0; s->lk_msg = NULL; s->lk_err = 0;
     lk_wipe(s);
 }
@@ -831,8 +838,14 @@ static void paint_lock(struct app *a, struct ntos_gc *gc, const struct ntos_them
     struct ntos_rect c = lk_chk(a);
     ntos_ui_checkbox(gc, th, c.x, c.y, "Ask for the password when NTOS starts",
                      (s->lk_atstart ? NTOS_UI_CHECKED : 0) | (s->lk_has ? 0 : NTOS_UI_DISABLED));
-    note(gc, th, m->x, m->y + 392, m->w > 460 ? 460 : m->w,
-         "Only a salted hash of the password is kept, in /config/lock.conf. The lock keeps others away from your screen; it does not encrypt your files.");
+    struct ntos_rect i0 = lk_idle_btn(a, 0);
+    ntos_font_draw(gc, f, m->x, i0.y + (i0.h - ntos_font_height(f)) / 2, "Lock after", -1, th->text);
+    for (int i = 0; i < LK_IDLE_N; i++) {
+        struct ntos_rect r = lk_idle_btn(a, i);
+        app_button(a, gc, th, &r, lk_idle_l[i], s->lk_idle == lk_idle_s[i] ? NTOS_UI_DEFAULT : 0);
+    }
+    note(gc, th, m->x, m->y + 420, m->w > 460 ? 460 : m->w,
+         "Lock after: minutes without typing or moving the mouse. Only a salted hash of the password is kept; the lock does not encrypt files.");
 }
 
 static int lock_click(struct app *a, int x, int y)
@@ -847,6 +860,16 @@ static int lock_click(struct app *a, int x, int y)
         a->env->pref_set(a->env->ctx, "lock", "atstart", s->lk_atstart ? "1" : "0");
         app_invalidate(a);
         return 1;
+    }
+    for (int i = 0; i < LK_IDLE_N; i++) {
+        struct ntos_rect r = lk_idle_btn(a, i);
+        if (ntos_rect_contains(&r, x, y) && a->env->pref_set) {
+            char v[12] = "";
+            app_cat_u(v, sizeof v, (unsigned)lk_idle_s[i]);
+            if (a->env->pref_set(a->env->ctx, "lock", "idle", v)) lk_say(a, "Could not save the setting.", 1);
+            else { s->lk_idle = lk_idle_s[i]; app_invalidate(a); }
+            return 1;
+        }
     }
     if (s->lk_focus) { s->lk_focus = 0; app_invalidate(a); }
     return 0;

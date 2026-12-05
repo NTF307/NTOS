@@ -46,6 +46,9 @@ struct shell_env {
      * an optional second line. 0 = show a toast. open_path: open that folder (in Files). */
     int  (*media_text)(void *ctx, uint32_t id, int event, char *text, size_t tn, char *path, size_t pn, char *sub, size_t sn);
     void (*open_path)(void *ctx, const char *path);
+    /* optional: ms since the last key or mouse input anywhere (SYS_INPUT_IDLE); with shell_set_idle_lock the screen
+     * locks after that long */
+    uint64_t (*idle_ms)(void *ctx);
 };
 #define SHELL_PW_MAX 63
 
@@ -71,6 +74,8 @@ struct shell {
     int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
     int lock_win;                          /* the lock screen (0 = unlocked) */
     char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
+    int lock_idle_s;                       /* lock after this many seconds without input (0 = never) */
+    int locked_idle;                       /* the last lock came from the idle timer */
     int cal_win, cal_year, cal_mon, cal_hover;       /* the calendar (click the clock): month shown */
     struct ntos_rect clock_r;                        /* the clock in the taskbar */
     int toast_win; uint64_t toast_until;             /* the media toast (bottom right, 6 s) */
@@ -97,6 +102,7 @@ void shell_toggle_menu(struct shell *s);
 void shell_toggle_calendar(struct shell *s);
 void shell_shutdown(struct shell *s);
 void shell_lock(struct shell *s);                             /* show the lock screen (no-op if already locked) */
+void shell_set_idle_lock(struct shell *s, int seconds);       /* lock after this long without input; 0 = never */
 int  shell_locked(const struct shell *s);
 
 extern const struct shell_app shell_apps[];

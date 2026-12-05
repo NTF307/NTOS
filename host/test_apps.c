@@ -1177,6 +1177,136 @@ static void test_snake(void)
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
 }
 
+/* Blocks (the Games add-on, addons/games/blocks.c): waits for a key, walls, turning, gravity, row clears and scoring,
+ * levels, pause, game over at the top, best score */
+extern const struct app_def app_blocks;
+void blocks_seed(struct app *a, uint32_t seed);
+void blocks_info(struct app *a, int *state, int *score, int *lines, int *level, int *piece, int *px, int *py, int *rot);
+int  blocks_cell(struct app *a, int x, int y);
+void blocks_set_cell(struct app *a, int x, int y, int v);
+void blocks_set_piece(struct app *a, int piece, int rot, int px, int py);
+
+static void test_blocks(void)
+{
+    fresh(&ntos_theme_light);
+    int nlog = H.nlog;
+    struct app *a = app_create(&H.env, &app_blocks, NULL);
+    CHECK(a != NULL);
+    if (!a) return;
+    H.real[H.nreal++] = a;
+    hostwm_settle(&H);
+    CHECK(H.nlog > nlog && strstr(H.logs[nlog], "blocks: started"));
+    blocks_seed(a, 7);
+    int st, sc, ln, lv, pc, px, py, rot;
+    blocks_info(a, &st, &sc, &ln, &lv, &pc, &px, &py, &rot);
+    CHECK(st == 0 && sc == 0 && ln == 0 && lv == 1 && pc >= 0 && pc < 7 && py == 0 && rot == 0);
+    H.now_ms += 5000; hostwm_step(&H);
+    blocks_info(a, &st, 0, 0, 0, 0, 0, &py, 0);
+    CHECK(st == 0 && py == 0);                                        /* nothing falls before a key */
+    /* the seven-piece bag: the first seven pieces are all different */
+    {
+        int seen = 0;
+        for (int i = 0; i < 7; i++) {
+            blocks_info(a, 0, 0, 0, 0, &pc, 0, 0, 0);
+            seen |= 1 << pc;
+            hostwm_press(&H, 0x2C, 0);                               /* Space: drop it */
+        }
+        CHECK(seen == 0x7F);
+        blocks_info(a, &st, &sc, 0, 0, 0, 0, 0, 0);
+        CHECK(st == 1 && sc > 0);
+    }
+    hostwm_press(&H, 0x3B, 0);                                        /* F2: a new game */
+    blocks_info(a, &st, &sc, 0, 0, 0, 0, 0, 0);
+    CHECK(st == 0 && sc == 0 && blocks_cell(a, 4, 19) == 0);
+    /* walls: the tee pushed left stops at the wall; turning next to the wall nudges it back in */
+    blocks_set_piece(a, 2, 0, 3, 0);
+    for (int i = 0; i < 12; i++) hostwm_press(&H, 0x50, 0);
+    blocks_info(a, &st, 0, 0, 0, 0, &px, 0, 0);
+    CHECK(st == 1 && px == 0);
+    blocks_set_piece(a, 2, 1, -1, 5);                                 /* standing upright against the left wall */
+    hostwm_press(&H, 0x52, 0);                                        /* Up: turn */
+    blocks_info(a, 0, 0, 0, 0, 0, &px, &py, &rot);
+    CHECK(rot == 2 && px == 0);
+    hostwm_press(&H, 0x1D, 0);                                        /* Z: back */
+    blocks_info(a, 0, 0, 0, 0, 0, 0, 0, &rot);
+    CHECK(rot == 1);
+    /* gravity: one row per 800 ms at level 1; Down drops one row and scores a point */
+    blocks_set_piece(a, 1, 0, 4, 0);
+    blocks_info(a, 0, &sc, 0, 0, 0, 0, &py, 0);
+    H.now_ms += 800; hostwm_step(&H);
+    blocks_info(a, 0, 0, 0, 0, 0, 0, &py, 0);
+    CHECK(py == 1);
+    hostwm_press(&H, 0x51, 0);
+    int sc2;
+    blocks_info(a, 0, &sc2, 0, 0, 0, 0, &py, 0);
+    CHECK(py == 2 && sc2 == sc + 1);
+    /* one row: the upright bar into the gap at the right of a nearly full bottom row */
+    for (int x = 0; x < 9; x++) blocks_set_cell(a, x, 19, 3);
+    blocks_set_piece(a, 0, 1, 7, 0);                                  /* upright bar: column px + 2 = 9 */
+    blocks_info(a, 0, &sc, 0, 0, 0, 0, 0, 0);
+    hostwm_press(&H, 0x2C, 0);
+    blocks_info(a, 0, &sc2, &ln, 0, 0, 0, 0, 0);
+    CHECK(ln == 1 && sc2 == sc + 2 * 16 + 100);
+    CHECK(blocks_cell(a, 0, 19) == 0 && blocks_cell(a, 9, 19) == 1 && blocks_cell(a, 9, 17) == 1 && blocks_cell(a, 9, 16) == 0);
+    /* four rows at once: 800 points */
+    for (int y = 0; y < 20; y++) for (int x = 0; x < 10; x++) blocks_set_cell(a, x, y, 0);
+    for (int y = 16; y < 20; y++) for (int x = 0; x < 9; x++) blocks_set_cell(a, x, y, 4);
+    blocks_set_piece(a, 0, 1, 7, 0);
+    blocks_info(a, 0, &sc, 0, 0, 0, 0, 0, 0);
+    hostwm_press(&H, 0x2C, 0);
+    blocks_info(a, 0, &sc2, &ln, &lv, 0, 0, 0, 0);
+    CHECK(ln == 5 && sc2 == sc + 2 * 16 + 800 && lv == 1);
+    {
+        int empty = 1;
+        for (int y = 0; y < 20; y++) for (int x = 0; x < 10; x++) if (blocks_cell(a, x, y)) empty = 0;
+        CHECK(empty);
+    }
+    /* five more single rows: level 2, falling faster */
+    for (int k = 0; k < 5; k++) {
+        for (int x = 0; x < 9; x++) blocks_set_cell(a, x, 19, 3);
+        for (int y = 15; y < 19; y++) blocks_set_cell(a, 9, y, 0);
+        blocks_set_piece(a, 0, 1, 7, 0);
+        hostwm_press(&H, 0x2C, 0);
+        for (int y = 0; y < 20; y++) for (int x = 0; x < 10; x++) blocks_set_cell(a, x, y, 0);
+    }
+    blocks_info(a, 0, 0, &ln, &lv, 0, 0, 0, 0);
+    CHECK(ln == 10 && lv == 2 && strstr(H.logs[H.nlog - 1], "level up"));
+    blocks_set_piece(a, 1, 0, 4, 0);
+    H.now_ms += 730; hostwm_step(&H);
+    blocks_info(a, 0, 0, 0, 0, 0, 0, &py, 0);
+    CHECK(py == 1);
+    shot("blocks");
+    /* pause: nothing falls */
+    hostwm_press(&H, 0x13, 0);
+    H.now_ms += 10000; hostwm_step(&H);
+    blocks_info(a, &st, 0, 0, 0, 0, 0, &py, 0);
+    CHECK(st == 2 && py == 1);
+    hostwm_press(&H, 0x50, 0);                                        /* keys do nothing while paused */
+    blocks_info(a, 0, 0, 0, 0, 0, &px, 0, 0);
+    CHECK(px == 4);
+    hostwm_press(&H, 0x13, 0);
+    blocks_info(a, &st, 0, 0, 0, 0, 0, 0, 0);
+    CHECK(st == 1);
+    /* game over: the well filled up to the top, the next piece cannot come in */
+    blocks_info(a, 0, &sc, 0, 0, 0, 0, 0, 0);
+    for (int y = 2; y < 20; y++) for (int x = 0; x < 10; x++) if (x != y % 10) blocks_set_cell(a, x, y, 5);
+    blocks_set_piece(a, 1, 0, 4, 0);
+    hostwm_press(&H, 0x2C, 0);
+    blocks_info(a, &st, 0, 0, 0, 0, 0, 0, 0);
+    CHECK(st == 3);
+    char v[16];
+    CHECK(H.env.pref_get(H.env.ctx, "blocks", "best", v, sizeof v) == 0 && atoi(v) == sc);
+    CHECK(strstr(H.logs[H.nlog - 1], "game over, new best score"));
+    shot("blocks_over");
+    hostwm_press(&H, 0x50, 0);                                        /* over: keys do nothing */
+    blocks_info(a, &st, 0, 0, 0, 0, 0, 0, 0);
+    CHECK(st == 3);
+    hostwm_press(&H, 0x3B, 0);
+    blocks_info(a, &st, &sc, &ln, &lv, 0, 0, 0, 0);
+    CHECK(st == 0 && sc == 0 && ln == 0 && lv == 1);
+    CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+}
+
 /* the media toast: NTOS_EV_MEDIA reaches the desktop whatever is focused; a toast (no focus taken) bottom right, a click
  * opens the stick in Files, it goes away by itself after 6 s; an unknown medium shows nothing */
 static void test_media_toast(void)
@@ -1940,6 +2070,12 @@ static void test_lock_settings(void)
     CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
     LCLICK(m.x + 20, m.y + 346 + 12); hostwm_settle(&H);           /* no password: the box cannot be ticked */
     CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v) != 0 || !strcmp(v, "0"));
+    LCLICK(m.x + 96 + 2 * 66 + 30, m.y + 380 + 14); hostwm_settle(&H);   /* Lock after: 5 min */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v) == 0 && !strcmp(v, "300"));
+    shot("settings_lock_idle");
+    LCLICK(m.x + 96 + 30, m.y + 380 + 14); hostwm_settle(&H);           /* Never */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "idle", v, sizeof v) == 0 && !strcmp(v, "0"));
 #undef LCLICK
 }
 
@@ -1998,6 +2134,22 @@ static void test_lock(void)
     shot("lock");
     hostwm_type(&H, "x\n"); hostwm_settle(&H);
     CHECK(!shell_locked(&H.sh));
+    /* idle lock: nothing below the limit, locks at it, an unlock clears the flag, 0 = never */
+    shell_set_idle_lock(&H.sh, 60);
+    H.idle_ms = 59999; hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    H.idle_ms = 60000; hostwm_settle(&H);
+    CHECK(shell_locked(&H.sh) && H.sh.locked_idle);
+    H.idle_ms = 0;
+    hostwm_type(&H, "x\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    shell_lock(&H.sh); hostwm_settle(&H);                               /* a manual lock is not an idle lock */
+    CHECK(shell_locked(&H.sh) && !H.sh.locked_idle);
+    hostwm_type(&H, "x\n"); hostwm_settle(&H);
+    shell_set_idle_lock(&H.sh, 0);
+    H.idle_ms = 10000000; hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    H.idle_ms = 0;
     H.lock_pw[0] = 0;
 }
 
@@ -3567,9 +3719,13 @@ static void video_play(void)
     CHECK(vi.playing && vi.pos_ms > 700 && vi.pos_ms < 1300 && drift >= -150 && drift <= 150);      /* video follows the audio clock */
     CHECK(vi.shown >= 8 && vi.shown <= 13 && vi.dropped == 0);
     CHECK(hostwm_verify_full(&H) == 0);
+    CHECK(H.keep_awakes == 1);                                         /* playing keeps the screen from idle-locking */
     vshot("video-light-playing");
     vrun(2500, 20);
     video_info(a, &vi);
+    int awakes = H.keep_awakes;
+    vrun(12000, 100);                                                 /* ended: no more */
+    CHECK(H.keep_awakes == awakes);
     CHECK(vi.ended && !vi.playing && vi.shown == 19 && vi.dropped == 0 && !H.au.open && H.au.closes == 1);
     CHECK(H.au.over_room == 0 && H.au.total_bytes >= 2u * 22050 - 2u * 505 && H.au.total_bytes <= 2u * (22050 + 2 * 505));
     CHECK(H.nlog == 1 && !strncmp(H.logs[0], "NTOS: video ok frames=20 dropped=0 bad=0 audio=yes", 50));
@@ -3875,6 +4031,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_files_eject();
     test_calendar();
     test_solitaire();
+    test_blocks();
     test_settings();
     test_wallpaper();
     test_screenshot();

@@ -185,6 +185,12 @@ static void playtest(const char *hz)
         sys_wait(p1, &st); sys_wait(p2, &st);
         return;
     }
+    if (!strcmp(hz, "rec")) {                    /* record 1 s from the default input (micsim: a 440 Hz source) */
+        const char *a1[4] = { "/sys/bin/play", "rec", "1", 0 };
+        int p1 = sys_spawn(a1[0], a1), st = 0;
+        sys_wait(p1, &st);
+        return;
+    }
     const char *argv[5] = { "/sys/bin/play", "-t", hz, "1500", 0 };
     int pid = sys_spawn(argv[0], argv), status = 0;
     if (pid < 0) { printf("init: cannot start play (%d)\n", pid); return; }

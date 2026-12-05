@@ -81,12 +81,15 @@ int  sys_audio_open(uint32_t rate, int channels);                  /* -> fd (als
 long sys_audio_write(int fd, const void *buf, size_t n);            /* whole frames; blocks until queued */
 int  sys_audio_volume(int fd, int percent);                         /* fd -1 = master volume; 0..100 */
 int  sys_audio_status(int fd, struct ntos_audio_status *st);       /* position/room for A/V sync, never blocks */
+int  sys_audio_capture(uint32_t rate, int channels);               /* -> fd; rate must be 48000; the default input records while it is open */
+long sys_audio_read(int fd, void *buf, size_t n);                  /* whole frames from a capture fd; blocks until at least one */
 int  sys_audio_volume_get(int fd);                                  /* fd -1 = master; percent, or -ENODEV */
 int  sys_net_config(const struct ntos_net_config *c);              /* DHCP or static for eth0 (not saved) */
 #include <netconf.h>                                                /* network.conf text (lib/netconf.c) */
 int  sys_time_config(const struct ntos_time_config *set, struct ntos_time_config *get);   /* time zone, RTC in local time */
 int  sys_rtc_set(uint64_t utc, int flags);                          /* NTOS_RTC_HW: also write the hardware clock */
 int  sys_input_config(const struct ntos_input_config *set, struct ntos_input_config *get); /* mouse speed, buttons, wheel */
+uint64_t sys_input_idle(int keep_awake);   /* ms since the last key/mouse input; keep_awake 1 counts as input now */
 int  sys_sync(void);                                                /* flush disks (and pending /config writes) */
 int  sys_persist_status(struct ntos_persist_status *st);
 /* lib/u/timesync.c: SNTP query (server NULL = pool.ntp.org), corrects NTOS's clock only. 0 or -errno; *delta = s moved */

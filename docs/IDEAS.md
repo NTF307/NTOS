@@ -59,8 +59,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   `python build.py addons` (packages + a 1.44 MB add-on floppy `build/addons/ADDONS.IMG`). Settings > Add-ons lists
   packages on /disk, /floppy, /cdrom, /usb*, installs into /addons (RAM), removes; add-on apps appear in the Start
   menu; "copy to the NTOS disk" + /config/addons.conf bring them back after a restart (ntos-f1).
-- **done** First add-on: **Games** (Snake + Solitaire, our own designs), 48 KB packed. **idea** more games for it
-  (falling blocks, minesweeper), a "Fonts" add-on, a "Demo videos" add-on.
+- **done** First add-on: **Games** 1.1 (Snake, Solitaire, Blocks: our own designs), 51 KB packed. **idea** more games
+  for it (a word game, a sliding puzzle), a "Fonts" add-on, a "Demo videos" add-on.
 - **done** /floppy (read-only) for non-boot floppies, FDC drive B, disk-change detection, and swapping the boot
   floppy for an add-on floppy after boot: /config saves wait in a queue until the NTOS floppy is back (ntos-51).
   Settings > Storage says how many changes wait. **idea** writable /floppy; re-queue a save that was in flight
@@ -83,7 +83,11 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **doing** (ntos-51, feat/persist, rebasing onto the USB core): blk unregister + pinning (USB stick replug reuses the
   name), panic dump to PANIC.LOG with log=disk (ATA/AHCI/NVMe), AHCI ATAPI, virtio-blk (modern + legacy), SD host
   controller (SDHCI, PIO), write-behind /config on every medium by default (`persist-sync` turns it off).
-- **idea** Panic dump on USB/floppy boots too; also dump registers + screen text, and show "log saved to disk".
+- **done** Panic dump on floppy and USB-stick boots (log=disk; 18 KiB PANIC.LOG on a floppy) with screen text,
+  registers and trace; the panic screen says "log saved to disk" (ntos-51, in review). Re-queue of a /config save
+  interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
+- **idea** Panic dump without log=disk; USB panic path for EHCI/UHCI/OHCI (xHCI only so far); lock-free xHCI event
+  poll for the panic path.
 - **idea** virtio-blk: interrupts, multiqueue, 4K sectors, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
@@ -104,12 +108,12 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   NCM device to test against, and we do not ship untested drivers.
 - **done** virtio-sound playback driver for QEMU/KVM guests (ntos-f1). **idea** virtio-sound capture.
 - **done** USB audio Feature Unit volume/mute (ntos-e1). **done** the master volume drives devices with a hardware volume
-  control (`hw_volume`). **doing** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1). **planned** HDA capture (hda-duplex). **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
+  control (`hw_volume`). **done** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1, in review). **idea** `play rec` saves a WAV file; a dropped-frame counter on capture status. **doing** HDA capture (hda-duplex). **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
-- **idea** Save /home and RAM drives to disk, not only /config.
+- **planned** Save user files to disk, not only /config (ntos-51: design proposal first; Settings part ntos-f1).
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
 ## Networking
@@ -149,7 +153,7 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** PDF viewer (text + images), ~60-100 KB.
 - **done** Mines (ntos-f1): 3 board sizes, safe first click, marks, chording; ~3 KB.
 - **done** Best times for Mines (per size, /config/mines.conf).
-- **idea** More games: solitaire, snake, falling blocks, ~5-15 KB each.
+- **done** More games: Snake, Solitaire and Blocks, in the Games add-on (not on the main floppy).
 - **done** Picture wallpapers: any PNG/JPEG/BMP from Settings or Image Viewer (ntos-f1). Bundled pictures on the
   add-on disk: **idea**.
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
@@ -174,7 +178,9 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Picture tile in Settings shows the chosen picture (follows Image Viewer's Set as wallpaper too).
 - **done** Lock screen: Win+L or Shut down > Lock; password set/changed/removed in Settings > Lock screen (salted,
   iterated SHA-256 in /config/lock.conf, never the password); optional lock when NTOS starts (ntos-f1).
-- **idea** Lock after N minutes idle; several user accounts; a picture on the lock screen.
+- **done** Lock after N minutes idle (Settings > Lock screen > Lock after: Never/1/5/10/15/30 min; SYS_INPUT_IDLE).
+  A playing video keeps the screen awake (env.keep_awake). **idea** several user accounts; a picture on the
+  lock screen.
 - **idea** Default apps; notifications settings.
 
 ## System / power
