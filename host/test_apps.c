@@ -1415,6 +1415,13 @@ static void test_paint(void)
         free(px); free(work); H.env.realloc(H.env.ctx, d, 0);
     }
     CHECK(hostwm_verify_full(&H) == 0 && hostwm_guards_ok(&H));
+    /* Image Viewer > File > Edit in Paint (Ctrl+E) opens the same picture in Paint */
+    struct app *iv = hostwm_launch_app(&H, "imgview", "/pictures/bmp_24_bu.bmp");
+    hostwm_settle(&H);
+    int launched = H.launched;
+    hostwm_press(&H, 0x08, NTOS_MOD_CTRL); hostwm_settle(&H);
+    struct app *pe = hostwm_find_app(&H, "paint");
+    CHECK(iv && H.launched == launched + 1 && !strcmp(H.last_launch, "paint") && pe && pe != b && title_is(pe, "bmp_24_bu.bmp - Paint"));
 }
 
 /* the media toast: NTOS_EV_MEDIA reaches the desktop whatever is focused; a toast (no focus taken) bottom right, a click
