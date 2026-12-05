@@ -49,6 +49,7 @@ void br_qpush(const struct br_event *ev)
     if (qn == QMAX) {                                   /* UI is behind: drop the oldest result */
         if (q[0].lay) { b_layout_free(q[0].lay); free(q[0].lay); }
         if (q[0].pg) b_page_unref(q[0].pg);
+        free(q[0].blob);
         memmove(&q[0], &q[1], sizeof q[0] * (QMAX - 1));
         qn--;
     }

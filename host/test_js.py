@@ -245,6 +245,30 @@ def main():
     check("history state and popstate", logs(out) == ["/a/next ?z 2 1", "http://h.test:8080/a/next?z#frag 2", "blocked SecurityError",
                                                      "pop {\"n\":1} /a/next 1", "pop null /a/b null"], out)
 
+
+    # M5: radio groups, long values, hashchange, key codes
+    RAD = DOC + ["e 20 3 form id f", "e 21 20 input id r1 type radio name g value 1 checked ", "e 22 20 input id r2 type radio name g value 2", "e 23 3 input id r3 type radio name g value 3",
+                 "e 24 20 input id c1 type checkbox name g"]
+    out, _ = run("var r1=document.getElementById('r1'), r2=document.getElementById('r2'), r3=document.getElementById('r3'), c1=document.getElementById('c1');"
+                 "console.log(r1.checked, r2.checked, r3.checked); r2.checked=true; console.log(r1.checked, r2.checked, r3.checked); r3.checked=true; console.log(r1.checked, r2.checked, r3.checked);"
+                 "r2.checked=false; c1.checked=true; console.log(r2.checked, c1.checked);", events=["g 21 1", "g 22 1"], doc=RAD)
+    check("radio group", logs(out)[:3] == ["true false false", "false true false", "false true true"] and logs(out)[3] == "false true", out)
+    out, _ = run("var r1=document.getElementById('r1'), r2=document.getElementById('r2'); r1.addEventListener('change', function(){ console.log('c', r1.checked, r2.checked); });", events=["g 22 1", "g 21 1"], doc=RAD)
+    check("radio group follows user clicks", logs(out) == ["c true false"] or logs(out) == ["c true false"], out)
+    out, _ = run("var q=document.createElement('input'); document.body.appendChild(q); q.value = 'x'.repeat(70000); console.log(q.value.length)", doc=DOC)
+    V = [l for l in out if l.startswith("V ")]
+    check("long value is sent capped at 64 KB", len(V) == 1 and len(V[0]) == len("V 16777217 ") + 65536 and logs(out) == ["70000"], [len(l) for l in V])
+    U = ["u http://h.test/a/b?x=1#f"]
+    out, _ = run("window.addEventListener('hashchange', function(e){ console.log('hc', e.oldURL, e.newURL, location.hash); }); window.onpopstate = function(e){ console.log('pop', e.state); };",
+                 events=["p 0 http://h.test/a/b?x=1#g", "p 0 http://h.test/a/b?x=1#g", "p 0 http://h.test/a/c#g", "p 0 http://h.test/a/c"], doc=U + DOC)
+    check("hashchange", "h 48" in out or ("h 16" in out and "h 32" in out), out)
+    check("hashchange fires for a fragment-only change", [l for l in logs(out) if l.startswith("hc")] == ["hc http://h.test/a/b?x=1#f http://h.test/a/b?x=1#g #g", "hc http://h.test/a/c#g http://h.test/a/c "], logs(out))
+    check("popstate on every p", logs(out).count("pop null") == 4, logs(out))
+    out, _ = run("window.addEventListener('hashchange', function(e){ console.log('hc', location.hash); }); history.pushState(1, '', '#p'); history.pushState(2, '', '#q');", doc=U + DOC)
+    check("pushState does not fire hashchange", logs(out) == [], out)
+    out, _ = run("document.addEventListener('keydown', function(e){ console.log(e.key, e.code, e.keyCode, e.which); });", events=["K 0 a 0", "K 0 A 1", "K 0 Enter 0", "K 0 7 0", "K 0 ! 1", "K 0 %20 0", "K 0 ArrowLeft 0", "K 0 ; 0", "K 0 : 1"], doc=FORM)
+    check("key code and keyCode", logs(out) == ["a KeyA 65 65", "A KeyA 65 65", "Enter Enter 13 13", "7 Digit7 55 55", "! Digit1 49 49", "  Space 32 32", "ArrowLeft ArrowLeft 37 37", "; Semicolon 186 186", ": Semicolon 186 186"], logs(out))
+
     print(f"js tests: {checks} checks, {fails} failures")
     return 1 if fails else 0
 

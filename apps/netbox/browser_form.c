@@ -283,15 +283,20 @@ static void reset_form(struct app *a, const struct b_node *form)
     app_invalidate(a);
 }
 
-static void do_submit(struct app *a, const struct b_node *form, const struct b_node *submitter)
+static void do_submit(struct app *a, const struct b_node *form, const struct b_node *submitter, int script)
 {
     struct br *b = B(a);
     static struct b_formreq rq;                                     /* 16 KB: not on the stack */
     struct b_form_state st = { a, st_text, st_checked, st_option };
     char base[URL_MAX];
-    snprintf(base, sizeof base, "%s", b->pg ? b->pg->url : b->url);
-    if (b->pg && b->pg->doc->base_href && *b->pg->doc->base_href) { char t[URL_MAX]; if (b_url_resolve(b->pg->url, b->pg->doc->base_href, t, sizeof t) == 0) snprintf(base, sizeof base, "%s", t); }
+    snprintf(base, sizeof base, "%s", b->url[0] ? b->url : b->pg ? b->pg->url : "");
+    if (b->pg && b->pg->doc->base_href && *b->pg->doc->base_href) { char t[URL_MAX]; if (b_url_resolve(base, b->pg->doc->base_href, t, sizeof t) == 0) snprintf(base, sizeof base, "%s", t); }
     if (b_form_request(form, submitter, &st, base, (uint32_t)a->now, &rq) != 0) { br_say(a, "This form cannot be sent (bad action address or too much data)"); return; }
+    if (script && (!b_url_is_http(b->url) || !b_url_is_http(rq.url) || !br_same_origin(rq.url, b->url))) {      /* form.submit() / requestSubmit() stay on the page's site, like location does */
+        br_say(a, "Blocked: a script tried to leave this site");
+        br_log("NTOS: browser blocked script form");
+        return;
+    }
     if (b_url_is_file(rq.url) && !b_url_is_file(b->url)) {          /* a web page may not talk to local files */
         br_say(a, "Blocked: web pages cannot send forms to local files");
         br_log("NTOS: browser blocked file form");
@@ -312,7 +317,7 @@ static void do_submit(struct app *a, const struct b_node *form, const struct b_n
     br_navigate(a, rq.url, rq.post ? &req : 0, 1, -1, 1);
 }
 
-void bf_submit_now(struct app *a, const struct b_node *form, const struct b_node *submitter) { do_submit(a, form, submitter); }
+void bf_submit_now(struct app *a, const struct b_node *form, const struct b_node *submitter) { do_submit(a, form, submitter, 0); }
 
 static void submit(struct app *a, const struct b_node *form, const struct b_node *submitter)
 {
@@ -324,7 +329,7 @@ static void submit(struct app *a, const struct b_node *form, const struct b_node
         br_backend->event(br_backend->ctx, 's', form->id, 0);
         return;
     }
-    do_submit(a, form, submitter);
+    do_submit(a, form, submitter, 0);
 }
 
 /* A script set a control's value ('V': text, or the option whose value matches) or ticked box ('C'). */
@@ -346,10 +351,10 @@ void bf_submit_id(struct app *a, uint32_t id)
     struct br *b = B(a);
     if (!b->pg || !b->got_first) return;
     struct b_node *n = node_by_id(b, id);
-    if (n && n->type == B_NODE_ELEMENT && n->tag == B_T_form) do_submit(a, n, 0);
+    if (n && n->type == B_NODE_ELEMENT && n->tag == B_T_form) do_submit(a, n, 0, 1);
 }
 
-void bf_set_value(struct app *a, uint32_t id, int kind, const char *text)
+void bf_set_value(struct app *a, uint32_t id, int kind, const char *text, size_t len)
 {
     struct br *b = B(a);
     if (!b->pg || !ensure(a)) return;
@@ -357,7 +362,7 @@ void bf_set_value(struct app *a, uint32_t id, int kind, const char *text)
     struct field *fl = n ? get_field(a, n) : 0;
     if (!fl) return;
     if (kind == 'C') set_checked_q(a, fl, text[0] == '1');
-    else if (is_text(fl->kind)) { te_set_text(&fl->te, text, strlen(text)); fl->changed = 0; }
+    else if (is_text(fl->kind)) { te_set_text(&fl->te, text, len); fl->changed = 0; }
     else if (fl->kind == B_CK_SELECT) {
         const struct b_node *o[MAXOPT];
         int cnt = options_of(n, o, MAXOPT);
@@ -384,7 +389,8 @@ static void activate(struct app *a, int i)
 static void set_checked_q(struct app *a, struct field *fl, int on)
 {
     struct bf *f = BF(a);
-    if (fl->kind == B_CK_RADIO) {
+    if (fl->kind == B_CK_RADIO && !on) fl->checked = 0;
+    else if (fl->kind == B_CK_RADIO) {
         const char *name = b_attr(fl->node, "name");
         const struct b_node *form = b_form_owner(fl->node);
         for (int i = 0; i < f->ncb; i++) {                          /* the group: same form (or none) and the same name */
