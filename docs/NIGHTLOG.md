@@ -187,6 +187,16 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     waits for the owner's GPU model.
 45. **/floppy and the boot-floppy swap went to ntos-51** (storage owner): the kernel only mounts the boot volume
     today, so an add-on floppy needs a kernel change. Add-ons already work from USB sticks, CDs and the boot disk.
+46. **USB sticks get a desktop toast, not a dialog.** A dialog would steal focus from whatever the user is typing in;
+    the toast is a no-focus window bottom right that goes away after 6 s, and a click opens the stick in Files. It
+    also says when a stick has add-ons on it. The kernel event (ntos-51's NTOS_EV_MEDIA) only carries an id, so the
+    desktop asks SYS_MEDIA_LIST for the label and mount point.
+47. **Eject lives in Files > This PC (right-click a USB stick)**, where the drives already are. Only /usb* mounts
+    offer it: the NTOS disk itself must never be ejected from under /config saving.
+48. **Alt+PrtSc captures the focused window.** PC keyboards send Alt+PrtSc as a different scan code (SysRq), which
+    the PS/2 driver did not know; the real-OS test caught that, the host test could not.
+49. **The calendar opens from the clock**, like on other desktops: no new app, ~200 lines in the shell. Weeks start
+    on Monday (ISO 8601); a setting can come later if wanted.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
