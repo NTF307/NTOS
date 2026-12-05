@@ -15,6 +15,7 @@
 #include "../lib/include/devnames.h"
 #include "../lib/include/pwhash.h"
 #include "../gui/app/zip.h"
+#include "../gui/app/addon.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
@@ -941,6 +942,100 @@ static int zip_try(const char *fixture, const char *dst, struct zip_result *zr)
 }
 
 static int exists_h(const char *p) { struct fs_stat st; return H.fs.stat(H.fs.ctx, p, &st) == 0; }
+
+/* Add-on packages (gui/app/addon.c): list a disk, install, upgrade, remove; hostile packages are refused without
+ * leaving anything behind or writing outside /addons; random damage never crashes */
+static int addon_put(const char *fixture, const char *dst)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/../addons/%s", g_extra ? g_extra : ".", fixture);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) { printf("  missing fixture %s\n", path); return 1; }
+    fseek(fp, 0, SEEK_END); long l = ftell(fp); fseek(fp, 0, SEEK_SET);
+    uint8_t *d = malloc((size_t)l + 1);
+    size_t n = fread(d, 1, (size_t)l, fp);
+    fclose(fp);
+    int r = fs_write_file(&H.fs, dst, d, n) < 0;
+    free(d);
+    return r;
+}
+
+static void test_addon(void)
+{
+    fresh(&ntos_theme_light);
+    struct addon_info ai, list[8];
+    static char paths[8][FS_PATH_MAX];
+    char bad[96], p[FS_PATH_MAX];
+    H.fs.mkdir(H.fs.ctx, "/media"); H.fs.mkdir(H.fs.ctx, "/media/ADDONS");
+    CHECK(addon_put("good.npk", "/media/ADDONS/DEMO.NPK") == 0 && addon_put("other.npk", "/media/ADDONS/OTHER.NPK") == 0 &&
+          addon_put("notnpk.npk", "/media/ADDONS/JUNK.NPK") == 0);
+    fs_write_file(&H.fs, "/media/ADDONS/readme.txt", "hi", 2);
+    CHECK(addon_list_disk(&H.fs, "/media", list, paths, 8) == 2 && !strcmp(list[0].name, "another") && !strcmp(list[1].name, "demo") &&
+          !strcmp(paths[1], "/media/ADDONS/DEMO.NPK") && list[1].napps == 2 && !strcmp(list[1].apps[0].label, "Hello") &&
+          !strcmp(list[1].apps[1].file, "docs/readme.txt") && !strcmp(list[1].version, "1.0") && !strcmp(list[1].title, "Demo Add-on") &&
+          list[1].payload > 7000 && list[1].packed > 16 && list[1].packed < list[1].payload);
+    CHECK(addon_list_disk(&H.fs, "/nothing", list, paths, 8) == 0 && addon_list_installed(&H.fs, ADDON_ROOT, list, 8) == 0);
+    CHECK(addon_install(&H.fs, ra, NULL, "/media/ADDONS/DEMO.NPK", ADDON_ROOT, &ai, bad, sizeof bad) == 0 && !strcmp(ai.name, "demo") && !bad[0]);
+    size_t fn; char *f = slurp_h("/addons/demo/docs/readme.txt", &fn);
+    CHECK(f && fn == 300 * 22 && !memcmp(f + 22 * 299, "NTOS add-on test line\n", 22)); free(f);
+    f = slurp_h("/addons/demo/bin/hello", &fn);
+    CHECK(f && fn == 15 + 1024 && (uint8_t)f[15 + 255] == 255); free(f);
+    CHECK(exists_h("/addons/demo/empty") && exists_h("/addons/demo/ADDON.INF") && !exists_h("/addons/.new"));
+    CHECK(addon_list_installed(&H.fs, ADDON_ROOT, list, 8) == 1 && list[0].payload == ai.payload && list[0].napps == 2 && !strcmp(list[0].version, "1.0"));
+    CHECK(addon_app_path(ADDON_ROOT, &list[0], 0, p, sizeof p) == 0 && !strcmp(p, "/addons/demo/bin/hello") && addon_path_ok(ADDON_ROOT, p));
+    CHECK(addon_app_path(ADDON_ROOT, &list[0], 2, p, sizeof p) == -NTOS_EINVAL);
+    CHECK(!addon_path_ok(ADDON_ROOT, "/addons/demo/../../sys/bin/sh") && !addon_path_ok(ADDON_ROOT, "/addons/../x/y") &&
+          !addon_path_ok(ADDON_ROOT, "/sys/bin/sh") && !addon_path_ok(ADDON_ROOT, "/addons/demo") && !addon_path_ok(ADDON_ROOT, "/addonsx/demo/a") &&
+          !addon_path_ok(ADDON_ROOT, "/addons/Demo/a") && !addon_path_ok(ADDON_ROOT, "/addons/demo/a//b") && !addon_path_ok(ADDON_ROOT, "/addons/demo/a b"));
+    /* an upgrade replaces the whole folder: files the new version lacks are gone */
+    CHECK(addon_put("v2.npk", "/media/v2.npk") == 0);
+    CHECK(addon_install(&H.fs, ra, NULL, "/media/v2.npk", ADDON_ROOT, &ai, bad, sizeof bad) == 0 && !strcmp(ai.version, "2.0"));
+    f = slurp_h("/addons/demo/bin/hello", &fn);
+    CHECK(f && fn == 11 && !memcmp(f, "version two", 11)); free(f);
+    CHECK(!exists_h("/addons/demo/docs/readme.txt") && !exists_h("/addons/.new"));
+    CHECK(addon_list_installed(&H.fs, ADDON_ROOT, list, 8) == 1 && !strcmp(list[0].version, "2.0"));
+    /* hostile and damaged packages */
+    static const struct { const char *f; int err; } bads[] = {
+        { "dotdot.npk", -NTOS_EINVAL }, { "absolute.npk", -NTOS_EINVAL }, { "backslash.npk", -NTOS_EINVAL }, { "addoninf.npk", -NTOS_EINVAL },
+        { "dup.npk", -NTOS_EEXIST }, { "badname.npk", -NTOS_EINVAL }, { "noname.npk", -NTOS_EINVAL }, { "badapp.npk", -NTOS_EINVAL },
+        { "badcrc.npk", -NTOS_EINVAL }, { "liar.npk", -NTOS_EINVAL }, { "sizelie.npk", -NTOS_EINVAL }, { "huge.npk", -NTOS_ENOSPC },
+        { "truncated.npk", -NTOS_EINVAL }, { "notnpk.npk", -NTOS_EINVAL },
+    };
+    for (size_t i = 0; i < sizeof bads / sizeof bads[0]; i++) {
+        CHECK(addon_put(bads[i].f, "/media/bad.npk") == 0);
+        int r = addon_install(&H.fs, ra, NULL, "/media/bad.npk", ADDON_ROOT, &ai, bad, sizeof bad);
+        if (r != bads[i].err) printf("  %s: %d, expected %d\n", bads[i].f, r, bads[i].err);
+        CHECK(r == bads[i].err);
+        CHECK(!exists_h("/addons/bad") && !exists_h("/addons/.new") && !exists_h("/evil.txt") && !exists_h("/etc/evil.txt"));
+    }
+    CHECK(addon_put("dotdot.npk", "/media/bad.npk") == 0 && addon_install(&H.fs, ra, NULL, "/media/bad.npk", ADDON_ROOT, &ai, bad, sizeof bad) < 0 &&
+          !strcmp(bad, "../evil.txt"));
+    CHECK(addon_read_info(&H.fs, "/media/bad.npk", &ai) == 0 && !strcmp(ai.name, "bad"));      /* the header alone looks fine */
+    CHECK(addon_install(&H.fs, ra, NULL, "/media/missing.npk", ADDON_ROOT, &ai, bad, sizeof bad) == -NTOS_ENOENT);
+    CHECK(addon_list_installed(&H.fs, ADDON_ROOT, list, 8) == 1 && !strcmp(list[0].name, "demo"));
+    /* random damage: an error or a clean install, never a crash or a file outside /addons */
+    size_t gn; char *good = slurp_h("/media/ADDONS/DEMO.NPK", &gn);
+    if (good) {
+        uint32_t seed = 777;
+        int fails = 0;
+        for (int it = 0; it < 300; it++) {
+            uint8_t *d = malloc(gn);
+            memcpy(d, good, gn);
+            for (int k = 0; k < 1 + it % 4; k++) { seed = seed * 1103515245u + 12345u; d[(seed >> 8) % gn] ^= (uint8_t)(1u << (seed >> 28 & 7)); }
+            size_t len = it % 7 == 6 ? (seed >> 4) % gn : gn;
+            fs_write_file(&H.fs, "/media/fuzz.npk", d, len);
+            free(d);
+            if (addon_install(&H.fs, ra, NULL, "/media/fuzz.npk", ADDON_ROOT, &ai, bad, sizeof bad) < 0) fails++;
+        }
+        CHECK(fails > 200 && !exists_h("/addons/.new") && !exists_h("/evil.txt"));
+        free(good);
+    }
+    /* removing */
+    CHECK(addon_remove(&H.fs, ra, NULL, ADDON_ROOT, "demo") == 0 && !exists_h("/addons/demo"));
+    CHECK(addon_remove(&H.fs, ra, NULL, ADDON_ROOT, "demo") == -NTOS_ENOENT && addon_remove(&H.fs, ra, NULL, ADDON_ROOT, "../media") == -NTOS_EINVAL);
+    CHECK(exists_h("/media/ADDONS/DEMO.NPK"));
+    fs_remove_tree(&H.fs, ra, NULL, "/media"); fs_remove_tree(&H.fs, ra, NULL, ADDON_ROOT);
+}
 
 static void test_zip(void)
 {
@@ -3443,6 +3538,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_imgview();
     test_files();
     test_zip();
+    test_addon();
     test_settings();
     test_wallpaper();
     test_screenshot();
