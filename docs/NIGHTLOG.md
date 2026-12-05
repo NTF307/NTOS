@@ -44,6 +44,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 17 | feat/usbaudio (ntos-e1) + feat/persist (ntos-51) | **Hardware master volume** for USB speakers, **recording** (SYS_AUDIO_CAPTURE/READ, `play rec`, micsim) and **HDA microphone capture**; storage: **panic dump on floppy/USB boots**, interrupted /config save re-queued, **writable /floppy** (floppyrw=1) | qemutest 165/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1530), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 841,216 |
 | 18 | feat/paint (ntos-f1) | **Paint** (pen, line, box, oval, fill, eraser, palette, undo, PNG) | qemutest 166/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1562), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 836,608 |
 | 19 | feat/persist (ntos-51) + feat/storageui (ntos-f1) | **Save my files**: /home saved to the boot disk (opt-in, capped, restored at boot, full-disk safe) + the Settings > Storage switch and status | qemutest 173/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1569), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 832,512 |
+| 20 | feat/apps4 (ntos-f1) + feat/browser6 (ntos-e1) | Settings > Sound **Test microphone** (+ micsim status fix), Image Viewer **Edit in Paint**; browser global z-order, overflow-x, details/summary, long select popups, start-page bookmarks, download progress + Cancel | qemutest 184/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1577), browser 1077/0, fat 44/0, ntlz 76/0, iso 8/0 | 826,880 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -238,6 +239,15 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     and the main floppy only gets the small protocol side. Cost: a mirror DOM in JS and round trips for layout
     reads. First milestone: menus/tabs/show-hide scripts (classes, attributes, clicks, timers), with a watchdog.
     Scheduled after the browser6 bundle; it replaces decision 34's "stays an idea".
+59. **Settings > Sound gets "Test microphone"** (record 3 s, show the level, play it back, warn if it was silent)
+    rather than a separate recorder app: the point is to check that a mic works, and Settings is where people
+    look. It found a real kernel bug: with the `micsim` test source, frames were only produced inside
+    SYS_AUDIO_READ, so SYS_AUDIO_STATUS said nothing was waiting and a reader that doesn't block (the GUI must
+    not block) never read. Status now produces the due frames too (a one-line fix in e1's kernel/audio.c; e1 told).
+    The new qemutest case `micui` clicks the button on an HDA duplex card and checks 144,000 frames are recorded.
+60. **Browser start page: the bookmark list if you have bookmarks, else DuckDuckGo** (e1 asked). A new install
+    has no bookmarks, so search stays the first thing you see; once you save pages, your own list is more useful
+    than a search box, and it works offline. `--home=<url>` still wins. A Settings switch can come later (idea).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -262,9 +272,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/browser6 (ntos-e1) | global z-order painting, overflow-x, details/summary, long select popups, bookmarks on the start page, download progress | working |
+| feat/js1 (ntos-e1) | bookmark list as default start page, then JavaScript add-on milestone 1 (decision 58) | starts after batch 20 |
 | feat/persist (ntos-51) | /home in the floppy-swap test, deleted-during-restore fix, re-queue after a USB stick returns | working |
-| feat/apps4 (ntos-f1) | Image Viewer > Edit in Paint | next batch |
+| (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

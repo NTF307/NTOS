@@ -20,11 +20,14 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   gradient first stop as background, bookmarks (Ctrl+D / Ctrl+B, /config/bookmarks.txt), mouse back/forward +
   Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
 - **done** position:fixed stays put while the page scrolls; text-overflow:ellipsis (ntos-e1, feat/browser5).
-- **planned** Positioned boxes painted by global z-order across stacking contexts (dropdowns over later siblings).
+- **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **idea** relative-box stacking; z-index auto as its own layer.
 - **done** position:sticky for block boxes with `top` (ntos-e1). **idea** sticky bottom/left/right; sticky inside an inner scroll box; inline sticky.
-- **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **planned** overflow-x scrolling. **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
-- **idea** multi-column, inline SVG, real gradients, details/summary toggle.
-- **idea** Bookmarks on the start page; bookmark import/export; download progress/cancel; Content-Disposition names.
+- **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **done** overflow-x scrolling (browser6). **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
+- **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column, inline SVG, real gradients.
+- **done** Bookmarks listed on the start page; download progress bar + Cancel (button or Esc) (browser6).
+- **planned** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (ntos-e1, feat/js1).
+- **idea** "Start page" option in Settings; keyboard navigation of start-page bookmarks; bookmark import/export;
+  Content-Disposition names; streaming downloads to disk with resume.
 - **planned** JavaScript add-on (decision 58): qjs process over pipes, mirror DOM, watchdog; M1 = classes,
   attributes, clicks, timers (ntos-e1, after browser6). Background: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
   LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
@@ -32,7 +35,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   not work. Alternative idea: a tiny custom JS subset interpreter.
 - **idea** More CSS: grid, better floats, @media range syntax and height queries.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
-- **idea** File inputs in forms; select popup with more than 8 rows.
+- **done** Select popup with more than 8 rows: scroll thumb, wheel, PgUp/PgDn/Home/End, type-to-find (browser6).
+- **idea** File inputs in forms; type-select on a closed <select>.
 - **idea** Images: WebP decoder, animated GIF, srcset / <picture> (pick the best size).
 - **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
@@ -149,7 +153,7 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Calendar: click the taskbar clock (month view, today marked, < > / arrows / wheel, Home = today) (ntos-f1).
 - **done** Paint (ntos-f1): pen, line, box, oval (Shift: filled), fill, eraser, 4 sizes, 16 colours, right-click
   picks a colour, undo x8, opens PNG/JPEG/BMP, saves PNG (~5 KB). **idea** Paint: text tool, select/move/crop,
-  resize canvas, zoom, "Edit" from the Image Viewer.
+  resize canvas, zoom. **done** Image Viewer > File > Edit in Paint (Ctrl+E).
 - **idea** Notes app; scientific calculator mode; calendar events/reminders.
 - **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
   **done** Alt+PrtSc for one window. **idea** a snipping tool, dynamic-Huffman PNG (~20% smaller files).
@@ -173,7 +177,9 @@ Candidates discussed (sizes are compressed estimates):
   RAM-only /etc), plus time.conf and mouse.conf, applied by init.
 - **done** Devices page: PCI devices with their driver (or "No driver"), disks; "Save list to a file" writes
   /disk/DEVICES.TXT so a real PC's hardware list can be brought back. Shell: `devices`.
-- **done** Sound: Play test sound. Storage: where settings are saved, Save now.
+- **done** Sound: Play test sound; Test microphone (records 3 s with a level bar, plays it back, warns if silent).
+  **idea** mic gain/mute; save the recording as WAV; AC'97 / virtio-snd capture; USB microphones.
+- **done** Storage: where settings are saved, Save now.
 - **done** Appearance: 7 accent colours and 4 drawn wallpaper styles (Shapes, Gradient, Plain, Fox), live in every
   window, saved in desktop.conf (ntos-f1).
 - **done** Summer time: EU, US, Australia (south-east) and New Zealand rules; each time zone has its rule; an old
