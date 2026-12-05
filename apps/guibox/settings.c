@@ -1510,6 +1510,11 @@ static void paint_storage(struct app *a, struct ntos_gc *gc, const struct ntos_t
             app_cat(line, sizeof line, "Settings are saved on ");
             app_cat(line, sizeof line, s->ps.dev);
             app_cat(line, sizeof line, s->ps.state == 2 ? " (read-only)" : s->ps.pending ? "  \xC2\xB7  saving..." : "  \xC2\xB7  all saved");
+        } else if (s->ps.state == 3 && s->ps.pending > 0) {         /* the NTOS disk was taken out (an add-on disk is in) */
+            app_cat(line, sizeof line, "The NTOS disk is out: ");
+            app_cat_u(line, sizeof line, (unsigned)s->ps.pending);
+            app_cat(line, sizeof line, s->ps.pending == 1 ? " change waits" : " changes wait");
+            app_cat(line, sizeof line, " until it is back.");
         } else app_cat(line, sizeof line, s->ps.state == 3 ? "Saving settings failed: the boot disk reported an error."
                                                             : "Settings are kept in RAM only: no boot disk was found.");
         ntos_font_draw(gc, f, rr.x + 230, rr.y + (rr.h - ntos_font_height(f)) / 2, line, -1, th->text_dim);
