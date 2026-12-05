@@ -730,6 +730,10 @@ class MockWeb:
                             b"<div style=\"height:60px;background:rgb(255,0,0)\"></div><div style=\"height:400px;background:rgb(0,0,255)\"></div></div>"
                             b"<div style=\"height:3000px\"></div></body></html>")
                     return
+                if h.path == "/details.html":                   # closed <details>: red summary, blue body, green block after it
+                    h.reply(b"<html><head><title>Details</title></head><body style=\"margin:0\"><details><summary style=\"background:rgb(255,0,0)\">Sum</summary>"
+                            b"<div style=\"height:60px;background:rgb(0,0,255)\"></div></details><div style=\"height:30px;background:rgb(0,255,0)\"></div></body></html>")
+                    return
                 if h.path == "/login.html" or h.path == "/login":
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
@@ -1185,7 +1189,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,browserscroll,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,browserscroll,browserdetails,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1877,6 +1881,60 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdetails"):                      # <details>: click on the summary opens it, click closes, Enter opens again
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserdetails.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/details.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    names = ("closed", "open", "closed2", "enter")
+                    shots = {k: ROOT / "build" / "qemu" / f"browserdetails-{k}-{kind}.ppm" for k in names}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserdetails-{kind}.log"
+
+                    def drive(m, shots=shots, state=state):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.screendump(shots["closed"])
+                        red = find_color(read_ppm(shots["closed"]), (255, 0, 0), min_run=40)
+                        if red:
+                            m.move_abs(red[0] + 20, red[1] + 3)
+                            time.sleep(0.5)
+                            m.click()
+                            time.sleep(1.5)
+                            m.screendump(shots["open"])
+                            m.click()
+                            time.sleep(1.5)
+                            m.screendump(shots["closed2"])
+                            m.cmd("sendkey ret", 1.5)
+                            m.screendump(shots["enter"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserdetails-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        def seen(k, c): return find_color(read_ppm(shots[k]), c, min_run=40)
+                        R, B, G = (255, 0, 0), (0, 0, 255), (0, 255, 0)
+                        g0, g1 = seen("closed", G), seen("open", G)
+                        if not seen("closed", R) or seen("closed", B):
+                            ok, info = False, "closed details should show the summary only (red %r blue %r)" % (seen("closed", R), seen("closed", B))
+                        elif not seen("open", B) or not g0 or not g1 or g1[1] <= g0[1]:
+                            ok, info = False, "a click on the summary should open it (blue %r, green %r -> %r)" % (seen("open", B), g0, g1)
+                        elif seen("closed2", B) or seen("closed2", G) is None or seen("closed2", G)[1] != g0[1]:
+                            ok, info = False, "a second click should close it again (blue %r, green %r)" % (seen("closed2", B), seen("closed2", G))
+                        elif not seen("enter", B):
+                            ok, info = False, "Enter should open the summary last clicked"
+                        else:
+                            ok, info = True, "click opened, click closed (green block moved %d px and back), Enter opened again" % (g1[1] - g0[1])
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser details {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

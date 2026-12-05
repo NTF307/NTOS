@@ -210,6 +210,12 @@ static void paint_marker(struct pctx *p, const struct b_box *m, int ax, int ay)
     case MK_DISC: { struct ntos_rect r = { ax, cy - d / 2, d, d }; ntos_round_rect(gc, &r, d / 2, m->color, 0); break; }
     case MK_CIRCLE: { struct ntos_rect r = { ax, cy - d / 2, d, d }; ntos_round_rect(gc, &r, d / 2, 0, m->color); break; }
     case MK_SQUARE: fill(gc, ax, cy - d / 2, d, d, m->color); break;
+    case MK_TRI_R:                                              /* disclosure triangles, drawn as stacked rows */
+        for (int i = 0; i < d; i++) { int w = imin(i, d - 1 - i) + 1; fill(gc, ax + 1, cy - d / 2 + i, w, 1, m->color); }
+        break;
+    case MK_TRI_D:
+        for (int i = 0; i < d / 2 + 1; i++) fill(gc, ax + i, cy - d / 4 + i, d - 2 * i, 1, m->color);
+        break;
     default: if (m->text) ntos_font_draw(gc, m->font, ax, ay + m->base - m->font->ascent, m->text, (int)m->len, m->color);
     }
 }

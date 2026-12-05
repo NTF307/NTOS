@@ -21,10 +21,10 @@
 #define RECV_TIMEOUT_MS 30000
 #define QMAX 8
 
-enum { J_NONE = 0, J_NAV, J_RELAYOUT, J_DOWNLOAD };
+enum { J_NONE = 0, J_NAV, J_RELAYOUT, J_DOWNLOAD, J_TOGGLE };
 
 #define POST_MAX 16384
-struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen; int post; size_t blen; char ctype[128]; char body[POST_MAX]; };
+struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen, node; int post; size_t blen; char ctype[128]; char body[POST_MAX]; };
 
 static ntos_mutex mx;
 static struct job pending;                              /* newest request, guarded by mx */
@@ -301,6 +301,10 @@ static void worker(void *arg)
             if (cur_page) b_page_relayout(&ld, cur_page);
             continue;
         }
+        if (j.kind == J_TOGGLE) {
+            if (cur_page && b_page_toggle_details(&ld, cur_page, j.node) <= 0) b_page_relayout(&ld, cur_page);
+            continue;
+        }
         if (j.kind == J_DOWNLOAD) { do_download(j.url); continue; }
         cancel_flag = 0;
         run_gen = j.gen;
@@ -363,6 +367,15 @@ static void be_relayout(void *ctx, int w, int h)
     struct job j;
     memset(&j, 0, sizeof j);
     j.kind = J_RELAYOUT; j.w = w; j.h = h;
+    post(&j);
+}
+
+static void be_toggle(void *ctx, uint32_t node, int w, int h)
+{
+    (void)ctx;
+    struct job j;
+    memset(&j, 0, sizeof j);
+    j.kind = J_TOGGLE; j.w = w; j.h = h; j.node = node;
     post(&j);
 }
 
@@ -434,7 +447,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle };
 
 int browser_main(int argc, char **argv)
 {

@@ -15,7 +15,7 @@
 enum { BK_BLOCK = 0, BK_LINE, BK_TEXT, BK_IMG, BK_MARKER };
 enum { BF_INLINE = 1, BF_FLOAT = 2, BF_ANON = 4, BF_ROW = 8, BF_CELL = 16, BF_TABLE = 32, BF_FLEX = 64, BF_LISTITEM = 128 };
 enum { BP_NONE = 0, BP_ABS, BP_FIXED };         /* b_box.pos: out-of-flow positioned boxes, children of their containing block, painted last */
-enum { MK_NONE = 0, MK_DISC, MK_CIRCLE, MK_SQUARE, MK_TEXT };
+enum { MK_NONE = 0, MK_DISC, MK_CIRCLE, MK_SQUARE, MK_TEXT, MK_TRI_R, MK_TRI_D };
 
 struct b_box {
     uint8_t kind, flags, deco, marker, pos; /* deco: K_underline / K_line_through / K_none for text */

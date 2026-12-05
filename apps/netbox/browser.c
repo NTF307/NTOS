@@ -243,6 +243,7 @@ static void take_event(struct app *a, struct br_event *ev)
         return;
     }
     int new_doc = !b->pg || b->pg != ev->pg;
+    if (new_doc) b->sum_id = b->down_sum = 0;
     struct b_layout *old_lay = b->lay;
     struct b_page *old_pg = b->pg;
     b->in_drag = 0; b->kb_sc = 0;                                   /* its scroll box dies with the old layout */
@@ -529,7 +530,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
             return 1;
         }
         if (!b->lay) return 1;
-        struct b_hit h;
+        struct b_hit h = { 0 };
         int px = e->x - pr.x, py = e->y - pr.y + b->scroll;
         b_layout_scroll(b->lay, 0, b->scroll);
         b->kb_sc = b_scroller_at(b->lay, px, py);
@@ -537,6 +538,10 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
         if (sp) { b->in_drag = sp == 1; app_invalidate(a); return 1; }
         b->down_x = e->x; b->down_y = e->y; b->moved = 0;
         b->down_link = b_hit_test(b->lay, px, py, &h) ? h.link : 0;
+        b->down_sum = 0;
+        if (h.box && !b->down_link)                                              /* inside a <summary>: remember it for the click */
+            for (const struct b_node *n = h.box->node; n; n = n->parent)
+                if (n->tag == B_T_summary && n->parent && n->parent->tag == B_T_details) { b->down_sum = n->id; break; }
         struct b_pos p;
         if (b_nearest_pos(b->lay, px, py, &p)) { b->sel_a = b->sel_b = p; b->selecting = 1; }
         app_invalidate(a);
@@ -576,6 +581,8 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
                 const struct b_node *l = b->down_link;
                 b->down_link = 0;
                 if (l) follow_link(a, l);
+                else if (b->down_sum && br_backend->toggle) { b->sum_id = b->down_sum; br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); }
+                b->down_sum = 0;
             }
             app_invalidate(a);
             return 1;
@@ -678,6 +685,7 @@ static int event(struct app *a, const struct ntos_event *e)
         else { clear_selection(b); app_invalidate(a); }
         return 1;
     }
+    if (e->key == KEY_ENTER && b->sum_id && b->lay && br_backend->toggle) { br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); return 1; }
     if (b->kb_sc && b->lay) {                                            /* the inner scroll box last clicked in gets the keys it can use */
         struct b_scroller *sc = b->kb_sc;
         int dx = 0, dy = 0;

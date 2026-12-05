@@ -911,6 +911,8 @@ static void add_marker(struct flow *f, struct b_box *li, int num)
     case K_disc: m->marker = MK_DISC; break;
     case K_circle: m->marker = MK_CIRCLE; break;
     case K_square: m->marker = MK_SQUARE; break;
+    case K_disclosure_closed: m->marker = MK_TRI_R; break;
+    case K_disclosure_open: m->marker = MK_TRI_D; break;
     default: m->marker = MK_TEXT; break;
     }
     if (m->marker == MK_TEXT) {
@@ -919,7 +921,7 @@ static void add_marker(struct flow *f, struct b_box *li, int num)
         if (!l) return;
         m->text = b_strndup(c->a, tmp, (size_t)l); m->len = (uint32_t)l;
         w = fw(fnt, tmp, (size_t)l);
-    } else w = imax(5, fnt->ascent / 2);
+    } else w = imax(m->marker >= MK_TRI_R ? 7 : 5, fnt->ascent * (m->marker >= MK_TRI_R ? 2 : 1) / 2 + (m->marker >= MK_TRI_R));
     m->font = fnt; m->style = s; m->color = s->color; m->w = w; m->h = h; m->y = y;
     m->x = -(w + 6);
     m->base = (int16_t)(((h - fh) >> 1) + fnt->ascent);
