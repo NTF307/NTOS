@@ -725,6 +725,11 @@ class MockWeb:
                             b"<input type=text name=q placeholder=\"Search\"><input type=submit value=Go></form>"
                             + (b"<h2>Results for " + q.encode() + b"</h2>" if q else b"") + b"</body></html>")
                     return
+                if h.path == "/scrollbox.html":                 # an overflow:auto box (red band, then a tall blue one) on a long page
+                    h.reply(b"<html><head><title>Scroll box</title></head><body style=\"margin:0\"><div style=\"width:300px;height:160px;overflow:auto\">"
+                            b"<div style=\"height:60px;background:rgb(255,0,0)\"></div><div style=\"height:400px;background:rgb(0,0,255)\"></div></div>"
+                            b"<div style=\"height:3000px\"></div></body></html>")
+                    return
                 if h.path == "/login.html" or h.path == "/login":
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
@@ -1180,7 +1185,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,browserscroll,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1872,6 +1877,56 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserscroll"):                       # keyboard scrolling of the inner box that was clicked in (not the page)
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserscroll.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/scrollbox.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shots = {k: ROOT / "build" / "qemu" / f"browserscroll-{k}-{kind}.ppm" for k in ("start", "paged", "home")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserscroll-{kind}.log"
+
+                    def drive(m, shots=shots, state=state):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.screendump(shots["start"])
+                        red = find_color(read_ppm(shots["start"]), (255, 0, 0), min_run=40)
+                        if red:
+                            m.move_abs(red[0], red[1] + 10)
+                            time.sleep(0.5)
+                            m.click()
+                            m.cmd("sendkey pgdn", 0.8)
+                            m.screendump(shots["paged"])
+                            m.cmd("sendkey home", 0.8)
+                            m.screendump(shots["home"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserscroll-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        red0 = find_color(read_ppm(shots["start"]), (255, 0, 0), min_run=40)
+                        blue0 = find_color(read_ppm(shots["start"]), (0, 0, 255), min_run=40)
+                        blue1 = find_color(read_ppm(shots["paged"]), (0, 0, 255), min_run=40)
+                        red1 = find_color(read_ppm(shots["paged"]), (255, 0, 0), min_run=40)
+                        red2 = find_color(read_ppm(shots["home"]), (255, 0, 0), min_run=40)
+                        if not (red0 and blue0):
+                            ok, info = False, "the scroll box did not render (red %r blue %r)" % (red0, blue0)
+                        elif red1 is not None or blue1 is None or blue1[1] != red0[1]:
+                            ok, info = False, "after PgDn the red band should be gone and the blue one at the box top (%r): red %r blue %r" % (red0[1], red1, blue1)
+                        elif red2 is None or red2[1] != red0[1]:
+                            ok, info = False, "after Home the red band should be back at y=%d, got %r" % (red0[1], red2)
+                        else:
+                            ok, info = True, "click in the box, PgDn scrolled the box (red band out, blue at the box top y=%d) and not the page, Home brought it back" % red0[1]
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser inner scroll keys {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

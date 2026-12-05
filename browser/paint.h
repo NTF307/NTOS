@@ -29,12 +29,14 @@ struct b_paint_env {
 void b_paint(struct ntos_gc *gc, const struct b_layout *L, const struct b_view *v, const struct b_paint_env *env);
 
 /* Inner scroll boxes (overflow:auto/scroll). Points are in page coordinates. */
-struct b_sdrag { struct b_scroller *s; int grab; };
-/* Wheel over a scrollable box: scrolls the innermost one that can move by dy px (positive = down). Returns 1 if one did. */
-int b_scroll_wheel(struct b_layout *L, int px, int py, int dy);
+struct b_sdrag { struct b_scroller *s; int axis, grab; };   /* axis 0 vertical, 1 horizontal */
+/* Wheel over a scrollable box: scrolls the innermost one that can move by (dx, dy) px (positive = right / down). Returns 1 if one did. */
+int b_scroll_wheel(struct b_layout *L, int px, int py, int dx, int dy);
+/* The innermost scrollable box under a point, or NULL (keyboard scrolling follows the last one clicked). */
+struct b_scroller *b_scroller_at(struct b_layout *L, int px, int py);
 /* Press on a scroll bar: returns 1 when a thumb drag started (*d filled), 2 when a track click paged, 0 if not on a bar. */
 int b_scroll_press(struct b_layout *L, int px, int py, struct b_sdrag *d);
-void b_scroll_drag(const struct b_sdrag *d, int py);
+void b_scroll_drag(const struct b_sdrag *d, int px, int py);
 
 struct b_hit {
     const struct b_box *box;                /* innermost box under the point */

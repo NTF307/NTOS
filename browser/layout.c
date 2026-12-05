@@ -1853,6 +1853,25 @@ int b_scroller_set(struct b_scroller *s, int y)
     return 1;
 }
 
+int b_scroller_setx(struct b_scroller *s, int x)
+{
+    int mx = s->content_w - s->view_w;
+    if (x > mx) x = mx;
+    if (x < 0) x = 0;
+    int d = s->scroll_x - x;
+    if (!d) return 0;
+    for (struct b_box *c = s->box->first; c; c = c->next) if (c->pos != BP_FIXED) c->x += d;
+    s->scroll_x = x;
+    return 1;
+}
+
+int b_scroller_move(struct b_scroller *s, int dx, int dy)
+{
+    int a = dy ? b_scroller_set(s, s->scroll + dy) : 0;
+    int b = dx ? b_scroller_setx(s, s->scroll_x + dx) : 0;
+    return a | b;
+}
+
 static int box_page_y(const struct b_box *b)
 {
     int y = b->y, guard = 0;
@@ -1876,17 +1895,25 @@ static void collect_scrollers(struct b_layout *L, struct b_box *b, int depth, in
             }
         }
     }
-    if (b != L->root && b->kind == BK_BLOCK && s && (s->overflow_y == K_auto || s->overflow_y == K_scroll)) {
-        int ext = 0;
+    int sy_on = s && (s->overflow_y == K_auto || s->overflow_y == K_scroll), sx_on = s && (s->overflow_x == K_auto || s->overflow_x == K_scroll);
+    if (b != L->root && b->kind == BK_BLOCK && (sy_on || sx_on)) {
+        int ext = 0, extx = 0;
         for (const struct b_box *c = b->first; c; c = c->next) {
+            if (c->pos == BP_FIXED) continue;
             int e = c->y + c->h + nz(c->mar[2]);
-            if (c->pos != BP_FIXED && e > ext) ext = e;
+            if (e > ext) ext = e;
+            if (sx_on) extent(c, 0, &extx);
         }
-        int vh = b->h - b->bor[0] - b->bor[2];
-        int ch = b->pad[0] + ext + b->pad[2];
-        if (ch > vh && vh > 0) {
+        int vh = b->h - b->bor[0] - b->bor[2], vw = b->w - b->bor[1] - b->bor[3];
+        int ch = b->pad[0] + ext + b->pad[2], cw = b->pad[3] + extx + b->pad[1];
+        if (!sy_on || ch < vh) ch = vh;
+        if (!sx_on || cw < vw) cw = vw;
+        if ((ch > vh || cw > vw) && vh > 0 && vw > 0) {
             struct b_scroller *sc = b_alloc(&L->arena, sizeof *sc);
-            if (sc) { sc->box = b; sc->content_h = ch; sc->view_h = vh; sc->scroll = 0; sc->next = L->scrollers; L->scrollers = sc; in_scroller = 1; }
+            if (sc) {
+                sc->box = b; sc->content_h = ch; sc->view_h = vh; sc->scroll = 0; sc->content_w = cw; sc->view_w = vw; sc->scroll_x = 0;
+                sc->next = L->scrollers; L->scrollers = sc; in_scroller = 1;
+            }
         }
     }
     for (struct b_box *c = b->first; c; c = c->next) collect_scrollers(L, c, depth + 1, in_scroller);

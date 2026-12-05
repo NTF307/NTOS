@@ -44,6 +44,7 @@ struct br {
     const struct b_node *down_link, *hover_link;
     int sb_drag, sb_grab;
     int in_drag;                            /* dragging the bar of an inner overflow box */
+    struct b_scroller *kb_sc;               /* the inner scroll box the keys scroll: the one last clicked in, or NULL = the page */
     struct b_sdrag in_sd;
     int find_open, find_count, find_ver;
     char find_text[128];

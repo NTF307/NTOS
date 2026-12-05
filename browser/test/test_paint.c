@@ -169,18 +169,35 @@ void test_paint(void)
         render(L, &v);
         CHECK(L->scrollers && pix[10 * SW + 10] == red && pix[40 * SW + 10] == blue);
         CHECK(pix[3 * SW + 95] != red && pix[3 * SW + 95] != blue && pix[3 * SW + 95] != white);     /* the bar sits at the right edge */
-        CHECK(b_scroll_wheel(L, 10, 10, 40) == 1);
+        CHECK(b_scroll_wheel(L, 10, 10, 0, 40) == 1);
         render(L, &v);
         CHECK(pix[10 * SW + 10] == blue && pix[0 * SW + 10] == blue);
-        CHECK(b_scroll_wheel(L, 200, 10, 40) == 0 && b_scroll_wheel(L, 10, 10, -400) == 1);          /* outside: not consumed; back to the top */
+        CHECK(b_scroll_wheel(L, 200, 10, 0, 40) == 0 && b_scroll_wheel(L, 10, 10, 0, -400) == 1);          /* outside: not consumed; back to the top */
         render(L, &v);
         CHECK(pix[10 * SW + 10] == red);
         struct b_sdrag d;
         CHECK(b_scroll_press(L, 95, 3, &d) == 1);                                                   /* the thumb starts at the top */
-        b_scroll_drag(&d, 3 + 40);
+        b_scroll_drag(&d, 95, 3 + 40);
         render(L, &v);
         CHECK(pix[10 * SW + 10] == blue && L->scrollers->scroll > 50);
         CHECK(b_scroll_press(L, 10, 10, &d) == 0);
+    }
+    {   /* overflow-x:auto: sideways scrolling with the wheel (shift), the bar and move() */
+        L = run("<div style='width:100px;height:40px;overflow-x:auto;overflow-y:hidden'><div style='width:300px;height:20px;display:flex'><div style='width:100px;background:rgb(255,0,0)'></div><div style='width:200px;background:rgb(0,0,255)'></div></div></div>", "");
+        render(L, &v);
+        CHECK(L->scrollers && L->scrollers->content_w == 300 && L->scrollers->view_w == 100 && L->scrollers->content_h == L->scrollers->view_h);
+        CHECK(pix[10 * SW + 10] == red && pix[10 * SW + 90] == red);
+        CHECK(pix[35 * SW + 5] != white && pix[35 * SW + 5] != red);                       /* the bar is along the bottom */
+        CHECK(b_scroll_wheel(L, 10, 10, 0, 40) == 0);                                      /* nothing to scroll vertically */
+        CHECK(b_scroll_wheel(L, 10, 10, 150, 0) == 1);
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == blue && L->scrollers->scroll_x == 150);
+        CHECK(b_scroller_move(L->scrollers, -1000, 0) == 1 && L->scrollers->scroll_x == 0 && b_scroller_move(L->scrollers, -5, 0) == 0);
+        struct b_sdrag d;
+        CHECK(b_scroll_press(L, 5, 35, &d) == 1 && d.axis == 1);                          /* the thumb starts at the left */
+        b_scroll_drag(&d, 5 + 40, 35);
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == blue && L->scrollers->scroll_x > 60);
     }
     {   /* text-overflow: ellipsis cuts the line at the box edge and draws "..." there; clip just cuts */
         static uint32_t keep[SW * SH];
