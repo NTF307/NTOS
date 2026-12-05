@@ -59,9 +59,12 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   `python build.py addons` (packages + a 1.44 MB add-on floppy `build/addons/ADDONS.IMG`). Settings > Add-ons lists
   packages on /disk, /floppy, /cdrom, /usb*, installs into /addons (RAM), removes; add-on apps appear in the Start
   menu; "copy to the NTOS disk" + /config/addons.conf bring them back after a restart (ntos-f1).
-- **done** First add-on: **Games** (Snake, our own design), 45 KB packed. **idea** more games for it (solitaire,
-  falling blocks), a "Fonts" add-on, a "Demo videos" add-on.
-- **doing** /floppy for non-boot floppies and swapping the boot floppy for an add-on floppy after boot (ntos-51).
+- **done** First add-on: **Games** (Snake + Solitaire, our own designs), 48 KB packed. **idea** more games for it
+  (falling blocks, minesweeper), a "Fonts" add-on, a "Demo videos" add-on.
+- **done** /floppy (read-only) for non-boot floppies, FDC drive B, disk-change detection, and swapping the boot
+  floppy for an add-on floppy after boot: /config saves wait in a queue until the NTOS floppy is back (ntos-51).
+  Settings > Storage says how many changes wait. **idea** writable /floppy; re-queue a save that was in flight
+  when the disk was pulled.
 - **idea** Add-ons spread over several floppies (for firmware packs over 1.4 MB); signed packages; an add-on that
   adds a driver (kernel modules do not exist yet: drivers would need a module loader first).
 - **planned** AMD-Driver add-on: AMD GPU firmware + loader (`docs/design/amd-driver.md`; waiting for the GPU model).
