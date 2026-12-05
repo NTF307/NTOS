@@ -41,6 +41,8 @@ struct wm_backend {
     uint64_t  (*now_ms)(void *ctx);
     /* optional: an event was queued for window `id` (wake a blocked wm_next_event caller) */
     void      (*event_posted)(void *ctx, int id);
+    /* optional: the double-click time the user chose (Settings > Mouse); NULL = 400 ms */
+    int       (*dblclick_ms)(void *ctx);
 };
 
 struct wm;

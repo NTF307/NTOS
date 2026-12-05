@@ -1629,6 +1629,22 @@ static void test_settings_time_mouse(void)
     CHECK(H.icfg.left_handed == 1 && H.icfg.natural_scroll == 1 && H.icfg.accel == 0);
     CHECK(H.env.pref_get(&H, "mouse", "left", v, sizeof v) == 0 && !strcmp(v, "1"));
     CHECK(H.env.pref_get(&H, "mouse", "accel", v, sizeof v) == 0 && !strcmp(v, "0"));
+    hostwm_app_click(&H, a, mx + 320, my + 330 + 12, NTOS_BTN_LEFT);                     /* double-click: Fast end = 200 ms */
+    hostwm_settle(&H);
+    CHECK(H.icfg.dblclick_ms == 200 && a->dbl_ms == 200);
+    CHECK(H.env.pref_get(&H, "mouse", "dblclick", v, sizeof v) == 0 && !strcmp(v, "200"));
+    hostwm_app_click(&H, a, mx, my + 330 + 12, NTOS_BTN_LEFT);                           /* Slow end = 900 ms */
+    hostwm_settle(&H);
+    CHECK(H.icfg.dblclick_ms == 900 && H.icfg.speed == 10);                              /* the other settings are kept */
+    int nlog0 = H.nlog;
+    hostwm_app_click(&H, a, mx + 320 + 24 + 60, my + 300 + 30, NTOS_BTN_LEFT);           /* test box: one click... */
+    H.now_ms += 1000;
+    hostwm_app_click(&H, a, mx + 320 + 24 + 60, my + 300 + 30, NTOS_BTN_LEFT);           /* ...too slow for 900 ms */
+    CHECK(H.nlog == nlog0);
+    H.now_ms += 300;
+    hostwm_app_click(&H, a, mx + 320 + 24 + 60, my + 300 + 30, NTOS_BTN_LEFT);           /* a real double-click */
+    hostwm_step(&H);
+    CHECK(H.nlog == nlog0 + 1 && strstr(H.logs[H.nlog - 1], "double-click test ok"));
     CHECK(hostwm_verify_full(&H) == 0);
     shot("settings-mouse");
     /* Storage: where settings go, Save now */

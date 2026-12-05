@@ -182,6 +182,7 @@ static void be_present(void *ctx, const struct ntos_rect *r, int n)
     for (int i = 0; i < n; i++) present_rect(&r[i]);
 }
 static uint64_t be_now(void *ctx) { (void)ctx; return time_ms(); }
+static int be_dblclick(void *ctx) { (void)ctx; return input_dblclick_ms(); }
 
 static void be_event(void *ctx, int id)
 {
@@ -260,7 +261,7 @@ static int ensure_wm(void)                              /* mutex held */
 {
     if (wm) return 0;
     if (!gfx_ok) return -NTOS_ENOSYS;
-    struct wm_backend be = { 0, be_alloc_surface, be_free_surface, be_alloc, be_free, be_present, be_now, be_event };
+    struct wm_backend be = { 0, be_alloc_surface, be_free_surface, be_alloc, be_free, be_present, be_now, be_event, be_dblclick };
     wm = wm_init(&be, &screen);
     if (!wm) return -NTOS_ENOMEM;
     wm_set_theme_code(wm, theme_id == NTOS_SPLASH_DARK ? 1u : 0u);

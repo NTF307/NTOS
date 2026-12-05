@@ -249,7 +249,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.proc_list = env_proc_list; h->env.proc_kill = env_proc_kill; h->env.mem_info = env_mem_info;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
-    h->icfg.speed = 5; h->icfg.accel = 1;
+    h->icfg.speed = 5; h->icfg.accel = 1; h->icfg.dblclick_ms = NTOS_DBLCLICK_DEFAULT;
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {

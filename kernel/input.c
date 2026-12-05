@@ -169,24 +169,30 @@ static void kbd_byte(uint8_t b)
 /* ---- mouse ------------------------------------------------------------------------------------------------ */
 static int mouse_id, mouse_n, mouse_accel = 1;
 static int m_speed = 5, m_left, m_natural, m_abs, rem_x, rem_y;   /* SYS_INPUT_CONFIG; m_abs: a position, not a motion */
+static int m_dbl = NTOS_DBLCLICK_DEFAULT;
 
 int input_config(const struct ntos_input_config *set, struct ntos_input_config *get)
 {
     if (set && (set->speed < 1 || set->speed > 10)) return -NTOS_EINVAL;
+    if (set && set->dblclick_ms && (set->dblclick_ms < NTOS_DBLCLICK_MIN || set->dblclick_ms > NTOS_DBLCLICK_MAX)) return -NTOS_EINVAL;
     spin_lock(&src_lock);
     if (set) {
         m_speed = set->speed; mouse_accel = set->accel ? 1 : 0; m_left = set->left_handed ? 1 : 0;
         m_natural = set->natural_scroll ? 1 : 0; rem_x = rem_y = 0;
+        if (set->dblclick_ms) m_dbl = set->dblclick_ms;                       /* 0: older callers leave it alone */
     }
     if (get) {
         memset(get, 0, sizeof *get);
         get->speed = (uint8_t)m_speed; get->accel = (uint8_t)mouse_accel; get->left_handed = (uint8_t)m_left;
         get->natural_scroll = (uint8_t)m_natural;
+        get->dblclick_ms = (uint16_t)m_dbl;
     }
     spin_unlock(&src_lock);
-    if (set) kprintf("NTOS: input: mouse speed=%d accel=%d left-handed=%d natural-scroll=%d\n", m_speed, mouse_accel, m_left, m_natural);
+    if (set) kprintf("NTOS: input: mouse speed=%d accel=%d left-handed=%d natural-scroll=%d double-click=%dms\n", m_speed, mouse_accel, m_left, m_natural, m_dbl);
     return 0;
 }
+
+int input_dblclick_ms(void) { return m_dbl; }
 
 /* speed 1..10 as a multiplier in eighths (5 = 1:1); the remainder carries over so slow moves are not lost */
 static int scale(int d, int *rem)

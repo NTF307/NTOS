@@ -106,7 +106,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** USB core: interrupt-driven transfer completion instead of polling in usb_bulk, once xHCI has MSI.
 - **idea** Play/pause/next/previous keys have no consumer yet (a music player would use them).
 - **idea** Horizontal wheel (AC Pan), touchscreens/digitizers, multi-touch. Per-key repeat state for several keys.
-- **idea** Double-click speed setting (the wm's DOUBLE_CLICK_MS).
+- **done** Double-click speed in Settings > Mouse (200-900 ms, with a test box); compositor and apps follow it.
 - **idea** Check VMware typed paste again with the bigger queues (owner to test).
 - **idea** Audio test "3-stream mix" failed once under heavy host load (11924 of ~16000): make it more tolerant.
 

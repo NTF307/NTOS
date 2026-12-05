@@ -112,7 +112,7 @@ static int time_conf(void)
     return ntos_pref_int(b, "ntp", 0, 1, 1);
 }
 
-/* /config/mouse.conf: speed=1..10 accel=0|1 left=0|1 natural=0|1 */
+/* /config/mouse.conf: speed=1..10 accel=0|1 left=0|1 natural=0|1 dblclick=200..900 (ms) */
 static void mouse_conf(void)
 {
     char b[NTOS_PREFS_MAX];
@@ -123,6 +123,7 @@ static void mouse_conf(void)
     c.accel = (uint8_t)ntos_pref_int(b, "accel", 0, 1, 1);
     c.left_handed = (uint8_t)ntos_pref_int(b, "left", 0, 1, 0);
     c.natural_scroll = (uint8_t)ntos_pref_int(b, "natural", 0, 1, 0);
+    c.dblclick_ms = (uint16_t)ntos_pref_int(b, "dblclick", NTOS_DBLCLICK_MIN, NTOS_DBLCLICK_MAX, NTOS_DBLCLICK_DEFAULT);
     sys_input_config(&c, 0);
 }
 

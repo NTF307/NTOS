@@ -169,6 +169,7 @@ struct app {
     int bar_hover;                  /* hovered menu bar title, -1 none */
     uint32_t theme_seen; int blink_on, wants_blink; uint64_t blink_phase;
     uint64_t now;
+    int dbl_ms;                     /* double-click time (Settings > Mouse), read at start */
     struct app_ov ov[APP_MAX_OV]; int nov;
     char result_text[APP_RESULT_TEXT];
     char title_buf[64];

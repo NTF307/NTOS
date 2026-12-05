@@ -14,7 +14,7 @@
 #define CORNER    14
 #define MIN_OUTER_W 150
 #define MIN_OUTER_H (NTOS_TITLEBAR_H + 2 + 40)
-#define DOUBLE_CLICK_MS 400
+#define DOUBLE_CLICK_MS 400                       /* when the embedder does not say (wm_backend.dblclick_ms) */
 #define CUR_MAX 20
 
 enum { LAYER_DESKTOP = 0, LAYER_NORMAL = 1, LAYER_TOP = 2 };
@@ -455,7 +455,7 @@ static void button_down(struct wm *wm, int button)
         if (button != NTOS_BTN_LEFT) break;
         {
             uint64_t now = wm->be.now_ms ? wm->be.now_ms(wm->be.ctx) : 0;
-            if (wm->last_click_id == w->id && wm->last_click_ms && now - wm->last_click_ms <= DOUBLE_CLICK_MS &&
+            if (wm->last_click_id == w->id && wm->last_click_ms && now - wm->last_click_ms <= (uint64_t)(wm->be.dblclick_ms ? wm->be.dblclick_ms(wm->be.ctx) : DOUBLE_CLICK_MS) &&
                 (w->flags & NTOS_WIN_RESIZABLE)) {
                 set_maximized(wm, w, !w->maximized);
                 wm->last_click_ms = 0;

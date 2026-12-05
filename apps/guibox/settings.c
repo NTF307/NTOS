@@ -46,7 +46,8 @@ struct st {
     struct ntos_time_config tc; int tc_ok, ntp, sync_pending; uint64_t shown_s;
     char tmsg[96];
     /* mouse */
-    struct ntos_input_config ic; int ic_ok, spd_drag;
+    struct ntos_input_config ic; int ic_ok, spd_drag, dbl_drag;
+    uint64_t dbl_last, dbl_ok_until;   /* the double-click test box */
     /* storage: where /config is saved */
     struct app_persist ps; int ps_ok;
     /* devices: the hardware list, display rows (group headers are rows too), scroll, a result line */
@@ -472,12 +473,32 @@ static void mouse_apply(struct app *a)
         a->env->pref_set(a->env->ctx, "mouse", "accel", s->ic.accel ? "1" : "0");
         a->env->pref_set(a->env->ctx, "mouse", "left", s->ic.left_handed ? "1" : "0");
         a->env->pref_set(a->env->ctx, "mouse", "natural", s->ic.natural_scroll ? "1" : "0");
+        char d[6] = "";
+        app_cat_u(d, sizeof d, s->ic.dblclick_ms);
+        a->env->pref_set(a->env->ctx, "mouse", "dblclick", d);
     }
+    a->dbl_ms = s->ic.dblclick_ms;                                          /* this window follows at once; others at their next start */
     app_invalidate(a);
 }
 
 static struct ntos_rect spd_rect(struct app *a)         { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 112, m.w > 320 ? 320 : m.w, 24); }
 static struct ntos_rect mchk_rect(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 176 + i * 34, m.w > 460 ? 460 : m.w, 24); }
+
+/* double-click speed: 8 steps, Slow (900 ms) on the left to Fast (200 ms) on the right */
+static struct ntos_rect dbl_rect(struct app *a)  { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 330, m.w > 320 ? 320 : m.w, 24); }
+static struct ntos_rect dtest_rect(struct app *a) { struct ntos_rect r = dbl_rect(a); return ntos_rect_make(r.x + r.w + 24, r.y - 30, 120, 60); }
+static int dbl_step(int ms) { int i = (NTOS_DBLCLICK_MAX - ms + 50) / 100; return i < 0 ? 0 : i > 7 ? 7 : i; }
+
+static void dbl_at(struct app *a, int x)
+{
+    struct st *s = ST(a);
+    struct ntos_rect r = dbl_rect(a);
+    int i = ((x - r.x) * 7 + r.w / 2) / (r.w > 0 ? r.w : 1);
+    if (i < 0) i = 0;
+    if (i > 7) i = 7;
+    int ms = NTOS_DBLCLICK_MAX - i * 100;
+    if (ms != s->ic.dblclick_ms) { s->ic.dblclick_ms = (uint16_t)ms; mouse_apply(a); }
+}
 
 static void spd_at(struct app *a, int x)
 {
@@ -512,7 +533,27 @@ static void paint_mouse(struct app *a, struct ntos_gc *gc, const struct ntos_the
         struct ntos_rect c = mchk_rect(a, i);
         ntos_ui_checkbox(gc, th, c.x, c.y, L[i], on[i] ? NTOS_UI_CHECKED : 0);
     }
-    note(gc, th, m->x, m->y + 290, m->w > 460 ? 460 : m->w,
+    struct ntos_rect d = dbl_rect(a);
+    int step = dbl_step(s->ic.dblclick_ms ? s->ic.dblclick_ms : NTOS_DBLCLICK_DEFAULT);
+    char ms[12] = "";
+    app_cat_u(ms, sizeof ms, (unsigned)(NTOS_DBLCLICK_MAX - step * 100));
+    app_cat(ms, sizeof ms, " ms");
+    ntos_font_draw(gc, f, m->x, d.y - 28, "Double-click speed", -1, th->text);
+    ntos_font_draw(gc, f, d.x + d.w - ntos_font_width(f, ms, -1), d.y - 28, ms, -1, th->text_dim);
+    struct ntos_rect dt = ntos_rect_make(d.x, d.y + (d.h - NTOS_PROGRESS_H) / 2, d.w, NTOS_PROGRESS_H);
+    ntos_ui_progress(gc, th, &dt, step, 7);
+    circle(gc, d.x + d.w * step / 7, d.y + d.h / 2, 9, th->accent, th->bg);
+    ntos_font_draw(gc, cap, d.x, d.y + d.h + 4, "Slow", -1, th->text_dim);
+    ntos_font_draw(gc, cap, d.x + d.w - ntos_font_width(cap, "Fast", -1), d.y + d.h + 4, "Fast", -1, th->text_dim);
+    struct ntos_rect tb = dtest_rect(a);
+    if (tb.x + tb.w <= m->x + m->w) {                                       /* test box, when the window is wide enough */
+        int ok = a->now < s->dbl_ok_until;
+        ntos_fill_rect(gc, &tb, ok ? th->accent : th->surface);
+        ntos_rect_outline(gc, &tb, th->border);
+        const char *t = ok ? "It works!" : "Double-click";
+        ntos_font_draw(gc, f, tb.x + (tb.w - ntos_font_width(f, t, -1)) / 2, tb.y + (tb.h - ntos_font_height(f)) / 2, t, -1, ok ? th->accent_text : th->text);
+    }
+    note(gc, th, m->x, m->y + 390, m->w > 460 ? 460 : m->w,
          "Speed and acceleration do not change pointers that report a position, such as VMware's mouse or a tablet.");
 }
 
@@ -522,6 +563,17 @@ static int mouse_click(struct app *a, int x, int y)
     if (!s->ic_ok) return 0;
     struct ntos_rect r = ntos_rect_inset(spd_rect(a), -6);
     if (ntos_rect_contains(&r, x, y)) { s->spd_drag = 1; spd_at(a, x); return 1; }
+    struct ntos_rect dr = ntos_rect_inset(dbl_rect(a), -6);
+    if (ntos_rect_contains(&dr, x, y)) { s->dbl_drag = 1; dbl_at(a, x); return 1; }
+    struct ntos_rect tb = dtest_rect(a);
+    if (ntos_rect_contains(&tb, x, y)) {
+        if (s->dbl_last && a->now - s->dbl_last <= (uint64_t)(s->ic.dblclick_ms ? s->ic.dblclick_ms : NTOS_DBLCLICK_DEFAULT)) {
+            s->dbl_ok_until = a->now + 1200; s->dbl_last = 0;
+            if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: double-click test ok");
+        } else s->dbl_last = a->now;
+        app_invalidate(a);
+        return 1;
+    }
     for (int i = 0; i < 3; i++) {
         struct ntos_rect c = mchk_rect(a, i);
         if (!ntos_rect_contains(&c, x, y)) continue;
@@ -1271,9 +1323,10 @@ static void tick(struct app *a, uint64_t now)
 static int event(struct app *a, const struct ntos_event *e)
 {
     struct st *s = ST(a);
-    if (e->type == NTOS_EV_MOUSE_UP) s->vol_drag = s->spd_drag = 0;
+    if (e->type == NTOS_EV_MOUSE_UP) s->vol_drag = s->spd_drag = s->dbl_drag = 0;
     if (e->type == NTOS_EV_MOUSE_MOVE && s->vol_drag) { vol_at(a, e->x); return 1; }
     if (e->type == NTOS_EV_MOUSE_MOVE && s->spd_drag) { spd_at(a, e->x); return 1; }
+    if (e->type == NTOS_EV_MOUSE_MOVE && s->dbl_drag) { dbl_at(a, e->x); return 1; }
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
         for (int i = 0; i < P_COUNT; i++) { struct ntos_rect r = side_row(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { page_enter(a, i); return 1; } }
         if (s->page == P_NETWORK && a->env->net_config && s->ni_ok) {

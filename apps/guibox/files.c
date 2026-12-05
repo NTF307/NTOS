@@ -460,7 +460,7 @@ static int event(struct app *a, const struct ntos_event *e)
             if (e->button == NTOS_BTN_LEFT) {
                 f->sel = i;
                 if (i >= 0) {
-                    int dbl = i == f->last_click_row && a->now - f->last_click_ms < 450;
+                    int dbl = i == f->last_click_row && a->now - f->last_click_ms <= (uint64_t)a->dbl_ms;
                     f->last_click_row = i; f->last_click_ms = a->now;
                     if (dbl) { open_entry(a, i); f->last_click_row = -1; }
                 }
