@@ -175,7 +175,7 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Lock screen: Win+L or Shut down > Lock; password set/changed/removed in Settings > Lock screen (salted,
   iterated SHA-256 in /config/lock.conf, never the password); optional lock when NTOS starts (ntos-f1).
 - **done** Lock after N minutes idle (Settings > Lock screen > Lock after: Never/1/5/10/15/30 min; SYS_INPUT_IDLE).
-  **idea** do not idle-lock while a video plays (an app "keep awake" flag); several user accounts; a picture on the
+  A playing video keeps the screen awake (env.keep_awake). **idea** several user accounts; a picture on the
   lock screen.
 - **idea** Default apps; notifications settings.
 

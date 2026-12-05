@@ -121,6 +121,8 @@ struct app_env {
     void (*io_stop)(void *ctx, int h);
     /* optional: "safe to remove" for a USB stick mounted at mount ("/usb"): flush, unmount (SYS_MEDIA_EJECT). 0 or -NTOS_E* */
     int  (*media_eject)(void *ctx, const char *mount);
+    /* optional: count as user input now, so the screen does not lock while something is being watched (SYS_INPUT_IDLE) */
+    void (*keep_awake)(void *ctx);
 };
 
 /* menu bar / popup menu items */

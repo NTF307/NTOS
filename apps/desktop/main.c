@@ -210,7 +210,7 @@ static int read_lock_idle(void)
     b[n > 0 ? n : 0] = 0;
     return ntos_pref_int(b, "idle", 0, 86400, 0);
 }
-static uint64_t idle_ms(void *ctx) { (void)ctx; return sys_input_idle(); }
+static uint64_t idle_ms(void *ctx) { (void)ctx; return sys_input_idle(0); }
 
 static int read_clock24(void)
 {

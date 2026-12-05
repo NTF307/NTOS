@@ -34,6 +34,7 @@ void input_post(const struct ntos_event *ev)
     if (notify) notify();
 }
 
+void input_touch(void) { last_input = time_ms(); }
 uint64_t input_idle_ms(void) { uint64_t now = time_ms(), l = last_input; return now > l ? now - l : 0; }
 
 int input_get(struct ntos_event *ev, int wait)

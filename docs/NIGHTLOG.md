@@ -211,7 +211,8 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 53. **Idle lock measures input in the kernel (SYS_INPUT_IDLE)**: the shell only sees events for its own windows, so
     it cannot tell when you last typed in an app. One timestamp in input_post costs a few bytes. The time is stored
     in seconds (`idle=300`) so a test can use 5 s, while Settings offers minute choices. It also works without a
-    password (it then hides the screen, like a screen saver). Known gap, written in IDEAS: it can lock during a video.
+    password (it then hides the screen, like a screen saver). A playing video calls SYS_INPUT_IDLE(1) every 10 s so
+    the screen does not lock during a film (an app-level "keep awake", no new window flag in the kernel WM).
 54. **Blocks is our own take on the falling-pieces genre**: its own name, look (rounded tiles in the theme's game
     colours, a landing outline) and rules picked for a small window (a seven-piece bag so no piece is starved, simple
     wall nudges, one fall interval of sliding time before a piece sticks). It joins the Games add-on (+2.3 KB packed),

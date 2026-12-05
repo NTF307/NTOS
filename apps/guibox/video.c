@@ -20,6 +20,7 @@ enum { D_OPEN = 1 };
 
 struct vp {
     char path[FS_PATH_MAX], name[FS_NAME_MAX], err[200];
+    uint64_t awake_at;                      /* last env.keep_awake (the screen does not idle-lock during a video) */
     char *file; size_t flen;
     struct avi av;
     int loaded, failed;
@@ -389,6 +390,7 @@ static void tick(struct app *a, uint64_t now)
     (void)now;
     if (!v->loaded || !v->playing) { a->wants_fast = 0; return; }
     a->wants_fast = 1;
+    if (a->env->keep_awake && (!v->awake_at || now - v->awake_at >= 10000)) { a->env->keep_awake(a->env->ctx); v->awake_at = now ? now : 1; }
     if (v->ah >= 0) {
         audio_feed(a);
         struct app_audio_status st;

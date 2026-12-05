@@ -3719,9 +3719,13 @@ static void video_play(void)
     CHECK(vi.playing && vi.pos_ms > 700 && vi.pos_ms < 1300 && drift >= -150 && drift <= 150);      /* video follows the audio clock */
     CHECK(vi.shown >= 8 && vi.shown <= 13 && vi.dropped == 0);
     CHECK(hostwm_verify_full(&H) == 0);
+    CHECK(H.keep_awakes == 1);                                         /* playing keeps the screen from idle-locking */
     vshot("video-light-playing");
     vrun(2500, 20);
     video_info(a, &vi);
+    int awakes = H.keep_awakes;
+    vrun(12000, 100);                                                 /* ended: no more */
+    CHECK(H.keep_awakes == awakes);
     CHECK(vi.ended && !vi.playing && vi.shown == 19 && vi.dropped == 0 && !H.au.open && H.au.closes == 1);
     CHECK(H.au.over_room == 0 && H.au.total_bytes >= 2u * 22050 - 2u * 505 && H.au.total_bytes <= 2u * (22050 + 2 * 505));
     CHECK(H.nlog == 1 && !strncmp(H.logs[0], "NTOS: video ok frames=20 dropped=0 bad=0 audio=yes", 50));
