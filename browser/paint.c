@@ -51,6 +51,7 @@ struct pctx {
     const struct b_paint_env *env;
     struct b_pos sa, sb;                    /* ordered selection, box NULL = none */
     size_t flen;
+    int ell_right;                          /* text-overflow: ellipsis in effect: screen x of the right edge, else 0 */
 };
 
 static void fill(struct ntos_gc *gc, int x, int y, int w, int h, ntos_color c)
@@ -176,9 +177,20 @@ static void paint_text(struct pctx *p, const struct b_box *t, int ax, int ay)
             from = at + (uint32_t)p->flen;
         }
     }
-    ntos_font_draw(gc, t->font, ax, top, t->text, (int)t->len, t->color);
-    if (t->deco == K_underline) fill(gc, ax, ay + t->base + 1, t->w, imax(1, t->font->ascent / 10), t->color);
-    else if (t->deco == K_line_through) fill(gc, ax, ay + t->base - t->font->ascent / 3, t->w, imax(1, t->font->ascent / 10), t->color);
+    int dw = t->w;
+    if (p->ell_right && ax + t->w > p->ell_right && p->ell_right > ax) {          /* clipped by an ellipsis box: cut and add ... */
+        static const char dots[] = "...";
+        int avail = p->ell_right - ax, ew = ntos_font_width(t->font, dots, 3);
+        int fit = avail > ew ? ntos_font_fit(t->font, t->text, (int)t->len, avail - ew) : 0;
+        int tw = fit ? ntos_font_width(t->font, t->text, fit) : 0;
+        if (fit) ntos_font_draw(gc, t->font, ax, top, t->text, fit, t->color);
+        if (tw + ew <= avail) ntos_font_draw(gc, t->font, ax + tw, top, dots, 3, t->color);
+        dw = tw + ew < avail ? tw + ew : avail;
+    } else {
+        ntos_font_draw(gc, t->font, ax, top, t->text, (int)t->len, t->color);
+    }
+    if (t->deco == K_underline) fill(gc, ax, ay + t->base + 1, dw, imax(1, t->font->ascent / 10), t->color);
+    else if (t->deco == K_line_through) fill(gc, ax, ay + t->base - t->font->ascent / 3, dw, imax(1, t->font->ascent / 10), t->color);
 }
 
 static void paint_marker(struct pctx *p, const struct b_box *m, int ax, int ay)
@@ -269,7 +281,10 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
             if (!onscreen) return;
             struct ntos_rect pr = { ax + b->bor[3], ay + b->bor[0], b->w - b->bor[3] - b->bor[1], b->h - b->bor[0] - b->bor[2] };
             struct ntos_rect old = ntos_gc_push_clip(gc, &pr);
+            int old_ell = p->ell_right;
+            if (s->text_overflow == K_ellipsis && s->overflow_x != K_visible) p->ell_right = ax + b->w - b->bor[1] - b->pad[1];
             if (depth < PDEPTH) paint_children(p, b, cx, cy, depth);
+            p->ell_right = old_ell;
             ntos_gc_restore_clip(gc, old);
             return;
         }
