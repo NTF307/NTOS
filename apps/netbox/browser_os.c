@@ -219,7 +219,7 @@ static void w_publish(void *user, struct b_page *pg, struct b_layout *lay, int f
     qpush(&ev);
 }
 
-/* ---- downloads: fetch the address as a file into /disk (falls back to /config), name taken from the URL ------------------- */
+/* ---- downloads: fetch the address as a file into /disk, name taken from the URL ------------------- */
 #define DL_MAX (16u << 20)
 
 static void dl_name(const char *url, char *out, size_t cap)
@@ -246,7 +246,7 @@ static void dl_report(const char *fmt, const char *a1, unsigned long n)
 static void do_download(const char *url)
 {
     struct ntos_stat st;
-    const char *dir = sys_stat("/disk", &st) == 0 ? "/disk" : sys_stat("/config", &st) == 0 ? "/config" : 0;
+    const char *dir = sys_stat("/disk", &st) == 0 ? "/disk" : 0;      /* never /config: a page could plant a file the system reads at boot */
     if (!dir) { dl_report("Not saved: no /disk to save to%s", "", 0); return; }
     struct b_resp r;
     memset(&r, 0, sizeof r);

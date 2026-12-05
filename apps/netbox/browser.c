@@ -218,7 +218,11 @@ static void take_event(struct app *a, struct br_event *ev)
     const struct b_mem *m = br_backend->mem;
     if (ev->kind == BRE_DOWNLOAD) {
         snprintf(b->status, sizeof b->status, "%s", ev->err);
-        log_msg(ev->err[0] == 'S' ? "NTOS: browser download saved" : "NTOS: browser download failed");
+        {
+            char m[200];
+            snprintf(m, sizeof m, "NTOS: browser download %s", ev->err[0] == 'S' ? "saved" : ev->err);
+            log_msg(m);
+        }
         app_invalidate(a);
         return;
     }

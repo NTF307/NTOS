@@ -803,10 +803,12 @@ def check_browserforms(text, mock, shots):
     errs = re.findall(r"^NTOS: browser error (.*)$", text, re.M)
     if len(errs) != 1 or "cannot display" not in errs[0]:
         return False, "expected exactly one browser error (the octet-stream), got %r" % errs
-    if text.count("NTOS: browser download saved") != 1 or text.count("NTOS: browser download failed"):
-        return False, "download of /blob.bin: saved %d, failed %d" % (text.count("NTOS: browser download saved"), text.count("NTOS: browser download failed"))
-    if mock.hits.count("/blob.bin") != 2:
-        return False, "/blob.bin should be requested twice (view attempt, then Save), got %d" % mock.hits.count("/blob.bin")
+    saved = text.count("NTOS: browser download saved")
+    nodisk = text.count("NTOS: browser download Not saved: no /disk")          # a machine without /disk: the browser refuses (never writes /config)
+    if saved + nodisk != 1:
+        return False, "download of /blob.bin: saved %d, refused for lack of /disk %d" % (saved, nodisk)
+    if mock.hits.count("/blob.bin") != 1 + saved:
+        return False, "/blob.bin should be requested %d time(s) (view attempt, then Save when /disk exists), got %d" % (1 + saved, mock.hits.count("/blob.bin"))
     if text.count("NTOS: browser form post") != 1 or text.count("NTOS: browser form get") != 1:
         return False, "expected one form get and one form post log line"
     t = read_ppm(shots["typed"])
