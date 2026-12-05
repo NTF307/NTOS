@@ -204,6 +204,9 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     the floppy. QEMU only feeds silence to the guest mic, so the test proves transport and timing, not content.
 51. **Solitaire went into the Games add-on, not the main floppy**: add-ons exist exactly for extras like this, and
     the main image keeps its free space for drivers.
+52. **No USB mic driver yet: QEMU's usb-audio has no input endpoint**, so it could only be written blind, and
+    untested drivers do not ship (same rule as NCM). The kernel recording path comes first with a `micsim` test
+    source (tone checked end to end), then HDA capture, which QEMU's hda-duplex can exercise.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
