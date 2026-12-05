@@ -42,6 +42,7 @@ Exit status is non-zero if any run fails.
 """
 import argparse
 import json
+import os
 import hashlib
 import re
 import shutil
@@ -957,6 +958,7 @@ AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
     "usb-audio": ["-device", "qemu-xhci,id=xhci", "-device", "usb-audio,bus=xhci.0,audiodev=snd0"],
+    "virtio-sound": ["-device", "virtio-sound-pci,audiodev=snd0"],
 }
 
 
@@ -1883,13 +1885,19 @@ def main():
                 ("ac97", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("usb-audio", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("usb-audio", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("virtio-sound", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("virtio-sound", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("virtio-sound", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("usb-audio", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("intel-hda", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "uefi", "wav", lambda w: analyze_wav(w, 800), "WAV file (22.05 kHz mono)"),
                 ("intel-hda", "bios-floppy", "sat", analyze_sat, "saturation"),
             ]
+            only_card = os.environ.get("QEMUTEST_AUDIO_CARD")     # e.g. virtio-sound: just that card's cases
             for card, kind, pt, checker, what in plan:
+                if only_card and card != only_card:
+                    continue
                 wav = Path(tmp) / f"cap-{card}-{kind}-{pt}.wav"
                 aimg = Path(tmp) / f"ntos-audio-{card}-{kind}-{pt}.img"
                 with_cmdline(IMG, "playtest=" + pt, aimg)

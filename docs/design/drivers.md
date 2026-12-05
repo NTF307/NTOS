@@ -38,7 +38,7 @@ built and tested in QEMU 11 / VMware; phase 2 needs the owner's real machines (b
 | UHCI / OHCI (USB 1.1, pre-2008) | `ich9-usb-uhci1`, `pci-ohci` | ~8 KB each | ntos-e1 | later |
 | HDA microphone input + jack detection | `hda-duplex` | ~4 KB | open | later |
 | virtio-gpu 2D (live mode change in QEMU/KVM guests) | `virtio-vga` | ~3 KB | ntos-f1 | done |
-| virtio-sound (QEMU/KVM guests) | `virtio-sound-pci` | ~5 KB | open | optional |
+| virtio-sound (playback, QEMU/KVM guests) | `virtio-sound-pci` | ~2 KB | ntos-f1 | done |
 
 Phase 1 total: ~100 KB.
 
