@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* virtio-blk over PCI, modern (virtio 1.0 capabilities) and legacy/transitional (I/O-port BAR 0). Polled: one split virtqueue,
- * one request in flight (blk.c serialises), data through a 64 KiB bounce buffer, no interrupts. 512-byte sectors; flush when
- * the device has it; read-only when the device says so. Registers "vblkN". */
+ * one request in flight (blk.c serialises), data through a 64 KiB bounce buffer. 512-byte sectors; flush when
+ * the device has it; read-only when the device says so. Registers "vblkN".
+ * Completion: a modern device raises an interrupt (MSI-X, MSI or INTx, whichever irq_register finds) and the requesting thread sleeps
+ * until then; with interrupts off (panic dump), before the scheduler, if irq_register fails, with "blkpoll" on the command line, or if
+ * the interrupt turns out not to arrive, the used ring is polled instead. Legacy (I/O-port) devices are always polled.
+ * Logical sectors larger than 512 bytes (modern devices, VIRTIO_BLK_F_BLK_SIZE: QEMU logical_block_size=4096) are served by whole-block
+ * transfers: reads copy the wanted part out, writes that do not cover whole blocks read the block first (read-modify-write). */
 #include <ntos/driver.h>
 #include <string.h>
+#include "../../kernel/kernel.h"
 #include "../../kernel/blk.h"
 
 #define BOUNCE  (64 * 1024)
@@ -17,6 +23,7 @@
 #define S_FEATURES_OK 8
 #define S_FAILED 0x80
 #define F_RO    (1u << 5)
+#define F_BLK_SIZE (1u << 6)
 #define F_FLUSH (1u << 9)
 
 #define T_IN 0
@@ -35,6 +42,11 @@ struct vblk {
     uint16_t avail_idx, used_seen;
     uint8_t *buf; paddr_t buf_p;
     int flush_ok;
+    uint32_t ssz;                       /* logical block size in 512-byte sectors (1 = 512 bytes) */
+    volatile uint8_t *isr;              /* modern: ISR status (read to acknowledge INTx) */
+    struct waitq wq;                    /* the requester sleeps here; the interrupt handler wakes it */
+    volatile uint8_t irq;               /* completion interrupts in use */
+    volatile uint32_t irqs;             /* interrupts taken */
 };
 
 static struct vblk devs[4];
@@ -51,6 +63,23 @@ static void desc_set(struct vblk *v, int i, uint64_t addr, uint32_t len, uint16_
 {
     volatile uint8_t *d = v->desc + 16 * i;
     wr64(d, 0, addr); wr32(d, 8, len); wr16(d, 12, flags); wr16(d, 14, next);
+}
+
+static void vb_irq(void *ctx)
+{
+    struct vblk *v = ctx;
+    if (v->isr) (void)rd8(v->isr, 0);                                 /* INTx: reading acknowledges */
+    spin_lock(&v->wq.lock);
+    v->irqs++;
+    waitq_wake_all(&v->wq);
+    spin_unlock(&v->wq.lock);
+}
+
+static int can_sleep(void)                                            /* a thread with interrupts on: not the panic dump, not early boot */
+{
+    uint64_t fl;
+    __asm__ volatile("pushfq; popq %0" : "=r"(fl));
+    return (fl & 0x200) && cpu_self() && current();
 }
 
 /* one request: header, optional data (bounce buffer), status. 0 = ok */
@@ -71,9 +100,18 @@ static int request(struct vblk *v, uint32_t type, uint64_t sector, uint32_t byte
     __asm__ volatile("mfence" ::: "memory");
     if (v->legacy) outw((uint16_t)(v->io + 16), 0); else *v->notify = 0;
     uint64_t t0 = time_ms();
+    int sleeper = v->irq && can_sleep();
     while (rd16(v->used, 2) == v->used_seen) {
         if (time_ms() - t0 > 10000) return -1;
-        __asm__ volatile("pause");
+        if (!sleeper) { __asm__ volatile("pause"); continue; }
+        int timed_out = 0;
+        spin_lock(&v->wq.lock);                                       /* the handler wakes under this lock: no lost wake-up */
+        if (rd16(v->used, 2) == v->used_seen) timed_out = waitq_wait_timeout(&v->wq, 100);
+        spin_unlock(&v->wq.lock);
+        if (timed_out && rd16(v->used, 2) != v->used_seen) {          /* the request finished but nobody told us: no interrupts here */
+            v->irq = 0;
+            kprintf("NTOS: virtio-blk: %s: completion interrupt missing, polling\n", v->blk.name);
+        }
     }
     v->used_seen++;
     __asm__ volatile("" ::: "memory");
@@ -84,10 +122,12 @@ static int vb_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
 {
     struct vblk *v = b->drv;
     uint8_t *o = buf;
+    uint32_t ss = v->ssz ? v->ssz : 1;
     while (n) {
-        uint32_t c = n > BOUNCE / 512 ? BOUNCE / 512 : n;
-        if (request(v, T_IN, lba, c * 512)) return -1;
-        memcpy(o, v->buf, (size_t)c * 512);
+        uint32_t head = (uint32_t)(lba % ss), c = n > BOUNCE / 512 - head ? BOUNCE / 512 - head : n;
+        uint32_t span = (head + c + ss - 1) / ss * ss;                    /* whole blocks: <= BOUNCE since ss divides it */
+        if (request(v, T_IN, lba - head, span * 512)) return -1;
+        memcpy(o, v->buf + (size_t)head * 512, (size_t)c * 512);
         o += (size_t)c * 512; lba += c; n -= c;
     }
     return 0;
@@ -97,10 +137,15 @@ static int vb_write(struct blkdev *b, uint64_t lba, uint32_t n, const void *buf)
 {
     struct vblk *v = b->drv;
     const uint8_t *s = buf;
+    uint32_t ss = v->ssz ? v->ssz : 1;
     while (n) {
-        uint32_t c = n > BOUNCE / 512 ? BOUNCE / 512 : n;
-        memcpy(v->buf, s, (size_t)c * 512);
-        if (request(v, T_OUT, lba, c * 512)) return -1;
+        uint32_t head = (uint32_t)(lba % ss), c = n > BOUNCE / 512 - head ? BOUNCE / 512 - head : n;
+        uint32_t span = (head + c + ss - 1) / ss * ss;
+        if (head || (head + c) % ss) {                                    /* partial block at either end: read-modify-write */
+            if (request(v, T_IN, lba - head, span * 512)) return -1;
+        }
+        memcpy(v->buf + (size_t)head * 512, s, (size_t)c * 512);
+        if (request(v, T_OUT, lba - head, span * 512)) return -1;
         s += (size_t)c * 512; lba += c; n -= c;
     }
     return 0;
@@ -181,6 +226,7 @@ static int probe_modern(struct ntos_pci_dev *pd, struct vblk *v)
         ptr = next;
     }
     if (!cap[1].found || !cap[2].found || !cap[4].found) return -1;
+    int want_irq = cap[3].found && !cmdline_has("blkpoll");
     volatile uint8_t *bars[6] = { 0 };
     for (int t = 1; t <= 4; t++) {
         if (!cap[t].found) continue;
@@ -190,6 +236,7 @@ static int probe_modern(struct ntos_pci_dev *pd, struct vblk *v)
         if (!bars[b]) return -1;
     }
     volatile uint8_t *c = bars[cap[1].bar] + cap[1].off;
+    if (want_irq) v->isr = bars[cap[3].bar] + cap[3].off;
     volatile uint8_t *notify_base = bars[cap[2].bar] + cap[2].off;
     volatile uint8_t *devcfg = bars[cap[4].bar] + cap[4].off;
     v->common = c;
@@ -202,7 +249,7 @@ static int probe_modern(struct ntos_pci_dev *pd, struct vblk *v)
     wr32(c, 0x00, 1);
     uint32_t hi = *(volatile uint32_t *)(c + 4);
     if (!(hi & 1)) { wr8(c, 0x14, S_FAILED); return -1; }
-    uint32_t feat = lo & (F_RO | F_FLUSH);
+    uint32_t feat = lo & (F_RO | F_FLUSH | F_BLK_SIZE);
     wr32(c, 0x08, 0); wr32(c, 0x0C, feat);
     wr32(c, 0x08, 1); wr32(c, 0x0C, 1);                               /* VERSION_1 */
     wr8(c, 0x14, S_ACK | S_DRIVER | S_FEATURES_OK);
@@ -216,9 +263,19 @@ static int probe_modern(struct ntos_pci_dev *pd, struct vblk *v)
     wr64(c, 0x20, v->qphys); wr64(c, 0x28, v->qphys + 16u * v->qs);
     wr64(c, 0x30, v->qphys + (size_t)(v->used - v->qmem));
     v->notify = (volatile uint16_t *)(notify_base + (uint32_t)rd16(c, 0x1E) * cap[2].mult);
+    if (want_irq && irq_register(pd, vb_irq, v) == 0) {
+        wr16(c, 0x1A, 0);                                             /* queue_msix_vector: table entry 0 (ignored when the device is on INTx/MSI) */
+        v->irq = 1;
+    }
     wr16(c, 0x1C, 1);                                                 /* queue_enable */
     wr8(c, 0x14, S_ACK | S_DRIVER | S_FEATURES_OK | S_DRIVER_OK);
     uint64_t sectors = *(volatile uint32_t *)devcfg | (uint64_t)*(volatile uint32_t *)(devcfg + 4) << 32;
+    if (feat & F_BLK_SIZE) {                                          /* config: blk_size at offset 20 */
+        uint32_t bs = *(volatile uint32_t *)(devcfg + 20);
+        if (bs >= 512 && bs <= BOUNCE && !(bs & (bs - 1))) v->ssz = bs / 512;
+        else if (bs != 0 && bs != 512) { wr8(c, 0x14, S_FAILED); kprintf("NTOS: virtio-blk: logical block size %u not supported\n", bs); return -1; }
+    }
+    if (v->ssz > 1) sectors &= ~(uint64_t)(v->ssz - 1);
     return finish(v, sectors, feat);
 }
 
@@ -227,11 +284,13 @@ static int vb_probe(struct ntos_pci_dev *pd)
     if (ndevs >= 4) return -1;
     struct vblk *v = &devs[ndevs];
     memset(v, 0, sizeof *v);
+    v->wq = (struct waitq)WAITQ_INIT;
     pci_enable_bus_master(pd);
     pci_write32(pd, 4, pci_read32(pd, 4) | 0x7);                      /* I/O + memory space + bus master */
     int r = pd->device == 0x1042 ? probe_modern(pd, v) : (probe_modern(pd, v) == 0 ? 0 : probe_legacy(pd, v));
     if (r) return -1;
     ndevs++;
+    kprintf("NTOS: virtio-blk: %s completes by %s, %u-byte logical blocks\n", v->blk.name, v->irq ? "interrupt" : "polling", (v->ssz ? v->ssz : 1) * 512);
     return 0;
 }
 

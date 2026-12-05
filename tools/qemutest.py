@@ -1268,7 +1268,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1534,6 +1534,22 @@ def main():
                     ("NTOS: ahcihot ok", "self-test passed")]
             missing = [w for s, w in need if s not in text]
             report("ahcihot bios-q35", not missing and "PANIC" not in text, "SATA disk unplug/plug twice: removed from the block registry, back as a removable medium (media table INSERTED/GONE), readable again" if not missing else "missing: " + ", ".join(missing), text, err)
+        if want("blkbench"):                     # virtio-blk / NVMe on a scratch disk: completion by interrupt vs polling: data integrity, throughput, CPU use
+            scratch = Path(tmp) / "bench-scratch.img"
+            with scratch.open("wb") as fh:
+                fh.truncate(512 << 20)
+            for dev, devarg in (("virtio-blk", "virtio-blk-pci,drive=sc"), ("nvme", "nvme,drive=sc,serial=bench"),
+                                ("virtio-blk-4k", "virtio-blk-pci,drive=sc,logical_block_size=4096,physical_block_size=4096")):
+                for mode in (("irq",) if dev.endswith("4k") else ("irq", "poll")):
+                    bimg = Path(tmp) / f"ntos-blkbench-{dev}-{mode}.img"
+                    with_cmdline(IMG, "disktest=blkbench benchmb=" + os.environ.get("BENCHMB", "256") + (" blkpoll" if mode == "poll" else ""), bimg)
+                    text, err = boot("bios-hdd", bimg, 1, a.timeout or 120, tmp, lambda t: "NTOS: blkbench ok" in t or "NTOS: blkbench FAIL" in t or "PANIC" in t, a.verbose, f"blkbench-{dev}-{mode}",
+                                     extra=["-drive", f"if=none,id=sc,format=raw,file={scratch}", "-device", devarg])
+                    m = re.search(r"NTOS: blkbench \S+ read (\d+) MiB in (\d+) ms = (\d+) MiB/s, cpus idle (\d+)%, busiest cpu (\d+)% busy", text)
+                    want_mode = "polling" if mode == "poll" else "interrupt"
+                    missing = [w for s, w in ((f"completes by {want_mode}", f"{dev} completes by {want_mode}"), *((("4096-byte logical blocks", "4096-byte logical blocks seen"),) if dev.endswith("4k") else ()), ("verify ok", "write/read-back verify"), ("NTOS: blkbench ok", "bench finished")) if s not in text]
+                    if not m: missing.append("no throughput line")
+                    report(f"blkbench {dev} {mode}", not missing and "PANIC" not in text, (f"{m.group(1)} MiB in {m.group(2)} ms = {m.group(3)} MiB/s, cpu idle {m.group(4)}%, busiest cpu {m.group(5)}% busy" if m else "") + (" missing: " + ", ".join(missing) if missing else ""), text, err)
         if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
             scratch = Path(tmp) / "sd.img"
             scratch.write_bytes(bytes(16 * 1024 * 1024))

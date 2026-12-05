@@ -286,7 +286,10 @@ NTOS_NORETURN void thread_exit(void)
 static void idle_fn(void *arg)
 {
     (void)arg;
-    for (;;) __asm__ volatile("sti; hlt");
+    for (;;) {
+        __asm__ volatile("sti; hlt");
+        schedule();                            /* a thread woken by the interrupt that ended the hlt runs now, not at the next timer tick */
+    }
 }
 
 /* BSP: the running boot context becomes thread "main"; a separate idle thread is made. */
@@ -322,7 +325,10 @@ void sched_start_cpu_idle(struct cpu *c)
     c->flush_gen = vmm_flush_gen();
     __atomic_store_n(&c->online, 1, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&g_ncpus_online, 1, __ATOMIC_SEQ_CST);
-    for (;;) __asm__ volatile("sti; hlt");
+    for (;;) {
+        __asm__ volatile("sti; hlt");
+        schedule();                            /* a thread woken by the interrupt that ended the hlt runs now, not at the next timer tick */
+    }
 }
 
 /* ---- wait queues and mutexes ----------------------------------------------------------------- */

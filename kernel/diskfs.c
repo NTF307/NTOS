@@ -839,6 +839,70 @@ static void usbmulti_thread(void *arg)
     kfree(w); kfree(r); kfree(o);
 }
 
+/* disktest=blkbench [benchdev=<name>] [benchmb=<MiB>]: on the last virtio-blk / NVMe disk (a scratch disk, it is written!): write + read back
+ * patterns of odd sizes (the completion path must not lose or reorder anything), then sequential reads for throughput and CPU use. */
+static unsigned cmd_num(const char *key, unsigned def)
+{
+    const char *v = cmdline_get(key);
+    if (!v || *v < '0' || *v > '9') return def;
+    unsigned n = 0;
+    while (*v >= '0' && *v <= '9') n = n * 10 + (unsigned)(*v++ - '0');
+    return n;
+}
+
+static void blkbench_thread(void *arg)
+{
+    (void)arg;
+    const char *want = cmdline_get("benchdev");
+    struct blkdev *b = 0;
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *x = blk_get(i);
+        if (x && (want ? !strncmp(x->name, want, strlen(want)) && strlen(x->name) == strlen(want) : (!strncmp(x->name, "vblk", 4) || !strncmp(x->name, "nvme", 4)))) b = x;
+    }
+    if (!b || b->ro) { kprintf("NTOS: blkbench FAIL no writable scratch disk\n"); return; }
+    uint8_t *w = kmalloc(1100 * 512), *r = kmalloc(1100 * 512), *e = kmalloc(1100 * 512);
+    if (!w || !r || !e) { kprintf("NTOS: blkbench FAIL memory\n"); return; }
+    static const uint32_t sizes[] = { 1, 7, 128, 129, 1000, 256, 3, 8, 9 };
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {         /* odd starts and lengths: partial blocks on 4K devices, neighbours must survive */
+        uint64_t base = 8192 + (uint64_t)i * 2048, lba = base + 3 + i;
+        uint32_t head = 3 + i, total = head + sizes[i] + 5;
+        pat(e, total * 512, 200 + i);
+        pat(w, sizes[i] * 512, 100 + i);
+        memset(r, 0, total * 512);
+        int rc = blk_write(b, base, total, e);                              /* the margins */
+        memcpy(e + (size_t)head * 512, w, sizes[i] * 512);
+        rc = rc || blk_write(b, lba, sizes[i], w) || blk_flush(b) || blk_read(b, base, total, r) || memcmp(e, r, total * 512);
+        if (rc) { kprintf("NTOS: blkbench FAIL verify %u sectors at +%u\n", sizes[i], head); bad = 1; }
+    }
+    kprintf("NTOS: blkbench %s verify %s\n", b->name, bad ? "FAIL" : "ok");
+    uint64_t total = (uint64_t)cmd_num("benchmb", 128) * 2048;                    /* sectors */
+    if (total > b->nsect) total = b->nsect;
+    uint64_t i0[16], t0c[16];
+    unsigned nc = g_ncpus_online < 16 ? g_ncpus_online : 16;
+    for (unsigned k = 0; k < nc; k++) { i0[k] = g_cpus[k]->idle_ticks; t0c[k] = g_cpus[k]->ticks; }
+    uint64_t t0 = time_ms();
+    for (uint64_t lba = 0; lba < total && !bad; ) {
+        uint32_t n = total - lba > 256 ? 256 : (uint32_t)(total - lba);
+        if (blk_read(b, lba, n, r)) { kprintf("NTOS: blkbench FAIL read at %llu\n", (unsigned long long)lba); bad = 1; }
+        lba += n;
+    }
+    uint64_t ms = time_ms() - t0 ? time_ms() - t0 : 1;
+    uint64_t idle = 0, all = 0;
+    unsigned busiest = 0;
+    for (unsigned k = 0; k < nc; k++) {
+        uint64_t di = g_cpus[k]->idle_ticks - i0[k], dt = g_cpus[k]->ticks - t0c[k];
+        idle += di; all += dt;
+        unsigned busy = dt ? (unsigned)(100 - di * 100 / dt) : 0;
+        if (busy > busiest) busiest = busy;
+    }
+    kprintf("NTOS: blkbench %s read %llu MiB in %llu ms = %llu MiB/s, cpus idle %u%%, busiest cpu %u%% busy\n", b->name, (unsigned long long)(total / 2048),
+            (unsigned long long)ms, (unsigned long long)(total / 2048 * 1000 / ms), all ? (unsigned)(idle * 100 / all) : 0, busiest);
+    kprintf(bad ? "NTOS: blkbench FAIL\n" : "NTOS: blkbench ok\n");
+}
+
+void diskfs_blkbench_start(void) { thread_create("blkbench", blkbench_thread, 0); }
+
 /* disktest=ahcihot: a second SATA disk (sata1, on ahci.1) is "unplugged" and "plugged in" again through the driver's hot-plug path
  * (QEMU's AHCI bus cannot hot-plug, so ahci_sim_plug makes the port read as empty): it must leave the block registry, come back as a
  * removable medium in the media table, and be readable; unplugged once more it must show as GONE. */
