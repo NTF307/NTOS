@@ -76,7 +76,7 @@ static int f_drives(void *c, struct fs_drive *o, int max)
         memcpy(o[i].name, sf[i].name, sizeof o[i].name - 1);
         memcpy(o[i].path, sf[i].path, sizeof o[i].path - 1);
         o[i].total = sf[i].total; o[i].used = sf[i].used; o[i].free = sf[i].free;
-        o[i].flags = sf[i].flags & (FS_DRV_RO | FS_DRV_RESERVED | FS_DRV_USER);
+        o[i].flags = sf[i].flags & (FS_DRV_RO | FS_DRV_RESERVED | FS_DRV_USER | FS_DRV_DISK);   /* the same bits as NTOS_FS_* */
     }
     return n;
 }

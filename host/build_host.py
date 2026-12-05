@@ -19,11 +19,12 @@ from toolchain import tool  # noqa: E402
 
 OUT = ROOT / "build" / "host"
 OS_ONLY = ("fs_ntos.c", "ntos_app.c")                 # need the NTOS user runtime
-HOST_APPS = ("editor", "imgview", "files", "settings", "video", "taskmgr")   # apps/guibox/<name>.c; guibox/main.c is the OS entry point
-GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) + sorted((ROOT / "gui" / "video").glob("*.c")) + [ROOT / "kernel" / "power.c", ROOT / "kernel" / "keymap.c", ROOT / "kernel" / "usb" / "hid.c", ROOT / "lib" / "netconf.c", ROOT / "lib" / "prefs.c", ROOT / "lib" / "sntp.c", ROOT / "lib" / "devnames.c"] +
+HOST_APPS = ("editor", "imgview", "files", "settings", "video", "taskmgr", "calc", "mines", "term")   # apps/guibox/<name>.c; guibox/main.c is the OS entry point
+GUI = (sorted((ROOT / "gui").glob("*.c")) + sorted((ROOT / "gui" / "image").glob("*.c")) + sorted((ROOT / "gui" / "video").glob("*.c")) + [ROOT / "kernel" / "power.c", ROOT / "kernel" / "keymap.c", ROOT / "kernel" / "usb" / "hid.c", ROOT / "lib" / "netconf.c", ROOT / "lib" / "prefs.c", ROOT / "lib" / "sntp.c", ROOT / "lib" / "devnames.c", ROOT / "lib" / "pwhash.c", ROOT / "lib" / "lzma.c"] +
        sorted((ROOT / "gui" / "wm").glob("*.c")) + sorted((ROOT / "gui" / "shell").glob("*.c")) +
        [f for f in sorted((ROOT / "gui" / "app").glob("*.c")) if f.name not in OS_ONLY] +
        [ROOT / "apps" / "guibox" / (d + ".c") for d in HOST_APPS] +
+       [ROOT / "addons" / "games" / "snake.c", ROOT / "addons" / "games" / "solitaire.c"] +
        [ROOT / "apps" / "netbox" / "claude_gui.c", ROOT / "http" / "http.c", ROOT / "host" / "tls_stub.c"] +
        sorted((ROOT / "apps" / "claude" / "src").glob("*.c")))
 INC = [f"-I{ROOT / 'http'}", f"-I{ROOT / 'tls'}", f"-I{ROOT / 'third_party' / 'bearssl' / 'inc'}"]

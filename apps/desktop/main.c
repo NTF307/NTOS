@@ -10,11 +10,94 @@
 #include "../../gui/shell/shell.h"
 #include "../../gui/app/wallpaper.h"
 #include "../../gui/image/image.h"
+#include "../../lib/include/prefs.h"
+#include "../../lib/include/pwhash.h"
+#include "../../gui/app/addon.h"
 
 static struct shell shell;
+static struct app_fs afs;
+static int afs_ok;
+
+/* start-menu entries for the apps of installed add-ons (/addons/<name>/ADDON.INF) */
+static int extra_apps(void *ctx, struct shell_extra_app *out, int max)
+{
+    (void)ctx;
+    static struct addon_info ai[SHELL_EXTRA_MAX];
+    if (!afs_ok) return 0;
+    int n = addon_list_installed(&afs, ADDON_ROOT, ai, SHELL_EXTRA_MAX), k = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < ai[i].napps && k < max; j++) {
+            if (addon_app_path(ADDON_ROOT, &ai[i], j, out[k].id, sizeof out[k].id)) continue;
+            snprintf(out[k].name, sizeof out[k].name, "%s", ai[i].apps[j].label);
+            k++;
+        }
+    return k;
+}
+
+/* NTOS_EV_MEDIA: what the toast says (SYS_MEDIA_LIST has the label and the mount point) */
+static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, char *path, size_t pn, char *sub, size_t sn)
+{
+    (void)ctx;
+    struct ntos_media_info mi[NTOS_MEDIA_MAX];
+    long n = sys_call6(SYS_MEDIA_LIST, (long)mi, NTOS_MEDIA_MAX, 0, 0, 0, 0);
+    for (long i = 0; i < n; i++) {
+        if (mi[i].id != id) continue;
+        const char *name = mi[i].label[0] ? mi[i].label : "USB stick";
+        if (event == NTOS_MEDIA_INSERTED && (mi[i].flags & NTOS_MEDIA_MOUNTED)) {
+            snprintf(text, tn, "%s is ready (%s)", name, mi[i].mount);
+            snprintf(path, pn, "%s", mi[i].mount);
+            struct ntos_stat st;
+            char ad[40];
+            snprintf(ad, sizeof ad, "%s/ADDONS", mi[i].mount);
+            if (sys_stat(ad, &st) == 0) snprintf(sub, sn, "It has add-ons: see Settings > Add-ons");
+        } else if (event == NTOS_MEDIA_INSERTED) {
+            snprintf(text, tn, "%s: no FAT volume, not opened", name);
+        } else if (event == NTOS_MEDIA_EJECTED) {
+            snprintf(text, tn, "%s can be taken out now", name);
+        } else {
+            snprintf(text, tn, "%s was removed", name);
+            snprintf(sub, sn, "Eject it first next time, so no write is lost");
+        }
+        char msg[128];
+        snprintf(msg, sizeof msg, "NTOS: desktop: toast: %s", text);
+        sys_debug_log(msg);
+        return 0;
+    }
+    return -1;
+}
+
+static void open_path(void *ctx, const char *path)
+{
+    (void)ctx;
+    const char *argv[3] = { "/sys/bin/files", path, 0 };
+    sys_spawn(argv[0], argv);
+}
 
 static void launch(void *ctx, const char *id)
 {
+    if (id[0] == '/') {                                   /* an add-on app: only paths inside /addons */
+        char msg[160];
+        struct ntos_stat st;
+        if (!addon_path_ok(ADDON_ROOT, id) || sys_stat(id, &st) != 0) {
+            snprintf(msg, sizeof msg, "desktop: add-on app %.100s is not installed", id);
+            sys_debug_log(msg);
+            return;
+        }
+        char magic[4] = { 0 };                            /* a document (readme, picture) opens in its viewer */
+        int fd = sys_open(id, NTOS_O_READ);
+        if (fd >= 0) { sys_read(fd, magic, 4); sys_close(fd); }
+        const char *argv[3] = { id, 0, 0 };
+        if (memcmp(magic, "\x7f" "ELF", 4)) {
+            const char *dot = strrchr(id, '.');
+            argv[0] = dot && (!strcmp(dot, ".png") || !strcmp(dot, ".jpg") || !strcmp(dot, ".jpeg") || !strcmp(dot, ".bmp")) ? "/sys/bin/imgview"
+                    : dot && !strcmp(dot, ".avi") ? "/sys/bin/video" : "/sys/bin/editor";
+            argv[1] = id;
+        }
+        int pid = sys_spawn(argv[0], argv);
+        snprintf(msg, sizeof msg, "NTOS: desktop: started add-on app %.100s (%d)", id, pid);
+        sys_debug_log(msg);
+        return;
+    }
     (void)ctx;
     char path[64];
     struct ntos_stat st;
@@ -91,6 +174,30 @@ static const uint32_t *wall_image(void *ctx, int *w, int *h, uint32_t *serial)
     return wall_w ? wall_px : 0;
 }
 
+/* lock screen: /config/lock.conf (Settings > Lock screen) has salt=, hash= (lib/pwhash.c) and atstart=1 */
+static int lock_conf(char *salt, char *hash, int *atstart)
+{
+    char b[NTOS_PREFS_MAX];
+    int fd = sys_open("/config/lock.conf", NTOS_O_READ);
+    if (fd < 0) return -1;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    b[n > 0 ? n : 0] = 0;
+    if (atstart) *atstart = ntos_pref_int(b, "atstart", 0, 1, 0);
+    if (ntos_pref_get(b, "salt", salt, 40) || ntos_pref_get(b, "hash", hash, 72) || strlen(hash) != 64) return -1;
+    return 0;
+}
+static int lock_has_password(void *ctx) { (void)ctx; char s[40], h[72]; return lock_conf(s, h, 0) == 0; }
+static int lock_check(void *ctx, const char *pw)
+{
+    (void)ctx;
+    char s[40], h[72];
+    if (lock_conf(s, h, 0)) return 1;                                /* the password was removed meanwhile */
+    int ok = ntos_pw_check(s, h, pw);
+    sys_debug_log(ok ? "NTOS: desktop: unlocked" : "NTOS: desktop: wrong password");
+    return ok;
+}
+
 /* /etc/clock24 ("12" or "24") is written by Settings; the shell shows the clock accordingly */
 static int read_clock24(void)
 {
@@ -115,6 +222,7 @@ static void get_time(void *ctx, struct shell_time *t)
     int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     t->mday = (int)(doy - (153 * mp + 2) / 5 + 1);
     t->mon = (int)(mp < 10 ? mp + 2 : mp - 10);                       /* 0 = January */
+    t->year = (int)(yoe + era * 400) + (mp >= 10 ? 1 : 0);
     t->wday = (int)((d + 4) % 7);                                     /* 1970-01-01 was a Thursday */
     t->hour = (int)(sod / 3600);
     t->min = (int)(sod / 60 % 60);
@@ -122,7 +230,7 @@ static void get_time(void *ctx, struct shell_time *t)
 
 /* PrtSc (sent to the desktop whatever is focused): the screen as a PNG in /pictures (RAM; Files can copy it to a disk) */
 static void *png_re(void *ctx, void *p, size_t n) { (void)ctx; if (!n) { free(p); return 0; } return realloc(p, n); }
-static void screenshot(void *ctx)
+static void screenshot(void *ctx, const struct ntos_rect *area)
 {
     (void)ctx;
     struct ntos_screen_info si;
@@ -132,8 +240,11 @@ static void screenshot(void *ctx)
     uint32_t *px = malloc(max * 4);
     long r = px ? sys_call6(SYS_SCREEN_GRAB, (long)px, (long)max, 0, 0, 0, 0) : -NTOS_ENOMEM;
     uint8_t *png = 0; size_t n = 0;
-    int w = (int)(r >> 16), h = (int)(r & 0xFFFF);
-    if (r > 0) r = ntos_png_encode(px, w, h, w, png_re, 0, &png, &n);
+    int w = (int)(r >> 16), h = (int)(r & 0xFFFF), stride = w, x0 = 0, y0 = 0;
+    if (r > 0 && area && area->x >= 0 && area->y >= 0 && area->w > 0 && area->h > 0 && area->x + area->w <= w && area->y + area->h <= h) {
+        x0 = area->x; y0 = area->y; w = area->w; h = area->h;       /* Alt+PrtSc: one window */
+    }
+    if (r > 0) r = ntos_png_encode(px + (size_t)y0 * (size_t)stride + (size_t)x0, w, h, stride, png_re, 0, &png, &n);
     free(px);
     char path[64], msg[128];
     if (r >= 0) {
@@ -213,7 +324,8 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps, media_text, open_path };
+    afs_ok = ntos_fs_backend_init(&afs) == 0;
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;
@@ -232,6 +344,17 @@ int main(int argc, char **argv)
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
     display_conf(mode_arg);
+    {
+        struct ntos_stat st;                     /* add-ons installed before: /addons is RAM, so install them again */
+        if (sys_stat("/config/addons.conf", &st) == 0) {
+            const char *av[3] = { "/sys/bin/settings", "--addons-boot", 0 };
+            sys_spawn(av[0], av);
+        }
+    }
+    {
+        char ls[40], lh[72]; int atstart = 0;
+        if (lock_conf(ls, lh, &atstart) == 0 && atstart) { shell_lock(&shell); sys_debug_log("NTOS: desktop: locked at start"); }
+    }
     uint64_t t0 = sys_time_ms();
     for (;;) {
         if (powertest >= 0 && sys_time_ms() - t0 > 2500) {               /* a moment after the desktop is up */

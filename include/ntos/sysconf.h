@@ -73,8 +73,12 @@ struct ntos_input_config {
     uint8_t  accel;        /* 1 = faster flicks travel further (default) */
     uint8_t  left_handed;  /* swap the primary and secondary buttons */
     uint8_t  natural_scroll;   /* wheel moves the content, as on touch screens */
-    uint32_t reserved;
+    uint16_t dblclick_ms;  /* longest gap between the clicks of a double-click, NTOS_DBLCLICK_MIN..MAX; 0 = leave as it is */
+    uint16_t reserved;
 };
+#define NTOS_DBLCLICK_MIN     200
+#define NTOS_DBLCLICK_MAX     900
+#define NTOS_DBLCLICK_DEFAULT 400
 
 /* SYS_DEV_LIST: what NTOS found in the machine (Settings > Devices, `devices` in the shell) */
 /* PCI: ids, class, bus:slot.func. USB: vendor/device = idVendor/idProduct, class/subclass/prog_if = the first

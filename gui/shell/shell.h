@@ -17,7 +17,10 @@
 #define SHELL_MAX_TASKS 16
 #define SHELL_MAX_WINS  32
 
-struct shell_time { int hour, min, wday /* 0 = Sunday */, mday, mon /* 0 = January */; };
+struct shell_time { int hour, min, wday /* 0 = Sunday */, mday, mon /* 0 = January */, year; };
+
+#define SHELL_EXTRA_MAX 8
+struct shell_extra_app { char name[32]; char id[112]; };
 
 struct shell_env {
     void *ctx;
@@ -29,8 +32,22 @@ struct shell_env {
     /* optional: the NTOS_WALL_PICTURE pixels (w x h ARGB, rows packed) and a serial that changes with the picture;
      * NULL = no picture (the shell draws the gradient). Called on every poll while that style is on: keep it cheap. */
     const uint32_t *(*wall_image)(void *ctx, int *w, int *h, uint32_t *serial);
-    void (*screenshot)(void *ctx);                           /* optional: PrtSc was pressed (any app focused) */
+    /* optional: PrtSc was pressed (any app focused): area NULL = the whole screen; Alt+PrtSc: the focused window's
+     * outer rectangle, already clipped to the screen */
+    void (*screenshot)(void *ctx, const struct ntos_rect *area);
+    /* optional lock screen (Win+L, Settings, at start): lock_has_password 1 if one is set (else Enter unlocks);
+     * lock_check 1 if pw is right. Without them the lock screen still works, with no password. */
+    int  (*lock_has_password)(void *ctx);
+    int  (*lock_check)(void *ctx, const char *pw);
+    /* optional: apps of installed add-ons, asked each time the start menu opens; they are listed above About.
+     * The id is passed to launch as it is (the desktop makes it an /addons path). Count. */
+    int  (*extra_apps)(void *ctx, struct shell_extra_app *out, int max);
+    /* optional: NTOS_EV_MEDIA (a USB stick came or went): the toast's text, the folder a click opens ("" = none) and
+     * an optional second line. 0 = show a toast. open_path: open that folder (in Files). */
+    int  (*media_text)(void *ctx, uint32_t id, int event, char *text, size_t tn, char *path, size_t pn, char *sub, size_t sn);
+    void (*open_path)(void *ctx, const char *path);
 };
+#define SHELL_PW_MAX 63
 
 struct shell_app { const char *name; const char *id; };
 
@@ -52,6 +69,14 @@ struct shell {
     uint64_t power_deadline; int power_polls;
     struct shell_time time, drawn_time;
     int clock24;                           /* 1 = 24-hour clock (default), 0 = 12-hour with AM/PM */
+    int lock_win;                          /* the lock screen (0 = unlocked) */
+    char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
+    int cal_win, cal_year, cal_mon, cal_hover;       /* the calendar (click the clock): month shown */
+    struct ntos_rect clock_r;                        /* the clock in the taskbar */
+    int toast_win; uint64_t toast_until;             /* the media toast (bottom right, 6 s) */
+    char toast_text[80], toast_path[24], toast_sub[64];
+    struct shell_extra_app extra[SHELL_EXTRA_MAX];   /* add-on apps in the open start menu */
+    int nextra;
     struct { int id; struct ntos_rect r; } task[SHELL_MAX_TASKS];
     int ntask;
     struct wm_win_info snap[SHELL_MAX_WINS];
@@ -69,7 +94,10 @@ void shell_show_power(struct shell *s);                       /* the Shut down /
 void shell_power(struct shell *s, int action);                /* ask every app to close, then env.power (3 s at most) */
 void shell_set_clock24(struct shell *s, int clock24);
 void shell_toggle_menu(struct shell *s);
+void shell_toggle_calendar(struct shell *s);
 void shell_shutdown(struct shell *s);
+void shell_lock(struct shell *s);                             /* show the lock screen (no-op if already locked) */
+int  shell_locked(const struct shell *s);
 
 extern const struct shell_app shell_apps[];
 extern const int shell_app_count;

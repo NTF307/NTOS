@@ -409,9 +409,12 @@ static void test_shell(void)
     CHECK(h.sh.power_win == 0 && h.power_calls == 0);
     /* Enter on the default button (Shut down) with the keyboard; Tab moves the selection */
     shell_show_power(&h.sh); settle(&h);
-    hostwm_key(&h, 0x2B, 0, 0, 1); hostwm_key(&h, 0x2B, 0, 0, 1); hostwm_key(&h, 0x2B, 0, 0, 1); settle(&h);        /* wraps back to Shut down */
+    for (int i = 0; i < 4; i++) hostwm_key(&h, 0x2B, 0, 0, 1);                                                        /* wraps back to Shut down */
+    settle(&h);
     CHECK(h.sh.power_sel == 0);
-    hostwm_key(&h, 0x50, 0, 0, 1); settle(&h);                                                                        /* Left wraps to Cancel */
+    hostwm_key(&h, 0x50, 0, 0, 1); settle(&h);                                                                        /* Left wraps to Lock (left edge) */
+    CHECK(h.sh.power_sel == 3);
+    hostwm_key(&h, 0x50, 0, 0, 1); settle(&h);                                                                        /* then Cancel */
     CHECK(h.sh.power_sel == 2);
     hostwm_key(&h, 0x28, 0, 0, 1); settle(&h);
     CHECK(h.sh.power_win == 0 && h.power_calls == 0);

@@ -1,0 +1,6 @@
+name=games
+title=Games
+version=1.0
+desc=Snake and Solitaire. Our own designs and drawings.
+app1=Snake|bin/snake
+app2=Solitaire|bin/solitaire

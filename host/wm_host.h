@@ -52,7 +52,11 @@ struct hostwm {
     int guard_violations;
     int power_calls, last_power, power_result;        /* shell power hook: count, last action, what it returns */
     int launched;                                     /* count of shell launch() calls */
-    char last_launch[32];
+    char last_launch[112];
+    char media_text[80], media_path[24], opened_path[64];    /* fake media toast text; the folder a toast click opened */
+    uint32_t media_id;
+    char ejected[24];                                 /* last media_eject mount */
+    struct ntos_rect shot_area;                       /* last screenshot: 0 x 0 = whole screen */
     struct fakeapp apps[HOSTWM_MAX_APPS];
     int napps;
     struct shell_time clock;
@@ -78,6 +82,8 @@ struct hostwm {
     struct app *real[HOSTWM_MAX_REAL]; int nreal;
     size_t mem_live;                                  /* bytes allocated through the apps' allocator */
     int screenshots;                                  /* PrtSc reached the shell */
+    char lock_pw[64]; int lock_checks;                /* fake lock.conf: the password ("" = none) */
+    struct { char out[65536]; size_t n, rd; char in[512]; size_t inn; int started, ended, stops, lines; } io;   /* fake shell (Terminal) */
     struct ntos_proc_info procs[24]; int nprocs, proc_kills, proc_fail;   /* fake process table (entry 0 = idle) */
     uint64_t mem_total, mem_free;
     uint32_t *wall_px; int wall_w, wall_h; uint32_t wall_serial, wall_reads;   /* shell picture wallpaper (/etc/wallpaper.bin) */

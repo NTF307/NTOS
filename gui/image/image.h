@@ -38,6 +38,9 @@ int ntos_image_decode(const void *data, size_t len, uint32_t *out, int stride,
 int ntos_png_encode(const uint32_t *px, int w, int h, int stride, void *(*re)(void *ctx, void *p, size_t n), void *ctx,
                     uint8_t **out, size_t *out_len);
 
+/* raw deflate (RFC 1951) of s[0..n), one fixed-Huffman block (pngenc.c); *out allocated with re. 0 or -NTOS_ENOMEM */
+int ntos_deflate(const uint8_t *s, size_t n, void *(*re)(void *ctx, void *p, size_t n), void *ctx, uint8_t **out, size_t *out_len);
+
 /* per-format entry points (used by image.c) */
 int ntos_bmp_info(const uint8_t *d, size_t n, struct ntos_image_info *i);
 int ntos_bmp_decode(const uint8_t *d, size_t n, uint32_t *out, int stride);

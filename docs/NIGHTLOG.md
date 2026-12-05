@@ -36,6 +36,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 9 | feat/browser4 (ntos-e1) | **Browser forms**: text inputs, checkboxes, radio buttons, select, GET/POST submit, DuckDuckGo start page | qemutest 115/0, usbtest 14/0, vmware 6/0, host 357/0, browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 930,304 |
 | 10 | feat/accent (ntos-f1) | **Accent colours + wallpaper styles**, **your own picture as wallpaper**, summer time, USB devices in Settings, **Intel igb** and **vmxnet3** network drivers | qemutest 120/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 919,552 |
 | 11 | feat/persist (ntos-51) | **virtio-blk**, **SD card readers** (SDHCI), CD drives on AHCI, crash log saved to disk, USB stick unplug/replug, background saving on every disk | qemutest 143/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 914,944 |
+| 12 | feat/uhci + feat/shots (ntos-f1) | **UHCI + OHCI** (USB 1.1) and **EHCI** (USB 2.0) controller drivers, **Screenshots** (PrtSc), **Task Manager**, window clipping fix | qemutest 143/0, usbtest 27/0, vmware 7/0, host 357/0 (apps 1122), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | - |
+| 13 | feat/browser5 + feat/usbaudio + feat/usbnet (ntos-e1) | browser: grid, calc(), positioning, bookmarks, back/forward, downloads, error pages; **USB audio** (class 1 speakers/headsets); **USB Ethernet** (CDC-ECM) with NIC hot-unplug | qemutest 146/0, usbtest 29/0, vmware 7/0, host 357/0 (apps 1122), browser 1038/0, fat 44/0, ntlz 76/0, iso 8/0 | 886,272 |
+| 14 | feat/apps3 + feat/zip (ntos-f1) + feat/browser5 (ntos-e1) | **Terminal**, **Calculator**, **Mines** (best times), **Lock screen**, double-click speed, wallpaper picture tile, **ZIP** extract/compress in Files, **virtio-gpu** + **virtio-sound** drivers, "Keep this resolution?"; browser: position:fixed/sticky, text-overflow ellipsis, overflow:auto/scroll inner scrolling | qemutest 152/0, usbtest 29/0, vmware 7/0, host 357/0 (apps 1280), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 863,232 |
+| 15 | feat/addons (ntos-f1) + feat/persist (ntos-51) | **Add-on disks** (packages, Settings > Add-ons, Start menu, reinstall at start), **Games add-on** (Snake, Solitaire), **Alt+PrtSc** one-window screenshots, **USB stick toast** + Files **Eject**, **calendar** from the clock; storage: **removable USB auto-mount at /usb**, multi-LUN, READ/WRITE(16), **floppy drive B + /floppy + boot-floppy swap** with queued /config saves | qemutest 155/0, usbtest 33/0, vmware 7/0, host 357/0 (apps 1493), browser 1054/0, fat 44/0, ntlz 76/0, iso 8/0 | 845,824 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -118,6 +122,93 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     quirk found while testing: its OHCI stops the whole controller if more than 32 OUT packets are queued in one
     pass, so OHCI sends OUT data in 1 KB pieces. That costs nothing at USB 1.1 speed (~19 packets per frame).
 
+29. **Double-click speed is a system setting, not per app.** The kernel keeps it (200-900 ms, default 400) next to
+    the other mouse settings, so the window manager (title bars) and apps (Files) use the same value. Settings >
+    Mouse has a slider and a test box; it is saved in mouse.conf.
+
+30. **The Calculator uses exact decimal maths, not floating point.** NTOS userspace is built without SSE, and
+    decimals avoid the classic 0.1 + 0.2 = 0.30000000000000004. Numbers are a 64-bit mantissa x 10^exp with 16
+    significant digits and 128-bit products. It works like a pocket calculator (left to right: 2+3*4 = 20), since
+    that is what its keypad looks like.
+
+31. **Mines (a classic minesweeper-style game) is our own design and drawing.** Three sizes, the first click is
+    never a mine, right-click marks, clicking a number with enough marks opens its neighbours. The number colours
+    are theme colours (light and dark). Small (~5 KB) and good for testing mouse input.
+
+32. **The Terminal runs the existing shell over pipes, not a new console driver.** The kernel already has pipes,
+    spawn with file descriptors, and poll. The window does its own line editing (history with Up/Down) because
+    the shell reads whole lines. Ctrl+C ends the programs the shell started (via the process list), or gives a
+    fresh prompt. When the shell exits, the window closes. ANSI colour codes are skipped for now (IDEAS: idea).
+    Costs ~6 KB. Settings is still at the same Start menu position, so the boot tests' clicks did not change.
+
+33. **The lock screen is a window manager feature, not just a big window.** A new window flag (NTOS_WIN_LOCK, only
+    the desktop process may use it) puts the lock above every other window, sends it every key and click, keeps
+    the focus on it (new windows open behind it) and Alt+F4 cannot close it. Without that, an app opening a
+    window would steal the keyboard from the lock. The password is never stored: /config/lock.conf keeps a random
+    salt and a SHA-256 hash iterated 20,000 times (our own ~2 KB SHA-256, tested against the FIPS examples). It
+    is a privacy lock, not encryption: the files on the disk stay readable, and the Settings page says so.
+    Only ASCII passwords, because the lock screen's key handling and Settings must agree byte for byte.
+    "Lock" sits on the left of the Shut down window so the existing buttons did not move.
+
+34. **QuickJS (JavaScript) stays an idea, and if it comes it goes on an add-on disk.** e1's size test: ~250-330 KB
+    compressed, a third of the free floppy space, plus libc pieces and floating point in user programs. The main
+    floppy keeps room for drivers and apps; a "JavaScript" add-on disk can come later.
+
+35. **No CDC-NCM driver for now.** QEMU has no NCM device, and we do not ship drivers we cannot test. ECM covers
+    most USB Ethernet adapters' fallback mode.
+36. **ZIP is our own code, read and write, with hard limits.** Inflate and deflate already existed (PNG decoder,
+    screenshot PNG encoder), so ZIP is only the container: ~600 lines, no third-party code. Downloaded archives
+    are untrusted, so names with "..", absolute paths, drive letters or control characters are refused, and an
+    archive is capped at 10,000 entries, 64 MB per file and 256 MB in total. CRCs are checked, sizes that lie are
+    caught, and encrypted or bzip2 entries give a clear message instead of garbage. Hostile fixture archives are
+    in the host tests.
+37. **virtio-gpu and virtio-sound drivers.** They are the modern QEMU/KVM/cloud devices, so they get NTOS live
+    resolution and sound in those VMs without emulating old hardware. Both are small (they reuse the virtio PCI
+    code from virtio-blk/net) and both are tested in qemutest on BIOS and UEFI.
+38. **Mines remembers best times per size** in /config/mines.conf. "No best yet" is stored as -1, because a win
+    in 0 s is possible on Easy.
+39. **"Keep this resolution?" with a 15 s automatic revert.** Now that VMware, Bochs and virtio-gpu switch modes
+    live, a mode the monitor cannot show must not stick. If nobody presses Keep, Settings goes back by itself.
+40. **Merged browser5, apps3 and zip as one batch** (one full-suite run instead of three, since zip was branched
+    from apps3 and browser5 merged cleanly on top).
+41. **Add-on packages are one file each: a plain-text manifest, then one LZMA stream.** The manifest stays outside
+    the compressed part so Settings can list a disk without unpacking anything. LZMA (the boot files' own decoder,
+    already in lib/) packs ~20% smaller than ZIP's deflate, which matters on floppies. Packages are untrusted:
+    names, sizes, CRC and limits are checked, the install goes into a temporary folder that only replaces the old
+    copy when it is complete, and 14 hostile test packages plus 300 randomly damaged ones are in the host tests.
+42. **Add-ons install into RAM (/addons), and come back after a restart by being installed again.** /sys is the
+    read-only RAM disk, and the boot floppy has little room, so the package (not the unpacked files) is copied to
+    the NTOS disk when there is room, and /config/addons.conf lists what to install at start. The desktop runs
+    `settings --addons-boot` at start, the same way it already runs `imgview --wallpaper`.
+43. **Add-on programs run with the same rights as every NTOS app.** There are no user accounts or permissions in
+    NTOS yet, so an add-on is as trusted as what the user puts on the disk. The start menu only starts paths under
+    /addons that the package format allows, and documents in a package open in their viewer, not as programs.
+44. **The first add-on is a Games pack with Snake**, because it shows the whole path (build, pack, disk, install,
+    Start menu, play) with something people can try, and the game is our own design. The AMD-Driver add-on still
+    waits for the owner's GPU model.
+45. **/floppy and the boot-floppy swap went to ntos-51** (storage owner): the kernel only mounts the boot volume
+    today, so an add-on floppy needs a kernel change. Add-ons already work from USB sticks, CDs and the boot disk.
+46. **USB sticks get a desktop toast, not a dialog.** A dialog would steal focus from whatever the user is typing in;
+    the toast is a no-focus window bottom right that goes away after 6 s, and a click opens the stick in Files. It
+    also says when a stick has add-ons on it. The kernel event (ntos-51's NTOS_EV_MEDIA) only carries an id, so the
+    desktop asks SYS_MEDIA_LIST for the label and mount point.
+47. **Eject lives in Files > This PC (right-click a USB stick)**, where the drives already are. Only /usb* mounts
+    offer it: the NTOS disk itself must never be ejected from under /config saving.
+48. **Alt+PrtSc captures the focused window.** PC keyboards send Alt+PrtSc as a different scan code (SysRq), which
+    the PS/2 driver did not know; the real-OS test caught that, the host test could not.
+49. **The calendar opens from the clock**, like on other desktops: no new app, ~200 lines in the shell. Weeks start
+    on Monday (ISO 8601); a setting can come later if wanted.
+50. **Recording gets its own syscalls (SYS_AUDIO_CAPTURE 0xA4, SYS_AUDIO_READ 0xA5)**, not a flag bit on
+    SYS_AUDIO_OPEN: its second argument is documented as a channel count, and playback already has its own WRITE
+    call, so the pair stays symmetric. Capture is fixed at 48 kHz (what USB mics offer, and no resampler in the
+    kernel), one reader at a time. The recorder is a `rec` mode of `play` rather than a new app, saving a binary on
+    the floppy. QEMU only feeds silence to the guest mic, so the test proves transport and timing, not content.
+51. **Solitaire went into the Games add-on, not the main floppy**: add-ons exist exactly for extras like this, and
+    the main image keeps its free space for drivers.
+52. **No USB mic driver yet: QEMU's usb-audio has no input endpoint**, so it could only be written blind, and
+    untested drivers do not ship (same rule as NCM). The kernel recording path comes first with a `micsim` test
+    source (tone checked end to end), then HDA capture, which QEMU's hda-duplex can exercise.
+
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
 | Page | What you can do | Saved in |
@@ -141,8 +232,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/shots + feat/uhci (ntos-f1) | **UHCI + OHCI USB 1.1 drivers** (10 new usbtest cases), **Screenshots** (PrtSc → PNG in /pictures), **Task Manager** (CPU, memory, processes, End task; `ps`/`kill`), **EHCI USB 2.0 driver**, window clipping fix | host 357/0 (apps 1122), qemutest shell/theme pass, usbtest 16/1 then fixed; full suite next. Floppy free 908,800 |
-| feat/browser5 (ntos-e1) | grid, calc(), positioning, bookmarks, back/forward buttons, downloads, error pages (host browser 1032/0, qemutest 114/0) | waiting for its merge of main |
+| feat/usbaudio (ntos-e1) | **hardware master volume** for USB speakers (b35e2f3); next: recording path + micsim, then HDA capture | next review |
+| feat/persist (ntos-51) | re-queue the in-flight save, panic dump on USB/floppy boots, optional writable /floppy | working |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)

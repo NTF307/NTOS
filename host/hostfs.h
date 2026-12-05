@@ -16,5 +16,8 @@ int  hostfs_hostpath(const struct app_fs *fs, const char *path, char *out, size_
 
 /* Fake RAM size for the drive budget (default 256 MB total, 200 MB free). Call before hostfs_reset(). */
 void hostfs_set_ram(uint64_t total, uint64_t free_ram);
+/* Fake disk volumes (FS_DRV_DISK) in the drive list, e.g. a USB stick at /usb. Cleared by hostfs_reset(). */
+int  hostfs_add_disk(const char *name, const char *path, uint64_t total);
+int  hostfs_remove_disk(const char *path);
 
 #endif

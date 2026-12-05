@@ -15,7 +15,7 @@
     X(table_column_group, "table-column-group") X(flex) X(inline_flex, "inline-flex") X(contents) X(grid) X(inline_table, "inline-table") \
     X(static_, "static") X(relative) X(absolute) X(fixed) X(sticky) \
     X(left) X(right) X(center) X(justify) X(both) X(top) X(bottom) X(middle) X(baseline) X(sub) X(super) X(text_top, "text-top") X(text_bottom, "text-bottom") \
-    X(normal) X(nowrap) X(pre) X(pre_wrap, "pre-wrap") X(pre_line, "pre-line") X(break_spaces, "break-spaces") \
+    X(ellipsis) X(normal) X(nowrap) X(pre) X(pre_wrap, "pre-wrap") X(pre_line, "pre-line") X(break_spaces, "break-spaces") \
     X(bold) X(bolder) X(lighter) X(italic) X(oblique) X(monospace) X(serif) X(sans_serif, "sans-serif") X(cursive) X(fantasy) \
     X(underline) X(overline) X(line_through, "line-through") X(blink) \
     X(uppercase) X(lowercase) X(capitalize) \
@@ -75,7 +75,7 @@ enum {
     P_ROW_GAP, P_COLUMN_GAP, P_ORDER,
     P_BORDER_COLLAPSE, P_BORDER_SPACING, P_TABLE_LAYOUT, P_CAPTION_SIDE,
     P_CURSOR, P_OPACITY, P_TOP, P_RIGHT, P_BOTTOM, P_LEFT, P_Z_INDEX, P_DIRECTION,
-    P_GRID_COLS, P_GRID_COLUMN,                         /* grid-template-columns (kept as text), grid-column (the span only) */
+    P_TEXT_OVERFLOW, P_GRID_COLS, P_GRID_COLUMN,                         /* grid-template-columns (kept as text), grid-column (the span only) */
     P_COUNT
 };
 
@@ -136,7 +136,7 @@ enum { L_AUTO = 0, L_PX = 1, L_PCT = 2, L_CALC = 3 };
 
 struct b_style {
     uint8_t display, position, float_, clear, visibility, overflow_x, overflow_y, box_sizing;
-    uint8_t text_align, text_decoration, text_transform, white_space, vertical_align, direction;
+    uint8_t text_align, text_decoration, text_transform, white_space, vertical_align, direction, text_overflow;
     uint8_t font_bold, font_italic, font_mono;
     uint8_t list_style_type, list_inside;
     uint8_t flex_dir, flex_wrap, justify, align_items, align_self;

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../gui/app/addon.h"
 #include "wm_host.h"
 #include "../gui/app/wallpaper.h"
 #include "../gui/widgets.h"
@@ -92,6 +93,7 @@ static int env_display_modes(void *ctx, struct ntos_display_mode *out, int max);
 static int env_display_set(void *ctx, int w, int h);
 static int env_pref_get(void *ctx, const char *file, const char *key, char *out, size_t n);
 static int env_pref_set(void *ctx, const char *file, const char *key, const char *value);
+static int env_random(void *ctx, void *buf, size_t n) { static uint8_t c = 0x5A; (void)ctx; for (size_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = c = (uint8_t)(c * 37 + 11); return 0; }
 static uint64_t env_utc_now(void *ctx);
 static int env_time_config(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get);
 static int env_time_set(void *ctx, uint64_t utc);
@@ -174,9 +176,101 @@ static const uint32_t *env_wall_image(void *ctx, int *w, int *hh, uint32_t *seri
     return h->wall_px;
 }
 
-static void env_screenshot(void *ctx) { ((struct hostwm *)ctx)->screenshots++; }
+static void env_screenshot(void *ctx, const struct ntos_rect *area)
+{
+    struct hostwm *h = ctx;
+    h->screenshots++;
+    h->shot_area = area ? *area : ntos_rect_make(0, 0, 0, 0);
+}
+/* the start menu's add-on apps, from the sandbox's /addons (as apps/desktop does it) */
+static int env_extra_apps(void *ctx, struct shell_extra_app *out, int max)
+{
+    struct hostwm *h = ctx;
+    static struct addon_info ai[SHELL_EXTRA_MAX];
+    int n = addon_list_installed(&h->fs, ADDON_ROOT, ai, SHELL_EXTRA_MAX), k = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < ai[i].napps && k < max; j++) {
+            if (addon_app_path(ADDON_ROOT, &ai[i], j, out[k].id, sizeof out[k].id)) continue;
+            snprintf(out[k].name, sizeof out[k].name, "%s", ai[i].apps[j].label);
+            k++;
+        }
+    return k;
+}
+
+static int env_media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, char *path, size_t pn, char *sub, size_t sn)
+{
+    struct hostwm *h = ctx;
+    (void)sub; (void)sn;
+    if (id != h->media_id || !h->media_text[0]) return -1;
+    snprintf(text, tn, "%s%s", h->media_text, event == NTOS_MEDIA_REMOVED ? " was removed" : "");
+    snprintf(path, pn, "%s", event == NTOS_MEDIA_INSERTED ? h->media_path : "");
+    return 0;
+}
+static void env_open_path(void *ctx, const char *path) { struct hostwm *h = ctx; snprintf(h->opened_path, sizeof h->opened_path, "%s", path); }
+
+static int env_lock_has_password(void *ctx) { return ((struct hostwm *)ctx)->lock_pw[0] != 0; }
+static int env_lock_check(void *ctx, const char *pw) { struct hostwm *h = ctx; h->lock_checks++; return !strcmp(pw, h->lock_pw); }
 
 /* fake SYS_PROC_LIST / SYS_KILL / memory for the Task manager */
+/* fake shell for the Terminal: echo X, clear, spam (1000 lines), exit; anything else is "not found" */
+static void io_say(struct hostwm *h, const char *s)
+{
+    size_t n = strlen(s);
+    if (h->io.n + n <= sizeof h->io.out) { memcpy(h->io.out + h->io.n, s, n); h->io.n += n; }
+}
+static int env_io_start(void *ctx, const char *path, const char *const *argv)
+{
+    struct hostwm *h = ctx;
+    (void)argv;
+    if (strcmp(path, "/sys/bin/sh")) return -NTOS_ENOENT;
+    memset(&h->io, 0, sizeof h->io);
+    h->io.started = 1;
+    io_say(h, "NTOS shell - type help\nntos:/> ");
+    return 3;
+}
+static long env_io_read(void *ctx, int hd, char *buf, size_t n)
+{
+    struct hostwm *h = ctx;
+    if (hd != 3) return -1;
+    if (h->io.rd < h->io.n) {
+        size_t k = h->io.n - h->io.rd < n ? h->io.n - h->io.rd : n;
+        memcpy(buf, h->io.out + h->io.rd, k);
+        h->io.rd += k;
+        return (long)k;
+    }
+    h->io.n = h->io.rd = 0;
+    return h->io.ended ? -1 : 0;
+}
+static long env_io_write(void *ctx, int hd, const char *buf, size_t n)
+{
+    struct hostwm *h = ctx;
+    if (hd != 3 || h->io.ended) return -NTOS_EPIPE;
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] != '\n') { if (h->io.inn + 1 < sizeof h->io.in) h->io.in[h->io.inn++] = buf[i]; continue; }
+        h->io.in[h->io.inn] = 0;
+        h->io.lines++;
+        const char *l = h->io.in;
+        if (!strncmp(l, "echo ", 5)) { io_say(h, l + 5); io_say(h, "\n"); }
+        else if (!strcmp(l, "clear")) io_say(h, "\f");
+        else if (!strcmp(l, "spam")) { char t[32]; for (int k = 0; k < 1000; k++) { snprintf(t, sizeof t, "line %d\n", k); io_say(h, t); } }
+        else if (!strcmp(l, "exit")) { h->io.ended = 1; h->io.inn = 0; return (long)n; }
+        else if (l[0]) { io_say(h, l); io_say(h, ": not found\n"); }
+        io_say(h, "ntos:/> ");
+        h->io.inn = 0;
+    }
+    return (long)n;
+}
+static int env_io_pid(void *ctx, int hd) { (void)ctx; return hd == 3 ? 77 : -1; }
+static void env_io_stop(void *ctx, int hd) { struct hostwm *h = ctx; if (hd == 3) h->io.stops++; }
+static int env_media_eject(void *ctx, const char *mount)
+{
+    struct hostwm *h = ctx;
+    snprintf(h->ejected, sizeof h->ejected, "%s", mount);
+    if (strcmp(mount, "/usb")) return -NTOS_ENOENT;
+    hostfs_remove_disk(mount);                       /* as the kernel unmounts it */
+    return 0;
+}
+
 static int env_proc_list(void *ctx, struct ntos_proc_info *out, int max)
 {
     struct hostwm *h = ctx;
@@ -227,8 +321,8 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->screen.width = w; h->screen.height = hh; h->screen.stride = stride;
     for (int y = 0; y < hh; y++) memset(h->screen.pixels + (size_t)y * stride, 0, (size_t)w * 4);
     h->now_ms = 1000;
-    h->clock = (struct shell_time){ 10, 42, 4, 3, 11 };
-    struct wm_backend be = { h, be_alloc_surface, be_free_surface, be_alloc, be_free, be_present, be_now, NULL };
+    h->clock = (struct shell_time){ 10, 42, 4, 3, 11, 2026 };
+    struct wm_backend be = { h, be_alloc_surface, be_free_surface, be_alloc, be_free, be_present, be_now, NULL, NULL };
     h->wm = wm_init(&be, &h->screen);
     if (!h->wm) return -1;
     wm_set_theme(h->wm, th);
@@ -242,18 +336,20 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.audio = &h->audio; h->env.log = env_log; h->env.kbd_layout = env_kbd;
     h->env.net_info = env_net_info; h->env.net_config = env_net_config; h->env.master_volume = env_master_volume;
     h->env.display_modes = env_display_modes; h->env.display_set = env_display_set;
-    h->env.pref_get = env_pref_get; h->env.pref_set = env_pref_set;
+    h->env.pref_get = env_pref_get; h->env.pref_set = env_pref_set; h->env.random = env_random;
     h->env.utc_now = env_utc_now; h->env.time_config = env_time_config; h->env.time_set = env_time_set; h->env.time_sync = env_time_sync;
     h->env.input_config = env_input_config; h->env.persist_status = env_persist_status; h->env.sync = env_sync;
     h->env.dev_list = env_dev_list;
     h->env.proc_list = env_proc_list; h->env.proc_kill = env_proc_kill; h->env.mem_info = env_mem_info;
+    h->env.io_start = env_io_start; h->env.io_read = env_io_read; h->env.io_write = env_io_write; h->env.io_pid = env_io_pid; h->env.io_stop = env_io_stop;
+    h->env.media_eject = env_media_eject;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
-    h->icfg.speed = 5; h->icfg.accel = 1;
+    h->icfg.speed = 5; h->icfg.accel = 1; h->icfg.dblclick_ms = NTOS_DBLCLICK_DEFAULT;
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

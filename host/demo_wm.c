@@ -31,7 +31,7 @@ int main(int argc, char **argv)
     }
     static struct hostwm h;
     if (hostwm_init(&h, w, hgt, dark ? &ntos_theme_dark : &ntos_theme_light, 1)) return 1;
-    h.clock = (struct shell_time){ 9, 41, 3, 15, 5 };
+    h.clock = (struct shell_time){ 9, 41, 1, 15, 5, 2026 };
     hostwm_populate(&h, data);
     if (!app) scene(&h);
     if (headless && app) {
@@ -89,7 +89,7 @@ int main(int argc, char **argv)
         struct tm *lt = localtime(&t);
         if (lt && lt->tm_min != last_min) {
             last_min = lt->tm_min;
-            h.clock = (struct shell_time){ lt->tm_hour, lt->tm_min, lt->tm_wday, lt->tm_mday, lt->tm_mon };
+            h.clock = (struct shell_time){ lt->tm_hour, lt->tm_min, lt->tm_wday, lt->tm_mday, lt->tm_mon, lt->tm_year + 1900 };
         }
         if (hostwm_step(&h) > 0) host_present(&h.screen);
         host_sleep_ms(8);

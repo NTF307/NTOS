@@ -191,7 +191,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
     { "caption-side", P_CAPTION_SIDE }, { "cursor", P_CURSOR }, { "opacity", P_OPACITY }, { "top", P_TOP }, { "right", P_RIGHT },
-    { "bottom", P_BOTTOM }, { "left", P_LEFT }, { "z-index", P_Z_INDEX }, { "direction", P_DIRECTION },
+    { "bottom", P_BOTTOM }, { "left", P_LEFT }, { "z-index", P_Z_INDEX }, { "text-overflow", P_TEXT_OVERFLOW }, { "direction", P_DIRECTION },
     { "margin", SH_MARGIN }, { "padding", SH_PADDING }, { "border", SH_BORDER }, { "border-top", SH_BORDER_TOP }, { "border-right", SH_BORDER_RIGHT },
     { "border-bottom", SH_BORDER_BOTTOM }, { "border-left", SH_BORDER_LEFT }, { "border-width", SH_BORDER_WIDTH }, { "border-style", SH_BORDER_STYLE },
     { "border-color", SH_BORDER_COLOR }, { "background", SH_BACKGROUND }, { "font", SH_FONT }, { "list-style", SH_LIST_STYLE }, { "flex", SH_FLEX },
@@ -599,7 +599,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     case P_DISPLAY: case P_POSITION: case P_FLOAT: case P_CLEAR: case P_VISIBILITY: case P_OVERFLOW_X: case P_OVERFLOW_Y: case P_BOX_SIZING:
     case P_FONT_STYLE: case P_TEXT_ALIGN: case P_TEXT_TRANSFORM: case P_WHITE_SPACE: case P_LIST_STYLE_TYPE: case P_LIST_STYLE_POSITION:
     case P_FLEX_DIRECTION: case P_FLEX_WRAP: case P_JUSTIFY_CONTENT: case P_ALIGN_ITEMS: case P_ALIGN_SELF: case P_BORDER_COLLAPSE:
-    case P_TABLE_LAYOUT: case P_CAPTION_SIDE: case P_CURSOR: case P_DIRECTION:
+    case P_TABLE_LAYOUT: case P_CAPTION_SIDE: case P_CURSOR: case P_DIRECTION: case P_TEXT_OVERFLOW:
     case P_BORDER_TOP_STYLE: case P_BORDER_RIGHT_STYLE: case P_BORDER_BOTTOM_STYLE: case P_BORDER_LEFT_STYLE: {
         tok_next(&p, ve, &t);
         if (t.kind != T_IDENT) return;

@@ -23,6 +23,7 @@ struct fs_dirent { char name[FS_NAME_MAX]; struct fs_stat st; };
 #define FS_DRV_RO       0x2
 #define FS_DRV_RESERVED 0x4
 #define FS_DRV_USER     0x8
+#define FS_DRV_DISK     0x10        /* a disk volume (/disk, /usb, /cdrom): not a RAM drive */
 #define FS_DRIVES_MAX   16
 #define FS_DRIVE_MIN    (64 * 1024ull)
 struct fs_drive { char name[16], path[48]; uint64_t total, used, free; uint32_t flags; };
