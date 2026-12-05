@@ -51,6 +51,8 @@ struct pctx {
     const struct b_paint_env *env;
     struct b_pos sa, sb;                    /* ordered selection, box NULL = none */
     size_t flen;
+    const struct b_layout *L;
+    int ell_right;                          /* text-overflow: ellipsis in effect: screen x of the right edge, else 0 */
 };
 
 static void fill(struct ntos_gc *gc, int x, int y, int w, int h, ntos_color c)
@@ -176,9 +178,20 @@ static void paint_text(struct pctx *p, const struct b_box *t, int ax, int ay)
             from = at + (uint32_t)p->flen;
         }
     }
-    ntos_font_draw(gc, t->font, ax, top, t->text, (int)t->len, t->color);
-    if (t->deco == K_underline) fill(gc, ax, ay + t->base + 1, t->w, imax(1, t->font->ascent / 10), t->color);
-    else if (t->deco == K_line_through) fill(gc, ax, ay + t->base - t->font->ascent / 3, t->w, imax(1, t->font->ascent / 10), t->color);
+    int dw = t->w;
+    if (p->ell_right && ax + t->w > p->ell_right && p->ell_right > ax) {          /* clipped by an ellipsis box: cut and add ... */
+        static const char dots[] = "...";
+        int avail = p->ell_right - ax, ew = ntos_font_width(t->font, dots, 3);
+        int fit = avail > ew ? ntos_font_fit(t->font, t->text, (int)t->len, avail - ew) : 0;
+        int tw = fit ? ntos_font_width(t->font, t->text, fit) : 0;
+        if (fit) ntos_font_draw(gc, t->font, ax, top, t->text, fit, t->color);
+        if (tw + ew <= avail) ntos_font_draw(gc, t->font, ax + tw, top, dots, 3, t->color);
+        dw = tw + ew < avail ? tw + ew : avail;
+    } else {
+        ntos_font_draw(gc, t->font, ax, top, t->text, (int)t->len, t->color);
+    }
+    if (t->deco == K_underline) fill(gc, ax, ay + t->base + 1, dw, imax(1, t->font->ascent / 10), t->color);
+    else if (t->deco == K_line_through) fill(gc, ax, ay + t->base - t->font->ascent / 3, dw, imax(1, t->font->ascent / 10), t->color);
 }
 
 static void paint_marker(struct pctx *p, const struct b_box *m, int ax, int ay)
@@ -218,6 +231,31 @@ static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
 }
 
 static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int depth);
+
+/* ---- inner scroll bars ---------------------------------------------------------------------------------------- */
+#define SCR_W 10
+/* Track rectangle of a scroller's bar and its thumb (page coordinates of the box origin ax, ay). */
+static void scroll_geom(const struct b_scroller *s, int ax, int ay, struct ntos_rect *track, int *ty, int *th)
+{
+    const struct b_box *b = s->box;
+    *track = (struct ntos_rect){ ax + b->w - b->bor[1] - SCR_W, ay + b->bor[0], SCR_W, s->view_h };
+    int h = (int)((long)s->view_h * s->view_h / s->content_h);
+    if (h < 16) h = 16;
+    if (h > s->view_h) h = s->view_h;
+    int mx = s->content_h - s->view_h;
+    *th = h;
+    *ty = track->y + (mx > 0 ? (int)((long)(s->view_h - h) * s->scroll / mx) : 0);
+}
+
+static void paint_scrollbar(struct pctx *p, const struct b_scroller *s, int ax, int ay)
+{
+    struct ntos_rect tr, thumb;
+    int ty, th;
+    scroll_geom(s, ax, ay, &tr, &ty, &th);
+    ntos_fill_rect(p->gc, &tr, ntos_with_alpha(p->v->theme->border, 70));
+    thumb = (struct ntos_rect){ tr.x + 2, ty, SCR_W - 4, th };
+    ntos_round_rect(p->gc, &thumb, (SCR_W - 4) / 2, ntos_scale_alpha(p->v->theme->text_dim, 170), 0);
+}
 
 /* Paint order of the children: positioned boxes with a negative z-index, in-flow content, floats, then positioned boxes (by z-index). */
 static int paint_class(const struct b_box *c)
@@ -269,7 +307,12 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
             if (!onscreen) return;
             struct ntos_rect pr = { ax + b->bor[3], ay + b->bor[0], b->w - b->bor[3] - b->bor[1], b->h - b->bor[0] - b->bor[2] };
             struct ntos_rect old = ntos_gc_push_clip(gc, &pr);
+            int old_ell = p->ell_right;
+            if (s->text_overflow == K_ellipsis && s->overflow_x != K_visible) p->ell_right = ax + b->w - b->bor[1] - b->pad[1];
             if (depth < PDEPTH) paint_children(p, b, cx, cy, depth);
+            p->ell_right = old_ell;
+            for (const struct b_scroller *sc = p->L ? p->L->scrollers : 0; sc; sc = sc->next)
+                if (sc->box == b) paint_scrollbar(p, sc, ax, ay);
             ntos_gc_restore_clip(gc, old);
             return;
         }
@@ -293,7 +336,7 @@ void b_paint(struct ntos_gc *gc, const struct b_layout *L, const struct b_view *
 {
     struct pctx p;
     memset(&p, 0, sizeof p);
-    p.gc = gc; p.v = v; p.env = env;
+    p.gc = gc; p.v = v; p.env = env; p.L = L;
     if (v->sel_a.box && v->sel_b.box) {
         if (b_pos_cmp(v->sel_a, v->sel_b) <= 0) { p.sa = v->sel_a; p.sb = v->sel_b; } else { p.sa = v->sel_b; p.sb = v->sel_a; }
         if (!b_pos_cmp(p.sa, p.sb)) p.sa.box = 0;
@@ -516,4 +559,64 @@ int b_layout_controls(const struct b_layout *L, struct b_ctlbox *out, int max)
     int n = 0;
     if (L && L->root) ctl_rec(L->root, 0, 0, 0, out, max, &n);
     return n;
+}
+
+/* ---- inner scrolling (wheel, bar clicks, thumb drags) ---------------------------------------------------------- */
+static void box_origin(const struct b_box *b, int *x, int *y)
+{
+    int ax = b->x, ay = b->y, guard = 0;
+    for (const struct b_box *q = b->parent; q && guard++ < 256; q = q->parent) { ax += q->x + b_box_content_x(q); ay += q->y + b_box_content_y(q); }
+    *x = ax; *y = ay;
+}
+
+/* Innermost (smallest) scroller whose box contains the point and passes `ok`. */
+static struct b_scroller *scroller_at(struct b_layout *L, int px, int py, int dy, int bar_only)
+{
+    struct b_scroller *best = 0;
+    long best_area = 0;
+    for (struct b_scroller *s = L->scrollers; s; s = s->next) {
+        int ax, ay;
+        box_origin(s->box, &ax, &ay);
+        const struct b_box *b = s->box;
+        if (px < ax || py < ay || px >= ax + b->w || py >= ay + b->h) continue;
+        if (bar_only) {
+            if (px < ax + b->w - b->bor[1] - SCR_W || px >= ax + b->w - b->bor[1]) continue;
+        } else {
+            int mx = s->content_h - s->view_h;
+            if ((dy > 0 && s->scroll >= mx) || (dy < 0 && s->scroll <= 0) || !dy) continue;
+        }
+        long area = (long)b->w * b->h;
+        if (!best || area < best_area) { best = s; best_area = area; }
+    }
+    return best;
+}
+
+int b_scroll_wheel(struct b_layout *L, int px, int py, int dy)
+{
+    struct b_scroller *s = scroller_at(L, px, py, dy, 0);
+    return s ? b_scroller_set(s, s->scroll + dy) : 0;
+}
+
+int b_scroll_press(struct b_layout *L, int px, int py, struct b_sdrag *d)
+{
+    struct b_scroller *s = scroller_at(L, px, py, 0, 1);
+    if (!s) return 0;
+    int ax, ay, ty, th;
+    struct ntos_rect tr;
+    box_origin(s->box, &ax, &ay);
+    scroll_geom(s, ax, ay, &tr, &ty, &th);
+    if (py >= ty && py < ty + th) { d->s = s; d->grab = py - ty; return 1; }
+    b_scroller_set(s, s->scroll + (py < ty ? -1 : 1) * (s->view_h * 9 / 10));
+    return 2;
+}
+
+void b_scroll_drag(const struct b_sdrag *d, int py)
+{
+    struct b_scroller *s = d->s;
+    int ax, ay, ty, th;
+    struct ntos_rect tr;
+    box_origin(s->box, &ax, &ay);
+    scroll_geom(s, ax, ay, &tr, &ty, &th);
+    int range = s->view_h - th, mx = s->content_h - s->view_h;
+    if (range > 0) b_scroller_set(s, (int)((long)(py - d->grab - tr.y) * mx / range));
 }
