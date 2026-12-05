@@ -13,6 +13,7 @@
 #include "../lib/include/prefs.h"
 #include "../lib/include/sntp.h"
 #include "../lib/include/devnames.h"
+#include "../lib/include/pwhash.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
@@ -1352,6 +1353,95 @@ static void test_wallpaper(void)
     finish();
 }
 
+/* Settings > Lock screen: the password is checked twice, saved as salt + hash (never the text), removed again */
+static void test_lock_settings(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Lock screen");
+    hostwm_settle(&H);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);
+#define LCLICK(x, y) hostwm_app_click(&H, a, (x), (y), NTOS_BTN_LEFT)
+    char salt[64] = "", hash[80] = "", v[16] = "";
+    LCLICK(m.x + 100, m.y + 140 + 10); hostwm_settle(&H);          /* New password */
+    hostwm_type(&H, "fox 42"); hostwm_press(&H, KEY_TAB, 0); hostwm_type(&H, "fox 41\n"); hostwm_settle(&H);
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "hash", hash, sizeof hash) != 0);     /* different: nothing saved */
+    shot("settings_lock_differ");
+    hostwm_type(&H, "fox 42\nfox 42\n"); hostwm_settle(&H);         /* Enter in the first field moves to the second */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "hash", hash, sizeof hash) == 0 && strlen(hash) == 64);
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "salt", salt, sizeof salt) == 0 && strlen(salt) == 32);
+    CHECK(ntos_pw_check(salt, hash, "fox 42") == 1 && ntos_pw_check(salt, hash, "fox 41") == 0);
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "lock password set"));
+    CHECK(!strstr(hash, "fox") && !strstr(salt, "fox"));
+    LCLICK(m.x + 20, m.y + 346 + 12); hostwm_settle(&H);           /* Ask for the password when NTOS starts */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "1"));
+    shot("settings_lock");
+    CHECK(hostwm_verify_full(&H) == 0);
+    LCLICK(m.x + 172 + 80, m.y + 268 + 12); hostwm_settle(&H);    /* Remove password */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "hash", hash, sizeof hash) == 0 && hash[0] == 0);
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
+    LCLICK(m.x + 20, m.y + 346 + 12); hostwm_settle(&H);           /* no password: the box cannot be ticked */
+    CHECK(a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) == 0 && !strcmp(v, "0"));
+#undef LCLICK
+}
+
+/* lock screen: Win+L, nothing reaches the apps while locked, wrong / right password, the Shut down sheet's Lock */
+static void test_lock(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", "/documents/notes.txt");
+    hostwm_settle(&H);
+    strcpy(H.lock_pw, "fox 42");
+    hostwm_key(&H, 0x0F, 'l', NTOS_MOD_SUPER, 1); hostwm_key(&H, 0x0F, 'l', NTOS_MOD_SUPER, 0); hostwm_settle(&H);   /* Win+L */
+    CHECK(shell_locked(&H.sh) && wm_focus_id(H.wm) == H.sh.lock_win);
+    size_t tn; int dirty;
+    hostwm_type(&H, "abc"); hostwm_settle(&H);                         /* typed into the password field, not the editor */
+    editor_text(ed, &tn, &dirty, 0, 0);
+    CHECK(!dirty && H.sh.lock_len == 3);
+    hostwm_key(&H, 0x3D, 0, NTOS_MOD_ALT, 1); hostwm_settle(&H);        /* Alt+F4 does not close it */
+    CHECK(shell_locked(&H.sh) && hostwm_find_app(&H, "editor") == ed);
+    int tx, ty;
+    hostwm_app_pos(&H, ed, 40, 40, &tx, &ty);
+    hostwm_click(&H, tx, ty); hostwm_settle(&H);                        /* a click on the editor goes to the lock screen */
+    CHECK(wm_focus_id(H.wm) == H.sh.lock_win);
+    struct app *calc = hostwm_launch_app(&H, "calc", NULL);            /* a new window cannot take the focus either */
+    hostwm_settle(&H);
+    CHECK(calc && wm_focus_id(H.wm) == H.sh.lock_win);
+    hostwm_type(&H, "\n"); hostwm_settle(&H);                           /* "abc": wrong */
+    CHECK(shell_locked(&H.sh) && H.sh.lock_err && H.sh.lock_len == 0 && H.lock_checks == 1);
+    shot("lock_wrong");
+    hostwm_press(&H, NTOS_KEY_PRINTSCREEN, 0); hostwm_settle(&H);     /* every key is the lock screen's while locked */
+    CHECK(H.screenshots == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* a display mode change: the lock screen still covers the whole screen */
+    CHECK(H.env.display_set(H.env.ctx, 800, 600) == 0);
+    hostwm_settle(&H);
+    struct wm_win_info li; wm_window_info(H.wm, H.sh.lock_win, &li);
+    CHECK(li.rect.w == 800 && li.rect.h == 600);
+    CHECK(H.env.display_set(H.env.ctx, 1024, 768) == 0);
+    hostwm_settle(&H);
+    hostwm_type(&H, "fox 42\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh) && H.sh.lock_pw[0] == 0);
+    hostwm_type(&H, "Q"); hostwm_settle(&H);                            /* the focus is back on an app */
+    CHECK(wm_focus_id(H.wm) != 0);
+    /* no password: the sheet's Lock button, then Enter unlocks */
+    H.lock_pw[0] = 0;
+    shell_show_power(&H.sh); hostwm_settle(&H);
+    struct wm_win_info pw; wm_window_info(H.wm, H.sh.power_win, &pw);
+    struct ntos_rect pc = ntos_ui_window_client(&pw.rect);
+    hostwm_click(&H, pc.x + NTOS_SPACE_L + 40, pc.y + 214 - NTOS_SPACE_L - NTOS_CTRL_H / 2); hostwm_settle(&H);
+    CHECK(H.sh.power_win == 0 && shell_locked(&H.sh) && !H.sh.lock_haspw);
+    shot("lock_nopw");
+    hostwm_type(&H, "\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    CHECK(hostwm_verify_full(&H) == 0);
+    strcpy(H.lock_pw, "x");
+    shell_lock(&H.sh); hostwm_settle(&H);
+    shot("lock");
+    hostwm_type(&H, "x\n"); hostwm_settle(&H);
+    CHECK(!shell_locked(&H.sh));
+    H.lock_pw[0] = 0;
+}
+
 /* screenshots: PrtSc goes to the desktop whatever is focused; the PNG writer round-trips through our decoder */
 static void *t_re(void *ctx, void *p, size_t n) { (void)ctx; if (!n) { free(p); return NULL; } return realloc(p, n); }
 static void test_screenshot(void)
@@ -1676,6 +1766,32 @@ static void test_settings_display(void)
 }
 
 /* lib/prefs.c: key=value settings files */
+/* lib/pwhash.c: SHA-256 known answers (FIPS 180-4 examples), the iterated password hash */
+static void hexs(const uint8_t *d, char *o) { for (int i = 0; i < 32; i++) sprintf(o + 2 * i, "%02x", d[i]); }
+static void test_pwhash(void)
+{
+    uint8_t d[32]; char h[65];
+    ntos_sha256("abc", 3, d); hexs(d, h);
+    CHECK(!strcmp(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    ntos_sha256("", 0, d); hexs(d, h);
+    CHECK(!strcmp(h, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    const char *m = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    ntos_sha256(m, strlen(m), d); hexs(d, h);
+    CHECK(!strcmp(h, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    static char mil[1000000]; memset(mil, 'a', sizeof mil);
+    ntos_sha256(mil, sizeof mil, d); hexs(d, h);
+    CHECK(!strcmp(h, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    char a[65], b[65];
+    ntos_pw_hash("00112233445566778899aabbccddeeff", "fox 42", a);
+    ntos_pw_hash("00112233445566778899aabbccddeeff", "fox 43", b);
+    CHECK(strlen(a) == 64 && strcmp(a, b));
+    ntos_pw_hash("ffeeddccbbaa99887766554433221100", "fox 42", b);
+    CHECK(strcmp(a, b));                                              /* the salt matters */
+    CHECK(ntos_pw_check("00112233445566778899aabbccddeeff", a, "fox 42") == 1);
+    CHECK(ntos_pw_check("00112233445566778899aabbccddeeff", a, "fox 4") == 0);
+    CHECK(ntos_pw_check("00112233445566778899aabbccddeeff", "abc", "fox 42") == 0);
+}
+
 static void test_prefs(void)
 {
     char t[128] = "# NTOS\ntheme = dark\nclock=24\n";
@@ -3158,6 +3274,8 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_settings();
     test_wallpaper();
     test_screenshot();
+    test_lock();
+    test_lock_settings();
     test_taskmgr();
     test_calc();
     test_mines();
@@ -3165,6 +3283,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_netconf();
     test_settings_display();
     test_prefs();
+    test_pwhash();
     test_sntp();
     test_dst();
     test_settings_time_mouse();

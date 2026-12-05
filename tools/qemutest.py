@@ -42,6 +42,7 @@ Exit status is non-zero if any run fails.
 """
 import argparse
 import json
+import hashlib
 import re
 import shutil
 import socket
@@ -1158,7 +1159,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1507,6 +1508,29 @@ def main():
                    f"{line.group(0) if line else 'no theme line'} | {pic.group(0) if pic else 'no picture line'} | "
                    f"{shot.group(0)[6:] if shot else 'no screenshot line'} | "
                    f"{zone.group(0) if zone else 'no zone line'}", text, err)
+        if want("lock"):                         # Settings > Lock screen: lock.conf (salt + hash) and atstart=1: locked at boot
+            lk_img = Path(tmp) / "ntos-lock.img"
+            salt = "00112233445566778899aabbccddeeff"
+            d = bytes(32)
+            for _ in range(20000):                # lib/pwhash.c: SHA-256 over (previous, salt, password), 20000 times
+                d = hashlib.sha256(d + salt.encode() + b"fox").digest()
+            with_cmdline(IMG, "", lk_img, {"CONFIG/lock.conf": f"salt={salt}\nhash={d.hex()}\natstart=1\n".encode()})
+
+            def unlock(m):
+                time.sleep(1.0)
+                for k in ("z", "ret"):            # wrong first
+                    m.cmd("sendkey " + k, 0.3)
+                time.sleep(2.0)
+                for k in ("f", "o", "x", "ret"):
+                    m.cmd("sendkey " + k, 0.3)
+            text, err = boot("bios-floppy", lk_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: desktop: unlocked" in t, a.verbose, "lock",
+                             script=(r"NTOS: desktop: locked at start", unlock))
+            ok = ("NTOS: desktop: locked at start" in text and "NTOS: desktop: wrong password" in text
+                  and "NTOS: desktop: unlocked" in text and text.index("wrong password") < text.index("unlocked"))
+            report("lock screen at start (wrong password refused, right one unlocks)", ok,
+                   "locked at start; 'z' refused; 'fox' unlocked" if ok else
+                   f"log: {[l for l in text.splitlines() if 'desktop' in l][-5:]}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),

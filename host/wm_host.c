@@ -92,6 +92,7 @@ static int env_display_modes(void *ctx, struct ntos_display_mode *out, int max);
 static int env_display_set(void *ctx, int w, int h);
 static int env_pref_get(void *ctx, const char *file, const char *key, char *out, size_t n);
 static int env_pref_set(void *ctx, const char *file, const char *key, const char *value);
+static int env_random(void *ctx, void *buf, size_t n) { static uint8_t c = 0x5A; (void)ctx; for (size_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = c = (uint8_t)(c * 37 + 11); return 0; }
 static uint64_t env_utc_now(void *ctx);
 static int env_time_config(void *ctx, const struct ntos_time_config *set, struct ntos_time_config *get);
 static int env_time_set(void *ctx, uint64_t utc);
@@ -175,6 +176,8 @@ static const uint32_t *env_wall_image(void *ctx, int *w, int *hh, uint32_t *seri
 }
 
 static void env_screenshot(void *ctx) { ((struct hostwm *)ctx)->screenshots++; }
+static int env_lock_has_password(void *ctx) { return ((struct hostwm *)ctx)->lock_pw[0] != 0; }
+static int env_lock_check(void *ctx, const char *pw) { struct hostwm *h = ctx; h->lock_checks++; return !strcmp(pw, h->lock_pw); }
 
 /* fake SYS_PROC_LIST / SYS_KILL / memory for the Task manager */
 /* fake shell for the Terminal: echo X, clear, spam (1000 lines), exit; anything else is "not found" */
@@ -293,7 +296,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.audio = &h->audio; h->env.log = env_log; h->env.kbd_layout = env_kbd;
     h->env.net_info = env_net_info; h->env.net_config = env_net_config; h->env.master_volume = env_master_volume;
     h->env.display_modes = env_display_modes; h->env.display_set = env_display_set;
-    h->env.pref_get = env_pref_get; h->env.pref_set = env_pref_set;
+    h->env.pref_get = env_pref_get; h->env.pref_set = env_pref_set; h->env.random = env_random;
     h->env.utc_now = env_utc_now; h->env.time_config = env_time_config; h->env.time_set = env_time_set; h->env.time_sync = env_time_sync;
     h->env.input_config = env_input_config; h->env.persist_status = env_persist_status; h->env.sync = env_sync;
     h->env.dev_list = env_dev_list;
@@ -305,7 +308,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

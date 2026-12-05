@@ -71,6 +71,7 @@ static uint32_t e_get_theme(void *ctx)
 }
 
 static int e_pref_set(void *ctx, const char *file, const char *key, const char *value);
+static int e_random(void *ctx, void *buf, size_t n) { (void)ctx; return sys_random(buf, n) < 0 ? -NTOS_EIO : 0; }
 
 static void e_set_theme(void *ctx, uint32_t code)       /* global: the compositor redraws every window */
 {
@@ -327,6 +328,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.net_info = e_net_info; env.net_config = e_net_config; env.master_volume = e_master_volume;
     env.display_modes = e_display_modes; env.display_set = e_display_set;
     env.pref_get = e_pref_get; env.pref_set = e_pref_set;
+    env.random = e_random;
     env.utc_now = e_utc_now; env.time_config = e_time_config; env.time_set = e_time_set; env.time_sync = e_time_sync;
     env.input_config = e_input_config; env.persist_status = e_persist_status; env.sync = e_sync; env.dev_list = e_dev_list;
     env.launch = e_launch; env.settings_changed = e_settings_changed;

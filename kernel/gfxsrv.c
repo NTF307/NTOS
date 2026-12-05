@@ -296,7 +296,7 @@ static int64_t win_create(struct proc *p, uint64_t udesc)
         else if (n < 0) return n;
     }
     d.title = title;
-    if ((d.flags & NTOS_WIN_DESKTOP) && !p->shell) return -NTOS_EPERM;
+    if ((d.flags & (NTOS_WIN_DESKTOP | NTOS_WIN_LOCK)) && !p->shell) return -NTOS_EPERM;
     mutex_lock(&wm_mx);
     int r = ensure_wm();
     struct kwin *slot = 0;

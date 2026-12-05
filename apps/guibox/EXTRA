@@ -20,3 +20,4 @@ gui/image/inflate.c
 lib/u/wmclient.c
 gui/video/avi.c
 gui/app/wallpaper.c
+lib/pwhash.c

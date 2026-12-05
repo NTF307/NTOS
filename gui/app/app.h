@@ -89,6 +89,8 @@ struct app_env {
      * pref_set writes the file at once (and so to the boot disk). */
     int (*pref_get)(void *ctx, const char *file, const char *key, char *out, size_t n);
     int (*pref_set)(void *ctx, const char *file, const char *key, const char *value);
+    /* optional: n random bytes (the kernel's RDRAND/RDSEED pool), 0 or -errno */
+    int (*random)(void *ctx, void *buf, size_t n);
     /* optional: time. utc_now: unix seconds, UTC. time_config: get and/or apply the zone and hardware clock mode (not
      * saved: use pref_set). time_set: sets the PC's hardware clock. time_sync: internet time (SNTP); corrects only
      * NTOS's clock, *delta = seconds it moved. All 0 or -errno. */

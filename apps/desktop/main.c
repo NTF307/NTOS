@@ -10,6 +10,8 @@
 #include "../../gui/shell/shell.h"
 #include "../../gui/app/wallpaper.h"
 #include "../../gui/image/image.h"
+#include "../../lib/include/prefs.h"
+#include "../../lib/include/pwhash.h"
 
 static struct shell shell;
 
@@ -89,6 +91,30 @@ static const uint32_t *wall_image(void *ctx, int *w, int *h, uint32_t *serial)
     sys_close(fd);
     *w = wall_w; *h = wall_h; *serial = wall_serial;
     return wall_w ? wall_px : 0;
+}
+
+/* lock screen: /config/lock.conf (Settings > Lock screen) has salt=, hash= (lib/pwhash.c) and atstart=1 */
+static int lock_conf(char *salt, char *hash, int *atstart)
+{
+    char b[NTOS_PREFS_MAX];
+    int fd = sys_open("/config/lock.conf", NTOS_O_READ);
+    if (fd < 0) return -1;
+    long n = sys_read(fd, b, sizeof b - 1);
+    sys_close(fd);
+    b[n > 0 ? n : 0] = 0;
+    if (atstart) *atstart = ntos_pref_int(b, "atstart", 0, 1, 0);
+    if (ntos_pref_get(b, "salt", salt, 40) || ntos_pref_get(b, "hash", hash, 72) || strlen(hash) != 64) return -1;
+    return 0;
+}
+static int lock_has_password(void *ctx) { (void)ctx; char s[40], h[72]; return lock_conf(s, h, 0) == 0; }
+static int lock_check(void *ctx, const char *pw)
+{
+    (void)ctx;
+    char s[40], h[72];
+    if (lock_conf(s, h, 0)) return 1;                                /* the password was removed meanwhile */
+    int ok = ntos_pw_check(s, h, pw);
+    sys_debug_log(ok ? "NTOS: desktop: unlocked" : "NTOS: desktop: wrong password");
+    return ok;
 }
 
 /* /etc/clock24 ("12" or "24") is written by Settings; the shell shows the clock accordingly */
@@ -213,7 +239,7 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check };
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
         return 1;
@@ -232,6 +258,10 @@ int main(int argc, char **argv)
     snprintf(msg, sizeof msg, "NTOS: desktop ok windows=%d", n);
     sys_debug_log(msg);
     display_conf(mode_arg);
+    {
+        char ls[40], lh[72]; int atstart = 0;
+        if (lock_conf(ls, lh, &atstart) == 0 && atstart) { shell_lock(&shell); sys_debug_log("NTOS: desktop: locked at start"); }
+    }
     uint64_t t0 = sys_time_ms();
     for (;;) {
         if (powertest >= 0 && sys_time_ms() - t0 > 2500) {               /* a moment after the desktop is up */

@@ -12,10 +12,11 @@
 #include "../../gui/about.h"
 #include "../../gui/logo.h"
 #include "../../gui/app/wallpaper.h"
+#include "../../lib/include/pwhash.h"
 
-enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_ABOUT, P_COUNT };
+enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_LOCK, P_ABOUT, P_COUNT };
 static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
-                                            "Devices", "About" };
+                                            "Devices", "Lock screen", "About" };
 
 /* layout ids are the kernel's (kernel/keymap.c) */
 static const struct { const char *id, *label; } KB[] = {
@@ -34,6 +35,7 @@ enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WA
 #define THUMB_H 50
 struct st {
     int page;
+    char lk_pw[2][NTOS_PW_MAX + 1]; int lk_len[2], lk_focus, lk_has, lk_atstart, lk_err; const char *lk_msg;   /* Lock screen page */
     uint32_t thumb[THUMB_W * THUMB_H], thumb_serial; int thumb_state;   /* the chosen picture, small: 0 not read, 1 ok, -1 none */
     struct fs_drive drv[FS_DRIVES_MAX]; int ndrv, sel, scroll, reserve, resizing;
     char pname[FS_NAME_MAX];
@@ -551,6 +553,120 @@ static void spd_at(struct app *a, int x)
     if (v < 1) v = 1;
     if (v > 10) v = 10;
     if (v != s->ic.speed) { s->ic.speed = (uint8_t)v; mouse_apply(a); }
+}
+
+/* ---- Lock screen: a password (salted hash in /config/lock.conf), lock at start ---- */
+static struct ntos_rect lk_field(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 140 + i * 64, 260, NTOS_CTRL_H); }
+static struct ntos_rect lk_btn(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x + i * 172, m.y + 268, 160, NTOS_CTRL_H); }
+static struct ntos_rect lk_chk(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 346, m.w > 460 ? 460 : m.w, 24); }
+
+static void lk_wipe(struct st *s)
+{
+    memset(s->lk_pw, 0, sizeof s->lk_pw);
+    s->lk_len[0] = s->lk_len[1] = 0;
+}
+
+static void lock_load(struct app *a)
+{
+    struct st *s = ST(a);
+    char h[72] = "", v[8] = "";
+    s->lk_has = a->env->pref_get && !a->env->pref_get(a->env->ctx, "lock", "hash", h, sizeof h) && strlen(h) == 64;
+    s->lk_atstart = s->lk_has && a->env->pref_get && !a->env->pref_get(a->env->ctx, "lock", "atstart", v, sizeof v) && v[0] == '1';
+    s->lk_focus = 0; s->lk_msg = NULL; s->lk_err = 0;
+    lk_wipe(s);
+}
+
+static void lk_say(struct app *a, const char *msg, int err) { ST(a)->lk_msg = msg; ST(a)->lk_err = err; app_invalidate(a); }
+
+static void lock_set(struct app *a)
+{
+    struct st *s = ST(a);
+    uint8_t salt[16];
+    if (!s->lk_len[0]) { lk_say(a, "Type a password first.", 1); s->lk_focus = 1; return; }
+    if (strcmp(s->lk_pw[0], s->lk_pw[1])) { lk_say(a, "The two passwords are different. Type them again.", 1); lk_wipe(s); s->lk_focus = 1; return; }
+    if (!a->env->pref_set || !a->env->random || a->env->random(a->env->ctx, salt, sizeof salt)) { lk_say(a, "Could not save the password.", 1); return; }
+    static const char hex[] = "0123456789abcdef";
+    char sh[33], h[65];
+    for (int i = 0; i < 16; i++) { sh[2 * i] = hex[salt[i] >> 4]; sh[2 * i + 1] = hex[salt[i] & 15]; }
+    sh[32] = 0;
+    ntos_pw_hash(sh, s->lk_pw[0], h);
+    lk_wipe(s);
+    if (a->env->pref_set(a->env->ctx, "lock", "salt", sh) || a->env->pref_set(a->env->ctx, "lock", "hash", h)) { lk_say(a, "Could not save the password.", 1); return; }
+    s->lk_has = 1; s->lk_focus = 0;
+    if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: lock password set");
+    lk_say(a, "Password saved. Press Win+L to lock the screen.", 0);
+}
+
+static void lock_remove(struct app *a)
+{
+    struct st *s = ST(a);
+    if (!a->env->pref_set || a->env->pref_set(a->env->ctx, "lock", "hash", "") || a->env->pref_set(a->env->ctx, "lock", "atstart", "0")) {
+        lk_say(a, "Could not remove the password.", 1);
+        return;
+    }
+    s->lk_has = 0; s->lk_atstart = 0;
+    lk_say(a, "Password removed: Enter opens the lock screen.", 0);
+}
+
+static void paint_lock(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY);
+    heading(gc, th, m, "Lock screen", "Win+L, or Lock in the Shut down window, locks the screen.");
+    ntos_font_draw(gc, f, m->x, m->y + 78, s->lk_has ? "A password is set." : "No password is set: Enter opens the lock screen.", -1, th->text);
+    static const char *const L[2] = { "New password", "Type it again" };
+    for (int i = 0; i < 2; i++) {
+        struct ntos_rect r = lk_field(a, i);
+        char dots[sizeof s->lk_pw[0]];
+        for (int k = 0; k < s->lk_len[i]; k++) dots[k] = '*';
+        dots[s->lk_len[i]] = 0;
+        ntos_font_draw(gc, f, r.x, r.y - 22, L[i], -1, th->text_dim);
+        ntos_ui_textfield(gc, th, &r, dots, NULL, s->lk_focus == i + 1 ? s->lk_len[i] : -1, s->lk_focus == i + 1 ? NTOS_UI_FOCUS : 0);
+    }
+    struct ntos_rect b0 = lk_btn(a, 0), b1 = lk_btn(a, 1);
+    ntos_ui_button(gc, th, &b0, s->lk_has ? "Change password" : "Set password", NTOS_UI_DEFAULT | (app_hot(a, &b0) ? NTOS_UI_HOVER : 0));
+    if (s->lk_has) ntos_ui_button(gc, th, &b1, "Remove password", app_hot(a, &b1) ? NTOS_UI_HOVER : 0);
+    if (s->lk_msg) ntos_font_draw(gc, f, m->x, b0.y + b0.h + 12, s->lk_msg, -1, s->lk_err ? th->danger : th->text_dim);
+    struct ntos_rect c = lk_chk(a);
+    ntos_ui_checkbox(gc, th, c.x, c.y, "Ask for the password when NTOS starts",
+                     (s->lk_atstart ? NTOS_UI_CHECKED : 0) | (s->lk_has ? 0 : NTOS_UI_DISABLED));
+    note(gc, th, m->x, m->y + 392, m->w > 460 ? 460 : m->w,
+         "Only a salted hash of the password is kept, in /config/lock.conf. The lock keeps others away from your screen; it does not encrypt your files.");
+}
+
+static int lock_click(struct app *a, int x, int y)
+{
+    struct st *s = ST(a);
+    for (int i = 0; i < 2; i++) { struct ntos_rect r = lk_field(a, i); if (ntos_rect_contains(&r, x, y)) { s->lk_focus = i + 1; app_invalidate(a); return 1; } }
+    struct ntos_rect b0 = lk_btn(a, 0), b1 = lk_btn(a, 1), c = lk_chk(a);
+    if (ntos_rect_contains(&b0, x, y)) { lock_set(a); return 1; }
+    if (s->lk_has && ntos_rect_contains(&b1, x, y)) { lock_remove(a); return 1; }
+    if (s->lk_has && ntos_rect_contains(&c, x, y) && a->env->pref_set) {
+        s->lk_atstart = !s->lk_atstart;
+        a->env->pref_set(a->env->ctx, "lock", "atstart", s->lk_atstart ? "1" : "0");
+        app_invalidate(a);
+        return 1;
+    }
+    if (s->lk_focus) { s->lk_focus = 0; app_invalidate(a); }
+    return 0;
+}
+
+static int lock_key(struct app *a, const struct ntos_event *e)      /* typing into a password field */
+{
+    struct st *s = ST(a);
+    if (!s->lk_focus) return 0;
+    int i = s->lk_focus - 1;
+    if (e->key == KEY_TAB) s->lk_focus = s->lk_focus == 1 ? 2 : 1;
+    else if (e->key == KEY_ENTER) { if (s->lk_focus == 1) s->lk_focus = 2; else lock_set(a); }
+    else if (e->key == KEY_ESC) s->lk_focus = 0;
+    else if (e->key == KEY_BACKSPACE) { if (s->lk_len[i]) s->lk_pw[i][--s->lk_len[i]] = 0; }
+    else if (e->codepoint >= 0x20 && !(e->mods & (NTOS_MOD_CTRL | NTOS_MOD_ALT))) {
+        if (e->codepoint >= 0x7F) { lk_say(a, "Use letters, digits and symbols without accents (the lock screen takes those).", 1); return 1; }
+        if (s->lk_len[i] < (int)sizeof s->lk_pw[0] - 1) { s->lk_pw[i][s->lk_len[i]++] = (char)e->codepoint; s->lk_pw[i][s->lk_len[i]] = 0; }
+    } else return 0;
+    s->lk_msg = NULL;
+    app_invalidate(a);
+    return 1;
 }
 
 static void paint_mouse(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
@@ -1330,6 +1446,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     case P_DEVICES:
         paint_devices(a, gc, th, &m);
         break;
+    case P_LOCK:
+        paint_lock(a, gc, th, &m);
+        break;
     default:
         ntos_about_paint(gc, th, is_dark(a), m.x, m.y, m.w > 480 ? 480 : m.w);
         break;
@@ -1346,6 +1465,7 @@ static void page_enter(struct app *a, int page)
     if (page == P_TIME) time_load(a);
     if (page == P_MOUSE) mouse_load(a);
     if (page == P_DEVICES) dev_load(a);
+    if (page == P_LOCK) lock_load(a); else lk_wipe(s);
     if (page == P_NETWORK) net_load(a);
     if (page == P_DISPLAY) disp_load(a);
     if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
@@ -1423,6 +1543,7 @@ static int event(struct app *a, const struct ntos_event *e)
             for (int i = 0; i < NKB; i++) { struct ntos_rect r = kb_rect(a, i); if (ntos_rect_contains(&r, e->x, e->y)) { kb_set(a, i); return 1; } }
         if (s->page == P_TIME && time_click(a, e->x, e->y)) return 1;
         if (s->page == P_MOUSE && mouse_click(a, e->x, e->y)) return 1;
+        if (s->page == P_LOCK && lock_click(a, e->x, e->y)) return 1;
         if (s->page == P_DEVICES && s->ndev > 0) {
             struct ntos_rect sv = dsave_rect(a);
             if (ntos_rect_contains(&sv, e->x, e->y)) { dev_save(a); return 1; }
@@ -1437,6 +1558,8 @@ static int event(struct app *a, const struct ntos_event *e)
         s->scroll -= e->wheel;
         if (s->scroll > s->ndrv - srows(a)) s->scroll = s->ndrv - srows(a);
         if (s->scroll < 0) s->scroll = 0;
+        return 1;
+    } else if (e->type == NTOS_EV_KEY_DOWN && s->page == P_LOCK && lock_key(a, e)) {
         return 1;
     } else if (e->type == NTOS_EV_KEY_DOWN && e->key) {
         if (e->key == KEY_DOWN) { page_enter(a, (s->page + 1) % P_COUNT); return 1; }
@@ -1469,6 +1592,7 @@ static void done(struct app *a)
 {
     struct st *s = ST(a);
     if (s->tone_h >= 0 && a->env->audio) a->env->audio->close(a->env->audio->ctx, s->tone_h);
+    lk_wipe(s);
 }
 
 const struct app_def app_settings = {
