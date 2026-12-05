@@ -120,6 +120,25 @@ void test_js(void)
         }
         CHECK(hidden == 1);
     }
+    /* content types a script may send */
+    CHECK(b_js_ctype_ok("") && b_js_ctype_ok("text/plain") && b_js_ctype_ok("application/json; charset=utf-8") && b_js_ctype_ok("multipart/form-data; boundary=----x"));
+    CHECK(!b_js_ctype_ok("text/plain\r\nCookie: x=1") && !b_js_ctype_ok("text/plain\n") && !b_js_ctype_ok("text/plain\r") && !b_js_ctype_ok("a/b\x01") && !b_js_ctype_ok("a/b\x7f"));
+    CHECK(!b_js_ctype_ok("text") && !b_js_ctype_ok("/x") && !b_js_ctype_ok("text/") && !b_js_ctype_ok("te xt/plain") && !b_js_ctype_ok("text/plain\t"));
+    {
+        char big[200];
+        memset(big, 'a', sizeof big); big[4] = '/'; big[96] = 0;
+        CHECK(!b_js_ctype_ok(big));                                              /* 96 bytes */
+        big[95] = 0;
+        CHECK(b_js_ctype_ok(big));                                               /* 95 bytes */
+    }
+    {
+        char l[300];
+        struct b_js_msg fm;
+        memset(&fm, 0, sizeof fm);
+        snprintf(l, sizeof l, "F 7 POST /x text/plain%%0d%%0aCookie:%%20x=1 body");
+        CHECK(b_js_line(d, l, &fm) == B_JS_FETCH && !b_js_ctype_ok(fm.fetch[3]) && !strcmp(fm.fetch[0], "7"));      /* the unescaped CR LF is what the check sees */
+    }
+
     /* hardening: ids outside the script's range or already used, nodes capped, <html> not emptied */
     struct b_node *hf = d->html->first, *hl = d->html->last;
     CHECK(line(d, "A 1 0 5 p", &m) == B_JS_NONE);                                 /* below 1<<24: the browser's own range */

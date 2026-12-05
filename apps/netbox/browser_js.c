@@ -101,7 +101,8 @@ static void apply(char *line)
             snprintf(q->url, sizeof q->url, "%s", m.fetch[2]);
             snprintf(q->ctype, sizeof q->ctype, "%s", m.fetch[3]);
             q->blen = strlen(m.fetch[4]);
-            if (q->blen > MAX_REQBODY) q->refuse = 1;
+            if (!b_js_ctype_ok(m.fetch[3])) { q->refuse = 2; q->ctype[0] = 0; }          /* CR LF and the like: no header injection from scripts */
+            else if (q->blen > MAX_REQBODY) q->refuse = 1;
             else if (q->blen && (q->body = malloc(q->blen)) != 0) memcpy(q->body, m.fetch[4], q->blen);
             else if (q->blen) q->refuse = 1;
             nfq++;
@@ -270,7 +271,7 @@ void js_service(struct b_load *ld, struct b_page *pg)
         struct b_resp r;
         char err[96] = "";
         memset(&r, 0, sizeof r);
-        int rc = q.refuse ? (snprintf(err, sizeof err, "request too large"), -1)
+        int rc = q.refuse ? (snprintf(err, sizeof err, q.refuse == 2 ? "bad content type" : "request too large"), -1)
                           : b_page_fetch(ld, pg, q.method, q.url, q.body, q.blen, q.ctype, MAX_FBODY, &r, err, sizeof err);
         free(q.body);
         sent_at = sys_time_ms(); waiting++;

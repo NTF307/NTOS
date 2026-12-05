@@ -27,6 +27,9 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m);
 int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void *user);
 /* Lines for the script process about the page: "i id value" (input), "g id value" (change), "K id key" / "k id key" (key down / up), "s id" (submit). */
 void b_js_send_event(int kind, unsigned id, const char *text, b_js_sink sink, void *user);
+/* A Content-Type a script may send: empty, or token/token with optional ";param=value" parts of printable ASCII, at most 95 bytes in all.
+ * Anything else (control bytes, CR LF) is refused so a script cannot add headers to the request. */
+int b_js_ctype_ok(const char *ct);
 /* The answer to an "F" line: "f <id> <status> <content type> <body>"; status 0 = failed, the body is then the message. */
 void b_js_send_fetch(unsigned id, int status, const char *ctype, const char *body, size_t len, b_js_sink sink, void *user);
 /* Scripts run on this page: <noscript> content is hidden. */

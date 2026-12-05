@@ -71,7 +71,6 @@ static int parse_url(const char *u, struct url *o)
     o->path = *u ? u : "/";
     size_t l = strlen(o->path);
     for (size_t i = 0; i < l; i++) {
-        if ((unsigned char)o->path[i] <= ' ') return HTTP_E_URL;
         if (o->path[i] == '#') { l = i; break; }
     }
     if (o->path[0] == '?') return HTTP_E_URL;
@@ -139,6 +138,32 @@ static int append(char *dst, size_t *o, size_t cap, const char *s, size_t n)
 }
 #define APPS(s) append(c->req, &o, sizeof c->req, (s), strlen(s))
 
+/* The request target: bytes that would end or split the line (<= 0x20, 0x7F) are percent-encoded, as browsers do. */
+static int append_path(char *dst, size_t *o, size_t cap, const char *s, size_t n)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch <= 0x20 || ch == 0x7F) {
+            char e[3] = { '%', hx[ch >> 4], hx[ch & 15] };
+            if (append(dst, o, cap, e, 3)) return -1;
+        } else if (append(dst, o, cap, s + i, 1)) return -1;
+    }
+    return 0;
+}
+
+/* A request line or header must not carry bytes that end the line (header injection, request smuggling): no control byte below 0x20
+ * except TAB in a value, no 0x7F; a header name is also a token (no space, no colon). */
+static int bad_text(const char *s, size_t n, int value)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch == 0x7F || (ch < 0x20 && !(value && ch == '\t'))) return 1;
+        if (!value && (ch == ' ' || ch == ':')) return 1;
+    }
+    return 0;
+}
+
 static int dropped_on_cross_origin(const char *name)
 {
     return ieq(name, "authorization") || ieq(name, "cookie") || ieq(name, "x-api-key") || ieq(name, "proxy-authorization");
@@ -149,7 +174,11 @@ static int send_request(struct http_client *c, const char *method, const struct 
 {
     size_t o = 0;
     char num[24];
-    if (APPS(method) || APPS(" ") || append(c->req, &o, sizeof c->req, u->path, u->path_len) || APPS(" HTTP/1.1\r\nHost: ")
+    if (bad_text(method, strlen(method), 0) || bad_text(u->host, strlen(u->host), 0)) return HTTP_E_HDR;
+    for (int i = 0; i < rq->nheaders; i++)
+        if (!rq->headers[i].name || !rq->headers[i].value || !rq->headers[i].name[0] || bad_text(rq->headers[i].name, strlen(rq->headers[i].name), 0)
+            || bad_text(rq->headers[i].value, strlen(rq->headers[i].value), 1)) return HTTP_E_HDR;
+    if (APPS(method) || APPS(" ") || append_path(c->req, &o, sizeof c->req, u->path, u->path_len) || APPS(" HTTP/1.1\r\nHost: ")
         || APPS(u->host)) return HTTP_E_TOOBIG;
     if (u->port != (u->https ? 443 : 80)) {
         int t = 0; unsigned v = u->port; char tmp[8];

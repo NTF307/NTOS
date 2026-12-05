@@ -250,6 +250,23 @@ int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void 
     return count;
 }
 
+static int tchar(int c) { return b_isalnum(c) || (c && strchr("!#$%&'*+.^_`|~-", c)); }
+
+int b_js_ctype_ok(const char *ct)
+{
+    size_t n = strlen(ct);
+    if (n == 0) return 1;
+    if (n > 95) return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)ct[i] < 0x20 || (unsigned char)ct[i] > 0x7E) return 0;
+    size_t i = 0;
+    while (tchar((unsigned char)ct[i])) i++;
+    if (i == 0 || ct[i] != '/') return 0;
+    size_t j = ++i;
+    while (tchar((unsigned char)ct[i])) i++;
+    if (i == j) return 0;
+    return ct[i] == 0 || ct[i] == ';' || ct[i] == ' ';
+}
+
 void b_js_send_event(int kind, unsigned id, const char *text, b_js_sink sink, void *user)
 {
     char tmp[1024];

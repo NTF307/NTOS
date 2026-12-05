@@ -777,6 +777,7 @@ class MockWeb:
                             b"var x=new XMLHttpRequest();x.open('POST','/api/echo');x.setRequestHeader('Content-Type','text/plain');"
                             b"x.onload=function(){console.log('xhr '+x.responseText);if(x.responseText==='echo:ping')document.getElementById('b').style.backgroundColor='rgb(0,255,255)';};x.send('ping');"
                             b"fetch('http://example.invalid/x').catch(function(e){console.log('blocked '+e.name);document.getElementById('c').style.backgroundColor='rgb(255,0,255)';});"
+                            b"fetch('/api/echo',{method:'POST',headers:{'Content-Type':'text/plain\\r\\nX-Evil: 1'},body:'x'}).catch(function(e){console.log('badct '+e.name+' '+e.message);});"
                             b"</script></body></html>")
                     return
                 if h.path == "/jsform.html":                    # M3: input event (red -> green when "hi" is typed), keydown, submit prevented (-> cyan, field set to "sent")
@@ -2457,6 +2458,7 @@ def main():
                 if "NTOS: js fetch hello" not in text: return False, "fetch('/api/hello') did not give 'hello'"
                 if "NTOS: js xhr echo:ping" not in text: return False, "the XMLHttpRequest POST did not come back with echo:ping"
                 if "NTOS: js blocked TypeError" not in text: return False, "the cross-origin fetch should have been refused"
+                if "NTOS: js badct TypeError" not in text or "bad content type" not in text: return False, "a Content-Type with CR LF must be refused (no header injection from scripts)"
                 if not (C((0, 255, 0)) and C((0, 255, 255)) and C((255, 0, 255))): return False, "the callbacks' style changes (green, cyan, magenta) were not applied"
                 if C((255, 0, 0)): return False, "a box is still red"
                 return True, "fetch and XHR (GET, POST) answered by the browser, a cross-origin fetch refused"
