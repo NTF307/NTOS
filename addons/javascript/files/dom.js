@@ -288,6 +288,56 @@ g.localStorage = g.sessionStorage = (() => { const m = new Map(); return { getIt
 Object.setPrototypeOf(g, EventTarget.prototype);
 g.addEventListener = EventTarget.prototype.addEventListener; g.removeEventListener = EventTarget.prototype.removeEventListener; g._fire = EventTarget.prototype._fire; g._up = () => null; g.dispatchEvent = EventTarget.prototype.dispatchEvent;
 
+// ---- fetch and XMLHttpRequest: the browser does the request (same origin only, with the page's cookies) -----------------
+const pending = new Map(); let fseq = 0;
+function netReq(method, url, ctype, body, cb) {
+  const id = ++fseq; pending.set(id, cb);
+  emit('F', id, String(method).toUpperCase(), String(url), ctype || '', body == null ? '' : String(body));
+  return id;
+}
+const hdrOf = (h, name) => {
+  if (!h) return '';
+  if (typeof h.get === 'function') return h.get(name) || '';
+  if (Array.isArray(h)) { const f = h.find(p => String(p[0]).toLowerCase() === name); return f ? String(f[1]) : ''; }
+  for (const k of Object.keys(h)) if (k.toLowerCase() === name) return String(h[k]);
+  return '';
+};
+class Response {
+  constructor(status, ctype, body, url) {
+    this.status = status; this.ok = status >= 200 && status < 300; this.statusText = ''; this.url = url; this._b = body; this.type = 'basic';
+    this.headers = { get: n => String(n).toLowerCase() === 'content-type' && ctype ? ctype : null, has: n => String(n).toLowerCase() === 'content-type' && !!ctype };
+  }
+  text() { return Promise.resolve(this._b); }
+  json() { return new Promise((res, rej) => { try { res(JSON.parse(this._b)); } catch (e) { rej(e); } }); }
+}
+g.fetch = (input, init) => new Promise((res, rej) => {
+  init = init || {};
+  const url = typeof input === 'string' ? input : String((input && input.url) || input);
+  netReq(init.method || (input && input.method) || 'GET', url, hdrOf(init.headers, 'content-type'), init.body, (st, ct, body) => {
+    if (st === 0) rej(new TypeError('Failed to fetch: ' + body)); else res(new Response(st, ct, body, url));
+  });
+});
+class XMLHttpRequest extends EventTarget {
+  constructor() { super(); this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = ''; this.responseType = ''; this._h = {}; this._ct = ''; }
+  _ev(t) { this.dispatchEvent(new Event(t)); }
+  open(m, u, async) { if (async === false) unsupported('synchronous XMLHttpRequest (done asynchronously)'); this._m = m; this._u = u; this._dead = false; this.readyState = 1; this._ev('readystatechange'); }
+  setRequestHeader(k, v) { this._h[String(k).toLowerCase()] = String(v); }
+  getResponseHeader(n) { return String(n).toLowerCase() === 'content-type' && this._ct ? this._ct : null; }
+  getAllResponseHeaders() { return this._ct ? 'content-type: ' + this._ct + '\r\n' : ''; }
+  abort() { this._dead = true; this.readyState = 0; }
+  send(body) {
+    netReq(this._m || 'GET', this._u, this._h['content-type'], body, (st, ct, text) => {
+      if (this._dead) return;
+      this.readyState = 4;
+      if (st === 0) { this._ev('readystatechange'); this._ev('error'); this._ev('loadend'); return; }
+      this.status = st; this._ct = ct; this.responseText = text;
+      if (this.responseType === 'json') { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } } else this.response = text;
+      this._ev('readystatechange'); this._ev('load'); this._ev('loadend');
+    });
+  }
+}
+g.Response = Response; g.XMLHttpRequest = XMLHttpRequest;
+
 // ---- lines from the browser ------------------------------------------------------------------------------------------
 g.__recv = t => {
   switch (t[0]) {
@@ -299,18 +349,24 @@ g.__recv = t => {
       break;
     }
     case 't': new Text(+t[1], +t[2] ? byId.get(+t[2]) : null, t[3] || ''); break;
+    case 'f': {                                   // f id status content-type body: the answer to a fetch
+      const cb = pending.get(+t[1]); pending.delete(+t[1]);
+      if (cb) { try { cb(+t[2], t[3] || '', t[4] || ''); } catch (e) { emit('E', errStr(e)); } }
+      return true;
+    }
     case 'L':
       document.readyState = 'interactive';
       document.dispatchEvent(Object.assign(new Event('DOMContentLoaded', { bubbles: true }), {}));
       document.readyState = 'complete';
       g._fire(new Event('load'));
-      flush(); break;
+      return true;
     case 'c': {
       const el = byId.get(+t[1]);
       if (el) { const ev = new Event('click', { bubbles: true }); el.dispatchEvent(ev); if (ev.defaultPrevented) flags |= 1; }
-      flush(); break;
+      return true;
     }
   }
+  return false;
 };
 g.__done = () => flush();
 g.__err = m => { emit('E', m); };

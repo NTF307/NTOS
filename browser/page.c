@@ -43,6 +43,9 @@ static int env_image_size(void *user, const struct b_node *n, int *w, int *h)
     return 1;
 }
 
+static int origin_of(const char *url, char *o, size_t cap);
+static const char *lock_origin;                         /* set while a script's request runs: every hop must stay on this origin */
+
 static void resp_free(const struct b_mem *m, struct b_resp *r)
 {
     if (r->data) m->free(m->ctx, r->data);
@@ -62,6 +65,10 @@ static int fetch_follow(struct b_load *ld, const char *from, const char *url, si
     strcpy(cur, url);
     for (int hop = 0; hop <= MAX_HOPS; hop++) {
         if (f->cancelled && f->cancelled(f->ctx)) { strcpy(err, "cancelled"); return -2; }
+        if (lock_origin) {
+            char o[160];
+            if (origin_of(cur, o, sizeof o) || strcmp(o, lock_origin)) { strcpy(err, "blocked: redirected to another origin"); return -1; }
+        }
         memset(r, 0, sizeof *r);
         b_url_strip_fragment(cur);
         uint64_t now_s = f->now_s ? f->now_s(f->ctx) : 0;
@@ -193,6 +200,41 @@ char *b_page_script_source(struct b_load *ld, struct b_page *pg, const struct b_
     if (r.status != 200 || !r.data) { resp_free(m, &r); return 0; }
     *len = r.len;
     return (char *)r.data;
+}
+
+static int origin_of(const char *url, char *o, size_t cap)          /* "scheme://host:port", lower-case */
+{
+    const char *p = strstr(url, "://");
+    if (!p) return -1;
+    p += 3;
+    size_t n;
+    const char *e = p;
+    while (*e && *e != '/' && *e != '?' && *e != '#') e++;
+    n = (size_t)(e - url);
+    if (n >= cap) return -1;
+    for (size_t i = 0; i < n; i++) o[i] = (char)b_lower((unsigned char)url[i]);
+    o[n] = 0;
+    return 0;
+}
+
+void b_page_resp_free(struct b_load *ld, struct b_resp *r) { resp_free(ld->mem, r); }
+
+int b_page_fetch(struct b_load *ld, struct b_page *pg, const char *method, const char *url, const void *body, size_t blen, const char *ctype,
+                 size_t max, struct b_resp *r, char *err, size_t errcap)
+{
+    char base[B_URL_MAX], u[B_URL_MAX], fin[B_URL_MAX], o1[160], o2[160], e[96] = "";
+    int post = method && b_streq_ci(method, "POST");
+    if (!post && !(method && b_streq_ci(method, "GET"))) { snprintf(err, errcap, "method not supported"); return -1; }
+    strcpy(base, pg->url);
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(pg->url, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    if (b_url_resolve(base, url, u, sizeof u) != 0 || !b_url_is_http(u)) { snprintf(err, errcap, "bad or unsupported URL"); return -1; }
+    if (origin_of(pg->url, o1, sizeof o1) || origin_of(u, o2, sizeof o2) || strcmp(o1, o2)) { snprintf(err, errcap, "blocked: not the page's origin"); return -1; }
+    struct b_req rq = { post, body, blen, ctype && *ctype ? ctype : "text/plain;charset=UTF-8" };
+    lock_origin = o1;
+    int rc = fetch_follow(ld, pg->url, u, max, r, fin, e, sizeof e, post ? &rq : 0, 0);
+    lock_origin = 0;
+    if (rc < 0) { snprintf(err, errcap, "%s", e[0] ? e : "network error"); return -1; }
+    return 0;
 }
 
 /* Toggle the "open" attribute of the <details> element with document-order id `id` (or of its parent when `id` is a

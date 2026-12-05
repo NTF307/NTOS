@@ -44,7 +44,8 @@ void test_js(void)
         CHECK(!strncmp(x.out, "x ", 2) && strstr(x.out, " a%20b%0a%25\n"));
     }
 
-    struct b_js_msg m = { {0}, 0, 0 };
+    struct b_js_msg m;
+    memset(&m, 0, sizeof m);
     struct b_node *a = by_id(d->root, "a"), *p = by_id(d->root, "b");
     char buf[64];
     snprintf(buf, sizeof buf, "a %u class x%%20z", a->id);

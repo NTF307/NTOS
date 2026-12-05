@@ -144,6 +144,24 @@ def main():
                  events=["t 500 4 fresh"])
     check("children sent back after innerHTML", logs(out) == ["1 fresh null"], out)
 
+    # M3: fetch / XMLHttpRequest go to the browser as F lines and are answered with f lines
+    out, _ = run("fetch('/api?q=1', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{\"a\":1}'}).then(r => r.json()).then(j => console.log('got', j.v));",
+                 events=["f 1 200 application/json %7b%22v%22:42%7d"])
+    check("fetch POST, json", 'F 1 POST /api?q=1 application/json {"a":1}' in out and logs(out) == ["got 42"], out)
+    out, _ = run("fetch('/x').then(r => { console.log(r.status, r.ok, r.headers.get('content-type')); return r.text(); }).then(t => console.log(t));",
+                 events=["f 1 404 text/plain not%20found"])
+    check("fetch text, status", "F 1 GET /x  " in out and logs(out) == ["404 false text/plain", "not found"], out)
+    out, _ = run("fetch('http://other/x').catch(e => console.log('failed', e.name));", events=["f 1 0  blocked:%20not%20the%20page's%20origin"])
+    check("fetch failure rejects", logs(out) == ["failed TypeError"], out)
+    out, _ = run("var x=new XMLHttpRequest(); var ev=[]; x.onreadystatechange=function(){ev.push(x.readyState);}; x.onload=function(){ console.log('load', x.status, x.responseText, ev.join(), x.getResponseHeader('Content-Type')); };"
+                 "x.open('GET','/d'); x.send();", events=["f 1 200 text/plain ok"])
+    check("XMLHttpRequest", "F 1 GET /d  " in out and logs(out) == ["load 200 ok 1,4 text/plain"], out)
+    out, _ = run("var x=new XMLHttpRequest(); x.responseType='json'; x.addEventListener('load', function(){ console.log(x.response.n); }); x.addEventListener('error', function(){ console.log('err'); });"
+                 "x.open('POST','/p'); x.setRequestHeader('Content-Type','text/plain'); x.send('hi there');", events=["f 1 200 application/json %7b%22n%22:7%7d"])
+    check("XHR json and POST body", "F 1 POST /p text/plain hi%20there" in out and logs(out) == ["7"], out)
+    out, _ = run("var x=new XMLHttpRequest(); x.onerror=function(){ console.log('error', x.readyState); }; x.open('GET','/n'); x.send();", events=["f 1 0  nope"])
+    check("XHR network error", logs(out) == ["error 4"], out)
+
     out, _ = run("var s='\\u00e9\\u4e2d %x\\n'; document.getElementById('box').setAttribute('title', s); console.log(s.length)")
     check("escaping and unicode", "a 4 title é中%20%25x%0a" in out, out)
 

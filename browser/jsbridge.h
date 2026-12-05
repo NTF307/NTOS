@@ -17,13 +17,15 @@ int b_js_scripts(const struct b_doc *d, const struct b_node **out, int max);
 /* An "x <id> <code>" line for a script's source. */
 void b_js_send_script(const struct b_node *n, const char *code, size_t len, b_js_sink sink, void *user);
 
-enum { B_JS_NONE = 0, B_JS_CHANGED, B_JS_LOG, B_JS_ERROR, B_JS_HANDLER, B_JS_FLUSH, B_JS_READY };
-struct b_js_msg { char text[256]; int flags; unsigned reply; };          /* LOG / ERROR: the message; FLUSH: bit 0 = the click's default action was prevented */
+enum { B_JS_NONE = 0, B_JS_CHANGED, B_JS_LOG, B_JS_ERROR, B_JS_HANDLER, B_JS_FLUSH, B_JS_READY, B_JS_FETCH };
+struct b_js_msg { char text[256]; int flags; unsigned reply; const char *fetch[5]; };      /* FETCH: id, method, url, content type, body (valid until the next line) */          /* LOG / ERROR: the message; FLUSH: bit 0 = the click's default action was prevented */
 /* One line from the script process (modified in place). Changes of attributes ("a", "r"), text ("T") and structure ("A", "S", "D", "H") are applied to d. */
 int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m);
 
 /* After an "H" line (innerHTML set) b_js_line returns B_JS_CHANGED and sets m->reply to the element's id: send its new children back. */
 int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void *user);
+/* The answer to an "F" line: "f <id> <status> <content type> <body>"; status 0 = failed, the body is then the message. */
+void b_js_send_fetch(unsigned id, int status, const char *ctype, const char *body, size_t len, b_js_sink sink, void *user);
 /* Scripts run on this page: <noscript> content is hidden. */
 void b_js_hide_noscript(struct b_doc *d);
 

@@ -77,15 +77,17 @@ static JSValue js_send(JSContext *c, JSValueConst t, int argc, JSValueConst *arg
 }
 static JSValue js_now(JSContext *c, JSValueConst t, int argc, JSValueConst *argv) { (void)t; (void)argc; (void)argv; return JS_NewFloat64(c, (double)now_ms()); }
 
-static void call_global(const char *name, int argc, JSValue *argv)
+static int call_global(const char *name, int argc, JSValue *argv)      /* returns what the function returned, as a boolean */
 {
     JSValue g = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, g, name);
     arm();
     JSValue r = JS_Call(ctx, f, g, argc, argv);
-    if (JS_IsException(r)) report("");
+    int ret = 0;
+    if (JS_IsException(r)) report(""); else ret = JS_ToBool(ctx, r) > 0;
     JS_FreeValue(ctx, r); JS_FreeValue(ctx, f); JS_FreeValue(ctx, g);
     JSContext *c2;
     while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &c2) > 0) {}
+    return ret;
 }
 
 static void unesc(char *s)                                       /* %XX -> byte, in place */
@@ -126,8 +128,9 @@ static void handle_line(char *line)
         if (!sp) break;
         p = sp + 1;
     }
-    call_global("__recv", 1, &arr);
+    int answer = call_global("__recv", 1, &arr);                /* a line that wants an answer (L, c, f) gets its "." after the promise jobs ran */
     JS_FreeValue(ctx, arr);
+    if (answer) call_global("__done", 0, 0);
 }
 
 static char *slurp(const char *path, size_t *len)

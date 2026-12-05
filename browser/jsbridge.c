@@ -250,6 +250,17 @@ int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void 
     return count;
 }
 
+void b_js_send_fetch(unsigned id, int status, const char *ctype, const char *body, size_t len, b_js_sink sink, void *user)
+{
+    char tmp[1024];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    puts_(&b, "f "); putnum(&b, id); puts_(&b, " "); putnum(&b, (unsigned)status); puts_(&b, " ");
+    put(&b, ctype, strlen(ctype), 1); puts_(&b, " ");
+    put(&b, body, len, 1);
+    puts_(&b, "\n");
+    flushb(&b);
+}
+
 void b_js_hide_noscript(struct b_doc *d)
 {
     for (struct b_node *n = d->root; n; ) {
@@ -286,8 +297,9 @@ static int insert_line(struct b_doc *d, char **tok, int n)             /* A pare
 int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
 {
     char *tok[40];
-    int n = 0, maxt = line[0] == 'A' || line[0] == 'S' ? 40 : 4;
+    int n = 0, maxt = line[0] == 'A' || line[0] == 'S' ? 40 : line[0] == 'F' ? 6 : 4;
     m->reply = 0;
+    m->fetch[0] = 0;
     for (char *p = line; n < maxt; ) {                                     /* up to 4 tokens at single spaces (id, name, value) */
         tok[n++] = p;
         char *sp = strchr(p, ' ');
@@ -314,6 +326,10 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
         }
         return set_attr(d, e, tok[2], n > 3 ? tok[3] : "") ? B_JS_CHANGED : B_JS_NONE;
     }
+    case 'F':                                                           /* F id method url content-type body */
+        if (n < 4) return B_JS_NONE;
+        for (int i = 0; i < 5; i++) m->fetch[i] = i + 1 < n ? tok[i + 1] : "";
+        return B_JS_FETCH;
     case 'A': case 'S': return insert_line(d, tok, n) ? B_JS_CHANGED : B_JS_NONE;
     case 'D': {
         struct b_node *e = n > 1 ? find(d->root, (unsigned)strtoul(tok[1], 0, 10)) : 0;

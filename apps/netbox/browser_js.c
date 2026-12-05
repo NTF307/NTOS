@@ -30,6 +30,14 @@ static size_t rn;
 static struct b_load *cld;                               /* the page being served (valid while a pump runs) */
 static struct b_page *cpg;
 
+/* fetch()/XMLHttpRequest of the script: queued by apply() (which must not write to the pipe), done one per js_service call */
+#define MAX_FQ    16
+#define MAX_FBODY (256u << 10)                           /* response bytes handed to the script (more is cut) */
+#define MAX_REQBODY (64u << 10)
+struct jfetch { unsigned id; char method[8]; char url[B_URL_MAX]; char ctype[96]; char *body; size_t blen; int refuse; };
+static struct jfetch fq[MAX_FQ];
+static int nfq;
+
 static ntos_mutex cmx;
 static uint32_t cq[8];
 static int ncq;
@@ -53,6 +61,8 @@ void js_stop(void)
     if (fdw >= 0) sys_close(fdw);
     if (fdr >= 0) sys_close(fdr);
     pid = fdw = fdr = -1; rn = 0; waiting = dirty = nrep = 0;
+    for (int i = 0; i < nfq; i++) free(fq[i].body);
+    nfq = 0;
     if (clicking) { clicking = 0; event(BRE_CLICK, 0); }
     event(BRE_JS, 0);
     br_log("NTOS: js stopped");
@@ -74,6 +84,21 @@ static void apply(char *line)
         br_log(t);
         break;
     }
+    case B_JS_FETCH:
+        if (nfq < MAX_FQ) {
+            struct jfetch *q = &fq[nfq];
+            memset(q, 0, sizeof *q);
+            q->id = (unsigned)strtoul(m.fetch[0], 0, 10);
+            snprintf(q->method, sizeof q->method, "%s", m.fetch[1]);
+            snprintf(q->url, sizeof q->url, "%s", m.fetch[2]);
+            snprintf(q->ctype, sizeof q->ctype, "%s", m.fetch[3]);
+            q->blen = strlen(m.fetch[4]);
+            if (q->blen > MAX_REQBODY) q->refuse = 1;
+            else if (q->blen && (q->body = malloc(q->blen)) != 0) memcpy(q->body, m.fetch[4], q->blen);
+            else if (q->blen) q->refuse = 1;
+            nfq++;
+        }
+        break;
     case B_JS_HANDLER: event(BRE_JS, 1); break;
     case B_JS_FLUSH:
         if (waiting > 0) waiting--;
@@ -221,6 +246,24 @@ void js_service(struct b_load *ld, struct b_page *pg)
     while (nrep > 0 && pid > 0) {
         unsigned id = rep[--nrep];
         b_js_send_children(cpg->doc, id, jwrite, 0);
+    }
+    if (nfq > 0 && pid > 0) {                            /* one request per tick: the network blocks this thread */
+        struct jfetch q = fq[0];
+        memmove(&fq[0], &fq[1], (size_t)(nfq - 1) * sizeof fq[0]);
+        nfq--;
+        struct b_resp r;
+        char err[96] = "";
+        memset(&r, 0, sizeof r);
+        int rc = q.refuse ? (snprintf(err, sizeof err, "request too large"), -1)
+                          : b_page_fetch(ld, pg, q.method, q.url, q.body, q.blen, q.ctype, MAX_FBODY, &r, err, sizeof err);
+        free(q.body);
+        sent_at = sys_time_ms(); waiting++;
+        if (rc < 0) b_js_send_fetch(q.id, 0, "", err, strlen(err), jwrite, 0);
+        else {
+            size_t n = r.len > MAX_FBODY ? MAX_FBODY : r.len;
+            b_js_send_fetch(q.id, r.status, r.ctype, r.data ? (const char *)r.data : "", n, jwrite, 0);
+            b_page_resp_free(ld, &r);
+        }
     }
     uint32_t c[8];
     int k;

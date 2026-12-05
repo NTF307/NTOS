@@ -710,7 +710,9 @@ class MockWeb:
                 body = h.rfile.read(n).decode("latin-1")
                 mock.hits.append(h.path)
                 mock.posts.append((h.path, body, h.headers.get("Cookie", ""), h.headers.get("Content-Type", "")))
-                if h.path == "/login" and "user=alice" in body and "pass=s3cret7" in body:
+                if h.path == "/api/echo":                       # the script's XMLHttpRequest POST
+                    h.reply(b"echo:" + body.encode("latin-1"))
+                elif h.path == "/login" and "user=alice" in body and "pass=s3cret7" in body:
                     h.reply(b"<html><head><title>Welcome</title></head><body><h1>Logged in as alice</h1></body></html>",
                             [("Set-Cookie", "login=tok123; Path=/")])
                 else:
@@ -763,6 +765,19 @@ class MockWeb:
                             b"document.getElementById('lnk').addEventListener('click',function(e){e.preventDefault();console.log('prevented');});"
                             b"setTimeout(function(){b.style.backgroundColor='rgb(0,255,0)';console.log('timer ran');},700);"
                             b"console.log('script ran');</script></body></html>")
+                    return
+                if h.path == "/api/hello":
+                    h.reply(b"hello")
+                    return
+                if h.path == "/jsfetch.html":                   # M3: fetch (red->green), XHR POST (red->cyan), a cross-origin fetch is refused (red->magenta)
+                    h.reply(b"<html><body style=\"margin:0\"><div id=a style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
+                            b"<div id=b style=\"width:300px;height:40px;background:rgb(255,0,0)\">b</div><div id=c style=\"width:300px;height:40px;background:rgb(255,0,0)\">c</div>"
+                            b"<script>fetch('/api/hello').then(function(r){return r.text();}).then(function(t){console.log('fetch '+t);"
+                            b"if(t==='hello')document.getElementById('a').style.backgroundColor='rgb(0,255,0)';});"
+                            b"var x=new XMLHttpRequest();x.open('POST','/api/echo');x.setRequestHeader('Content-Type','text/plain');"
+                            b"x.onload=function(){console.log('xhr '+x.responseText);if(x.responseText==='echo:ping')document.getElementById('b').style.backgroundColor='rgb(0,255,255)';};x.send('ping');"
+                            b"fetch('http://example.invalid/x').catch(function(e){console.log('blocked '+e.name);document.getElementById('c').style.backgroundColor='rgb(255,0,255)';});"
+                            b"</script></body></html>")
                     return
                 if h.path == "/jsloop.html":                    # a script that never returns is interrupted; later scripts and DOMContentLoaded still run; an external script is fetched
                     h.reply(b"<html><body style=\"margin:0\"><div id=box style=\"width:300px;height:60px;background:rgb(255,0,0)\">box</div><div id=ext style=\"width:300px;height:60px;background:rgb(0,0,255)\">e</div>"
@@ -1243,7 +1258,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2426,6 +2441,17 @@ def main():
                 if not C((255, 0, 0)) or not C((0, 0, 255)): return False, "the page should still be shown (red box, blue block) after the kill"
                 return True, "unresponsive script process killed after ~5 s, page still shown"
             js_case("browserjskill", "jsloop.html", b"js_budget_ms=60000" + bytes([10]), "NTOS: js stopped", 40, chk)
+
+        if want("browserjsfetch"):                      # M3: fetch and XMLHttpRequest go through the browser, same origin only
+            def chk(text, img):
+                C = lambda c: find_color(img, c, min_run=40)
+                if "NTOS: js fetch hello" not in text: return False, "fetch('/api/hello') did not give 'hello'"
+                if "NTOS: js xhr echo:ping" not in text: return False, "the XMLHttpRequest POST did not come back with echo:ping"
+                if "NTOS: js blocked TypeError" not in text: return False, "the cross-origin fetch should have been refused"
+                if not (C((0, 255, 0)) and C((0, 255, 255)) and C((255, 0, 255))): return False, "the callbacks' style changes (green, cyan, magenta) were not applied"
+                if C((255, 0, 0)): return False, "a box is still red"
+                return True, "fetch and XHR (GET, POST) answered by the browser, a cross-origin fetch refused"
+            js_case("browserjsfetch", "jsfetch.html", None, "NTOS: js blocked TypeError", 40, chk)
 
         if want("browserjsoff"):                        # without the add-on a page with scripts just loads: nothing starts, the box stays red
             mock = MockWeb()
