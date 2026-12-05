@@ -44,7 +44,8 @@ void test_js(void)
         CHECK(!strncmp(x.out, "x ", 2) && strstr(x.out, " a%20b%0a%25\n"));
     }
 
-    struct b_js_msg m = { {0}, 0, 0 };
+    struct b_js_msg m;
+    memset(&m, 0, sizeof m);
     struct b_node *a = by_id(d->root, "a"), *p = by_id(d->root, "b");
     char buf[64];
     snprintf(buf, sizeof buf, "a %u class x%%20z", a->id);
@@ -118,6 +119,45 @@ void test_js(void)
             n = n->next;
         }
         CHECK(hidden == 1);
+    }
+    /* content types a script may send */
+    CHECK(b_js_ctype_ok("") && b_js_ctype_ok("text/plain") && b_js_ctype_ok("application/json; charset=utf-8") && b_js_ctype_ok("multipart/form-data; boundary=----x"));
+    CHECK(!b_js_ctype_ok("text/plain\r\nCookie: x=1") && !b_js_ctype_ok("text/plain\n") && !b_js_ctype_ok("text/plain\r") && !b_js_ctype_ok("a/b\x01") && !b_js_ctype_ok("a/b\x7f"));
+    CHECK(!b_js_ctype_ok("text") && !b_js_ctype_ok("/x") && !b_js_ctype_ok("text/") && !b_js_ctype_ok("te xt/plain") && !b_js_ctype_ok("text/plain\t"));
+    {
+        char big[200];
+        memset(big, 'a', sizeof big); big[4] = '/'; big[96] = 0;
+        CHECK(!b_js_ctype_ok(big));                                              /* 96 bytes */
+        big[95] = 0;
+        CHECK(b_js_ctype_ok(big));                                               /* 95 bytes */
+    }
+    {
+        char l[300];
+        struct b_js_msg fm;
+        memset(&fm, 0, sizeof fm);
+        snprintf(l, sizeof l, "F 7 POST /x text/plain%%0d%%0aCookie:%%20x=1 body");
+        CHECK(b_js_line(d, l, &fm) == B_JS_FETCH && !b_js_ctype_ok(fm.fetch[3]) && !strcmp(fm.fetch[0], "7"));      /* the unescaped CR LF is what the check sees */
+    }
+
+    /* hardening: ids outside the script's range or already used, nodes capped, <html> not emptied */
+    struct b_node *hf = d->html->first, *hl = d->html->last;
+    CHECK(line(d, "A 1 0 5 p", &m) == B_JS_NONE);                                 /* below 1<<24: the browser's own range */
+    snprintf(buf, sizeof buf, "A %u 0 %u p", ul->id, 16777219u);
+    CHECK(line(d, buf, &m) == B_JS_NONE);                                         /* 16777219 exists (my-tag) */
+    snprintf(buf, sizeof buf, "S %u 0 %u t", ul->id, x->id);
+    CHECK(line(d, buf, &m) == B_JS_NONE);                                         /* a browser id again */
+    snprintf(buf, sizeof buf, "H %u x", d->html->id);
+    CHECK(line(d, buf, &m) == B_JS_NONE && d->html->first == hf && d->html->last == hl);
+    snprintf(buf, sizeof buf, "T %u x", d->html->id);
+    CHECK(line(d, buf, &m) == B_JS_NONE && d->html->first == hf);
+    snprintf(buf, sizeof buf, "a %u lang en", d->html->id);                       /* attributes on <html> stay allowed */
+    CHECK(line(d, buf, &m) == B_JS_CHANGED && !strcmp(b_attr(d->html, "lang"), "en"));
+    snprintf(buf, sizeof buf, "H %u <p>x</p>", d->body->id);                      /* body keeps its place, only the children change */
+    CHECK(line(d, buf, &m) == B_JS_CHANGED && d->html->last == hl && d->body->first && d->body->first->tag == B_T_p);
+    for (unsigned i = 0; i < 25000; i++) {
+        snprintf(buf, sizeof buf, "A %u 0 %u i", d->body->id, 20000000u + i);
+        if (line(d, buf, &m) == B_JS_NONE) { CHECK(i == 20000 - 3 && d->js_nodes == 20000); break; }
+        if (i == 24999) CHECK(!"the node cap held");
     }
     b_doc_free(d);
 }

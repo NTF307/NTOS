@@ -212,6 +212,48 @@ static void t_post_headers(void)
     http_close(&C);
 }
 
+static void t_header_injection(void)
+{
+    struct cap c;
+    struct http_callbacks cb = { &c, cap_hdrs, cap_body };
+    const char *bad_values[] = { "text/plain\r\nCookie: x=1", "text/plain\nX: y", "a\rb", "a\x01" "b", "a\x7f" "b" };
+    for (int i = 0; i < 5; i++) {
+        struct http_header hs[] = { { "Content-Type", bad_values[i] } };
+        struct http_request rq = { "POST", "http://a.test/echo", hs, 1, "x", 1, 0 };
+        memset(&c, 0, sizeof c);
+        M.last_req[0] = 0;
+        CHECK_EQ(http_request(&C, &rq, &cb), HTTP_E_HDR);
+        CHECK(M.last_req[0] == 0);                                   /* nothing reached the wire */
+    }
+    struct http_header names[][1] = { { { "X-A\r\nB", "v" } }, { { "X A", "v" } }, { { "X:A", "v" } }, { { "", "v" } } };
+    for (int i = 0; i < 4; i++) {
+        struct http_request rq = { "GET", "http://a.test/len", names[i], 1, 0, 0, 0 };
+        memset(&c, 0, sizeof c);
+        M.last_req[0] = 0;
+        CHECK_EQ(http_request(&C, &rq, &cb), HTTP_E_HDR);
+        CHECK(M.last_req[0] == 0);
+    }
+    struct http_header tab[] = { { "X-T", "a\tb" } };                /* TAB is fine in a value */
+    struct http_request ok = { "GET", "http://a.test/len", tab, 1, 0, 0, 0 };
+    memset(&c, 0, sizeof c);
+    CHECK_EQ(http_request(&C, &ok, &cb), 0);
+    CHECK(strstr(M.last_req, "X-T: a\tb\r\n"));
+    struct http_request badm = { "GET /x HTTP/1.1\r\nX: y\r\n\r\nGET", "http://a.test/len", 0, 0, 0, 0, 0 };
+    memset(&c, 0, sizeof c);
+    CHECK(http_request(&C, &badm, &cb) < 0);                          /* a method with line breaks never goes out */
+    /* the path: line breaks and spaces are percent-encoded, the request line stays one line */
+    struct http_request rp = { "GET", "http://a.test/len?q=a b", 0, 0, 0, 0, 0 };
+    memset(&c, 0, sizeof c);
+    http_request(&C, &rp, &cb);
+    CHECK(strstr(M.last_req, "GET /len?q=a%20b HTTP/1.1\r\nHost: a.test\r\n") == M.last_req);
+    struct http_request rc = { "GET", "http://a.test/len\r\nX-Evil: 1", 0, 0, 0, 0, 0 };
+    memset(&c, 0, sizeof c);
+    http_request(&C, &rc, &cb);
+    CHECK(strstr(M.last_req, "GET /len%0D%0AX-Evil:%201 HTTP/1.1\r\nHost: a.test\r\n") == M.last_req);
+    CHECK(!strstr(M.last_req, "\r\nX-Evil"));
+    http_close(&C);
+}
+
 static void t_redirects(void)
 {
     struct cap c;
@@ -383,7 +425,7 @@ typedef void (*test_fn)(void);
 int main(void)
 {
     static const struct { const char *name; test_fn fn; } T[] = {
-        { "basic", t_basic }, { "post_headers", t_post_headers }, { "redirects", t_redirects },
+        { "basic", t_basic }, { "post_headers", t_post_headers }, { "header_injection", t_header_injection }, { "redirects", t_redirects },
         { "keepalive", t_keepalive }, { "errors", t_errors }, { "sse", t_sse },
     };
     static const int fr[] = { 0, 1, 2, 7, -1 };

@@ -299,6 +299,7 @@ extern void js_stop(void);
 extern void js_page_loaded(struct b_load *ld, struct b_page *pg);
 extern void js_service(struct b_load *ld, struct b_page *pg);
 extern void js_click(uint32_t node);
+extern void js_event(int kind, uint32_t node, const char *text);
 static struct b_load jld;                                 /* viewport of the last job, for the script process */
 
 static void worker(void *arg)
@@ -426,6 +427,14 @@ static void be_click(void *ctx, uint32_t node)
     sys_futex_wake(&wake, 1);
 }
 
+static void be_event(void *ctx, int kind, uint32_t node, const char *text)
+{
+    (void)ctx;
+    js_event(kind, node, text);
+    __atomic_add_fetch(&wake, 1, __ATOMIC_SEQ_CST);
+    sys_futex_wake(&wake, 1);
+}
+
 static void be_cancel(void *ctx)
 {
     (void)ctx;
@@ -494,7 +503,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event };
 
 int browser_main(int argc, char **argv)
 {

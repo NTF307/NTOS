@@ -36,6 +36,7 @@ enum {
     HTTP_E_REDIRECT = -7,     /* too many redirects, bad Location, or https->http downgrade */
     HTTP_E_ABORT = -8,        /* a callback asked to stop */
     HTTP_E_ARG = -9,
+    HTTP_E_HDR = -10,         /* a header name or value (or the method, path) holds a control byte: refused, nothing was sent */
 };
 
 struct http_platform {

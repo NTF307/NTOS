@@ -437,6 +437,49 @@ void test_page(void)
         if (pg) b_page_unref(pg);
     }
 
+    /* fetch()/XMLHttpRequest of a script: same origin only, cookies and redirects of the page's rules */
+    {
+        struct b_jar jar;
+        b_jar_init(&jar);
+        b_jar_set(&jar, "http://app.test/", "sid=42", 0, 0);
+        reset();
+        ld = mkload();
+        ld.jar = &jar;
+        adds("http://app.test/dir/page", 200, "text/html", "<p>x</p>");
+        adds("http://app.test/api/data", 200, "application/json", "{\"v\":1}");
+        adds("http://app.test/dir/rel", 200, "text/plain", "relative");
+        add("http://app.test/api/go", 302, "text/plain", 0, "http://evil.test/steal", "", 0);
+        adds("http://evil.test/steal", 200, "text/plain", "secret");
+        add("http://app.test/api/hop", 302, "text/plain", 0, "/api/data", "", 0);
+        pg = b_page_load(&ld, "http://app.test/dir/page");
+        CHECK(pg != 0);
+        if (pg) {
+            struct b_resp r;
+            char err[96];
+            memset(&r, 0, sizeof r);
+            nfetched = 0;
+            CHECK(b_page_fetch(&ld, pg, "GET", "/api/data", 0, 0, 0, 4096, &r, err, sizeof err) == 0 && r.status == 200 && r.len == 7 && !memcmp(r.data, "{\"v\":1}", 7));
+            CHECK(nfetched == 1 && !strcmp(fetched_cookie[0], "sid=42"));                  /* the page's cookie went along */
+            b_page_resp_free(&ld, &r);
+            CHECK(b_page_fetch(&ld, pg, "get", "rel", 0, 0, 0, 4096, &r, err, sizeof err) == 0 && r.len == 8);   /* relative to the page, method case-insensitive */
+            b_page_resp_free(&ld, &r);
+            CHECK(b_page_fetch(&ld, pg, "GET", "/api/hop", 0, 0, 0, 4096, &r, err, sizeof err) == 0 && r.len == 7);    /* same-origin redirect followed */
+            b_page_resp_free(&ld, &r);
+            nfetched = 0;
+            CHECK(b_page_fetch(&ld, pg, "POST", "/api/data", "a=1", 3, "text/plain", 4096, &r, err, sizeof err) == 0);
+            CHECK(nfetched == 1 && !strncmp(fetched_req[0], "POST text/plain a=1", 19));
+            b_page_resp_free(&ld, &r);
+            nfetched = 0;
+            CHECK(b_page_fetch(&ld, pg, "GET", "http://evil.test/steal", 0, 0, 0, 4096, &r, err, sizeof err) < 0 && strstr(err, "origin") && nfetched == 0);     /* nothing is even sent */
+            CHECK(b_page_fetch(&ld, pg, "GET", "https://app.test/api/data", 0, 0, 0, 4096, &r, err, sizeof err) < 0);          /* other scheme = other origin */
+            CHECK(b_page_fetch(&ld, pg, "GET", "http://app.test:8080/api/data", 0, 0, 0, 4096, &r, err, sizeof err) < 0);      /* other port */
+            CHECK(b_page_fetch(&ld, pg, "GET", "/api/go", 0, 0, 0, 4096, &r, err, sizeof err) < 0 && strstr(err, "another origin") && !strstr(fetched[nfetched - 1], "evil"));   /* redirect off site: not even requested */
+            CHECK(b_page_fetch(&ld, pg, "PUT", "/api/data", 0, 0, 0, 4096, &r, err, sizeof err) < 0);
+            CHECK(b_page_fetch(&ld, pg, "GET", "file:///etc/x", 0, 0, 0, 4096, &r, err, sizeof err) < 0);
+            b_page_unref(pg);
+        }
+    }
+
     if (last_lay) { b_layout_free(last_lay); free(last_lay); last_lay = 0; }
     free(png);
     free(gz);

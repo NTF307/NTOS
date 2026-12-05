@@ -6,6 +6,8 @@
 #include <string.h>
 
 #define MAX_NODES 6000
+#define JS_ID_BASE (1u << 24)                                   /* ids the script process may choose start here */
+#define MAX_JS_NODES 20000                                      /* nodes scripts may create in one page */
 
 struct buf { char *p; size_t n, cap; b_js_sink sink; void *user; };
 
@@ -248,6 +250,45 @@ int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void 
     return count;
 }
 
+static int tchar(int c) { return b_isalnum(c) || (c && strchr("!#$%&'*+.^_`|~-", c)); }
+
+int b_js_ctype_ok(const char *ct)
+{
+    size_t n = strlen(ct);
+    if (n == 0) return 1;
+    if (n > 95) return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)ct[i] < 0x20 || (unsigned char)ct[i] > 0x7E) return 0;
+    size_t i = 0;
+    while (tchar((unsigned char)ct[i])) i++;
+    if (i == 0 || ct[i] != '/') return 0;
+    size_t j = ++i;
+    while (tchar((unsigned char)ct[i])) i++;
+    if (i == j) return 0;
+    return ct[i] == 0 || ct[i] == ';' || ct[i] == ' ';
+}
+
+void b_js_send_event(int kind, unsigned id, const char *text, b_js_sink sink, void *user)
+{
+    char tmp[1024];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    char k[2] = { (char)kind, 0 };
+    puts_(&b, k); puts_(&b, " "); putnum(&b, id);
+    if (text) { puts_(&b, " "); put(&b, text, strlen(text), 1); }
+    puts_(&b, "\n");
+    flushb(&b);
+}
+
+void b_js_send_fetch(unsigned id, int status, const char *ctype, const char *body, size_t len, b_js_sink sink, void *user)
+{
+    char tmp[1024];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    puts_(&b, "f "); putnum(&b, id); puts_(&b, " "); putnum(&b, (unsigned)status); puts_(&b, " ");
+    put(&b, ctype, strlen(ctype), 1); puts_(&b, " ");
+    put(&b, body, len, 1);
+    puts_(&b, "\n");
+    flushb(&b);
+}
+
 void b_js_hide_noscript(struct b_doc *d)
 {
     for (struct b_node *n = d->root; n; ) {
@@ -262,12 +303,13 @@ void b_js_hide_noscript(struct b_doc *d)
 static int insert_line(struct b_doc *d, char **tok, int n)             /* A parent before id tag [name value]... / S parent before id text */
 {
     if (n < 5) return 0;
+    uint32_t id = (uint32_t)strtoul(tok[3], 0, 10);
+    if (id < JS_ID_BASE || d->js_nodes >= MAX_JS_NODES || find(d->root, id)) return 0;     /* own range only, no duplicates, bounded */
     struct b_node *p = find(d->root, (unsigned)strtoul(tok[1], 0, 10));
     if (!p || p->type != B_NODE_ELEMENT) return 0;
     unsigned bid = (unsigned)strtoul(tok[2], 0, 10);
     struct b_node *before = 0;
     if (bid) for (before = p->first; before && before->id != bid; ) before = before->next;
-    uint32_t id = (uint32_t)strtoul(tok[3], 0, 10);
     struct b_node *c;
     if (tok[0][0] == 'S') c = new_text(d, id, tok[4]);
     else {
@@ -276,14 +318,16 @@ static int insert_line(struct b_doc *d, char **tok, int n)             /* A pare
     }
     if (!c) return 0;
     link_child(p, c, before);
+    d->js_nodes++;
     return 1;
 }
 
 int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
 {
     char *tok[40];
-    int n = 0, maxt = line[0] == 'A' || line[0] == 'S' ? 40 : 4;
+    int n = 0, maxt = line[0] == 'A' || line[0] == 'S' ? 40 : line[0] == 'F' ? 6 : 4;
     m->reply = 0;
+    m->fetch[0] = 0;
     for (char *p = line; n < maxt; ) {                                     /* up to 4 tokens at single spaces (id, name, value) */
         tok[n++] = p;
         char *sp = strchr(p, ' ');
@@ -298,13 +342,22 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
         if (!e) return B_JS_NONE;
         if (tok[0][0] == 'T' && e->type == B_NODE_TEXT) return set_data(d, e, n > 2 ? tok[2] : "") ? B_JS_CHANGED : B_JS_NONE;
         if (e->type != B_NODE_ELEMENT) return B_JS_NONE;
-        if (tok[0][0] == 'T') return set_text(d, e, n > 2 ? tok[2] : "", n > 3 ? (uint32_t)strtoul(tok[3], 0, 10) : 0) ? B_JS_CHANGED : B_JS_NONE;
+        if (tok[0][0] == 'T') {
+            uint32_t tid = n > 3 ? (uint32_t)strtoul(tok[3], 0, 10) : 0;
+            if (e == d->html) return B_JS_NONE;                             /* <html> keeps its head and body */
+            if (tid && (tid < JS_ID_BASE || find(d->root, tid))) tid = 0;
+            return set_text(d, e, n > 2 ? tok[2] : "", tid) ? B_JS_CHANGED : B_JS_NONE;
+        }
         if (tok[0][0] == 'r') {
             for (struct b_attr **pp = &e->attrs; *pp; pp = &(*pp)->next) if (!strcmp((*pp)->name, tok[2])) { *pp = (*pp)->next; return B_JS_CHANGED; }
             return B_JS_NONE;
         }
         return set_attr(d, e, tok[2], n > 3 ? tok[3] : "") ? B_JS_CHANGED : B_JS_NONE;
     }
+    case 'F':                                                           /* F id method url content-type body */
+        if (n < 4) return B_JS_NONE;
+        for (int i = 0; i < 5; i++) m->fetch[i] = i + 1 < n ? tok[i + 1] : "";
+        return B_JS_FETCH;
     case 'A': case 'S': return insert_line(d, tok, n) ? B_JS_CHANGED : B_JS_NONE;
     case 'D': {
         struct b_node *e = n > 1 ? find(d->root, (unsigned)strtoul(tok[1], 0, 10)) : 0;
@@ -314,7 +367,7 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
     }
     case 'H': {
         struct b_node *e = n > 1 ? find(d->root, (unsigned)strtoul(tok[1], 0, 10)) : 0;
-        if (!e || e->type != B_NODE_ELEMENT) return B_JS_NONE;
+        if (!e || e->type != B_NODE_ELEMENT || e == d->html) return B_JS_NONE;
         if (!set_inner_html(d, e, n > 2 ? tok[2] : "")) return B_JS_NONE;
         m->reply = e->id;
         return B_JS_CHANGED;
@@ -324,7 +377,11 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
         if (n > 2) { size_t l = strlen(m->text); snprintf(m->text + l, sizeof m->text - l, " %s", tok[2]); }
         return tok[0][0] == 'l' ? B_JS_LOG : B_JS_ERROR;
     }
-    case 'h': return B_JS_HANDLER;
+    case 'h': m->flags = n > 1 ? atoi(tok[1]) : 1; return B_JS_HANDLER;
+    case 'V': case 'C':
+        if (n < 2) return B_JS_NONE;
+        m->flags = tok[0][0]; m->fetch[0] = tok[1]; m->fetch[1] = n > 2 ? tok[2] : "";
+        return B_JS_VALUE;
     case 'R': return B_JS_READY;
     case '.': m->flags = n > 1 ? atoi(tok[1]) : 0; return B_JS_FLUSH;
     }

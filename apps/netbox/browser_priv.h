@@ -44,7 +44,9 @@ struct br {
     const struct b_node *down_link, *hover_link;
     int sb_drag, sb_grab;
     int in_drag;                            /* dragging the bar of an inner overflow box */
-    int js_click;                           /* the page's script process wants clicks (BRE_JS) */
+    int js_mask;                            /* what the page's script process listens for (BRE_JS): 1 click, 2 input/change, 4 keys, 8 submit */
+    const struct b_node *pend_form, *pend_sub;   /* a form submission waiting for the script process to say whether it prevented it */
+    uint64_t pend_form_at;
     const struct b_node *pend_link;         /* a link click waiting for the script process to say whether it prevented it */
     uint64_t pend_at;
     uint32_t down_el;                       /* element under the mouse button */
@@ -106,6 +108,9 @@ void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, co
 int  bf_mouse(struct app *a, const struct ntos_event *e);        /* 1 = consumed */
 int  bf_key(struct app *a, const struct ntos_event *e);          /* focus is a control, or Tab from the page */
 void bf_blur(struct app *a);
+uint32_t bf_cur_id(const struct app *a);                         /* node id of the focused control, 0 = none */
+void bf_submit_now(struct app *a, const struct b_node *form, const struct b_node *submitter);   /* the scripts did not veto it */
+void bf_set_value(struct app *a, uint32_t id, int kind, const char *text);                       /* a script set a value ('V') or ticked box ('C') */
 int  bf_has_controls(const struct app *a);
 
 #endif

@@ -88,6 +88,12 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
  * styles are computed again first (from the sheets already fetched). 0 or -1. */
 int b_page_relayout(struct b_load *ld, struct b_page *pg);
 int b_page_restyle(struct b_load *ld, struct b_page *pg);          /* restyle from scratch, lay out, publish (after the DOM was changed) */
+/* A script's fetch()/XMLHttpRequest: GET or POST of `url` (resolved against the page, same origin only: scheme, host and port must match,
+ * also after redirects) with the page's cookies. On success returns 0 with the response in *r (r->data from ld->mem, free with
+ * b_page_resp_free); on refusal or failure returns -1 with a message in err. */
+int b_page_fetch(struct b_load *ld, struct b_page *pg, const char *method, const char *url, const void *body, size_t blen, const char *ctype,
+                 size_t max, struct b_resp *r, char *err, size_t errcap);
+void b_page_resp_free(struct b_load *ld, struct b_resp *r);
 char *b_page_script_source(struct b_load *ld, struct b_page *pg, const struct b_node *script, size_t *len);   /* text or fetched src; free with ld->mem */
 int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id);   /* <details>/<summary> open/close; 1 = toggled */
 void b_page_ref(struct b_page *pg);
