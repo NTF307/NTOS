@@ -955,6 +955,7 @@ def check_restart(text):
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
+    "usb-audio": ["-device", "qemu-xhci,id=xhci", "-device", "usb-audio,bus=xhci.0,audiodev=snd0"],
 }
 
 
@@ -1855,6 +1856,9 @@ def main():
                 ("intel-hda", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("ac97", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("ac97", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("intel-hda", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "uefi", "wav", lambda w: analyze_wav(w, 800), "WAV file (22.05 kHz mono)"),
