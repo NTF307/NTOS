@@ -14,6 +14,7 @@
 #include "../lib/include/sntp.h"
 #include "../lib/include/devnames.h"
 #include "../lib/include/pwhash.h"
+#include "../gui/app/zip.h"
 #include "../gui/app/textedit.h"
 #include "../gui/image/image.h"
 #include "../gui/video/avi.h"
@@ -911,6 +912,116 @@ static void click_row(struct app *a, int row, int dbl)
     hostwm_app_click(&H, a, 200, y, NTOS_BTN_LEFT);
     if (dbl) hostwm_app_click(&H, a, 200, y, NTOS_BTN_LEFT);
     hostwm_settle(&H);
+}
+
+/* ZIP extraction (gui/app/zip.c): a good archive with folders, stored + deflate; hostile archives are refused
+ * without writing outside the target; random damage never crashes; Files extracts next to the archive */
+static uint8_t *zip_fixture(const char *name, size_t *n)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/../zips/%s", g_extra ? g_extra : ".", name);
+    FILE *fp = fopen(path, "rb");
+    *n = 0;
+    if (!fp) { printf("  missing fixture %s\n", path); return NULL; }
+    fseek(fp, 0, SEEK_END); long l = ftell(fp); fseek(fp, 0, SEEK_SET);
+    uint8_t *d = malloc((size_t)l + 1);
+    *n = fread(d, 1, (size_t)l, fp);
+    fclose(fp);
+    return d;
+}
+
+static int zip_try(const char *fixture, const char *dst, struct zip_result *zr)
+{
+    size_t n; uint8_t *d = zip_fixture(fixture, &n);
+    if (!d) return 1;
+    H.fs.mkdir(H.fs.ctx, dst);
+    int r = zip_extract_mem(&H.fs, ra, NULL, d, n, dst, zr);
+    free(d);
+    return r;
+}
+
+static int exists_h(const char *p) { struct fs_stat st; return H.fs.stat(H.fs.ctx, p, &st) == 0; }
+
+static void test_zip(void)
+{
+    fresh(&ntos_theme_light);
+    struct zip_result zr;
+    CHECK(zip_crc32(0, "123456789", 9) == 0xCBF43926u);
+    CHECK(zip_try("good.zip", "/documents/z1", &zr) == 0 && zr.files == 5 && zr.dirs == 1 && !zr.bad[0]);
+    size_t fn; char *f = slurp_h("/documents/z1/readme.txt", &fn);
+    CHECK(f && fn == 17 && !memcmp(f, "hello from a zip\n", 17)); free(f);
+    f = slurp_h("/documents/z1/docs/long.txt", &fn);
+    CHECK(f && fn == 400 * 19 && !memcmp(f + 19 * 399, "NTOS zip test line\n", 19)); free(f);
+    f = slurp_h("/documents/z1/docs/deep/x.bin", &fn);
+    CHECK(f && fn == 2048 && (uint8_t)f[255] == 255 && f[256] == 0); free(f);
+    f = slurp_h("/documents/z1/stored.txt", &fn);
+    CHECK(f && fn == 22 && !memcmp(f, "stored, not compressed", 22)); free(f);
+    CHECK(exists_h("/documents/z1/empty.txt"));
+    CHECK(zip_try("backslash.zip", "/documents/z2", &zr) == 0 && exists_h("/documents/z2/win/path.txt"));
+    /* hostile names: refused, nothing outside the target */
+    CHECK(zip_try("dotdot.zip", "/documents/z3", &zr) == -NTOS_EINVAL && !strcmp(zr.bad, "../evil.txt"));
+    CHECK(!exists_h("/documents/evil.txt"));
+    CHECK(zip_try("absolute.zip", "/documents/z4", &zr) == -NTOS_EINVAL && !exists_h("/etc/evil.txt"));
+    CHECK(zip_try("drive.zip", "/documents/z5", &zr) == -NTOS_EINVAL);
+    /* unsupported and damaged */
+    CHECK(zip_try("encrypted.zip", "/documents/z6", &zr) == -NTOS_ENOSYS);
+    CHECK(zip_try("bzip2.zip", "/documents/z7", &zr) == -NTOS_ENOSYS && !strcmp(zr.bad, "readme.txt"));
+    CHECK(zip_try("badcrc.zip", "/documents/z8", &zr) == -NTOS_EINVAL && !strcmp(zr.bad, "stored.txt"));
+    CHECK(zip_try("liar.zip", "/documents/z9", &zr) == -NTOS_EINVAL && !strcmp(zr.bad, "docs/long.txt"));
+    CHECK(zip_try("truncated.zip", "/documents/za", &zr) == -NTOS_EINVAL);
+    CHECK(zip_try("notazip.zip", "/documents/zb", &zr) == -NTOS_EINVAL);
+    /* random damage: every result is an error code or success, never a crash or a write outside /documents/zf */
+    size_t gn; uint8_t *good = zip_fixture("good.zip", &gn);
+    if (good) {
+        uint32_t seed = 12345;
+        int fails = 0;
+        for (int it = 0; it < 400; it++) {
+            uint8_t *d = malloc(gn);
+            memcpy(d, good, gn);
+            for (int k = 0; k < 1 + it % 6; k++) { seed = seed * 1103515245u + 12345u; d[(seed >> 8) % gn] ^= (uint8_t)(1u << (seed >> 28 & 7)); }
+            size_t len = it % 5 == 4 ? (seed >> 4) % gn : gn;
+            fs_remove_tree(&H.fs, ra, NULL, "/documents/zf");
+            H.fs.mkdir(H.fs.ctx, "/documents/zf");
+            int r = zip_extract_mem(&H.fs, ra, NULL, d, len, "/documents/zf", &zr);
+            if (r < 0) fails++;
+            free(d);
+        }
+        CHECK(fails > 100 && !exists_h("/documents/evil.txt"));
+        free(good);
+    }
+    /* Files: double-click extracts into "good", then "good 2"; a hostile archive leaves nothing behind */
+    size_t n; uint8_t *d = zip_fixture("good.zip", &n);
+    CHECK(d && fs_write_file(&H.fs, "/documents/good.zip", d, n) == 0); free(d);
+    d = zip_fixture("dotdot.zip", &n);
+    CHECK(d && fs_write_file(&H.fs, "/documents/bad.zip", d, n) == 0); free(d);
+    for (int k = 0; k < 13; k++) { char p[64]; snprintf(p, sizeof p, "/documents/z%c", "123456789abfz"[k]); fs_remove_tree(&H.fs, ra, NULL, p); }
+    struct app *a = hostwm_launch_app(&H, "files", "/documents");
+    hostwm_settle(&H);
+    for (int round = 0; round < 2; round++) {
+        struct fs_dirent *v; int cnt, row = -1;
+        fs_list_dir(&H.fs, ra, NULL, "/documents", &v, &cnt);
+        for (int i = 0; i < cnt; i++) if (!strcmp(v[i].name, "good.zip")) row = i;
+        free(v);
+        click_row(a, row, 1);
+        hostwm_settle(&H);
+    }
+    CHECK(exists_h("/documents/good/readme.txt") && exists_h("/documents/good 2/docs/deep/x.bin"));
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "Extracted 5 files into good 2"));
+    shot("files_zip");
+    {
+        struct fs_dirent *v; int cnt, row = -1;
+        fs_list_dir(&H.fs, ra, NULL, "/documents", &v, &cnt);
+        for (int i = 0; i < cnt; i++) if (!strcmp(v[i].name, "bad.zip")) row = i;
+        free(v);
+        click_row(a, row, 1);
+        hostwm_settle(&H);
+    }
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG && strstr(a->ov[0].text, "unsafe file name") && strstr(a->ov[0].text, "../evil.txt"));
+    CHECK(!exists_h("/documents/bad") && !exists_h("/documents/evil.txt"));
+    shot("files_zip_bad");
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0);
+    CHECK(hostwm_verify_full(&H) == 0);
 }
 
 static void test_files(void)
@@ -3271,6 +3382,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_editor();
     test_imgview();
     test_files();
+    test_zip();
     test_settings();
     test_wallpaper();
     test_screenshot();
