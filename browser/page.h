@@ -87,6 +87,8 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
 /* New layout of an already loaded page at another width, published as final. When the width crosses an @media breakpoint the
  * styles are computed again first (from the sheets already fetched). 0 or -1. */
 int b_page_relayout(struct b_load *ld, struct b_page *pg);
+int b_page_restyle(struct b_load *ld, struct b_page *pg);          /* restyle from scratch, lay out, publish (after the DOM was changed) */
+char *b_page_script_source(struct b_load *ld, struct b_page *pg, const struct b_node *script, size_t *len);   /* text or fetched src; free with ld->mem */
 int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id);   /* <details>/<summary> open/close; 1 = toggled */
 void b_page_ref(struct b_page *pg);
 void b_page_unref(struct b_page *pg);

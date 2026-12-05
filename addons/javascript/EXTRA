@@ -1,0 +1,5 @@
+third_party/quickjs-ng/quickjs.c
+third_party/quickjs-ng/libregexp.c
+third_party/quickjs-ng/libunicode.c
+third_party/quickjs-ng/dtoa.c
+third_party/musl-math/*.c

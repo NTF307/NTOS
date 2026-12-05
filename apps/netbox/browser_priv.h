@@ -44,6 +44,10 @@ struct br {
     const struct b_node *down_link, *hover_link;
     int sb_drag, sb_grab;
     int in_drag;                            /* dragging the bar of an inner overflow box */
+    int js_click;                           /* the page's script process wants clicks (BRE_JS) */
+    const struct b_node *pend_link;         /* a link click waiting for the script process to say whether it prevented it */
+    uint64_t pend_at;
+    uint32_t down_el;                       /* element under the mouse button */
     uint32_t sum_id, down_sum;              /* <summary> node id last clicked (Enter toggles it) / under the mouse button */
     struct b_scroller *kb_sc;               /* the inner scroll box the keys scroll: the one last clicked in, or NULL = the page */
     struct b_sdrag in_sd;

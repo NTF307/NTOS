@@ -1,0 +1,1 @@
+-D__wasi__=1 -I@ROOT@/addons/javascript/shim -I@ROOT@/third_party/quickjs-ng -I@ROOT@/third_party/musl-math

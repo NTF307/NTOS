@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+/* The browser's half of the JavaScript add-on protocol (docs/design/js-addon.md): the DOM as lines for the script process,
+ * and the lines it sends back applied to the DOM. Portable: no I/O, the caller owns the pipes. */
+#ifndef BROWSER_JSBRIDGE_H
+#define BROWSER_JSBRIDGE_H
+
+#include <stddef.h>
+#include "html.h"
+
+typedef void (*b_js_sink)(void *user, const char *line, size_t len);        /* one complete line, "\n" included */
+
+/* The "e"/"t" lines for the whole tree (script and style contents left out). Returns the number of nodes sent. */
+int b_js_send_dom(const struct b_doc *d, b_js_sink sink, void *user);
+/* Script elements to run, in document order: classic JavaScript only (no type, or text/javascript, application/javascript). */
+int b_js_scripts(const struct b_doc *d, const struct b_node **out, int max);
+/* An "x <id> <code>" line for a script's source. */
+void b_js_send_script(const struct b_node *n, const char *code, size_t len, b_js_sink sink, void *user);
+
+enum { B_JS_NONE = 0, B_JS_CHANGED, B_JS_LOG, B_JS_ERROR, B_JS_HANDLER, B_JS_FLUSH, B_JS_READY };
+struct b_js_msg { char text[256]; int flags; };          /* LOG / ERROR: the message; FLUSH: bit 0 = the click's default action was prevented */
+/* One line from the script process (modified in place). Changes of attributes ("a", "r") and text ("T") are applied to d. */
+int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m);
+
+#endif

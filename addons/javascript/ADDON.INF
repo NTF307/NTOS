@@ -1,0 +1,4 @@
+name=javascript
+title=JavaScript
+version=0.1
+desc=Runs the scripts of web pages in the browser (QuickJS, in a separate process). Menus, tabs, show/hide, clicks and timers.

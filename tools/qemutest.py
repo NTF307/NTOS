@@ -754,6 +754,16 @@ class MockWeb:
                     except OSError:
                         pass
                     return
+                if h.path == "/js.html":                        # scripts: a timer recolours the red box, a click shows the blue one, a link's click is prevented
+                    h.reply(b"<html><head><title>JS</title></head><body style=\"margin:0\"><div id=box style=\"width:300px;height:60px;background:rgb(255,0,0)\">box</div>"
+                            b"<div id=later style=\"width:300px;height:60px;background:rgb(0,0,255);display:none\"></div>"
+                            b"<a id=lnk href=\"/jsnav.html\" style=\"display:block;width:300px;height:60px;background:rgb(255,255,0)\">link</a>"
+                            b"<script>var b=document.getElementById('box');"
+                            b"b.addEventListener('click',function(){document.getElementById('later').style.display='block';});"
+                            b"document.getElementById('lnk').addEventListener('click',function(e){e.preventDefault();console.log('prevented');});"
+                            b"setTimeout(function(){b.style.backgroundColor='rgb(0,255,0)';console.log('timer ran');},700);"
+                            b"console.log('script ran');</script></body></html>")
+                    return
                 if h.path == "/login.html" or h.path == "/login":
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
@@ -2196,6 +2206,76 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser start page bookmarks {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserjs"):                           # the JavaScript add-on: scripts run, a timer and a click change the page, preventDefault holds a link back
+            subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
+            npk = (ROOT / "build" / "addons" / "JAVASCRI.NPK").read_bytes()
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserjs.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/js.html", bimg,
+                             {"ADDONS/JAVASCRI.NPK": npk, "CONFIG/addons.conf": b"javascript=/disk/ADDONS/JAVASCRI.NPK\n"})
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    shots = {k: ROOT / "build" / "qemu" / f"browserjs-{k}-{kind}.ppm" for k in ("start", "timer", "click", "link")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserjs-{kind}.log"
+
+                    def waitlog(pat, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if pat in logp.read_text(errors="replace"):
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, shots=shots, state=state):
+                        waitlog("NTOS: browser page ready")
+                        waitlog("NTOS: js script ran", 30)
+                        m.screendump(shots["start"])
+                        waitlog("NTOS: js timer ran", 20)
+                        time.sleep(1.0)
+                        m.screendump(shots["timer"])
+                        red = find_color(read_ppm(shots["timer"]), (0, 255, 0), min_run=40)
+                        if red:
+                            m.move_abs(red[0] + 20, red[1] + 10)
+                            time.sleep(0.5)
+                            m.click()
+                            time.sleep(1.5)
+                            m.screendump(shots["click"])
+                            y = find_color(read_ppm(shots["click"]), (255, 255, 0), min_run=40)
+                            if y:
+                                m.move_abs(y[0] + 20, y[1] + 10)
+                                time.sleep(0.5)
+                                m.click()
+                                waitlog("NTOS: js prevented", 10)
+                                time.sleep(2.0)
+                                m.screendump(shots["link"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserjs-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        R, G, B, Y = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)
+                        def seen(k, c): return find_color(read_ppm(shots[k]), c, min_run=40)
+                        if "NTOS: js start" not in text:
+                            ok, info = False, "the script process did not start (add-on not installed?)"
+                        elif not seen("start", R) or seen("start", B) or not seen("start", Y):
+                            ok, info = False, "start: expected the red box, the yellow link and no blue block"
+                        elif not seen("timer", G) or seen("timer", R):
+                            ok, info = False, "the setTimeout callback should have turned the box green"
+                        elif not seen("click", B):
+                            ok, info = False, "a click on the box should have shown the blue block"
+                        elif any(h.startswith("/jsnav") for h in mock.hits) or not seen("link", Y):
+                            ok, info = False, "preventDefault should have kept the page from following the link (hits %r)" % mock.hits
+                        else:
+                            ok, info = True, "inline script ran, setTimeout recoloured the box, a click showed the blue block, preventDefault held the link back"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser JavaScript add-on {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

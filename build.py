@@ -149,6 +149,8 @@ def build_prog(d, libobjs, outdir, objdir):
             l = l.strip()
             if l:
                 srcs += sorted(ROOT.glob(l)) if any(ch in l for ch in "*?[") else [ROOT / l]
+    cf = d / "CFLAGS"                            # extra compiler flags for this program (@ROOT@ = the repo root), placed before the common ones
+    xflags = cf.read_text().replace("@ROOT@", ROOT.as_posix()).split() if cf.exists() else []
     objs = []
     for s in srcs:
         o = objdir / d.name / (s.parent.name + "_" + s.name + ".o")
@@ -156,7 +158,7 @@ def build_prog(d, libobjs, outdir, objdir):
         if "third_party" in s.parts and o.exists() and o.stat().st_mtime > max(s.stat().st_mtime, Path(__file__).stat().st_mtime):
             objs.append(o)                       # vendored code: rebuild only when the source or build.py changed
             continue
-        run([clang, *ELF_TARGET, *USER_CFLAGS, "-I", str(ROOT / "third_party" / "bearssl" / "src"), "-c", s, "-o", o])
+        run([clang, *ELF_TARGET, *xflags, *USER_CFLAGS, *(["-w"] if "third_party" in s.parts else []), "-I", str(ROOT / "third_party" / "bearssl" / "src"), "-c", s, "-o", o])
         objs.append(o)
     outdir.mkdir(parents=True, exist_ok=True)
     elf = outdir / (d.name + ".elf")

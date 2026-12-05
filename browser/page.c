@@ -157,6 +157,44 @@ int b_page_relayout(struct b_load *ld, struct b_page *pg)
     return 0;
 }
 
+/* The document changed (a script, a toggled <details>): style it again from scratch, lay it out and publish. */
+int b_page_restyle(struct b_load *ld, struct b_page *pg)
+{
+    const char *ext[B_MAX_SHEETS];
+    size_t extn[B_MAX_SHEETS];
+    for (int i = 0; i < B_MAX_SHEETS; i++) { ext[i] = pg->sheets[i]; extn[i] = pg->sheet_len[i]; }
+    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
+    return b_page_relayout(ld, pg);
+}
+
+/* The source text of a <script> element: its own text, or the file its src names (fetched like a stylesheet, same-origin rules of
+ * fetch_follow). Returns a NUL-terminated buffer from ld->mem (the caller frees it), or NULL when there is nothing to run. */
+#define MAX_JS (1024u << 10)
+char *b_page_script_source(struct b_load *ld, struct b_page *pg, const struct b_node *s, size_t *len)
+{
+    const struct b_mem *m = ld->mem;
+    const char *src = b_attr(s, "src");
+    if (!src || !*src) {
+        size_t n = 0;
+        for (const struct b_node *c = s->first; c; c = c->next) if (c->type == B_NODE_TEXT) n += c->len;
+        char *o = n ? m->alloc(m->ctx, n + 1) : 0;
+        if (!o) return 0;
+        size_t k = 0;
+        for (const struct b_node *c = s->first; c; c = c->next) if (c->type == B_NODE_TEXT) { memcpy(o + k, c->text, c->len); k += c->len; }
+        o[k] = 0; *len = k;
+        return o;
+    }
+    char base[B_URL_MAX], u[B_URL_MAX], f2[B_URL_MAX], e[96];
+    strcpy(base, pg->url);
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(pg->url, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    if (b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) return 0;
+    struct b_resp r;
+    if (fetch_follow(ld, pg->url, u, MAX_JS, &r, f2, e, sizeof e, 0, 0) < 0) return 0;
+    if (r.status != 200 || !r.data) { resp_free(m, &r); return 0; }
+    *len = r.len;
+    return (char *)r.data;
+}
+
 /* Toggle the "open" attribute of the <details> element with document-order id `id` (or of its parent when `id` is a
  * <summary>), restyle, and publish a new layout. Returns 1 when something was toggled, 0 when not, -1 on failure. */
 int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id)
@@ -183,11 +221,7 @@ int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id)
         if (!a) return -1;
         a->name = "open"; a->value = ""; a->next = n->attrs; n->attrs = a;
     }
-    const char *ext[B_MAX_SHEETS];
-    size_t extn[B_MAX_SHEETS];
-    for (int i = 0; i < B_MAX_SHEETS; i++) { ext[i] = pg->sheets[i]; extn[i] = pg->sheet_len[i]; }
-    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
-    return b_page_relayout(ld, pg) < 0 ? -1 : 1;
+    return b_page_restyle(ld, pg) < 0 ? -1 : 1;
 }
 
 static uint32_t fnv(const char *s)

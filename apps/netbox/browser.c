@@ -105,6 +105,7 @@ void br_navigate(struct app *a, const char *url, const struct b_req *post, int p
     if (!redact) b->warn[0] = 0;
     b->gen++;
     b->req_w = 0;
+    b->js_click = 0; b->pend_link = 0;
     b->loading = 1; b->have_err = 0; b->got_first = 0;
     b->restore = restore; b->restore_on = restore >= 0;
     snprintf(b->want, sizeof b->want, "%s", u);
@@ -227,6 +228,8 @@ static void take_event(struct app *a, struct br_event *ev)
         app_invalidate(a);
         return;
     }
+    if (ev->kind == BRE_JS) { b->js_click = ev->final; if (!ev->final && b->pend_link) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); } return; }
+    if (ev->kind == BRE_CLICK) { const struct b_node *l = b->pend_link; b->pend_link = 0; if (l && !ev->final) follow_link(a, l); return; }
     if (ev->gen != b->gen) {                                        /* stale: release what it carries */
         if (ev->lay) { b_layout_free(ev->lay); m->free(m->ctx, ev->lay); }
         if (ev->pg) b_page_unref(ev->pg);
@@ -558,6 +561,8 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
         b->down_x = e->x; b->down_y = e->y; b->moved = 0;
         b->down_link = b_hit_test(b->lay, px, py, &h) ? h.link : 0;
         b->down_sum = 0;
+        b->down_el = 0;
+        for (const struct b_node *n = h.box ? h.box->node : 0; n; n = n->parent) if (n->type == B_NODE_ELEMENT) { b->down_el = n->id; break; }
         if (h.box && !b->down_link)                                              /* inside a <summary>: remember it for the click */
             for (const struct b_node *n = h.box->node; n; n = n->parent)
                 if (n->tag == B_T_summary && n->parent && n->parent->tag == B_T_details) { b->down_sum = n->id; break; }
@@ -599,8 +604,11 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
                 memset(&b->sel_a, 0, sizeof b->sel_a); memset(&b->sel_b, 0, sizeof b->sel_b);
                 const struct b_node *l = b->down_link;
                 b->down_link = 0;
-                if (l) follow_link(a, l);
-                else if (b->down_sum && br_backend->toggle) { b->sum_id = b->down_sum; br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); }
+                if (b->js_click && br_backend->click && b->down_el) {          /* the page's scripts see the click first */
+                    br_backend->click(br_backend->ctx, b->down_el);
+                    if (l) { b->pend_link = l; b->pend_at = a->now; }
+                } else if (l) follow_link(a, l);
+                if (!l && b->down_sum && br_backend->toggle) { b->sum_id = b->down_sum; br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); }
                 b->down_sum = 0;
             }
             app_invalidate(a);
@@ -752,6 +760,7 @@ static void tick(struct app *a, uint64_t now)
         if (on && g && !b->dl_logged) { b->dl_logged = 1; log_msg("NTOS: browser download progress"); }
         if (!on) b->dl_logged = 0;
     }
+    if (b->pend_link && now - b->pend_at > 800) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); }   /* no answer: follow it */
     if (b->loading) a->wants_fast = 0;
 }
 

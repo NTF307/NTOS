@@ -37,3 +37,4 @@ gui/image/image.c
 gui/image/bmp.c
 gui/image/png.c
 gui/image/jpeg.c
+browser/jsbridge.c

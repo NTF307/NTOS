@@ -41,7 +41,9 @@ static void *m_alloc(void *c, size_t n) { (void)c; return malloc(n); }
 static void m_free(void *c, void *p) { (void)c; free(p); }
 static const struct b_mem MEM = { 0, m_alloc, m_free };
 
-static void qpush(struct br_event *ev)
+void br_qpush(const struct br_event *ev);
+static void qpush(struct br_event *ev) { br_qpush(ev); }
+void br_qpush(const struct br_event *ev)
 {
     ntos_mutex_lock(&mx);
     if (qn == QMAX) {                                   /* UI is behind: drop the oldest result */
@@ -292,6 +294,13 @@ static void do_download2(const char *url)
     dl_report("Saved %s (%lu bytes)", shown, (unsigned long)total);
 }
 
+extern int js_active(void);
+extern void js_stop(void);
+extern void js_page_loaded(struct b_load *ld, struct b_page *pg);
+extern void js_service(struct b_load *ld, struct b_page *pg);
+extern void js_click(uint32_t node);
+static struct b_load jld;                                 /* viewport of the last job, for the script process */
+
 static void worker(void *arg)
 {
     (void)arg;
@@ -306,7 +315,11 @@ static void worker(void *arg)
         pending.kind = J_NONE;
         ntos_mutex_unlock(&mx);
         if (j.kind == J_NONE) {
-            sys_futex_wait(&wake, seen, 0);
+            if (js_active() && cur_page) {                       /* a script process is running: look at its pipe every 20 ms */
+                jld.mem = &MEM; jld.fetch = &FETCH; jld.publish = w_publish; jld.jar = &jar;
+                js_service(&jld, cur_page);
+                sys_futex_wait(&wake, seen, 20);
+            } else sys_futex_wait(&wake, seen, 0);
             seen = wake;
             continue;
         }
@@ -314,6 +327,8 @@ static void worker(void *arg)
         struct b_load ld;
         memset(&ld, 0, sizeof ld);
         ld.mem = &MEM; ld.fetch = &FETCH; ld.viewport_w = j.w; ld.viewport_h = j.h; ld.publish = w_publish; ld.jar = &jar;
+        if (j.w) { jld.viewport_w = j.w; jld.viewport_h = j.h; }
+        if (j.kind == J_NAV) js_stop();                         /* a new page: its scripts start when it has loaded */
         if (j.kind == J_RELAYOUT) {
             if (cur_page) b_page_relayout(&ld, cur_page);
             continue;
@@ -338,7 +353,7 @@ static void worker(void *arg)
         struct b_req rq = { 1, j.body, j.blen, j.ctype };
         if (up) pg = b_page_load_req(&ld, j.url, j.post ? &rq : 0);
         else snprintf(ld.err, sizeof ld.err, "%s", should_cancel() ? "cancelled" : "the network is not configured");
-        if (pg) { cur_page = pg; continue; }
+        if (pg) { cur_page = pg; jld.viewport_w = ld.viewport_w; jld.viewport_h = ld.viewport_h; jld.mem = &MEM; jld.fetch = &FETCH; jld.publish = w_publish; jld.jar = &jar; js_page_loaded(&jld, pg); continue; }
         if (!strcmp(ld.err, "cancelled")) continue;             /* superseded: the UI already moved on */
         struct br_event ev;
         memset(&ev, 0, sizeof ev);
@@ -401,6 +416,14 @@ static int be_dl_progress(void *ctx, unsigned long *got, unsigned long *total)
     (void)ctx;
     *got = dl_got; *total = dl_total;
     return dl_active;
+}
+
+static void be_click(void *ctx, uint32_t node)
+{
+    (void)ctx;
+    js_click(node);
+    __atomic_add_fetch(&wake, 1, __ATOMIC_SEQ_CST);
+    sys_futex_wake(&wake, 1);
 }
 
 static void be_cancel(void *ctx)
@@ -471,7 +494,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_dl_progress };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress };
 
 int browser_main(int argc, char **argv)
 {

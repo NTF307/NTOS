@@ -29,7 +29,7 @@ enum {
     B_T_COUNT
 };
 
-struct b_attr { const char *name, *value; struct b_attr *next; };
+struct b_attr { const char *name, *value; struct b_attr *next; uint16_t cap; };      /* cap: bytes of value storage we own (script changes reuse it) */
 
 struct b_node {
     uint8_t type;
@@ -43,6 +43,7 @@ struct b_node {
     void *style;                                /* set by the style pass */
     void *box;                                  /* set by layout */
     uint32_t id;                                /* document order */
+    uint32_t tcap;                              /* text nodes: bytes of text storage we own (script changes reuse it), else 0 */
 };
 
 struct b_doc {

@@ -554,7 +554,9 @@ static void parse(struct parser *p)
                 int tag = b_tag_by_name(name);
                 if (raw_text_tag(tag) && !sc && p->sp && p->stk[p->sp - 1]->tag == tag) {
                     size_t e = find_close(s, n, p->pos, name);
-                    if (tag != B_T_script) {
+                    if (tag == B_T_script) {
+                        if (e - p->pos <= (256u << 10)) add_text(p, s + p->pos, e - p->pos, 0);          /* kept for the JavaScript add-on; huge ones are not */
+                    } else {
                         if (tag == B_T_style || tag == B_T_xmp) add_text(p, s + p->pos, e - p->pos, 0);
                         else add_text(p, s + p->pos, e - p->pos, 1);
                     }

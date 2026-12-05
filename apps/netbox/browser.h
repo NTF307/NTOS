@@ -10,7 +10,9 @@
 #include "../../browser/page.h"
 #include "../../browser/paint.h"
 
-enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked */
+enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD, BRE_JS, BRE_CLICK };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked.
+                                                     BRE_JS: the page's script process is running and wants clicks (final = 1) or is gone (0).
+                                                     BRE_CLICK: the script process answered a click (final = 1: it called preventDefault). */
 
 struct br_event {
     int kind;
@@ -40,6 +42,8 @@ struct br_backend {
     void (*download)(void *ctx, const char *url);
     /* Open/close the <details> whose <summary> has document-order id `node` and lay the page out again (published like relayout). May be NULL. */
     void (*toggle)(void *ctx, uint32_t node, int viewport_w, int viewport_h);
+    /* Tell the page's script process the element with document-order id `node` was clicked; answered by BRE_CLICK. May be NULL. */
+    void (*click)(void *ctx, uint32_t node);
     /* A download is in flight: returns 1 and the bytes received / expected (0 = unknown). May be NULL. */
     int (*dl_progress)(void *ctx, unsigned long *got, unsigned long *total);
 };

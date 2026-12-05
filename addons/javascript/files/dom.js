@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NTF307 and NTOS contributors
+// The page's DOM as the script process sees it: a mirror of the browser's tree (sent as "e"/"t" lines), the classic
+// globals (window, document, console, timers) and the events the browser forwards (DOMContentLoaded, click).
+// Changes to attributes, classes, style and text go back to the browser as lines; see docs/design/js-addon.md.
+(function (g) {
+'use strict';
+const esc = s => String(s).replace(/[%\x00-\x20\x7f]/g, c => '%' + ('0' + c.charCodeAt(0).toString(16)).slice(-2));
+let out = [], flags = 0, hasClick = false;
+const emit = (...a) => { out.push(a.map(esc).join(' ')); };
+const flush = () => { out.push('. ' + flags); flags = 0; __send(out.join('\n') + '\n'); out = []; };
+const warned = {};
+const unsupported = what => { if (!warned[what]) { warned[what] = 1; emit('l', 'not supported yet: ' + what); } };
+
+// ---- events ------------------------------------------------------------------------------------------------------
+class Event {
+  constructor(type, init) { this.type = type; this.bubbles = !!(init && init.bubbles); this.cancelable = true; this.defaultPrevented = false;
+    this.target = null; this.currentTarget = null; this.timeStamp = __now(); this._stop = false; this._stopNow = false; }
+  preventDefault() { this.defaultPrevented = true; }
+  stopPropagation() { this._stop = true; }
+  stopImmediatePropagation() { this._stop = true; this._stopNow = true; }
+}
+class EventTarget {
+  addEventListener(type, fn, opt) {
+    if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
+    const l = this._ls || (this._ls = {});
+    const a = l[type] || (l[type] = []);
+    const once = !!(opt && typeof opt === 'object' && opt.once);
+    if (!a.some(x => x.fn === fn)) a.push({ fn, once });
+    if (type === 'click' && !hasClick) { hasClick = true; emit('h'); }
+  }
+  removeEventListener(type, fn) { const a = this._ls && this._ls[type]; if (a) this._ls[type] = a.filter(x => x.fn !== fn); }
+  _fire(ev) {
+    ev.currentTarget = this;
+    const a = (this._ls && this._ls[ev.type]) || [];
+    for (const x of a.slice()) {
+      if (x.once) this.removeEventListener(ev.type, x.fn);
+      try { typeof x.fn === 'function' ? x.fn.call(this, ev) : x.fn.handleEvent(ev); } catch (e) { emit('E', String(e && e.stack || e)); }
+      if (ev._stopNow) break;
+    }
+    const h = this['on' + ev.type];
+    if (typeof h === 'function' && !ev._stopNow) { try { h.call(this, ev); } catch (e) { emit('E', String(e && e.stack || e)); } }
+  }
+  dispatchEvent(ev) {
+    ev.target = this;
+    for (let n = this; n && !ev._stop; n = n._up()) n._fire(ev);
+    return !ev.defaultPrevented;
+  }
+  _up() { return null; }
+}
+
+// ---- tree --------------------------------------------------------------------------------------------------------
+const byId = new Map();
+class Node extends EventTarget {
+  constructor(id, parent) { super(); this._id = id; this.parentNode = parent || null; this.childNodes = []; if (parent) parent.childNodes.push(this); if (id > 0) byId.set(id, this); }
+  get firstChild() { return this.childNodes[0] || null; }
+  get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+  get nextSibling() { const p = this.parentNode; if (!p) return null; return p.childNodes[p.childNodes.indexOf(this) + 1] || null; }
+  get previousSibling() { const p = this.parentNode; if (!p) return null; return p.childNodes[p.childNodes.indexOf(this) - 1] || null; }
+  get parentElement() { const p = this.parentNode; return p instanceof Element ? p : null; }
+  contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+  _up() { return this.parentNode || (this._doc ? document : null); }
+  appendChild() { unsupported('appendChild'); return null; }
+  insertBefore() { unsupported('insertBefore'); return null; }
+  removeChild() { unsupported('removeChild'); return null; }
+  remove() { unsupported('remove'); }
+}
+class Text extends Node {
+  constructor(id, parent, text) { super(id, parent); this.data = text; this.nodeType = 3; this.nodeName = '#text'; }
+  get textContent() { return this.data; }
+  set textContent(v) { this.data = String(v); if (this._id > 0) emit('T', this.parentNode ? this.parentNode._id : 0, this.data); }
+}
+
+// ---- selectors: tag, #id, .class, [attr], [attr=v], :first-child, combinators ' ' '>' '+' and commas ----------------
+function parseCompound(s) {
+  const c = { tag: null, id: null, cls: [], attrs: [], first: false };
+  const re = /^(?:([a-zA-Z][\w-]*|\*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:([~|^$*]?=)["']?([^\]"']*)["']?)?\]|:(first-child|last-child))/;
+  while (s) {
+    const m = re.exec(s);
+    if (!m) return null;
+    if (m[1]) c.tag = m[1].toLowerCase(); else if (m[2]) c.id = m[2]; else if (m[3]) c.cls.push(m[3]);
+    else if (m[4]) c.attrs.push([m[4], m[5], m[6]]); else if (m[7] === 'first-child') c.first = true; else c.last = true;
+    s = s.slice(m[0].length);
+  }
+  return c;
+}
+function parseSel(sel) {
+  return sel.split(',').map(part => {
+    const toks = part.trim().replace(/\s*([>+])\s*/g, ' $1 ').split(/\s+/).filter(Boolean), chain = [];
+    let comb = ' ';
+    for (const t of toks) { if (t === '>' || t === '+') { comb = t; continue; } const c = parseCompound(t); if (!c) return null; c.comb = comb; chain.push(c); comb = ' '; }
+    return chain.length ? chain : null;
+  }).filter(Boolean);
+}
+function matchCompound(el, c) {
+  if (!(el instanceof Element)) return false;
+  if (c.tag && c.tag !== '*' && el.localName !== c.tag) return false;
+  if (c.id && el.id !== c.id) return false;
+  for (const k of c.cls) if (!el.classList.contains(k)) return false;
+  for (const [n, op, v] of c.attrs) {
+    const a = el.getAttribute(n);
+    if (a === null) return false;
+    if (op === '=' && a !== v) return false;
+    if (op === '~=' && !a.split(/\s+/).includes(v)) return false;
+    if (op === '^=' && !a.startsWith(v)) return false;
+    if (op === '$=' && !a.endsWith(v)) return false;
+    if (op === '*=' && !a.includes(v)) return false;
+  }
+  if (c.first && el.previousElementSibling) return false;
+  if (c.last && el.nextElementSibling) return false;
+  return true;
+}
+function matchChain(el, chain, i) {
+  const c = chain[i];
+  if (!matchCompound(el, c)) return false;
+  if (i === 0) return true;
+  if (c.comb === '>') { const p = el.parentElement; return !!p && matchChain(p, chain, i - 1); }
+  if (c.comb === '+') { const p = el.previousElementSibling; return !!p && matchChain(p, chain, i - 1); }
+  for (let p = el.parentElement; p; p = p.parentElement) if (matchChain(p, chain, i - 1)) return true;
+  return false;
+}
+const matches = (el, sel) => parseSel(sel).some(ch => matchChain(el, ch, ch.length - 1));
+function queryAll(root, sel, one) {
+  const chains = parseSel(sel), res = [];
+  const walk = n => { for (const c of n.childNodes) { if (c instanceof Element) { if (chains.some(ch => matchChain(c, ch, ch.length - 1))) { res.push(c); if (one) return true; } if (walk(c)) return true; } } return false; };
+  walk(root);
+  return res;
+}
+
+// ---- elements ----------------------------------------------------------------------------------------------------
+function cssMap(text) { const m = new Map(); for (const d of String(text || '').split(';')) { const i = d.indexOf(':'); if (i > 0) m.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim()); } return m; }
+const dash = s => s.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+class Element extends Node {
+  constructor(id, parent, tag) {
+    super(id, parent); this.localName = tag.toLowerCase(); this.tagName = tag.toUpperCase(); this.nodeName = this.tagName; this.nodeType = 1;
+    this._attrs = new Map(); this._sm = null;
+    const el = this;
+    this.classList = { add(...c) { el._cls(l => c.forEach(x => l.includes(x) || l.push(x))); }, remove(...c) { el._cls(l => c.forEach(x => { const i = l.indexOf(x); if (i >= 0) l.splice(i, 1); })); },
+      toggle(x, f) { const has = this.contains(x), want = f === undefined ? !has : !!f; if (want !== has) want ? this.add(x) : this.remove(x); return want; },
+      contains(x) { return el._classes().includes(x); }, item(i) { return el._classes()[i] || null; }, get length() { return el._classes().length; },
+      replace(a, b) { if (!this.contains(a)) return false; el._cls(l => { l[l.indexOf(a)] = b; }); return true; }, toString() { return el.className; } };
+    this.style = new Proxy({}, { get: (_, k) => k === 'cssText' ? el.getAttribute('style') || '' : k === 'setProperty' ? (n, v) => el._setStyle(n, v) : k === 'getPropertyValue' ? n => el._style().get(n) || '' : k === 'removeProperty' ? n => { const v = el._style().get(n) || ''; el._setStyle(n, ''); return v; } : typeof k === 'string' ? (el._style().get(dash(k)) || '') : undefined,
+      set: (_, k, v) => { if (k === 'cssText') el.setAttribute('style', v); else el._setStyle(dash(String(k)), v); return true; } });
+    this.dataset = new Proxy({}, { get: (_, k) => { const v = el.getAttribute('data-' + dash(String(k))); return v === null ? undefined : v; }, set: (_, k, v) => { el.setAttribute('data-' + dash(String(k)), v); return true; } });
+  }
+  _classes() { return (this._attrs.get('class') || '').split(/\s+/).filter(Boolean); }
+  _cls(fn) { const l = this._classes(); fn(l); this.setAttribute('class', l.join(' ')); }
+  _style() { return this._sm || (this._sm = cssMap(this._attrs.get('style'))); }
+  _setStyle(n, v) { const m = this._style(); v === '' || v == null ? m.delete(n) : m.set(n, String(v)); this.setAttribute('style', [...m].map(([k, x]) => k + ':' + x).join(';'), true); }
+  get id() { return this._attrs.get('id') || ''; } set id(v) { this.setAttribute('id', v); }
+  get className() { return this._attrs.get('class') || ''; } set className(v) { this.setAttribute('class', v); }
+  getAttribute(n) { const v = this._attrs.get(String(n).toLowerCase()); return v === undefined ? null : v; }
+  hasAttribute(n) { return this._attrs.has(String(n).toLowerCase()); }
+  setAttribute(n, v, fromStyle) {
+    n = String(n).toLowerCase(); v = String(v); this._attrs.set(n, v);
+    if (n === 'style' && !fromStyle) this._sm = null;
+    if (this._id > 0) emit('a', this._id, n, v);
+  }
+  removeAttribute(n) { n = String(n).toLowerCase(); if (!this._attrs.delete(n)) return; if (n === 'style') this._sm = null; if (this._id > 0) emit('r', this._id, n); }
+  toggleAttribute(n, f) { const has = this.hasAttribute(n), want = f === undefined ? !has : !!f; if (want && !has) this.setAttribute(n, ''); else if (!want && has) this.removeAttribute(n); return want; }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+  set textContent(v) {
+    v = String(v);
+    for (const c of this.childNodes) { c.parentNode = null; byId.delete(c._id); }
+    this.childNodes = []; const t = new Text(-1, this, v);
+    if (this._id > 0) emit('T', this._id, v); void t;
+  }
+  get innerText() { return this.textContent; } set innerText(v) { this.textContent = v; }
+  get innerHTML() { return ''; } set innerHTML(v) { unsupported('innerHTML'); }
+  get children() { return this.childNodes.filter(c => c instanceof Element); }
+  get childElementCount() { return this.children.length; }
+  get firstElementChild() { return this.children[0] || null; } get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
+  get nextElementSibling() { const p = this.parentNode; if (!p) return null; const c = p.children; return c[c.indexOf(this) + 1] || null; }
+  get previousElementSibling() { const p = this.parentNode; if (!p) return null; const c = p.children; return c[c.indexOf(this) - 1] || null; }
+  matches(s) { return matches(this, s); }
+  closest(s) { for (let e = this; e; e = e.parentElement) if (matches(e, s)) return e; return null; }
+  querySelector(s) { return queryAll(this, s, true)[0] || null; }
+  querySelectorAll(s) { return queryAll(this, s, false); }
+  getElementsByClassName(c) { return queryAll(this, '.' + c); } getElementsByTagName(t) { return queryAll(this, t); }
+  click() { this.dispatchEvent(new Event('click', { bubbles: true })); }
+  focus() {} blur() {} scrollIntoView() {} getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+  get offsetWidth() { return 0; } get offsetHeight() { return 0; } get clientWidth() { return 0; } get clientHeight() { return 0; }
+  get ownerDocument() { return document; }
+}
+
+// ---- document, window, timers --------------------------------------------------------------------------------------
+class Document extends EventTarget {
+  constructor() { super(); this._doc = true; this.nodeType = 9; this.readyState = 'loading'; this.documentElement = null; }
+  _up() { return g; }
+  get body() { return this.documentElement && this.documentElement.children.find(c => c.localName === 'body') || null; }
+  get head() { return this.documentElement && this.documentElement.children.find(c => c.localName === 'head') || null; }
+  get title() { const t = this.querySelector('title'); return t ? t.textContent : ''; }
+  getElementById(id) { return queryAll(this.documentElement || { childNodes: [] }, '#' + id, true)[0] || null; }
+  querySelector(s) { return this.documentElement ? (matches(this.documentElement, s) ? this.documentElement : queryAll(this.documentElement, s, true)[0] || null) : null; }
+  querySelectorAll(s) { return this.documentElement ? queryAll({ childNodes: [this.documentElement] }, s, false) : []; }
+  getElementsByClassName(c) { return this.querySelectorAll('.' + c); } getElementsByTagName(t) { return this.querySelectorAll(t); }
+  createElement(t) { return new Element(-1, null, String(t)); }
+  createTextNode(t) { return new Text(-1, null, String(t)); }
+  get location() { return g.location; } get cookie() { return ''; } set cookie(v) {}
+}
+const document = new Document();
+const timers = []; let tseq = 0, vnow = 0;
+function addTimer(fn, ms, args, repeat) {
+  if (typeof fn !== 'function') return 0;
+  ms = Math.max(Number(ms) || 0, 0); const t = { id: ++tseq, at: __now() + ms, fn, args, ms: Math.max(ms, 1), repeat };
+  timers.push(t); return t.id;
+}
+g.setTimeout = (fn, ms, ...a) => addTimer(fn, ms, a, false); g.setInterval = (fn, ms, ...a) => addTimer(fn, ms, a, true);
+g.clearTimeout = g.clearInterval = id => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); };
+g.requestAnimationFrame = fn => addTimer(() => fn(__now()), 16, [], false); g.cancelAnimationFrame = g.clearTimeout;
+g.queueMicrotask = fn => Promise.resolve().then(fn);
+g.__next = () => { if (!timers.length) return -1; let m = Infinity; for (const t of timers) m = Math.min(m, t.at); return Math.max(0, m - __now()); };
+g.__run = () => {
+  const now = __now(); timers.sort((a, b) => a.at - b.at || a.id - b.id);
+  const due = timers.filter(t => t.at <= now);
+  for (const t of due) {
+    if (!timers.includes(t)) continue;
+    if (t.repeat) t.at = now + t.ms; else timers.splice(timers.indexOf(t), 1);
+    try { t.fn(...t.args); } catch (e) { emit('E', String(e && e.stack || e)); }
+  }
+  if (due.length) flush();
+};
+const fmt = a => a.map(x => { try { return typeof x === 'string' ? x : typeof x === 'object' && x !== null ? JSON.stringify(x) : String(x); } catch (e) { return String(x); } }).join(' ');
+g.console = { log: (...a) => emit('l', fmt(a)), info: (...a) => emit('l', fmt(a)), debug: (...a) => emit('l', fmt(a)), warn: (...a) => emit('l', 'warn: ' + fmt(a)), error: (...a) => emit('l', 'error: ' + fmt(a)), assert: (c, ...a) => { if (!c) emit('l', 'assert: ' + fmt(a)); } };
+g.window = g.self = g.globalThis = g; g.document = document; g.Event = Event; g.EventTarget = EventTarget; g.Node = Node; g.Element = Element; g.HTMLElement = Element;
+g.location = { href: '', origin: '', pathname: '', search: '', hash: '', host: '', hostname: '', protocol: 'http:', reload() {}, assign() {}, replace() {} };
+g.navigator = { userAgent: 'NTOS-Browser/1.0', language: 'en', languages: ['en'], platform: 'NTOS', onLine: true };
+g.performance = { now: () => __now(), timeOrigin: 0 };
+g.getComputedStyle = el => el.style;
+g.matchMedia = q => ({ matches: false, media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
+g.localStorage = g.sessionStorage = (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => { m.set(String(k), String(v)); }, removeItem: k => { m.delete(k); }, clear: () => m.clear(), get length() { return m.size; }, key: i => [...m.keys()][i] || null }; })();
+Object.setPrototypeOf(g, EventTarget.prototype);
+g.addEventListener = EventTarget.prototype.addEventListener; g.removeEventListener = EventTarget.prototype.removeEventListener; g._fire = EventTarget.prototype._fire; g._up = () => null; g.dispatchEvent = EventTarget.prototype.dispatchEvent;
+
+// ---- lines from the browser ------------------------------------------------------------------------------------------
+g.__recv = t => {
+  switch (t[0]) {
+    case 'e': {                                   // e id parent tag [name value]...
+      const id = +t[1], par = +t[2] ? byId.get(+t[2]) : null;
+      const el = new Element(id, par, t[3]);
+      for (let i = 4; i + 1 < t.length; i += 2) el._attrs.set(t[i].toLowerCase(), t[i + 1]);
+      if (!par && !document.documentElement) { document.documentElement = el; el._doc = true; }
+      break;
+    }
+    case 't': new Text(+t[1], +t[2] ? byId.get(+t[2]) : null, t[3] || ''); break;
+    case 'L':
+      document.readyState = 'interactive';
+      document.dispatchEvent(Object.assign(new Event('DOMContentLoaded', { bubbles: true }), {}));
+      document.readyState = 'complete';
+      g._fire(new Event('load'));
+      flush(); break;
+    case 'c': {
+      const el = byId.get(+t[1]);
+      if (el) { const ev = new Event('click', { bubbles: true }); el.dispatchEvent(ev); if (ev.defaultPrevented) flags |= 1; }
+      flush(); break;
+    }
+  }
+};
+g.__done = () => flush();
+g.__err = m => { emit('E', m); };
+})(globalThis);

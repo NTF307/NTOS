@@ -43,7 +43,7 @@ void test_html(void)
     body_is("<div><p>x</div>y", "div(p(\"x\"))\"y\"");
     body_is("<br/><img src=a.png alt='x y'>", "br()img[src=a.png,alt=x y]()");
     body_is("<script>var a='<b>';</script>t", "\"t\"");
-    whole_is("<script>var a='<b>';</script>t", "#document(html(head(script())body(\"t\")))");
+    whole_is("<script>var a='<b>';</script>t", "#document(html(head(script(\"var a='<b>';\"))body(\"t\")))");  /* script text is kept (raw) for the JavaScript add-on */
     whole_is("<style>p{color:red}</style><p>t", "#document(html(head(style(\"p{color:red}\"))body(p(\"t\"))))");
     body_is("<dl><dt>a<dd>b<dt>c</dl>", "dl(dt(\"a\")dd(\"b\")dt(\"c\"))");
     body_is("<select><option>a<option>b</select>", "select(option(\"a\")option(\"b\"))");
