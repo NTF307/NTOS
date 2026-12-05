@@ -103,6 +103,7 @@ static void kmain(void)
     else if (dt && !strncmp(dt, "floppy", 6)) diskfs_floppytest_start();
     else if (dt && !strncmp(dt, "usbmedia", 8)) diskfs_usbmedia_start();
     else if (dt && !strncmp(dt, "usbhot", 6)) diskfs_usbhot_start();
+    else if (dt && !strcmp(dt, "ahcihot")) diskfs_ahcihot_start();
     else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
     else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
     else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();

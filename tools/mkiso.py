@@ -159,7 +159,10 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock
         for name, v in n["node"].items():
             if not isinstance(v, dict):
                 file_ext[(i, name)] = (pos, len(v))
-                pos += max(0, (len(v) + BLK - 1) // BLK)
+                span = len(v)
+                if name in multi:                         # scattered parts occupy whole slots: the last slot is a full part long
+                    span = max(1, (len(v) + multi[name][0] - 1) // multi[name][0]) * multi[name][0]
+                pos += max(0, (span + BLK - 1) // BLK)
     total = pos
     img = bytearray(total * BLK)
     for i, n in enumerate(nodes):
