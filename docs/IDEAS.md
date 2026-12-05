@@ -121,7 +121,12 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** Save user files (/home) to disk: opt-in in Settings > Storage ("Save my files"), 1 MiB cap on a floppy /
   64 MiB elsewhere, restored into RAM at boot, full-disk safe (ntos-51 kernel, ntos-f1 Settings). **idea** a size
   limit chooser in Settings; a per-drive "save this drive" flag for /ram drives; /home saves in persist-sync mode;
-  re-queue saves when a USB boot stick comes back (doing, ntos-51).
+  re-queue saves when a USB boot stick comes back (done: same serial + label remounts /disk and drains the queue).
+- **done** Floppy swap test with /home files; names deleted during the /home restore are not brought back (32-path set).
+- **doing** "Safely remove" (ntos-51, feat/eject): SYS_MEDIA_EJECT refuses with -EBUSY while files are open; the boot disk
+  (floppy/USB) can be ejected: its /config and /home saves are written first (async, NTOS_MEDIA_BUSY), then "safe to
+  remove"; desktop told when the NTOS disk goes and comes back. Files/toast side: ntos-f1. Then CD Joliet names.
+- **idea** Boot-disk identity by serial only for re-formatted sticks.
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
 ## Networking

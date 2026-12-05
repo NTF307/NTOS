@@ -526,6 +526,32 @@ def main():
                         print("      | " + line)
             passed += ok
             failed += not ok
+        # ---- the boot stick is pulled and plugged in again: /disk is back, saves made meanwhile land on it ----
+        bb_img = Path(tmp) / "usb-bootback.img"
+        qemutest.with_cmdline(img, "console=1 disktest=bootback homesave", bb_img)
+
+        def bootback_script(m):
+            time.sleep(1.0)
+            m.cmd("device_del bootstick", 1.0)
+            time.sleep(6.0)
+            m.cmd(f"drive_add 0 if=none,id=stick2,format=raw,file={bb_img},snapshot=on", 0.5)
+            m.cmd("device_add usb-storage,bus=xhci.0,drive=stick2,id=bootstick2", 1.0)
+            time.sleep(4.0)
+
+        qemutest.SNAPSHOT = "on"
+        text, err = qemutest.boot("bios-usb", bb_img, 2, 150, tmp, lambda t: "bootback restored" in t or "bootback FAIL" in t or "PANIC" in t,
+                                  False, "usb-bootback", script=(r"NTOS: bootback ready", bootback_script))
+        need = [(r"NTOS: disk: the boot disk was taken out", "unplug seen"), (r"NTOS: bootback queued pending=[1-9]", "saves queued while the stick was out"),
+                (r"NTOS: disk: the boot disk is back", "same stick recognised"), (r"NTOS: bootback restored ok", "queued /config and /home saves reached the stick")]
+        missing = [what for rx, what in need if not re.search(rx, text)]
+        ok = not missing and "PANIC" not in text and "bootback FAIL" not in text
+        print(f"{'PASS' if ok else 'FAIL'}  usb-bootback-bios-usb  " + ("ok: boot stick pulled and plugged in again, /disk remounted, queued saves written" if ok else "missing: " + ", ".join(missing)))
+        if not ok:
+            for line in text.splitlines():
+                if "bootback" in line or "usb" in line.lower() or "disk" in line or "persist" in line or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
     print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
     return 1 if failed else 0
 

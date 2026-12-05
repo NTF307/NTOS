@@ -117,6 +117,8 @@ struct ntos_dev_info {
 #define NTOS_MEDIA_RO       0x2
 #define NTOS_MEDIA_GONE     0x4        /* pulled or ejected: listed for ~30 s more */
 #define NTOS_MEDIA_NOFS     0x8        /* no FAT volume found: not mounted */
+#define NTOS_MEDIA_BOOT     0x10       /* the NTOS disk (mounted at /disk) on removable media (floppy, USB stick); hard disks are not listed */
+#define NTOS_MEDIA_BUSY     0x20       /* eject in progress: queued /config and /home saves are still being written; EJECTED follows */
 #define NTOS_MEDIA_MAX      16
 struct ntos_media_info {
     uint32_t id;                       /* grows with every insertion */

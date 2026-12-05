@@ -108,8 +108,14 @@ enum ntos_syscall {
     SYS_MEDIA_LIST    = 0x4A,  /* (struct ntos_media_info *out, int max) -> count: removable media (USB sticks, card-reader slots), oldest first.
                                   Media removed in the last ~30 s stay listed with NTOS_MEDIA_GONE so the shell can name them in a toast */
     SYS_MEDIA_EJECT   = 0x4B,  /* (const char *mount, e.g. "/usb") -> 0: flushes, unmounts and releases the medium ("safe to remove").
+                                  -EBUSY (nothing is changed) while a file on the medium is open: close it and try again.
                                   Only mount points SYS_MEDIA_LIST reports; -ENOENT otherwise. The medium is not mounted again until it is
-                                  unplugged and plugged in again */
+                                  unplugged and plugged in again (a floppy: until the disk is changed).
+                                  "/disk" works when SYS_MEDIA_LIST reports it (NTOS_MEDIA_BOOT): returns 0 at once, the entry gets
+                                  NTOS_MEDIA_BUSY while the /config and /home queue is written to the disk (minutes on a floppy), then /disk
+                                  is unmounted, NTOS_MEDIA_BUSY goes away and the EJECTED event says "safe to remove". Saves made afterwards
+                                  wait until the disk is back (SYS_PERSIST_STATUS: state 3, pending > 0). -EBUSY while an eject of the boot
+                                  disk is already running */
     SYS_INPUT_CONFIG  = 0x47,  /* (const struct ntos_input_config *set or NULL, struct ntos_input_config *get or NULL)
                                   -> 0: pointer speed, acceleration, left-handed buttons, scroll direction */
     SYS_INPUT_IDLE    = 0x4C,  /* (int keep_awake) -> ms since the last keyboard or mouse event from any device (or since
