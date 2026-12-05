@@ -42,12 +42,15 @@ struct b_layout_env {
     void *user;
 };
 
+struct b_fixed { struct b_box *box; int32_t x0, y0; struct b_fixed *next; };   /* position:fixed boxes: layout position at scroll 0 */
+
 struct b_layout {
     struct b_arena arena;
     struct b_box *root;                     /* box of <html> (NULL for an empty document) */
     int32_t height;                         /* document height in px */
     int32_t width;                          /* widest extent in px (>= viewport when content overflows) */
     int viewport_w, viewport_h;
+    struct b_fixed *fixed;                  /* every position:fixed box, see b_layout_scroll */
 };
 
 /* Lays out an already styled document. mem_limit bounds the box arena (0 = unlimited). Returns 0, or -1 when memory ran out
@@ -55,6 +58,8 @@ struct b_layout {
 int  b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_styles *st, int viewport_w, int viewport_h,
                        const struct b_layout_env *env, size_t mem_limit);
 void b_layout_free(struct b_layout *L);
+/* Keeps position:fixed boxes at the same place in the viewport: call with the current scroll before painting or hit testing. */
+void b_layout_scroll(struct b_layout *L, int sx, int sy);
 
 /* The face a style maps to (CSS font-size to the nearest of the 5 faces). */
 const struct ntos_font *b_style_font(const struct b_style *s);

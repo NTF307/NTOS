@@ -443,6 +443,10 @@ void test_layout(void)
     L = run("<div id=a style='position:fixed;bottom:0;right:0;width:100px;height:40px'></div>", "", 800);
     a = find(L->root, "a");
     CHECK(a->pos == BP_FIXED && a->x == 700 && a->y == 560);         /* viewport 800x600 */
+    b_layout_scroll(L, 0, 250);
+    CHECK(a->y == 810 && a->x == 700);                               /* page coordinates follow the scroll: stays put on screen */
+    b_layout_scroll(L, 0, 0);
+    CHECK(a->y == 560);
     L = run("<div id=p style='position:relative'>in flow<div id=n style='position:absolute;z-index:-1;width:5px;height:5px'></div><div id=h style='position:absolute;z-index:5;width:5px;height:5px'></div><div id=m style='position:absolute;z-index:2;width:5px;height:5px'></div></div>", "", 800);
     b = find(L->root, "p");
     CHECK(b->first == find(L->root, "n"));                           /* negative z-index: behind the content */

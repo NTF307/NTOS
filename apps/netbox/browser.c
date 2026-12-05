@@ -423,6 +423,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         struct ntos_rect pc = ntos_rect_make(pr.x, pr.y, pr.w - SB_W, pr.h);
         struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
         struct b_paint_env env = { img_pixels, b->pg };
+        b_layout_scroll(b->lay, 0, b->scroll);
         b_paint(gc, b->lay, &v, &env);
         bf_paint(a, gc, th, &pr);
         ntos_gc_restore_clip(gc, o2);
@@ -486,6 +487,7 @@ static void hover_at(struct app *a, int x, int y)
     const struct b_node *l = 0;
     if (b->lay && x >= pr.x && x < pr.x + pr.w - SB_W && y >= pr.y && y < pr.y + pr.h) {
         struct b_hit h;
+        b_layout_scroll(b->lay, 0, b->scroll);
         if (b_hit_test(b->lay, x - pr.x, y - pr.y + b->scroll, &h)) l = h.link;
     }
     if (l != b->hover_link) {
@@ -522,6 +524,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
         if (!b->lay) return 1;
         struct b_hit h;
         int px = e->x - pr.x, py = e->y - pr.y + b->scroll;
+        b_layout_scroll(b->lay, 0, b->scroll);
         b->down_x = e->x; b->down_y = e->y; b->moved = 0;
         b->down_link = b_hit_test(b->lay, px, py, &h) ? h.link : 0;
         struct b_pos p;

@@ -702,6 +702,10 @@ static void abs_place(struct ctx *c, struct b_box *cbx, const struct absq *a)
     else if (bt != AUTO) y = oy + ph - bt - b->mar[2] - b->h;
     else y = fixed ? oy + b->mar[0] : syc + a->sy + b->mar[0];
     b->x = x; b->y = y;
+    if (fixed) {
+        struct b_fixed *fx = b_alloc(c->a, sizeof *fx);
+        if (fx) { fx->box = b; fx->x0 = x; fx->y0 = y; fx->next = c->L->fixed; c->L->fixed = fx; }
+    }
     b->pos = (uint8_t)(fixed ? BP_FIXED : BP_ABS);
     b->parent = cbx; b->next = 0;
     int z = s->z_index;
@@ -1869,7 +1873,12 @@ int b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_styl
     return L->arena.oom ? -1 : 0;
 }
 
-void b_layout_free(struct b_layout *L) { b_arena_free(&L->arena); L->root = 0; }
+void b_layout_free(struct b_layout *L) { b_arena_free(&L->arena); L->root = 0; L->fixed = 0; }
+
+void b_layout_scroll(struct b_layout *L, int sx, int sy)
+{
+    for (struct b_fixed *f = L->fixed; f; f = f->next) { f->box->x = f->x0 + sx; f->box->y = f->y0 + sy; }
+}
 
 /* ---- dump for the goldens ---------------------------------------------------------------------------------------- */
 static size_t dput(char *buf, size_t cap, size_t k, const char *s, size_t n)
