@@ -118,6 +118,25 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     quirk found while testing: its OHCI stops the whole controller if more than 32 OUT packets are queued in one
     pass, so OHCI sends OUT data in 1 KB pieces. That costs nothing at USB 1.1 speed (~19 packets per frame).
 
+29. **Double-click speed is a system setting, not per app.** The kernel keeps it (200-900 ms, default 400) next to
+    the other mouse settings, so the window manager (title bars) and apps (Files) use the same value. Settings >
+    Mouse has a slider and a test box; it is saved in mouse.conf.
+
+30. **The Calculator uses exact decimal maths, not floating point.** NTOS userspace is built without SSE, and
+    decimals avoid the classic 0.1 + 0.2 = 0.30000000000000004. Numbers are a 64-bit mantissa x 10^exp with 16
+    significant digits and 128-bit products. It works like a pocket calculator (left to right: 2+3*4 = 20), since
+    that is what its keypad looks like.
+
+31. **Mines (a classic minesweeper-style game) is our own design and drawing.** Three sizes, the first click is
+    never a mine, right-click marks, clicking a number with enough marks opens its neighbours. The number colours
+    are theme colours (light and dark). Small (~5 KB) and good for testing mouse input.
+
+32. **The Terminal runs the existing shell over pipes, not a new console driver.** The kernel already has pipes,
+    spawn with file descriptors, and poll. The window does its own line editing (history with Up/Down) because
+    the shell reads whole lines. Ctrl+C ends the programs the shell started (via the process list), or gives a
+    fresh prompt. When the shell exits, the window closes. ANSI colour codes are skipped for now (IDEAS: idea).
+    Costs ~6 KB. Settings is still at the same Start menu position, so the boot tests' clicks did not change.
+
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
 | Page | What you can do | Saved in |

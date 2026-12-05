@@ -19,13 +19,16 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   margin/padding/border, colspan fix, CSS grid (columns, fr, minmax, repeat/auto-fill, span), calc() with %,
   gradient first stop as background, bookmarks (Ctrl+D / Ctrl+B, /config/bookmarks.txt), mouse back/forward +
   Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
-- **planned** Positioned boxes painted by global z-order (dropdowns over later siblings); position:fixed relative to
-  the viewport (today it scrolls with the page).
-- **idea** overflow:auto/scroll scrollbars (content is clipped today), text-overflow:ellipsis, multi-column, inline
-  SVG, real gradients, details/summary toggle.
+- **done** position:fixed stays put while the page scrolls; text-overflow:ellipsis (ntos-e1, feat/browser5).
+- **planned** Positioned boxes painted by global z-order across stacking contexts (dropdowns over later siblings).
+- **doing** overflow:auto/scroll scrollbars with per-box scroll state, wheel + drag (ntos-e1).
+- **planned** position:sticky (on top of the position:fixed mechanism). **idea** line-clamp (multi-line ellipsis).
+- **idea** multi-column, inline SVG, real gradients, details/summary toggle.
 - **idea** Bookmarks on the start page; bookmark import/export; download progress/cancel; Content-Disposition names.
-- **planned** JavaScript size test: QuickJS-ng (MIT) built freestanding, report size + RAM; then decide main
-  floppy vs add-on. Expect simple scripts only; big sites (Google, YouTube, Gmail) will still not work.
+- **idea** JavaScript: QuickJS-ng (MIT). Size test done (ntos-e1): ~610 KB code + ~145 KB data raw, est. 250-330 KB
+  LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
+  lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still
+  not work. Alternative idea: a tiny custom JS subset interpreter.
 - **idea** More CSS: grid, better floats, @media range syntax and height queries.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **idea** File inputs in forms; select popup with more than 8 rows.
@@ -75,14 +78,19 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
 - **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
-- **idea** USB storage: UAS, READ/WRITE(16) for disks over 2 TB, card insertion polling (TEST UNIT READY), a quirks
-  table for odd readers, UEFI multi-LUN test.
+- **doing** USB storage (ntos-51, feat/persist in review): READ/WRITE(16) for disks over 2 TB, card insertion polling
+  (TEST UNIT READY) with back-off, multi-LUN.
+- **planned** Media change events (SYS_MEDIA_LIST / SYS_MEDIA_EJECT, NTOS_EV_MEDIA): a desktop toast and a Files
+  drive entry when a card or stick goes in; auto-mount. A quirks table for odd readers.
+- **idea** UASP (USB Attached SCSI) for fast USB 3 disks; UEFI multi-LUN test.
 - **done** EHCI (USB 2.0) controller driver (ntos-f1): high-speed devices on old PCs and on QEMU's usb-ehci, hubs
   with split transactions; full/low-speed devices handed to the companion UHCI/OHCI (no driver yet).
 - **done** UHCI + OHCI drivers (ntos-f1): USB 1.1 controllers, standalone and as EHCI companions; keyboards, mice,
   full-speed hubs, storage.
 - **idea** Isochronous on EHCI/UHCI/OHCI (USB audio on old PCs), interrupt-driven completion on all controllers.
 - **doing** USB audio class 1 (ntos-e1, in review); CDC-ECM USB Ethernet (ntos-e1) + netdev_unregister for hot-unplug.
+- **idea** ECM link-state notifications; RTL8152 / ASIX USB Ethernet chips. **no** (for now) CDC-NCM: QEMU has no
+  NCM device to test against, and we do not ship untested drivers.
 - **planned** USB audio: Feature Unit volume/mute, microphone input. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
