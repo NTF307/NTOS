@@ -320,6 +320,28 @@ void test_page(void)
     }
     if (pg) b_page_unref(pg);
 
+    /* <details>/<summary>: closed hides the body, toggling by the summary's node id opens and closes it */
+    reset();
+    ld = mkload();
+    adds("http://t/d", 200, "text/html", "<body style=margin:0><details><summary id=s>Sum</summary><p id=p>Body</p></details>"
+         "<details open><summary id=s2>Two</summary><p id=p2>Body2</p></details>");
+    pg = b_page_load(&ld, "http://t/d");
+    CHECK(pg != 0 && last_lay != 0);
+    if (pg && last_lay) {
+        const struct b_box *bs = find_id(last_lay->root, "s");
+        CHECK(bs && !find_id(last_lay->root, "p") && find_id(last_lay->root, "p2"));
+        int h1 = last_lay->root->h;
+        CHECK(b_page_toggle_details(&ld, pg, bs->node->id) == 1);
+        CHECK(find_id(last_lay->root, "p") && last_lay->root->h > h1);
+        const struct b_box *bp = find_id(last_lay->root, "p");
+        CHECK(bp && b_page_toggle_details(&ld, pg, bp->node->id) == 0);       /* not a summary */
+        const struct b_box *b2 = find_id(last_lay->root, "s2");
+        CHECK(b2 && b_page_toggle_details(&ld, pg, b2->node->id) == 1 && !find_id(last_lay->root, "p2") && find_id(last_lay->root, "p"));
+        bs = find_id(last_lay->root, "s");
+        CHECK(bs && b_page_toggle_details(&ld, pg, bs->node->id) == 1 && !find_id(last_lay->root, "p"));
+    }
+    if (pg) b_page_unref(pg);
+
     /* fragment anchors: any id, <a name>, inline targets resolve to the first box at or after them */
     reset();
     ld = mkload();

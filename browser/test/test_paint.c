@@ -2,6 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "btest.h"
 #include "../paint.h"
+#include "../form.h"
 
 #define SW 240
 #define SH 160
@@ -121,6 +122,14 @@ void test_paint(void)
         }
         CHECK(b_layout_controls(L, cb, 2) == 2 && b_layout_controls(0, cb, 2) == 0);
     }
+    /* the first <summary> of a <details> is a tab stop (control box); a second summary and a stray summary are not */
+    {
+        struct b_layout *L = run("<details><summary id=a>A</summary><summary id=b>B</summary>x</details><summary id=c>C</summary>", "");
+        struct b_ctlbox cb[8];
+        int n = b_layout_controls(L, cb, 8), got = 0;
+        for (int i = 0; i < n; i++) if (b_ctl_kind(cb[i].node) == B_CK_SUMMARY) got++;
+        CHECK(got == 1);
+    }
 
     struct b_layout *L;
     struct b_view v = view();
@@ -146,23 +155,58 @@ void test_paint(void)
     L = run("<div style='width:30px;height:30px;background:rgb(255,0,0);visibility:hidden'></div>", "");
     render(L, &v);
     CHECK(pix[10 * SW + 10] == white);
+    {   /* positioned boxes are painted after the in-flow content of the stacking context, by z-index, across blocks */
+        L = run("<div style='position:relative;height:20px'>Menu<div id=dd style='position:absolute;top:20px;left:0;width:40px;height:30px;background:rgb(255,0,0)'></div></div><div style='height:60px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == red && pix[30 * SW + 60] == blue && pix[60 * SW + 10] == blue);   /* the dropdown covers the later sibling */
+        struct b_hit h;
+        CHECK(b_hit_test(L, 10, 30, &h) && h.box->node && !strcmp(b_attr(h.box->node, "id") ? b_attr(h.box->node, "id") : "", "dd"));
+        CHECK(b_hit_test(L, 60, 30, &h) && !(h.box->node && b_attr(h.box->node, "id")));
+        /* z-index orders positioned boxes that sit in different blocks; a child cannot leave its parent's stacking level */
+        L = run("<div style='position:relative'><div style='position:absolute;z-index:2;left:0;top:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div>"
+                "<div style='position:relative'><div style='position:absolute;z-index:1;left:0;top:0;width:30px;height:30px;background:rgb(0,0,255)'></div></div>", "");
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == red);                                                           /* z-index 2 beats the later z-index 1 */
+        L = run("<div style='position:absolute;z-index:1;left:0;top:0;width:30px;height:30px;background:rgb(0,0,255)'><div style='position:absolute;z-index:99;left:0;top:0;width:30px;height:30px;background:rgb(0,255,0)'></div></div>"
+                "<div style='position:absolute;z-index:2;left:0;top:0;width:30px;height:30px;background:rgb(255,0,0)'></div>", "");
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == red);                                                           /* z-index 99 stays inside its parent's level */
+        CHECK(b_hit_test(L, 10, 10, &h) && h.box->style && h.box->style->bg == red);
+    }
     {   /* overflow:auto box with taller content: a bar is drawn, the wheel and the thumb scroll the content */
         L = run("<div style='width:100px;height:50px;overflow:auto'><div style='height:30px;background:rgb(255,0,0)'></div><div style='height:170px;background:rgb(0,0,255)'></div></div>", "");
         render(L, &v);
         CHECK(L->scrollers && pix[10 * SW + 10] == red && pix[40 * SW + 10] == blue);
         CHECK(pix[3 * SW + 95] != red && pix[3 * SW + 95] != blue && pix[3 * SW + 95] != white);     /* the bar sits at the right edge */
-        CHECK(b_scroll_wheel(L, 10, 10, 40) == 1);
+        CHECK(b_scroll_wheel(L, 10, 10, 0, 40) == 1);
         render(L, &v);
         CHECK(pix[10 * SW + 10] == blue && pix[0 * SW + 10] == blue);
-        CHECK(b_scroll_wheel(L, 200, 10, 40) == 0 && b_scroll_wheel(L, 10, 10, -400) == 1);          /* outside: not consumed; back to the top */
+        CHECK(b_scroll_wheel(L, 200, 10, 0, 40) == 0 && b_scroll_wheel(L, 10, 10, 0, -400) == 1);          /* outside: not consumed; back to the top */
         render(L, &v);
         CHECK(pix[10 * SW + 10] == red);
         struct b_sdrag d;
         CHECK(b_scroll_press(L, 95, 3, &d) == 1);                                                   /* the thumb starts at the top */
-        b_scroll_drag(&d, 3 + 40);
+        b_scroll_drag(&d, 95, 3 + 40);
         render(L, &v);
         CHECK(pix[10 * SW + 10] == blue && L->scrollers->scroll > 50);
         CHECK(b_scroll_press(L, 10, 10, &d) == 0);
+    }
+    {   /* overflow-x:auto: sideways scrolling with the wheel (shift), the bar and move() */
+        L = run("<div style='width:100px;height:40px;overflow-x:auto;overflow-y:hidden'><div style='width:300px;height:20px;display:flex'><div style='width:100px;background:rgb(255,0,0)'></div><div style='width:200px;background:rgb(0,0,255)'></div></div></div>", "");
+        render(L, &v);
+        CHECK(L->scrollers && L->scrollers->content_w == 300 && L->scrollers->view_w == 100 && L->scrollers->content_h == L->scrollers->view_h);
+        CHECK(pix[10 * SW + 10] == red && pix[10 * SW + 90] == red);
+        CHECK(pix[35 * SW + 5] != white && pix[35 * SW + 5] != red);                       /* the bar is along the bottom */
+        CHECK(b_scroll_wheel(L, 10, 10, 0, 40) == 0);                                      /* nothing to scroll vertically */
+        CHECK(b_scroll_wheel(L, 10, 10, 150, 0) == 1);
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == blue && L->scrollers->scroll_x == 150);
+        CHECK(b_scroller_move(L->scrollers, -1000, 0) == 1 && L->scrollers->scroll_x == 0 && b_scroller_move(L->scrollers, -5, 0) == 0);
+        struct b_sdrag d;
+        CHECK(b_scroll_press(L, 5, 35, &d) == 1 && d.axis == 1);                          /* the thumb starts at the left */
+        b_scroll_drag(&d, 5 + 40, 35);
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == blue && L->scrollers->scroll_x > 60);
     }
     {   /* text-overflow: ellipsis cuts the line at the box edge and draws "..." there; clip just cuts */
         static uint32_t keep[SW * SH];

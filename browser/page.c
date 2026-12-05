@@ -157,6 +157,39 @@ int b_page_relayout(struct b_load *ld, struct b_page *pg)
     return 0;
 }
 
+/* Toggle the "open" attribute of the <details> element with document-order id `id` (or of its parent when `id` is a
+ * <summary>), restyle, and publish a new layout. Returns 1 when something was toggled, 0 when not, -1 on failure. */
+int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id)
+{
+    struct b_node *n = pg->doc->root;
+    while (n && n->id != id) {
+        if (n->first) { n = n->first; continue; }
+        while (n && !n->next) n = n->parent;
+        if (!n) break;
+        n = n->next;
+    }
+    if (n && n->tag == B_T_summary && n->parent && n->parent->tag == B_T_details) {
+        struct b_node *c = n->parent->first;                        /* only the first <summary> toggles */
+        while (c && c->tag != B_T_summary) c = c->next;
+        if (c != n) return 0;
+        n = n->parent;
+    }
+    if (!n || n->type != B_NODE_ELEMENT || n->tag != B_T_details) return 0;
+    struct b_attr **pp = &n->attrs;
+    while (*pp && strcmp((*pp)->name, "open")) pp = &(*pp)->next;
+    if (*pp) *pp = (*pp)->next;
+    else {
+        struct b_attr *a = b_alloc(&pg->doc->arena, sizeof *a);
+        if (!a) return -1;
+        a->name = "open"; a->value = ""; a->next = n->attrs; n->attrs = a;
+    }
+    const char *ext[B_MAX_SHEETS];
+    size_t extn[B_MAX_SHEETS];
+    for (int i = 0; i < B_MAX_SHEETS; i++) { ext[i] = pg->sheets[i]; extn[i] = pg->sheet_len[i]; }
+    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
+    return b_page_relayout(ld, pg) < 0 ? -1 : 1;
+}
+
 static uint32_t fnv(const char *s)
 {
     uint32_t h = 2166136261u;

@@ -15,7 +15,7 @@
     X(table_column_group, "table-column-group") X(flex) X(inline_flex, "inline-flex") X(contents) X(grid) X(inline_table, "inline-table") \
     X(static_, "static") X(relative) X(absolute) X(fixed) X(sticky) \
     X(left) X(right) X(center) X(justify) X(both) X(top) X(bottom) X(middle) X(baseline) X(sub) X(super) X(text_top, "text-top") X(text_bottom, "text-bottom") \
-    X(ellipsis) X(normal) X(nowrap) X(pre) X(pre_wrap, "pre-wrap") X(pre_line, "pre-line") X(break_spaces, "break-spaces") \
+    X(ellipsis) X(disclosure_closed, "disclosure-closed") X(disclosure_open, "disclosure-open") X(normal) X(nowrap) X(pre) X(pre_wrap, "pre-wrap") X(pre_line, "pre-line") X(break_spaces, "break-spaces") \
     X(bold) X(bolder) X(lighter) X(italic) X(oblique) X(monospace) X(serif) X(sans_serif, "sans-serif") X(cursive) X(fantasy) \
     X(underline) X(overline) X(line_through, "line-through") X(blink) \
     X(uppercase) X(lowercase) X(capitalize) \

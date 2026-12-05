@@ -16,6 +16,11 @@ int b_ctl_kind(const struct b_node *n)
     switch (n->tag) {
     case B_T_textarea: return B_CK_AREA;
     case B_T_select: return B_CK_SELECT;
+    case B_T_summary: {                                              /* the first <summary> of a <details> is a tab stop that toggles it */
+        const struct b_node *p = n->parent, *c = p ? p->first : 0;
+        while (c && c->tag != B_T_summary) c = c->next;
+        return p && p->tag == B_T_details && c == n ? B_CK_SUMMARY : B_CK_NONE;
+    }
     case B_T_button: {
         const char *t = b_attr(n, "type");
         if (t && b_streq_ci(t, "reset")) return B_CK_RESET;

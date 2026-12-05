@@ -45,6 +45,12 @@ static int frag_find(const struct b_box *t, const char *needle, size_t nl, uint3
 }
 
 /* ---- painting ------------------------------------------------------------------------------------------------ */
+/* A positioned box (absolute/fixed, z-index >= 0) is painted after the in-flow content of the stacking context it belongs to,
+ * in z-index order (tree order among equals), whatever block it sits in. Every positioned box is a stacking context of its own
+ * (z-index:auto is treated like 0); the root is the outermost. Pending boxes are kept in one pool used like a stack. */
+#define PPOOL 192
+struct pend { const struct b_box *b; int ox, oy, depth, z; struct ntos_rect clip; };
+
 struct pctx {
     struct ntos_gc *gc;
     const struct b_view *v;
@@ -52,6 +58,7 @@ struct pctx {
     struct b_pos sa, sb;                    /* ordered selection, box NULL = none */
     size_t flen;
     const struct b_layout *L;
+    struct pend *pool; int npool;           /* positioned boxes waiting for the end of their stacking context */
     int ell_right;                          /* text-overflow: ellipsis in effect: screen x of the right edge, else 0 */
 };
 
@@ -203,6 +210,12 @@ static void paint_marker(struct pctx *p, const struct b_box *m, int ax, int ay)
     case MK_DISC: { struct ntos_rect r = { ax, cy - d / 2, d, d }; ntos_round_rect(gc, &r, d / 2, m->color, 0); break; }
     case MK_CIRCLE: { struct ntos_rect r = { ax, cy - d / 2, d, d }; ntos_round_rect(gc, &r, d / 2, 0, m->color); break; }
     case MK_SQUARE: fill(gc, ax, cy - d / 2, d, d, m->color); break;
+    case MK_TRI_R:                                              /* disclosure triangles, drawn as stacked rows */
+        for (int i = 0; i < d; i++) { int w = imin(i, d - 1 - i) + 1; fill(gc, ax + 1, cy - d / 2 + i, w, 1, m->color); }
+        break;
+    case MK_TRI_D:
+        for (int i = 0; i < d / 2 + 1; i++) fill(gc, ax + i, cy - d / 4 + i, d - 2 * i, 1, m->color);
+        break;
     default: if (m->text) ntos_font_draw(gc, m->font, ax, ay + m->base - m->font->ascent, m->text, (int)m->len, m->color);
     }
 }
@@ -234,27 +247,43 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
 
 /* ---- inner scroll bars ---------------------------------------------------------------------------------------- */
 #define SCR_W 10
-/* Track rectangle of a scroller's bar and its thumb (page coordinates of the box origin ax, ay). */
-static void scroll_geom(const struct b_scroller *s, int ax, int ay, struct ntos_rect *track, int *ty, int *th)
+static int can_y(const struct b_scroller *s) { return s->content_h > s->view_h; }
+static int can_x(const struct b_scroller *s) { return s->content_w > s->view_w; }
+
+/* Track rectangle of a scroller's bar (axis 0 = vertical on the right edge, 1 = horizontal along the bottom) and the thumb's start
+ * and length along it (page coordinates of the box origin ax, ay). With both bars the vertical one stops above the corner. */
+static void scroll_geom(const struct b_scroller *s, int ax, int ay, int axis, struct ntos_rect *track, int *t0, int *tlen)
 {
     const struct b_box *b = s->box;
-    *track = (struct ntos_rect){ ax + b->w - b->bor[1] - SCR_W, ay + b->bor[0], SCR_W, s->view_h };
-    int h = (int)((long)s->view_h * s->view_h / s->content_h);
+    int corner = can_x(s) && can_y(s) ? SCR_W : 0;
+    int view, content, pos;
+    if (axis == 0) {
+        *track = (struct ntos_rect){ ax + b->w - b->bor[1] - SCR_W, ay + b->bor[0], SCR_W, s->view_h - corner };
+        view = s->view_h; content = s->content_h; pos = s->scroll;
+    } else {
+        *track = (struct ntos_rect){ ax + b->bor[3], ay + b->h - b->bor[2] - SCR_W, s->view_w - corner, SCR_W };
+        view = s->view_w; content = s->content_w; pos = s->scroll_x;
+    }
+    int tl = axis == 0 ? track->h : track->w;
+    int h = (int)((long)tl * view / content);
     if (h < 16) h = 16;
-    if (h > s->view_h) h = s->view_h;
-    int mx = s->content_h - s->view_h;
-    *th = h;
-    *ty = track->y + (mx > 0 ? (int)((long)(s->view_h - h) * s->scroll / mx) : 0);
+    if (h > tl) h = tl;
+    int mx = content - view;
+    *tlen = h;
+    *t0 = (axis == 0 ? track->y : track->x) + (mx > 0 ? (int)((long)(tl - h) * pos / mx) : 0);
 }
 
 static void paint_scrollbar(struct pctx *p, const struct b_scroller *s, int ax, int ay)
 {
-    struct ntos_rect tr, thumb;
-    int ty, th;
-    scroll_geom(s, ax, ay, &tr, &ty, &th);
-    ntos_fill_rect(p->gc, &tr, ntos_with_alpha(p->v->theme->border, 70));
-    thumb = (struct ntos_rect){ tr.x + 2, ty, SCR_W - 4, th };
-    ntos_round_rect(p->gc, &thumb, (SCR_W - 4) / 2, ntos_scale_alpha(p->v->theme->text_dim, 170), 0);
+    for (int axis = 0; axis < 2; axis++) {
+        if (axis == 0 ? !can_y(s) : !can_x(s)) continue;
+        struct ntos_rect tr, thumb;
+        int t0, tl;
+        scroll_geom(s, ax, ay, axis, &tr, &t0, &tl);
+        ntos_fill_rect(p->gc, &tr, ntos_with_alpha(p->v->theme->border, 70));
+        thumb = axis == 0 ? (struct ntos_rect){ tr.x + 2, t0, SCR_W - 4, tl } : (struct ntos_rect){ t0, tr.y + 2, tl, SCR_W - 4 };
+        ntos_round_rect(p->gc, &thumb, (SCR_W - 4) / 2, ntos_scale_alpha(p->v->theme->text_dim, 170), 0);
+    }
 }
 
 /* Paint order of the children: positioned boxes with a negative z-index, in-flow content, floats, then positioned boxes (by z-index). */
@@ -267,7 +296,35 @@ static int paint_class(const struct b_box *c)
 static void paint_children(struct pctx *p, const struct b_box *b, int cx, int cy, int depth)
 {
     for (int pass = 0; pass < 4; pass++)
-        for (const struct b_box *c = b->first; c; c = c->next) if (paint_class(c) == pass) paint_box(p, c, cx, cy, depth + 1);
+        for (const struct b_box *c = b->first; c; c = c->next) {
+            if (paint_class(c) != pass) continue;
+            if (pass == 3 && p->pool && p->npool < PPOOL) {                       /* deferred to the end of the stacking context */
+                struct pend *e = &p->pool[p->npool++];
+                e->b = c; e->ox = cx; e->oy = cy; e->depth = depth + 1; e->z = c->style ? c->style->z_index : 0; e->clip = p->gc->clip;
+                continue;
+            }
+            paint_box(p, c, cx, cy, depth + 1);
+        }
+}
+
+static void paint_ctx(struct pctx *p, const struct b_box *b, int ox, int oy, int depth)
+{
+    int base = p->npool;
+    paint_box(p, b, ox, oy, depth);
+    int top = p->npool;
+    for (int i = base + 1; i < top; i++) {                                       /* stable insertion sort by z-index */
+        struct pend t = p->pool[i];
+        int j = i - 1;
+        while (j >= base && p->pool[j].z > t.z) { p->pool[j + 1] = p->pool[j]; j--; }
+        p->pool[j + 1] = t;
+    }
+    for (int i = base; i < top; i++) {
+        struct pend e = p->pool[i];
+        struct ntos_rect old = ntos_gc_push_clip(p->gc, &e.clip);
+        paint_ctx(p, e.b, e.ox, e.oy, e.depth);                                  /* its own pending boxes go above `top` */
+        ntos_gc_restore_clip(p->gc, old);
+    }
+    p->npool = base;
 }
 
 static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int depth)
@@ -346,7 +403,9 @@ void b_paint(struct ntos_gc *gc, const struct b_layout *L, const struct b_view *
     canvas_style(L, &bg);
     struct ntos_rect all = gc->clip;
     ntos_fill_rect(gc, &all, bg | NTOS_M_ALPHA);
-    if (L->root) paint_box(&p, L->root, v->x, v->y, 0);
+    struct pend pool[PPOOL];
+    p.pool = pool;
+    if (L->root) paint_ctx(&p, L->root, v->x, v->y, 0);
 }
 
 /* ---- hit testing --------------------------------------------------------------------------------------------- */
@@ -365,8 +424,14 @@ static uint32_t offset_at(const struct b_box *t, int relx)
     return k;
 }
 
-static const struct b_box *hit_rec(const struct b_box *b, int ox, int oy, int px, int py, int depth, int *ax_out, int *ay_out)
+/* Same stacking as painting: positioned boxes (z >= 0) are tested first, from the topmost, then the in-flow content. */
+struct hctx { int px, py, npool; struct pend pool[PPOOL]; };
+
+static const struct b_box *hit_ctx(struct hctx *h, const struct b_box *b, int ox, int oy, int depth, const struct ntos_rect *clip, int *ax_out, int *ay_out);
+
+static const struct b_box *hit_rec(struct hctx *h, const struct b_box *b, int ox, int oy, int depth, const struct ntos_rect *clip, int *ax_out, int *ay_out)
 {
+    int px = h->px, py = h->py;
     int ax = ox + b->x, ay = oy + b->y;
     int inside = px >= ax && py >= ay && px < ax + b->w && py < ay + b->h;
     if (b->kind == BK_TEXT || b->kind == BK_IMG || b->kind == BK_MARKER) {
@@ -376,24 +441,32 @@ static const struct b_box *hit_rec(const struct b_box *b, int ox, int oy, int px
     }
     if (depth > PDEPTH) return 0;
     int cx = ax, cy = ay;
+    struct ntos_rect sub = *clip;
     if (b->kind == BK_BLOCK) {
         cx = ax + b->bor[3] + b->pad[3]; cy = ay + b->bor[0] + b->pad[0];
         const struct b_style *s = b->style;
-        if (s && (s->overflow_x != K_visible || s->overflow_y != K_visible) && !inside) return 0;
+        if (s && (s->overflow_x != K_visible || s->overflow_y != K_visible)) {
+            if (!inside) return 0;
+            struct ntos_rect pr = { ax + b->bor[3], ay + b->bor[0], b->w - b->bor[3] - b->bor[1], b->h - b->bor[0] - b->bor[2] };
+            if (!ntos_rect_intersect(&pr, clip, &sub)) return 0;
+        }
     }
-    const struct b_box *kids[1];
-    (void)kids;
     /* later siblings paint on top: scan floats then the rest, each from the last child backwards. Singly linked list, so
-     * remember the best (last) hit while scanning forwards. */
+     * remember the best (last) hit while scanning forwards. Positioned boxes wait for the end of the stacking context. */
     const struct b_box *best = 0;
     int bx = 0, by = 0;
     static const int order[4] = { 3, 2, 1, 0 };                  /* topmost paint class first */
     for (int pass = 0; pass < 4 && !best; pass++) {
         for (const struct b_box *c = b->first; c; c = c->next) {
             if (paint_class(c) != order[pass]) continue;
+            if (order[pass] == 3 && h->npool < PPOOL) {
+                struct pend *e = &h->pool[h->npool++];
+                e->b = c; e->ox = cx; e->oy = cy; e->depth = depth + 1; e->z = c->style ? c->style->z_index : 0; e->clip = sub;
+                continue;
+            }
             int tx, ty;
-            const struct b_box *h = hit_rec(c, cx, cy, px, py, depth + 1, &tx, &ty);
-            if (h) { best = h; bx = tx; by = ty; }
+            const struct b_box *r = hit_rec(h, c, cx, cy, depth + 1, &sub, &tx, &ty);
+            if (r) { best = r; bx = tx; by = ty; }
         }
     }
     if (best) { *ax_out = bx; *ay_out = by; return best; }
@@ -401,16 +474,43 @@ static const struct b_box *hit_rec(const struct b_box *b, int ox, int oy, int px
     return 0;
 }
 
+static const struct b_box *hit_ctx(struct hctx *h, const struct b_box *b, int ox, int oy, int depth, const struct ntos_rect *clip, int *ax_out, int *ay_out)
+{
+    int base = h->npool;
+    int ax = 0, ay = 0;
+    const struct b_box *inflow = hit_rec(h, b, ox, oy, depth, clip, &ax, &ay);
+    int top = h->npool;
+    for (int i = base + 1; i < top; i++) {                                       /* same order as painting */
+        struct pend t = h->pool[i];
+        int j = i - 1;
+        while (j >= base && h->pool[j].z > t.z) { h->pool[j + 1] = h->pool[j]; j--; }
+        h->pool[j + 1] = t;
+    }
+    const struct b_box *r = 0;
+    for (int i = top - 1; i >= base && !r; i--) {                                /* topmost first */
+        struct pend e = h->pool[i];
+        if (h->px < e.clip.x || h->py < e.clip.y || h->px >= e.clip.x + e.clip.w || h->py >= e.clip.y + e.clip.h) continue;
+        r = hit_ctx(h, e.b, e.ox, e.oy, e.depth, &e.clip, ax_out, ay_out);
+    }
+    h->npool = base;
+    if (r) return r;
+    *ax_out = ax; *ay_out = ay;
+    return inflow;
+}
+
 int b_hit_test(const struct b_layout *L, int px, int py, struct b_hit *out)
 {
     memset(out, 0, sizeof *out);
     if (!L->root) return 0;
     int ax = 0, ay = 0;
-    const struct b_box *h = hit_rec(L->root, 0, 0, px, py, 0, &ax, &ay);
-    if (!h) return 0;
-    out->box = h;
-    out->link = h->link;
-    if (h->kind == BK_TEXT) { out->pos.box = h; out->pos.off = offset_at(h, px - ax); }
+    struct hctx h;
+    h.px = px; h.py = py; h.npool = 0;
+    struct ntos_rect all = { -1000000, -1000000, 2000000, 2000000 };
+    const struct b_box *hb = hit_ctx(&h, L->root, 0, 0, 0, &all, &ax, &ay);
+    if (!hb) return 0;
+    out->box = hb;
+    out->link = hb->link;
+    if (hb->kind == BK_TEXT) { out->pos.box = hb; out->pos.off = offset_at(hb, px - ax); }
     return 1;
 }
 
@@ -542,7 +642,7 @@ static void ctl_rec(const struct b_box *b, int ox, int oy, int depth, struct b_c
 {
     int ax = ox + b->x, ay = oy + b->y;
     int cx = b->kind == BK_BLOCK ? ax + b->bor[3] + b->pad[3] : ax, cy = b->kind == BK_BLOCK ? ay + b->bor[0] + b->pad[0] : ay;
-    if (b->kind == BK_BLOCK && b->node && (b->node->tag == B_T_input || b->node->tag == B_T_textarea || b->node->tag == B_T_select || b->node->tag == B_T_button) && *n < max) {
+    if (b->kind == BK_BLOCK && b->node && (b->node->tag == B_T_input || b->node->tag == B_T_textarea || b->node->tag == B_T_select || b->node->tag == B_T_button || b->node->tag == B_T_summary) && *n < max) {
         struct b_ctlbox *c = &out[(*n)++];
         c->node = b->node; c->style = b->style;
         c->x = ax; c->y = ay; c->w = b->w; c->h = b->h;
@@ -569,8 +669,9 @@ static void box_origin(const struct b_box *b, int *x, int *y)
     *x = ax; *y = ay;
 }
 
-/* Innermost (smallest) scroller whose box contains the point and passes `ok`. */
-static struct b_scroller *scroller_at(struct b_layout *L, int px, int py, int dy, int bar_only)
+/* Innermost (smallest) scroller whose box contains the point, passing the test: which = 0 any, 1 able to move by (dx, dy),
+ * 2 under a bar (the point decides which one). */
+static struct b_scroller *scroller_at(struct b_layout *L, int px, int py, int which, int dx, int dy)
 {
     struct b_scroller *best = 0;
     long best_area = 0;
@@ -579,11 +680,15 @@ static struct b_scroller *scroller_at(struct b_layout *L, int px, int py, int dy
         box_origin(s->box, &ax, &ay);
         const struct b_box *b = s->box;
         if (px < ax || py < ay || px >= ax + b->w || py >= ay + b->h) continue;
-        if (bar_only) {
-            if (px < ax + b->w - b->bor[1] - SCR_W || px >= ax + b->w - b->bor[1]) continue;
-        } else {
-            int mx = s->content_h - s->view_h;
-            if ((dy > 0 && s->scroll >= mx) || (dy < 0 && s->scroll <= 0) || !dy) continue;
+        if (which == 1) {
+            int my = s->content_h - s->view_h, mx = s->content_w - s->view_w;
+            int oky = (dy > 0 && s->scroll < my) || (dy < 0 && s->scroll > 0);
+            int okx = (dx > 0 && s->scroll_x < mx) || (dx < 0 && s->scroll_x > 0);
+            if (!oky && !okx) continue;
+        } else if (which == 2) {
+            int onv = can_y(s) && px >= ax + b->w - b->bor[1] - SCR_W && px < ax + b->w - b->bor[1];
+            int onh = can_x(s) && py >= ay + b->h - b->bor[2] - SCR_W && py < ay + b->h - b->bor[2];
+            if (!onv && !onh) continue;
         }
         long area = (long)b->w * b->h;
         if (!best || area < best_area) { best = s; best_area = area; }
@@ -591,32 +696,44 @@ static struct b_scroller *scroller_at(struct b_layout *L, int px, int py, int dy
     return best;
 }
 
-int b_scroll_wheel(struct b_layout *L, int px, int py, int dy)
+struct b_scroller *b_scroller_at(struct b_layout *L, int px, int py) { return scroller_at(L, px, py, 0, 0, 0); }
+
+int b_scroll_wheel(struct b_layout *L, int px, int py, int dx, int dy)
 {
-    struct b_scroller *s = scroller_at(L, px, py, dy, 0);
-    return s ? b_scroller_set(s, s->scroll + dy) : 0;
+    struct b_scroller *s = scroller_at(L, px, py, 1, dx, dy);
+    return s ? b_scroller_move(s, dx, dy) : 0;
 }
 
 int b_scroll_press(struct b_layout *L, int px, int py, struct b_sdrag *d)
 {
-    struct b_scroller *s = scroller_at(L, px, py, 0, 1);
+    struct b_scroller *s = scroller_at(L, px, py, 2, 0, 0);
     if (!s) return 0;
-    int ax, ay, ty, th;
+    int ax, ay, t0, tl;
     struct ntos_rect tr;
     box_origin(s->box, &ax, &ay);
-    scroll_geom(s, ax, ay, &tr, &ty, &th);
-    if (py >= ty && py < ty + th) { d->s = s; d->grab = py - ty; return 1; }
-    b_scroller_set(s, s->scroll + (py < ty ? -1 : 1) * (s->view_h * 9 / 10));
-    return 2;
+    for (int axis = 0; axis < 2; axis++) {
+        if (axis == 0 ? !can_y(s) : !can_x(s)) continue;
+        scroll_geom(s, ax, ay, axis, &tr, &t0, &tl);
+        if (px < tr.x || py < tr.y || px >= tr.x + tr.w || py >= tr.y + tr.h) continue;
+        int c = axis == 0 ? py : px;
+        if (c >= t0 && c < t0 + tl) { d->s = s; d->axis = axis; d->grab = c - t0; return 1; }
+        int step = (axis == 0 ? s->view_h : s->view_w) * 9 / 10 * (c < t0 ? -1 : 1);
+        if (axis == 0) b_scroller_set(s, s->scroll + step); else b_scroller_setx(s, s->scroll_x + step);
+        return 2;
+    }
+    return 0;
 }
 
-void b_scroll_drag(const struct b_sdrag *d, int py)
+void b_scroll_drag(const struct b_sdrag *d, int px, int py)
 {
     struct b_scroller *s = d->s;
-    int ax, ay, ty, th;
+    int ax, ay, t0, tl;
     struct ntos_rect tr;
     box_origin(s->box, &ax, &ay);
-    scroll_geom(s, ax, ay, &tr, &ty, &th);
-    int range = s->view_h - th, mx = s->content_h - s->view_h;
-    if (range > 0) b_scroller_set(s, (int)((long)(py - d->grab - tr.y) * mx / range));
+    scroll_geom(s, ax, ay, d->axis, &tr, &t0, &tl);
+    int c = d->axis == 0 ? py : px, track = d->axis == 0 ? tr.h : tr.w, start = d->axis == 0 ? tr.y : tr.x;
+    int range = track - tl, mx = d->axis == 0 ? s->content_h - s->view_h : s->content_w - s->view_w;
+    if (range <= 0) return;
+    int v = (int)((long)(c - d->grab - start) * mx / range);
+    if (d->axis == 0) b_scroller_set(s, v); else b_scroller_setx(s, v);
 }

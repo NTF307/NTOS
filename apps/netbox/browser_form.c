@@ -29,6 +29,7 @@ struct bf {
     int drag;                               /* a text field is being dragged in */
     const struct b_node *popup;             /* open <select> */
     int popup_hot, popup_top;
+    char find[24]; int find_n; uint64_t find_at;   /* type-to-find in the open popup */
 };
 
 static struct bf *BF(const struct app *a) { return B(a)->bf; }
@@ -98,7 +99,7 @@ static struct field *get_field(struct app *a, const struct b_node *n)
     if (fl) return fl;
     if (f->nf >= MAXCTL) return 0;
     int kind = b_ctl_kind(n);
-    if (kind == B_CK_NONE || kind == B_CK_HIDDEN || kind == B_CK_OTHER) return 0;
+    if (kind == B_CK_NONE || kind == B_CK_HIDDEN || kind == B_CK_OTHER || kind == B_CK_SUMMARY) return 0;
     fl = &f->f[f->nf++];
     memset(fl, 0, sizeof *fl);
     fl->node = n; fl->kind = (uint8_t)kind;
@@ -342,6 +343,16 @@ static void popup_open(struct app *a, const struct b_node *sel)
     app_invalidate(a);
 }
 
+static void popup_scroll(struct app *a, int d)                    /* wheel: moves the window of rows, not the highlight */
+{
+    struct bf *f = BF(a);
+    const struct b_node *o[MAXOPT];
+    int n = options_of(f->popup, o, MAXOPT), t = f->popup_top + d;
+    int mx = n > POP_ROWS ? n - POP_ROWS : 0;
+    f->popup_top = t < 0 ? 0 : t > mx ? mx : t;
+    app_invalidate(a);
+}
+
 static void popup_move(struct app *a, int d)
 {
     struct bf *f = BF(a);
@@ -357,6 +368,34 @@ static void popup_move(struct app *a, int d)
 }
 
 /* ---- painting ------------------------------------------------------------------------------------------------------ */
+/* Type-to-find: letters typed within a second of each other form a prefix; a single repeated letter cycles through its matches. */
+static void popup_find(struct app *a, uint32_t cp)
+{
+    struct bf *f = BF(a);
+    const struct b_node *o[MAXOPT];
+    int n = options_of(f->popup, o, MAXOPT);
+    if (!n || cp < 0x20 || cp > 0x7E) return;
+    if (a->now - f->find_at > 1000) f->find_n = 0;
+    f->find_at = a->now;
+    if (f->find_n < (int)sizeof f->find - 1) f->find[f->find_n++] = (char)cp;
+    int same = 1;
+    for (int i = 1; i < f->find_n; i++) if (f->find[i] != f->find[0]) same = 0;
+    int len = same ? 1 : f->find_n, start = same && f->find_n > 1 ? f->popup_hot + 1 : (f->find_n == 1 ? f->popup_hot + 1 : f->popup_hot);
+    for (int k = 0; k < n; k++) {
+        int i = (start + k) % n;
+        char lab[256];
+        option_label(o[i], lab, sizeof lab);
+        int ok = 1;
+        for (int j = 0; j < len && ok; j++) {
+            char c = lab[j], q = f->find[j];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (q >= 'A' && q <= 'Z') q = (char)(q + 32);
+            ok = c && c == q;
+        }
+        if (ok && !b_attr(o[i], "disabled")) { popup_move(a, i - f->popup_hot); return; }
+    }
+}
+
 static int code_points(const char *s, size_t n)
 {
     int k = 0;
@@ -403,6 +442,7 @@ void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, co
         int kind = b_ctl_kind(c->node), focused = b->focus == F_CTL && f->cur == c->node && !a->nov;
         struct ntos_rect r = ntos_rect_make(ox + c->cx, oy + c->cy, c->cw, c->ch), br_ = ntos_rect_make(ox + c->x, oy + c->y, c->w, c->h);
         const struct ntos_font *fnt = c->style ? b_style_font(c->style) : ntos_font_get(NTOS_FONT_UI);
+        if (kind == B_CK_SUMMARY) { if (focused) ntos_rect_outline(gc, &br_, th->accent); continue; }
         struct field *fl = (kind == B_CK_HIDDEN || is_button(kind)) ? 0 : get_field(a, c->node);
         int dis = b_ctl_disabled(c->node);
         if (fl && is_text(kind) && kind != B_CK_PASSWORD) {
@@ -455,9 +495,14 @@ void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, co
         const struct ntos_font *fui = ntos_font_get(NTOS_FONT_UI);
         ntos_fill_rect(gc, &pop, th->surface);
         ntos_rect_outline(gc, &pop, th->border);
+        if (n > rows) {                                             /* scroll thumb along the right edge */
+            int th_h = (pop.h - 4) * rows / n, ty = pop.y + 2 + (pop.h - 4 - th_h) * f->popup_top / (n - rows);
+            struct ntos_rect tb = ntos_rect_make(pop.x + pop.w - 6, ty, 4, th_h < 6 ? 6 : th_h);
+            ntos_fill_rect(gc, &tb, th->text_dim);
+        }
         for (int k = 0; k < rows && f->popup_top + k < n; k++) {
             int idx = f->popup_top + k;
-            struct ntos_rect rr = ntos_rect_make(pop.x + 2, pop.y + 2 + k * row_h(), pop.w - 4, row_h());
+            struct ntos_rect rr = ntos_rect_make(pop.x + 2, pop.y + 2 + k * row_h(), pop.w - (n > rows ? 10 : 4), row_h());
             char lab[256];
             if (idx == f->popup_hot) ntos_fill_rect(gc, &rr, th->accent_soft);
             option_label(o[idx], lab, sizeof lab);
@@ -499,7 +544,7 @@ int bf_mouse(struct app *a, const struct ntos_event *e)
         struct ntos_rect pop = popup_rect(a, &rows);
         int inside = ntos_rect_contains(&pop, e->x, e->y);
         if (e->type == NTOS_EV_MOUSE_MOVE) {
-            if (inside) { int row = f->popup_top + (e->y - pop.y - 2) / row_h(); if (row != f->popup_hot) { f->popup_hot = row; app_invalidate(a); } }
+            if (inside) { int row = f->popup_top + (e->y - pop.y - 2) / row_h(); if (row >= 0 && row != f->popup_hot) { f->popup_hot = row; app_invalidate(a); } }
             return inside;
         }
         if (e->type == NTOS_EV_MOUSE_DOWN && e->button == 1) {
@@ -508,7 +553,7 @@ int bf_mouse(struct app *a, const struct ntos_event *e)
             return 1;
         }
         if (e->type == NTOS_EV_MOUSE_UP) return inside;
-        if (e->type == NTOS_EV_MOUSE_WHEEL && inside) { popup_move(a, e->wheel > 0 ? -1 : 1); return 1; }
+        if (e->type == NTOS_EV_MOUSE_WHEEL && inside) { popup_scroll(a, e->wheel > 0 ? -3 : 3); return 1; }
         return 0;
     }
     int i = hit(a, e);
@@ -548,6 +593,7 @@ int bf_mouse(struct app *a, const struct ntos_event *e)
     }
     const struct b_node *n = f->cb[i].node;
     int kind = b_ctl_kind(n);
+    if (kind == B_CK_SUMMARY) { focus_node(a, n); return 0; }     /* the page handler toggles it on release; Tab continues from here */
     if (b_ctl_disabled(n)) return 1;
     if (kind == B_CK_HIDDEN || kind == B_CK_OTHER || kind == B_CK_NONE) return 1;
     focus_node(a, n);
@@ -614,11 +660,20 @@ int bf_key(struct app *a, const struct ntos_event *e)
     if (f->popup) {
         if (e->key == KEY_DOWN) popup_move(a, 1);
         else if (e->key == KEY_UP) popup_move(a, -1);
-        else if (enter || space) popup_choose(a, f->popup_hot);
+        else if (e->key == KEY_PGDN) popup_move(a, POP_ROWS - 1);
+        else if (e->key == KEY_PGUP) popup_move(a, -(POP_ROWS - 1));
+        else if (e->key == KEY_HOME) popup_move(a, -MAXOPT);
+        else if (e->key == KEY_END) popup_move(a, MAXOPT);
+        else if (enter || (space && a->now - f->find_at > 1000)) popup_choose(a, f->popup_hot);
         else if (e->key == KEY_ESC) { f->popup = 0; app_invalidate(a); }
+        else if (!ctrl && !alt && e->codepoint >= 0x20) popup_find(a, e->codepoint);
         return 1;
     }
     if (e->key == KEY_ESC) { bf_blur(a); return 1; }
+    if (kind == B_CK_SUMMARY) {
+        if ((enter || space) && br_backend->toggle) { b->sum_id = f->cur->id; br_backend->toggle(br_backend->ctx, f->cur->id, b->view_w, b->view_h); return 1; }
+        return 0;
+    }
     if (b_ctl_disabled(f->cur)) return 1;
     if (fl && is_text(kind)) {
         if (enter && kind != B_CK_AREA) { submit(a, b_form_owner(f->cur), 0); return 1; }

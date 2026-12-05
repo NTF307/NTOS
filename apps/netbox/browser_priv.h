@@ -44,6 +44,8 @@ struct br {
     const struct b_node *down_link, *hover_link;
     int sb_drag, sb_grab;
     int in_drag;                            /* dragging the bar of an inner overflow box */
+    uint32_t sum_id, down_sum;              /* <summary> node id last clicked (Enter toggles it) / under the mouse button */
+    struct b_scroller *kb_sc;               /* the inner scroll box the keys scroll: the one last clicked in, or NULL = the page */
     struct b_sdrag in_sd;
     int find_open, find_count, find_ver;
     char find_text[128];
@@ -52,6 +54,7 @@ struct br {
     struct bf *bf;                          /* live state of the page's form controls */
     char home[URL_MAX];                     /* start page (Alt+Home) */
     char warn[160];                         /* a form-submission warning kept in the status line until the next navigation */
+    int dl_on, dl_logged; unsigned long dl_got, dl_total;   /* a download is running (status line shows a bar and Cancel) */
     int post_note;                          /* the next page is a GET reload of a POST result: say so */
 };
 #define B(a) ((struct br *)(a)->state)
@@ -91,6 +94,8 @@ void bm_paint_button(struct app *a, struct ntos_gc *gc, const struct ntos_theme 
 void bm_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
 int  bm_mouse(struct app *a, const struct ntos_event *e);
 int  bm_key(struct app *a, const struct ntos_event *e);
+void bm_start_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);   /* bookmarks on the empty start page */
+int  bm_start_mouse(struct app *a, const struct ntos_event *e, const struct ntos_rect *pr);
 
 void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);
 int  bf_mouse(struct app *a, const struct ntos_event *e);        /* 1 = consumed */

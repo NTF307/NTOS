@@ -63,8 +63,8 @@ static void clear_selection(struct br *b)
 static void drop_page(struct app *a)
 {
     struct br *b = B(a);
-    b->in_drag = 0;
-        if (b->lay) { b_layout_free(b->lay); br_backend->mem->free(br_backend->mem->ctx, b->lay); b->lay = 0; }
+    b->in_drag = 0; b->kb_sc = 0;
+    if (b->lay) { b_layout_free(b->lay); br_backend->mem->free(br_backend->mem->ctx, b->lay); b->lay = 0; }
     if (b->pg) { b_page_unref(b->pg); b->pg = 0; }
     clear_selection(b);
     b->hover_link = b->down_link = 0;
@@ -243,9 +243,10 @@ static void take_event(struct app *a, struct br_event *ev)
         return;
     }
     int new_doc = !b->pg || b->pg != ev->pg;
+    if (new_doc) b->sum_id = b->down_sum = 0;
     struct b_layout *old_lay = b->lay;
     struct b_page *old_pg = b->pg;
-    b->in_drag = 0;                                                 /* its scroll box dies with the old layout */
+    b->in_drag = 0; b->kb_sc = 0;                                   /* its scroll box dies with the old layout */
     b->lay = ev->lay; b->pg = ev->pg;                               /* takes over the event's reference */
     if (old_lay) { b_layout_free(old_lay); m->free(m->ctx, old_lay); }
     if (old_pg) b_page_unref(old_pg);
@@ -341,6 +342,8 @@ static int img_pixels(void *u, const struct b_node *n, const uint32_t **px, int 
     *px = p->px; *w = p->w; *h = p->h; *stride = p->w;
     return 1;
 }
+
+static struct ntos_rect r_dl_cancel(const struct app *a) { return ntos_rect_make(a->content.w - 78, a->content.h - STATUS_H + 2, 70, STATUS_H - 4); }
 
 static void centered(struct ntos_gc *gc, const struct ntos_rect *r, int dy, const struct ntos_font *f, const char *s, uint32_t col)
 {
@@ -445,8 +448,10 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         } else if (b->loading) {
             centered(gc, &pr, -8, fui, "Loading...", th->text_dim);
         } else {
-            centered(gc, &pr, -26, fh, "NTOS Browser", th->text);
-            centered(gc, &pr, 4, fui, "Type an address above and press Enter.", th->text_dim);
+            struct ntos_rect top = ntos_rect_make(pr.x, pr.y, pr.w, 0);
+            centered(gc, &top, 18, fh, "NTOS Browser", th->text);
+            centered(gc, &top, 48, fui, "Type an address above and press Enter.", th->text_dim);
+            bm_start_paint(a, gc, th, &pr);
         }
     }
     ntos_gc_restore_clip(gc, old);
@@ -458,7 +463,21 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     const char *st = b->hover_url[0] ? b->hover_url : b->status;
     struct ntos_rect sc = ntos_rect_inset(sr, 0);
     struct ntos_rect sold = ntos_gc_push_clip(gc, &sc);
-    ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, sr.w - 20, th->text_dim);
+    int stw = sr.w - 20;
+    if (b->dl_on) {                                                 /* download: "NN%" bar and a Cancel button at the right */
+        struct ntos_rect cb = r_dl_cancel(a), bar = ntos_rect_make(cb.x - 150, sr.y + 7, 140, STATUS_H - 14);
+        int pct = b->dl_total ? (int)(b->dl_got >= b->dl_total ? 100 : b->dl_got * 100 / b->dl_total) : -1;
+        char t[48];
+        if (pct >= 0) snprintf(t, sizeof t, "Downloading %d%% (%lu KB)", pct, b->dl_got >> 10);
+        else snprintf(t, sizeof t, "Downloading %lu KB", b->dl_got >> 10);
+        ntos_rect_outline(gc, &bar, th->border);
+        struct ntos_rect fl = ntos_rect_make(bar.x + 1, bar.y + 1, pct >= 0 ? (bar.w - 2) * pct / 100 : 0, bar.h - 2);
+        if (fl.w > 0) ntos_fill_rect(gc, &fl, th->accent);
+        app_button(a, gc, th, &cb, "Cancel", 0);
+        stw = bar.x - 20;
+        st = t;
+    }
+    ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, stw, th->text_dim);
     ntos_gc_restore_clip(gc, sold);
     bm_paint(a, gc, th);
 }
@@ -504,11 +523,13 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
     struct br *b = B(a);
     struct ntos_rect pr = r_page(a, b), tr = r_track(&pr);
     int inside = ntos_rect_contains(&pr, e->x, e->y);
+    if (!b->lay && !b->loading && !b->have_err && bm_start_mouse(a, e, &pr)) return 1;
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (!inside) return 0;
         if (b->lay && e->x < pr.x + pr.w - SB_W) {                               /* an inner scroll box under the pointer takes it first */
             b_layout_scroll(b->lay, 0, b->scroll);
-            if (b_scroll_wheel(b->lay, e->x - pr.x, e->y - pr.y + b->scroll, -e->wheel * LINE_STEP)) { app_invalidate(a); return 1; }
+            int wd = -e->wheel * LINE_STEP, horiz = (e->mods & NTOS_MOD_SHIFT) != 0;                 /* shift + wheel scrolls sideways */
+            if (b_scroll_wheel(b->lay, e->x - pr.x, e->y - pr.y + b->scroll, horiz ? wd : 0, horiz ? 0 : wd)) { app_invalidate(a); return 1; }
         }
         set_scroll(b, b->scroll - e->wheel * LINE_STEP);
         b->anchor_on = b->restore_on = 0;
@@ -528,20 +549,25 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
             return 1;
         }
         if (!b->lay) return 1;
-        struct b_hit h;
+        struct b_hit h = { 0 };
         int px = e->x - pr.x, py = e->y - pr.y + b->scroll;
         b_layout_scroll(b->lay, 0, b->scroll);
+        b->kb_sc = b_scroller_at(b->lay, px, py);
         int sp = b_scroll_press(b->lay, px, py, &b->in_sd);
         if (sp) { b->in_drag = sp == 1; app_invalidate(a); return 1; }
         b->down_x = e->x; b->down_y = e->y; b->moved = 0;
         b->down_link = b_hit_test(b->lay, px, py, &h) ? h.link : 0;
+        b->down_sum = 0;
+        if (h.box && !b->down_link)                                              /* inside a <summary>: remember it for the click */
+            for (const struct b_node *n = h.box->node; n; n = n->parent)
+                if (n->tag == B_T_summary && n->parent && n->parent->tag == B_T_details) { b->down_sum = n->id; break; }
         struct b_pos p;
         if (b_nearest_pos(b->lay, px, py, &p)) { b->sel_a = b->sel_b = p; b->selecting = 1; }
         app_invalidate(a);
         return 1;
     }
     if (e->type == NTOS_EV_MOUSE_MOVE) {
-        if (b->in_drag && b->lay) { b_scroll_drag(&b->in_sd, e->y - pr.y + b->scroll); app_invalidate(a); return 1; }
+        if (b->in_drag && b->lay) { b_scroll_drag(&b->in_sd, e->x - pr.x, e->y - pr.y + b->scroll); app_invalidate(a); return 1; }
         if (b->sb_drag) {
             int ty, th_h;
             thumb(b, &tr, &ty, &th_h);
@@ -574,6 +600,8 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
                 const struct b_node *l = b->down_link;
                 b->down_link = 0;
                 if (l) follow_link(a, l);
+                else if (b->down_sum && br_backend->toggle) { b->sum_id = b->down_sum; br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); }
+                b->down_sum = 0;
             }
             app_invalidate(a);
             return 1;
@@ -588,6 +616,8 @@ static int event(struct app *a, const struct ntos_event *e)
     struct ntos_rect rb = r_back(), rf = r_fwd(), rr = r_reload(), ra = r_addr(a);
 
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == 1) {
+        struct ntos_rect dc = r_dl_cancel(a);
+        if (b->dl_on && ntos_rect_contains(&dc, e->x, e->y)) { br_backend->cancel(br_backend->ctx); return 1; }
         if (ntos_rect_contains(&rb, e->x, e->y)) { go_hist(a, -1); return 1; }
         if (ntos_rect_contains(&rf, e->x, e->y)) { go_hist(a, 1); return 1; }
         if (ntos_rect_contains(&rr, e->x, e->y)) {
@@ -672,9 +702,24 @@ static int event(struct app *a, const struct ntos_event *e)
     if (ctrl && (ch == 'c' || ch == 'C' || e->key == 0x06)) { copy_selection(a); return 1; }
     if (ctrl && (ch == 'a' || ch == 'A' || e->key == 0x04)) { select_all(b); app_invalidate(a); return 1; }
     if (e->key == KEY_ESC) {
-        if (b->loading) stop_load(a);
+        if (b->dl_on) br_backend->cancel(br_backend->ctx);
+        else if (b->loading) stop_load(a);
         else { clear_selection(b); app_invalidate(a); }
         return 1;
+    }
+    if (e->key == KEY_ENTER && b->sum_id && b->lay && br_backend->toggle) { br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); return 1; }
+    if (b->kb_sc && b->lay) {                                            /* the inner scroll box last clicked in gets the keys it can use */
+        struct b_scroller *sc = b->kb_sc;
+        int dx = 0, dy = 0;
+        if (e->key == KEY_DOWN) dy = LINE_STEP;
+        else if (e->key == KEY_UP) dy = -LINE_STEP;
+        else if (e->key == KEY_RIGHT) dx = LINE_STEP;
+        else if (e->key == KEY_LEFT) dx = -LINE_STEP;
+        else if (e->key == KEY_PGDN || (e->key == KEY_SPACE && !shift)) dy = sc->view_h - 20;
+        else if (e->key == KEY_PGUP || (e->key == KEY_SPACE && shift)) dy = -(sc->view_h - 20);
+        else if (e->key == KEY_HOME) dy = -sc->scroll;
+        else if (e->key == KEY_END) dy = sc->content_h;
+        if ((dx || dy) && b_scroller_move(sc, dx, dy)) { app_invalidate(a); return 1; }
     }
     int step = 0;
     if (e->key == KEY_DOWN) step = LINE_STEP;
@@ -700,6 +745,13 @@ static void tick(struct app *a, uint64_t now)
         b->req_w = b->view_w;
         br_backend->relayout(br_backend->ctx, b->view_w, b->view_h);
     }
+    if (br_backend->dl_progress) {                                      /* download progress: status line bar */
+        unsigned long g = 0, t = 0;
+        int on = br_backend->dl_progress(br_backend->ctx, &g, &t);
+        if (on != b->dl_on || g != b->dl_got || t != b->dl_total) { b->dl_on = on; b->dl_got = g; b->dl_total = t; app_invalidate(a); }
+        if (on && g && !b->dl_logged) { b->dl_logged = 1; log_msg("NTOS: browser download progress"); }
+        if (!on) b->dl_logged = 0;
+    }
     if (b->loading) a->wants_fast = 0;
 }
 
@@ -724,17 +776,18 @@ static int init(struct app *a, const char *arg)
     snprintf(b->home, sizeof b->home, "%s", "https://html.duckduckgo.com/html/");
     if (arg && !strncmp(arg, "--home=", 7)) {                       /* tests and kiosks: a different start page */
         char u[URL_MAX];
-        if (b_url_from_input(arg + 7, u, sizeof u) == 0) snprintf(b->home, sizeof b->home, "%s", u);
+        if (!strcmp(arg + 7, "bookmarks")) { b->home[0] = 0; b->focus = F_ADDR; }      /* no page at start: the bookmark list is the start page */
+        else if (b_url_from_input(arg + 7, u, sizeof u) == 0) snprintf(b->home, sizeof b->home, "%s", u);
         arg = 0;
     }
     if (arg && *arg) {
         char u[URL_MAX];
         if (b_url_from_input(arg, u, sizeof u) == 0) { start_nav(a, u, 1, -1); b->focus = F_PAGE; }
         else set_addr_text(a, arg);
-    } else {                                                         /* no address: the start page */
+    } else if (b->home[0]) {                                         /* no address: the start page */
         start_nav(a, b->home, 1, -1);
         b->focus = F_PAGE;
-    }
+    } else log_msg("NTOS: browser start page");                    /* no home page: the bookmark list is shown */
     return 0;
 }
 

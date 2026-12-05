@@ -38,6 +38,10 @@ struct br_backend {
     int  (*save)(void *ctx, const char *name, const char *buf, size_t len);
     /* Fetch url and store the body as a file in /disk (or /config). The outcome comes back as BRE_DOWNLOAD. May be NULL. */
     void (*download)(void *ctx, const char *url);
+    /* Open/close the <details> whose <summary> has document-order id `node` and lay the page out again (published like relayout). May be NULL. */
+    void (*toggle)(void *ctx, uint32_t node, int viewport_w, int viewport_h);
+    /* A download is in flight: returns 1 and the bytes received / expected (0 = unknown). May be NULL. */
+    int (*dl_progress)(void *ctx, unsigned long *got, unsigned long *total);
 };
 
 extern const struct br_backend *br_backend;

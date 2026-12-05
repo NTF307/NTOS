@@ -12,7 +12,7 @@
 #define B_FORM_BODY_MAX 16384
 #define B_FORM_URL_MAX 1024
 
-enum { B_CK_NONE = 0, B_CK_TEXT, B_CK_PASSWORD, B_CK_AREA, B_CK_CHECK, B_CK_RADIO, B_CK_SELECT, B_CK_SUBMIT, B_CK_RESET, B_CK_BUTTON, B_CK_HIDDEN, B_CK_OTHER };
+enum { B_CK_NONE = 0, B_CK_TEXT, B_CK_PASSWORD, B_CK_AREA, B_CK_CHECK, B_CK_RADIO, B_CK_SELECT, B_CK_SUBMIT, B_CK_RESET, B_CK_BUTTON, B_CK_HIDDEN, B_CK_OTHER, B_CK_SUMMARY };
 
 /* The kind of control an element is (B_CK_NONE for anything that is not a form control). Text kinds: text, search, email, url,
  * tel, number and anything unknown. */
