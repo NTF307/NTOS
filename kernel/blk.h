@@ -13,6 +13,7 @@ struct blkdev {
     uint8_t  ro;                        /* write protected / no write support */
     uint8_t  removable;
     uint8_t  pinned;                    /* a mounted volume points at this structure: the driver must not reuse it (blk_pin) */
+    uint8_t  panic_ok;                  /* write() is polled and takes no lock: usable with interrupts off after a panic */
     uint8_t  slow;                      /* about a second per write (floppy): /config is saved by a background thread */
     void    *drv;                       /* driver private */
     int  (*read)(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);          /* 0 = ok, <0 = error */
@@ -44,12 +45,17 @@ void *blk_dma_low(size_t size, paddr_t *phys);   /* contiguous, 64 KiB aligned, 
 
 /* kernel/diskfs.c: mounts the volume the system booted from at /disk (after blk_init and vfs_init) */
 int  usb_probing(void);                 /* kernel/usb/xhci.c: USB ports are still being enumerated for the first time */
+/* where a file of the boot volume lives on the device, if its clusters are consecutive (log=disk panic dump) */
+int  diskfs_boot_panic_ok(void);         /* the boot volume is writable and its driver supports panic-time writes */
+int  diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uint32_t *nsect);
+void logdisk_panic(void);               /* kernel/logdisk.c: called by the panic handler, interrupts off */
 void diskfs_mount_cdrom(void);          /* /cdrom: the first CD-ROM with an ISO 9660 disc, read only */
 void diskfs_mount_boot(void);
 void diskfs_persist_test(int do_sync); /* disktest=persist[-nosync] */
 void diskfs_config_test(void);        /* disktest=config: /config survives a reboot */
 void diskfs_cdtest(void);
 void diskfs_configq_test(void);       /* disktest=configq: /config saves queued when the power goes */
+void diskfs_mmcio_start(void);        /* disktest=mmcio: write + verify on a scratch SD card */
 void diskfs_usbio_start(void);        /* disktest=usbio: scratch USB stick I/O until it is unplugged */
 void diskfs_churn(void);               /* disktest=churn: never returns */
 void diskfs_selftest(void);            /* disktest=1: reads /disk files and logs their CRCs */

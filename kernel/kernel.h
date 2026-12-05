@@ -84,7 +84,7 @@ uint64_t pmm_ram_top(void);
 #define VM_USER   0x04
 #define VM_UC     0x08     /* uncached (MMIO)            */
 #define VM_WC     0x10     /* write-combining (framebuffer) */
-struct aspace { uint64_t cr3; ntos_spinlock lock; };
+struct aspace { uint64_t cr3; ntos_spinlock lock; uint64_t pages; /* user pages mapped (Task manager) */ };
 extern struct aspace kernel_as;
 extern uint64_t g_pt_flags_nx;
 struct vmm_boot { uint64_t cr3; };
@@ -226,6 +226,7 @@ struct cpu {
     struct thread *sleepers;
     volatile int need_resched;
     uint64_t ticks, flush_gen;
+    uint64_t idle_ticks;           /* ticks spent in the idle thread (Task manager: CPU use) */
     struct tss64 tss;
     uint64_t gdt[8];
     uint8_t *ist_stack[4];
@@ -284,6 +285,7 @@ struct ap_data { uint64_t cr3, stack, entry, arg; };
 void pci_init(void);
 struct ntos_dev_info;
 int  pci_dev_list(struct ntos_dev_info *out, int max);   /* SYS_DEV_LIST: PCI part */
+int  usb_dev_list(struct ntos_dev_info *out, int max);   /* SYS_DEV_LIST: USB part (kernel/usb/usb.c) */
 extern uint32_t g_pci_count;
 
 /* ---- user mode: see proc.h / vfs.h / input.h / console.h ---------------------------------- */

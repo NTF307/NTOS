@@ -31,6 +31,11 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 4 | (main) b20b18f | Volume/mute keys work everywhere (USB + PS/2 laptop keys), 5-button PS/2 mice, media key codes + back/forward buttons in include/ntos | mediakeys 1/1 (new), usbtest 10/0, keyboard/gui 7/0 | 964,608 |
 | 5 | (main) 846ec1f | **VMware SVGA II display driver**: resolution changes live in VMware and QEMU `-vga vmware` | display 9/9 (incl. 2 new vmware-svga cases), vmwaretest 6/6 (new real-VMware live switch) | 963,584 |
 | 6 | feat/persist (ntos-51) | Background saving for slow disks, **USB stick boot + storage**, `log=disk`, **NVMe**, **CD-ROM** (ISO9660 at /cdrom) | qemutest 112/0, usbtest 14/0, vmware 6/0, host 357/0, browser 957/0, fat 44/0, ntlz 76/0, iso 8/0 | 954,880 |
+| 7 | feat/settings2 (ntos-f1) | **Settings**: Date & time (time zones, internet time, set clock), Mouse page, Devices page, sound test, save status; all settings survive restarts | qemutest 113/0, usbtest 14/0, vmware 6/0, host 357/0 (apps 1040), browser 957/0, fat 44/0, ntlz 76/0, iso 8/0 | 940,032 |
+| 8 | feat/usbcore (ntos-e1) | **Shared USB core**: HID and USB storage are now class drivers on one USB layer (needed for USB audio and card readers) | qemutest 113/0, usbtest 14/0, vmware 6/0, host 357/0, browser 957/0, fat 44/0, ntlz 76/0, iso 8/0 | 939,520 |
+| 9 | feat/browser4 (ntos-e1) | **Browser forms**: text inputs, checkboxes, radio buttons, select, GET/POST submit, DuckDuckGo start page | qemutest 115/0, usbtest 14/0, vmware 6/0, host 357/0, browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 930,304 |
+| 10 | feat/accent (ntos-f1) | **Accent colours + wallpaper styles**, **your own picture as wallpaper**, summer time, USB devices in Settings, **Intel igb** and **vmxnet3** network drivers | qemutest 120/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 919,552 |
+| 11 | feat/persist (ntos-51) | **virtio-blk**, **SD card readers** (SDHCI), CD drives on AHCI, crash log saved to disk, USB stick unplug/replug, background saving on every disk | qemutest 143/0, usbtest 14/0, vmware 7/0, host 357/0 (apps 1087), browser 1007/0, fat 44/0, ntlz 76/0, iso 8/0 | 914,944 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -61,26 +66,83 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 12. **Settings work is merged in two steps.** Date & time, Mouse, Devices, Sound test and save status are done and
     tested, so they go to main first; accent colours + wallpaper (which touch the in-kernel window manager and every
     app's theme lookup) follow as a separate change, so a problem there cannot hold back the rest.
+13. **Accent colours change only the accent; the brand stays red.** Logo, wordmark, splash and the red "danger"
+    colour (delete/shut down) keep the brand colours, so NTOS still looks like NTOS and warnings still look like
+    warnings. In dark mode the desktop gradient takes a hint of the accent so a blue theme is not on a red desktop.
+14. **Wallpapers are drawn, not pictures.** Four styles drawn from the theme colours cost ~1 KB and follow light/dark
+    and the accent automatically; picture wallpapers (20-60 KB each) are an idea for the add-on disk.
+15. **One "theme code" carries dark + accent + wallpaper.** The compositor already broadcast light/dark to every
+    window; packing accent and wallpaper into the same value (and the spare screen_info field) made them live
+    everywhere with no new syscall and old programs keep working (bit 0 is still light/dark).
+16. **igb driver uses advanced descriptors.** QEMU's igb model only handles those, and they are the native format of
+    real I210/I211 chips too. The link state is read from the STATUS register on every interrupt because in MSI-X
+    mode the chip does not latch the link-change cause where the e1000 does.
+17. **mkfloppy learned long file names** (VFAT) so boot tests can put files like /config/desktop.conf on a test image;
+    only test images use it, the real floppy layout is unchanged.
+18. **vmxnet3 is tested in real VMware with a PCIe root port**, which VMware needs for that adapter. VMware accepted
+    the driver only after two details matched its checks: a declared guest type and 256-byte queue table entries.
+    The host's VMware NAT/DHCP stays off (owner's setting), so the VMware test checks activation only and DHCP
+    is checked in QEMU.
+19. **feat/persist goes back for a rebase** instead of me resolving it: its USB stick replug change touched the old MSC
+    code in xhci.c, which the USB core just moved to usb_msc.c. The storage author knows exactly what moved.
+20. **Summer time uses four built-in rules (EU, US, AU, NZ) instead of a tz database.** These four rules cover
+    almost every user in those regions and cost about 1 KB. A full database is ~400 KB and belongs on an add-on disk.
+    Each time zone in Settings has its rule. An old time.conf without `dst=` gets the obvious rule for its offset
+    (UTC+1/+2 → EU, US offsets → US, ...), so nobody's clock moves by an hour after updating.
+21. **USB devices are listed by the USB core itself.** It keeps a small registry (bind adds, unbind removes) instead
+    of each class driver reporting. That way devices with no driver also show up as "No driver", same as PCI.
+22. **Picture wallpapers are made once, by the apps, not by the desktop.** Settings / Image Viewer decode the picture
+    and shrink it to just cover the screen, then write raw pixels to /etc/wallpaper.bin (RAM). The desktop only reads
+    that file, so it needs no image decoders (it stays small) and a broken picture can never crash it. /etc is
+    lost at restart, so desktop.conf remembers the picture's path. At boot the desktop runs `imgview --wallpaper` to
+    make the file again. If the picture is gone, the desktop shows the gradient.
+23. **mkfloppy keeps lower-case names** by giving them a VFAT long name. A plain 8.3 entry showed up as WALL.BMP,
+    and NTOS file names are case-sensitive.
+24. **Screenshots are made by the desktop process, with a privileged screen-grab call.** Only the shell may read
+    the whole screen (a normal app could otherwise spy on other windows). The PNG encoder is our own ~3 KB one
+    (fixed Huffman + LZ77): flat UI colours compress 10-30x already. A dynamic-Huffman encoder would save ~20%
+    more for several KB of code, so it is an idea for later.
+25. **Task Manager counts CPU per process in the 1 ms scheduler tick** instead of timestamping each switch. It is
+    exact enough for a "last minute" view and costs one increment. Memory is user pages mapped per address space.
+    End task is refused for init and the desktop, so you cannot kill the session by accident.
+26. **I wrote EHCI myself (not e1)** so e1 can stay on USB audio and network. It plugs into e1's USB core with no
+    core changes. Full/low-speed devices on EHCI ports are handed to the companion controller. That is what real
+    hardware expects, and the UHCI/OHCI drivers (28) take them. A side effect: QEMU's UEFI test machine boots
+    from a stick on EHCI, so NTOS now also sees that stick as /disk on UEFI runs.
+27. **The compositor now clips each window's surface to its window.** The fuzz test found that a surface bigger than
+    its window painted outside it. Found while testing the new Start menu entry.
+
+28. **UHCI and OHCI too (USB 1.1), so every PC USB controller type works.** Old PCs (and every Intel/AMD chipset with
+    EHCI) put keyboards and mice on these companion controllers. Without them, a USB keyboard on a 2005-2010 PC
+    would not work at all in NTOS. Each driver is ~3 KB. Both plug into the same USB core as xHCI/EHCI. QEMU
+    quirk found while testing: its OHCI stops the whole controller if more than 32 OUT packets are queued in one
+    pass, so OHCI sends OUT data in 1 KB pieces. That costs nothing at USB 1.1 speed (~19 packets per frame).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
 | Page | What you can do | Saved in |
 |---|---|---|
-| Appearance | light / dark (accent colours + wallpaper: in progress) | /config/desktop.conf |
-| Date & time | 12/24 h clock, time zone, "PC clock keeps local time", internet time on/off, Sync now, Set date and time | desktop.conf, time.conf |
+| Appearance | light / dark, 7 accent colours, wallpaper: Shapes / Gradient / Plain / Fox / your own picture | /config/desktop.conf |
+| Date & time | 12/24 h clock, time zone with summer time (EU/US/AU/NZ), "PC clock keeps local time", internet time on/off, Sync now, Set date and time | desktop.conf, time.conf |
 | Keyboard | 9 layouts | keyboard.conf |
 | Mouse (new) | pointer speed 1-10, acceleration, left-handed, natural scrolling | mouse.conf |
 | Network | DHCP / manual address | network.conf |
 | Sound | master volume, Play test sound (new) | sound.conf |
 | Display | live resolution (QEMU, VMware) | display.conf |
 | Storage | RAM drives; where settings are saved, Save now (new) | - |
-| Devices (new) | hardware list with drivers, Save list to a file | - |
+| Devices (new) | PCI + USB devices (vendor, kind, speed) with drivers, disks; Save list to a file | - |
 | About | version, credits | - |
 
 Under the hood: new syscalls SYS_TIME_CONFIG, SYS_RTC_SET, SYS_INPUT_CONFIG, SYS_DEV_LIST; shell commands `date`
 (with `date set`), `timesync`, `mouse`, `devices`; libraries lib/prefs.c, lib/sntp.c, lib/devnames.c (all
 host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, test-sound checks), qemutest `sysconf`
 (mouse config, hardware clock set + read back, device list, boot-time internet time). Cost so far: ~14 KB of floppy.
+
+## In progress / waiting for review
+| Branch | What | Status |
+|---|---|---|
+| feat/shots + feat/uhci (ntos-f1) | **UHCI + OHCI USB 1.1 drivers** (10 new usbtest cases), **Screenshots** (PrtSc → PNG in /pictures), **Task Manager** (CPU, memory, processes, End task; `ps`/`kill`), **EHCI USB 2.0 driver**, window clipping fix | host 357/0 (apps 1122), qemutest shell/theme pass, usbtest 16/1 then fixed; full suite next. Floppy free 908,800 |
+| feat/browser5 (ntos-e1) | grid, calc(), positioning, bookmarks, back/forward buttons, downloads, error pages (host browser 1032/0, qemutest 114/0) | waiting for its merge of main |
 
 ## Added to IDEAS.md tonight
 (kept in docs/IDEAS.md; listed here for a quick look)
@@ -93,3 +155,5 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 - New Settings section: date & time, persistence of settings, devices page, sound test (done); accent + wallpaper
   (doing); DST rules, USB devices in the list, lock screen (ideas).
 - Audio test "3-stream mix" is flaky under heavy host load: make it tolerant (idea).
+- Accent colours + wallpaper styles (done), picture wallpapers (idea), igb driver (done), USB interrupt-driven
+  completion (idea), multi-LUN card readers (idea), host page renderer for the browser (idea).

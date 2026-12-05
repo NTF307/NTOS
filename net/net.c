@@ -332,6 +332,17 @@ void net_set_static(net_t *n, uint32_t ip, uint32_t mask, uint32_t gw, uint32_t 
     n->configured = n->ip != 0; n->from_dhcp = false;
     net_changed(n);
 }
+void net_set_dev(net_t *n, struct ntos_netdev *dev)
+{
+    n->dev = dev;
+    memset(n->arp, 0, sizeof n->arp);
+    for (int i = 0; i < NET_PENDING_PKTS; i++) n->pend[i].used = false;
+    n->ip = n->mask = n->gw = 0;
+    n->dns[0] = n->dns[1] = 0;
+    n->configured = false; n->from_dhcp = false; n->dhcp_state = 0;
+    net_changed(n);
+}
+
 void net_use_dhcp(net_t *n)
 {
     n->dhcp_state = 0;

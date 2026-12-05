@@ -33,9 +33,11 @@ static int net_started;
 int netdev_register(struct ntos_netdev *dev)
 {
     spin_lock(&netq.lock);
-    if (ndevs >= MAXDEV) { spin_unlock(&netq.lock); return -NTOS_ENOSPC; }
-    int idx = ndevs;
-    devs[ndevs++] = dev;
+    int idx = 0;
+    while (idx < ndevs && devs[idx]) idx++;                                  /* a slot freed by netdev_unregister, or the next one */
+    if (idx >= MAXDEV) { spin_unlock(&netq.lock); return -NTOS_ENOSPC; }
+    devs[idx] = dev;
+    if (idx == ndevs) ndevs++;
     spin_unlock(&netq.lock);
     dev->name[0] = 'e'; dev->name[1] = 't'; dev->name[2] = 'h'; dev->name[3] = (char)('0' + idx); dev->name[4] = 0;
     kprintf("NTOS: net: %s mac=%02x:%02x:%02x:%02x:%02x:%02x link=%s\n", dev->name, dev->mac[0], dev->mac[1], dev->mac[2],
@@ -51,6 +53,9 @@ void netdev_rx(struct ntos_netdev *dev, const void *frame, size_t len)
 {
     if (len == 0 || len > NTOS_ETH_FRAME_MAX + 4) { dev->rx_dropped++; return; }
     spin_lock(&netq.lock);
+    int reg = 0;
+    for (int i = 0; i < ndevs && !reg; i++) reg = devs[i] == dev;
+    if (!reg) { spin_unlock(&netq.lock); return; }                           /* unregistered (unplugged): ignore */
     if (dev != active || rx_head - rx_tail >= RXSLOTS) {
         if (dev == active) rx_overflow++;
         dev->rx_dropped++;
@@ -66,6 +71,10 @@ void netdev_rx(struct ntos_netdev *dev, const void *frame, size_t len)
     spin_unlock(&netq.lock);
 }
 
+/* What the stack is bound to while no NIC is usable (after the active one was unplugged): every frame is refused. */
+static int null_xmit(struct ntos_netdev *dev, const void *frame, size_t len) { (void)frame; (void)len; dev->tx_dropped++; return -NTOS_EAGAIN; }
+static const struct ntos_netdev_ops null_ops = { null_xmit, 0 };
+static struct ntos_netdev null_dev = { "none", { 0 }, NTOS_ETH_MTU, false, 0, &null_ops, 0, 0, 0, 0, 0, 0 };
 void netdev_link_changed(struct ntos_netdev *dev, bool up, uint32_t speed_mbps)
 {
     dev->link_up = up;
@@ -73,6 +82,24 @@ void netdev_link_changed(struct ntos_netdev *dev, bool up, uint32_t speed_mbps)
     spin_lock(&netq.lock);
     kick = 1;
     waitq_wake_one(&netq);
+    spin_unlock(&netq.lock);
+}
+
+void netdev_unregister(struct ntos_netdev *dev)
+{
+    mutex_lock(&net_mx);                          /* every call into the stack (rx, xmit, timers) runs under net_mx: none is in flight now */
+    spin_lock(&netq.lock);
+    for (int i = 0; i < ndevs; i++) if (devs[i] == dev) devs[i] = 0;
+    while (ndevs && !devs[ndevs - 1]) ndevs--;
+    int was_active = active == dev;
+    if (was_active) active = 0;                   /* netdev_rx ignores it from here on */
+    spin_unlock(&netq.lock);
+    if (was_active && stack) { net_set_dev(stack, &null_dev); announced = 0; }
+    mutex_unlock(&net_mx);
+    kprintf("NTOS: net: %s removed\n", dev->name);
+    spin_lock(&netq.lock);
+    kick = 1;
+    waitq_wake_one(&netq);                        /* the network thread picks the next NIC with link up */
     spin_unlock(&netq.lock);
 }
 
@@ -118,27 +145,33 @@ static void ip_str(char *o, uint32_t ip_be)
 static uint8_t tmpframe[NTOS_ETH_FRAME_MAX + 8];
 static struct ntos_net_config want_cfg;          /* SYS_NET_CONFIG: applied now, and to a stack created later */
 
+/* Bind the stack to the first NIC with link up: create it on first use, move it when the previous NIC was unplugged. */
 static void pick_device(void)
 {
-    if (stack) return;
+    if (stack && active) return;
     struct ntos_netdev *d = 0;
     spin_lock(&netq.lock);
-    for (int i = 0; i < ndevs && !d; i++) if (devs[i]->link_up) d = devs[i];
+    for (int i = 0; i < ndevs && !d; i++) if (devs[i] && devs[i]->link_up) d = devs[i];
     spin_unlock(&netq.lock);
     if (!d) return;
-    struct net_config cfg = { 0 };
-    net_t *n = net_create(&backend, d, &cfg);
-    if (!n) { kprintf("NTOS: net: out of memory creating the stack\n"); return; }
+    int moving = stack != 0;
+    if (!moving) {
+        struct net_config cfg = { 0 };
+        stack = net_create(&backend, d, &cfg);
+        if (!stack) { kprintf("NTOS: net: out of memory creating the stack\n"); return; }
+    } else {
+        net_set_dev(stack, d);
+        announced = 0;
+    }
     spin_lock(&netq.lock);
     active = d;
     spin_unlock(&netq.lock);
-    stack = n;
     if (want_cfg.mode == NTOS_NET_STATIC) {
         kprintf("NTOS: net: using %s, static address\n", d->name);
-        net_set_static(n, want_cfg.ip_be, want_cfg.mask_be, want_cfg.gateway_be, want_cfg.dns_be[0], want_cfg.dns_be[1]);
+        net_set_static(stack, want_cfg.ip_be, want_cfg.mask_be, want_cfg.gateway_be, want_cfg.dns_be[0], want_cfg.dns_be[1]);
     } else {
         kprintf("NTOS: net: using %s, starting DHCP\n", d->name);
-        net_up(n);
+        if (moving) net_use_dhcp(stack); else net_up(stack);
     }
 }
 

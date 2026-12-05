@@ -86,6 +86,7 @@ int vmm_map(struct aspace *as, uint64_t va, paddr_t pa, uint32_t flags)
 {
     uint64_t *e = walk(as, va, 1, 1);
     if (!e) return -NTOS_ENOMEM;
+    if (as != &kernel_as && !(*e & PTE_P)) __atomic_fetch_add(&as->pages, 1, __ATOMIC_RELAXED);
     *e = (pa & PTE_ADDR) | pte_flags(flags);
     if (!early && as->cr3 == read_cr3()) invlpg(va);
     return 0;
@@ -105,6 +106,7 @@ int vmm_unmap(struct aspace *as, uint64_t va)
     uint64_t *e = walk(as, va, 1, 0);
     if (!e || !(*e & PTE_P)) return -NTOS_ENOENT;
     *e = 0;
+    if (as != &kernel_as) __atomic_fetch_sub(&as->pages, 1, __ATOMIC_RELAXED);
     invlpg(va);
     return 0;
 }

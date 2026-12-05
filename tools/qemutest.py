@@ -45,6 +45,7 @@ import json
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -142,10 +143,23 @@ def machine_args(kind, img, smp, tmp, monitor_port=None, cpu=None, nic="e1000", 
             "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
             "-drive", f"if=none,id=nv,format=raw,file={img},snapshot={SNAPSHOT}",
             "-device", "nvme,serial=ntos0,drive=nv,bootindex=0"]
+    if kind in ("bios-virtio", "bios-virtio-legacy"):             # SeaBIOS booting from virtio-blk (modern, or legacy I/O-port only)
+        return base + ["-drive", f"if=none,id=vd,format=raw,file={img},snapshot={SNAPSHOT}",
+                       "-device", "virtio-blk-pci,drive=vd,bootindex=0" + (",disable-modern=on" if kind.endswith("legacy") else "")]
+    if kind == "uefi-virtio":
+        ovmf = toolchain.firmware("ovmf-code")
+        vars_copy = Path(tmp) / f"vars-{smp}-{time.time_ns()}.fd"
+        shutil.copyfile(Path(ovmf).with_name("edk2-i386-vars.fd"), vars_copy)
+        return base + [
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}",
+            "-drive", f"if=none,id=vd,format=raw,file={img},snapshot={SNAPSHOT}",
+            "-device", "virtio-blk-pci,drive=vd,bootindex=0"]
     raise ValueError(kind)
 
 
-DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme")   # ATA PIO, AHCI, USB stick on xHCI, NVMe: BIOS and UEFI
+DISK_KINDS = ("bios-hdd", "bios-q35", "uefi-sata", "bios-usb", "uefi-usb", "bios-nvme", "uefi-nvme",
+              "bios-virtio", "bios-virtio-legacy", "uefi-virtio")   # ATA PIO, AHCI, USB stick on xHCI, NVMe, virtio-blk (modern, legacy): BIOS and UEFI
 LAST_REASON = ""                                                 # why the last boot() stopped: done / exited / stalled / timeout
 
 
@@ -941,6 +955,7 @@ def check_restart(text):
 AUDIO_CARDS = {
     "intel-hda": ["-device", "intel-hda", "-device", "hda-output,audiodev=snd0"],
     "ac97": ["-device", "AC97,audiodev=snd0"],
+    "usb-audio": ["-device", "qemu-xhci,id=xhci", "-device", "usb-audio,bus=xhci.0,audiodev=snd0"],
 }
 
 
@@ -1090,7 +1105,7 @@ def check_netcfg(text):
     return True, "static 10.0.2.50 set live, ping 2/2 from it, back to DHCP 10.0.2.15"
 
 
-SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\ncat /sys/etc/version\n"
+SHELL_KEYS = "echo ntos-kbd-test\nls /sys/bin\nps\nkill 1\ncat /sys/etc/version\n"
 
 
 def check_shell(text):
@@ -1106,7 +1121,15 @@ def check_shell(text):
             return False, f"ls /sys/bin output lacks '{name}'"
     if not any(l.startswith("ntos 0.") for l in lines):
         return False, "cat /sys/etc/version output missing"
-    return True, "typed 3 commands via sendkey; echo, ls and cat output seen on serial"
+    ps = [l.split() for l in lines if re.match(r"^\d+ +\d+ +\d+ +\d+\.\d +\d+ +\S", l)]
+    names = {p[5] for p in ps if len(p) > 5}
+    if not {"idle", "init", "sh"} <= names:
+        return False, f"ps lacks idle/init/sh (saw {sorted(names)})"
+    if not any(p[5] == "sh" and int(p[4]) > 0 for p in ps if len(p) > 5):
+        return False, "ps shows no memory for sh"
+    if "kill 1: not allowed" not in lines:
+        return False, "kill 1 (init) was not refused"
+    return True, "typed 5 commands via sendkey; echo, ls, ps (idle/init/sh with memory), kill 1 refused, cat seen on serial"
 
 
 # Keyboard layouts: layout=<id> keylog=1 on the command line; the kernel logs every character it makes ("NTOS: keylog U+00FC key=2F").
@@ -1153,7 +1176,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,cdrom,nic,rtl8139,e1000e,virtio-net-pci,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1193,7 +1216,7 @@ def main():
                              a.verbose, f"{tag}-{smp}", cpu=cpu)
             ok, info = check_normal(text, source, smp, gui=True, hardening=bool(cpu))
             report(name, ok, info, text, err)
-        for nic in ("rtl8139", "e1000e", "virtio-net-pci"):       # e1000 is the default NIC of every run above
+        for nic in ("rtl8139", "e1000e", "virtio-net-pci", "igb", "vmxnet3"):       # e1000 is the default NIC of every run above
             if not (want("nic") or want(nic)) or (a.smp and a.smp != 2):
                 continue
             for kind, source in (("bios-floppy", "bios"), ("bios-q35", "bios")):
@@ -1315,7 +1338,7 @@ def main():
             iso.write_bytes(mkiso.make(files))
             cimg = Path(tmp) / "ntos-cdrom.img"
             with_cmdline(IMG, "disktest=cdrom", cimg)
-            for kind in ("bios-hdd",):                   # legacy IDE channel only (the q35 board has AHCI: no ATAPI there)
+            for kind in ("bios-hdd", "bios-q35"):         # legacy IDE (PIIX) and AHCI (ICH9): both ATAPI paths
                 text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
                                  extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
                 ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD mounted at /cdrom; 3 files (Rock Ridge name, nested dir, 300 kB) read back with the right size and CRC32"
@@ -1326,6 +1349,17 @@ def main():
                 if not ok and "NTOS: cdtest ok" not in text:
                     info = "no 'NTOS: cdtest ok' / no /cdrom mount"
                 report(f"cdrom {kind}", ok, info, text, err)
+        if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
+            scratch = Path(tmp) / "sd.img"
+            scratch.write_bytes(bytes(16 * 1024 * 1024))
+            cimg = Path(tmp) / "ntos-sdio.img"
+            with_cmdline(IMG, "disktest=mmcio", cimg)
+            for kind in ("bios-hdd", "uefi"):
+                text, err = boot(kind, cimg, 2, a.timeout or (180 if kind == "uefi" else 100), tmp,
+                                 lambda t: "NTOS: mmcio" in t or "PANIC" in t, a.verbose, f"sdcard-{kind}",
+                                 extra=["-drive", f"if=none,id=sd0,format=raw,file={scratch},snapshot=on", "-device", "sdhci-pci", "-device", "sd-card,drive=sd0"])
+                ok = "NTOS: mmcio ok mmc0 2048 sectors written and verified (32768 sectors on the device)" in text
+                report(f"sdcard {kind}", ok, "SD card initialised (SDHC, 16 MiB), 2048 sectors written and read back identical" if ok else "no 'mmcio ok' (card init or I/O failed)", text, err)
         if want("logdisk"):                      # log=disk: the boot log is written to /disk/LOG.TXT as it happens; the previous one is kept as LOG.OLD
             import fatcheck
             for kind in ("bios-hdd", "uefi-usb", "bios-floppy"):
@@ -1352,9 +1386,30 @@ def main():
                         f"and wrote a fresh LOG.TXT ({len(log2)} bytes)") if ok else \
                        f"missing in LOG.TXT: {miss1} | LOG.TXT {len(log1)} B, after boot 2: LOG.TXT {len(log2)} B LOG.OLD {len(old2)} B | fatcheck {errs1[:1]} {errs2[:1]}"
                 report(f"log=disk {kind}", ok, info, t1 + t2, e1 + e2)
+        if want("panicdump"):                    # log=disk + a kernel panic: the panic handler writes the log tail into /disk/PANIC.LOG
+            import fatcheck
+            for kind in ("bios-hdd", "bios-q35", "bios-nvme"):
+                pimg = Path(tmp) / f"ntos-pdump-{kind}.img"
+                with_cmdline(IMG, "log=disk latepanic=1", pimg)
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, pimg, 2, a.timeout or 120, tmp, lambda t: "system halted" in t and "panic log saved" in t or "panic dump write failed" in t,
+                                     a.verbose, f"pdump-{kind}")
+                    time.sleep(0.5)
+                    errs, tree, _ = fatcheck.check(pimg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+                pl = next((v for k, v in tree.items() if k.upper() == "PANIC.LOG"), b"").decode("utf-8", "replace")
+                lt = next((v for k, v in tree.items() if k.upper() == "LOG.TXT"), b"").decode("utf-8", "replace")
+                need = ["NTOS: PANIC: page fault", "stack trace:", "system halted"]
+                miss = [n for n in need if n not in pl]
+                ok = not errs and not miss
+                ok = bool(ok) and "armed" in text
+                info = (f"panic at boot: PANIC.LOG holds the last {len(pl.rstrip(chr(0)))} bytes of log incl. the register dump and 'system halted' (LOG.TXT has {len(lt)}); fatcheck clean") if ok else                        f"PANIC.LOG missing {miss} | armed={'armed' in text} | fatcheck {errs[:2]} | tail: {pl.rstrip(chr(0))[-120:]!r}"
+                report(f"panic dump {kind}", ok, info, text, err)
         if want("configq"):                      # /config saves still queued in the write-behind thread when the power goes
             import fatcheck
-            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", " persist-async")):
+            for kind, extra_cmd in (("bios-floppy", ""), ("bios-hdd", ""), ("bios-q35", ""), ("bios-nvme", "")):
                 cimg = Path(tmp) / f"ntos-configq-{kind}.img"
                 with_cmdline(IMG, "disktest=configq" + extra_cmd, cimg)
                 SNAPSHOT = "off"
@@ -1430,17 +1485,46 @@ def main():
                 m.type("mouse speed 7 left on natural on\ndate set 2030-01-02 03:04\ndate -u\ndevices\nmouse speed 11\n")
             text, err = boot("bios-floppy", sc_img, 2, a.timeout or 150, tmp,
                              lambda t: "FAIL" in t or "PANIC" in t or "speed must be" in t,
-                             a.verbose, "sysconf", script=(r"NTOS: timesync: (ok|failed|no network)", sc_script), cpu="max")
+                             a.verbose, "sysconf", script=(r"NTOS: timesync: (ok|failed|no network)", sc_script), cpu="max",
+                             extra=["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0"])
             ok = ("NTOS: input: mouse speed=7 accel=1 left-handed=1 natural-scroll=1" in text
                   and "NTOS: time: clock set to 2030-01-02 03:04:00 UTC" in text
                   and re.search(r"^2030-01-02 03:04:0\d UTC", text, re.M) is not None and "mouse: speed must be 1..10" in text
                   and re.search(r"8086:100e  class 02\.00\.00  Intel Ethernet controller  \[e1000\]", text) is not None
-                  and re.search(r"^  fd0  disk  1\.4 MB", text, re.M) is not None)
+                  and re.search(r"^  fd0  disk  1\.4 MB", text, re.M) is not None
+                  and re.search(r"usb port \d+  0627:0001  QEMU USB input device  .*\[hid\]", text) is not None)
             sync = re.search(r"NTOS: timesync: (.*)", text)
             info = ("mouse speed 7 + left-handed + natural scrolling applied; hardware clock set to 2030-01-02 03:04 and read back; "
-                    f"speed 11 refused; devices lists the e1000 NIC and fd0; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
+                    f"speed 11 refused; devices lists the e1000 NIC, the USB tablet and fd0; boot internet time: {sync.group(1) if sync else 'no line'}") if ok else \
                    f"log: {[l for l in text.splitlines() if 'input:' in l or 'time' in l or 'mouse' in l][-6:]}"
             report("sysconf (mouse, clock, internet time)", ok, info, text, err)
+        if want("theme"):                        # Settings > Appearance saved in /config/desktop.conf: applied at boot
+            th_img = Path(tmp) / "ntos-theme.img"
+            # time.conf as saved before summer time existed (no dst=): Paris gets the EU rule
+            # picture wallpaper: /etc/wallpaper.bin is RAM, so the desktop has imgview make it again from picture=
+            bw, bh = 64, 32
+            bmp = bytearray(b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + bw * bh * 3, 0, 0, 54, 40, bw, bh, 1, 24, 0,
+                                                bw * bh * 3, 0, 0, 0, 0))
+            for y in range(bh):
+                bmp += bytes((0, 0, 255)) * (bw // 2) + bytes((255, 0, 0)) * (bw // 2)
+            with_cmdline(IMG, "", th_img, {"CONFIG/desktop.conf": b"theme=dark\naccent=teal\nwallpaper=4\npicture=/config/wall.bmp\n",
+                                           "CONFIG/time.conf": b"tz=60\nntp=0\n", "CONFIG/wall.bmp": bytes(bmp)})
+            # then PrtSc: the desktop saves the screen as a PNG in /pictures
+            text, err = boot("bios-floppy", th_img, 2, a.timeout or 120, tmp,
+                             lambda t: "FAIL" in t or "PANIC" in t or "NTOS: screenshot" in t, a.verbose, "theme",
+                             script=(r"NTOS: desktop: picture wallpaper", lambda m: m.cmd("sendkey print", 0.5)))
+            shot = re.search(r"NTOS: screenshot /pictures/screenshot-\d{4}-\d\d-\d\d-\d{6}\.png (\d+)x(\d+) (\d+) bytes", text)
+            ok = (shot is not None and 1000 < int(shot.group(3)) < int(shot.group(1)) * int(shot.group(2))
+                  and "NTOS: desktop: theme dark accent=teal wallpaper=Picture" in text
+                  and "NTOS: wallpaper /config/wall.bmp: ok" in text and "NTOS: desktop: picture wallpaper 64x32" in text
+                  and "NTOS: time: zone UTC+1:00, summer time EU, hardware clock in UTC" in text)
+            line = re.search(r"NTOS: desktop: theme.*", text)
+            zone = re.search(r"NTOS: time: zone.*", text)
+            pic = re.search(r"NTOS: (desktop: picture wallpaper|wallpaper /config).*", text)
+            report("desktop.conf + time.conf at boot (theme, accent, picture wallpaper, summer time) + PrtSc screenshot", ok,
+                   f"{line.group(0) if line else 'no theme line'} | {pic.group(0) if pic else 'no picture line'} | "
+                   f"{shot.group(0)[6:] if shot else 'no screenshot line'} | "
+                   f"{zone.group(0) if zone else 'no zone line'}", text, err)
         if want("display"):                      # loaders: EDID preferred mode, res=WxH override, 1920x1200 cap keeping the aspect
             global VGA
             cases = [("bios-floppy", "VGA,edid=on,xres=1600,yres=900", None, (1600, 900), "EDID 1600x900"),
@@ -1772,6 +1856,9 @@ def main():
                 ("intel-hda", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("ac97", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
                 ("ac97", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "bios-floppy", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "uefi", "440", lambda w: analyze_wav(w, 440), "tone"),
+                ("usb-audio", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("intel-hda", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "bios-floppy", "mix", analyze_mix, "3-stream mix + resample"),
                 ("ac97", "uefi", "wav", lambda w: analyze_wav(w, 800), "WAV file (22.05 kHz mono)"),
@@ -1891,7 +1978,7 @@ def main():
                 time.sleep(0.3)
                 m.click()
                 time.sleep(1.0)
-                m.move_abs(94, 538)                                      # "Settings": two above Video Player
+                m.move_abs(94, 504)                                      # "Settings": three above Video Player (Task Manager between)
                 m.click()
                 time.sleep(2.0)
                 for k in ("down", "down", "right", "right"):             # Appearance > Date & time > Keyboard; US > UK > German

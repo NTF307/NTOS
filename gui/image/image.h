@@ -33,6 +33,11 @@ int ntos_image_info(const void *data, size_t len, struct ntos_image_info *info);
 int ntos_image_decode(const void *data, size_t len, uint32_t *out, int stride,
                       void *work, size_t work_size);
 
+/* PNG writer (pngenc.c): w x h ARGB pixels (row pitch `stride`) -> an RGB PNG in *out, allocated with re (n == 0
+ * frees; free it the same way). 0 or -NTOS_EINVAL / -NTOS_ENOMEM. */
+int ntos_png_encode(const uint32_t *px, int w, int h, int stride, void *(*re)(void *ctx, void *p, size_t n), void *ctx,
+                    uint8_t **out, size_t *out_len);
+
 /* per-format entry points (used by image.c) */
 int ntos_bmp_info(const uint8_t *d, size_t n, struct ntos_image_info *i);
 int ntos_bmp_decode(const uint8_t *d, size_t n, uint32_t *out, int stride);

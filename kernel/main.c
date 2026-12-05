@@ -95,12 +95,15 @@ static void kmain(void)
     logdisk_start();                                           /* log=disk: boot log to /disk/LOG.TXT */
     const char *dt = cmdline_get("disktest");
     if (dt && !strncmp(dt, "usbio", 5)) diskfs_usbio_start();
+    else if (dt && !strncmp(dt, "mmcio", 5)) diskfs_mmcio_start();
     else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
     else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
     else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();
     else if (dt && !strncmp(dt, "churn", 5)) diskfs_churn();
     else if (dt && !strncmp(dt, "persist", 7)) diskfs_persist_test(strcmp(dt, "persist-nosync") != 0);
     else if (cmdline_has("disktest")) diskfs_selftest();
+    const char *plate = cmdline_get("latepanic");          /* after the disks are up (log=disk panic dump test) */
+    if (plate) { sleep_ms(3000); panic_test(plate); }
     int gui = gfx_available() && !cmdline_has("console");
     if (!gui) console_init();                                  /* console=1 (or no framebuffer): text console + shell */
     if (input_init() == 0) kprintf("NTOS: input ok\n");

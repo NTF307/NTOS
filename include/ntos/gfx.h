@@ -59,9 +59,17 @@ enum {
     NTOS_WINP_FLAGS,
     NTOS_WINP_VISIBLE,
     NTOS_WINP_CURSOR,      /* enum ntos_cursor */
-    NTOS_WINP_THEME,       /* win = 0 (global): value 0 = light, 1 = dark; redraws every window */
+    NTOS_WINP_THEME,       /* win = 0 (global): theme code (NTOS_THEME_CODE: dark, accent, wallpaper); redraws all */
     NTOS_WINP_ICON,        /* taskbar icon id 1..255 (gui/icons.h enum ntos_icon), 0 = none */
 };
+
+/* NTOS_WINP_THEME value / ntos_screen_info.theme: bit 0 = dark, bits 8-15 = accent colour (0 = brand red,
+ * gui/theme.h NTOS_ACCENT_*), bits 16-23 = desktop wallpaper style (0 = default; gui/shell). */
+#define NTOS_THEME_CODE(dark, accent, wall) ((uint32_t)((dark) ? 1 : 0) | ((uint32_t)(accent) & 0xFF) << 8 | ((uint32_t)(wall) & 0xFF) << 16)
+#define NTOS_THEME_IS_DARK(c)  ((c) & 1u)
+#define NTOS_THEME_ACCENT(c)   (((c) >> 8) & 0xFFu)
+#define NTOS_THEME_WALL(c)     (((c) >> 16) & 0xFFu)
+#define NTOS_THEME_MASK        0x00FFFF01u
 
 enum ntos_cursor { NTOS_CURSOR_ARROW, NTOS_CURSOR_IBEAM, NTOS_CURSOR_HAND,
                    NTOS_CURSOR_WAIT, NTOS_CURSOR_RESIZE_H, NTOS_CURSOR_RESIZE_V };
@@ -102,6 +110,7 @@ enum ntos_event_type {
 #define NTOS_KEY_STOP      0xE9
 #define NTOS_KEY_PREV      0xEA
 #define NTOS_KEY_NEXT      0xEB
+#define NTOS_KEY_PRINTSCREEN 0x46   /* always sent to the desktop window (screenshot), whatever has the focus */
 
 struct ntos_event {
     uint32_t type;         /* enum ntos_event_type */
@@ -141,7 +150,7 @@ struct ntos_screen_info {
     int32_t width, height;
     int32_t work_x, work_y, work_w, work_h;   /* minus taskbar */
     uint32_t dark;                            /* current theme: 1 = dark (NTOS_WINP_THEME) */
-    uint32_t reserved;
+    uint32_t theme;                           /* full theme code (NTOS_THEME_CODE): dark, accent, wallpaper */
 };
 
 #endif

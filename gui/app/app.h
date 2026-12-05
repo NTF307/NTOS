@@ -104,6 +104,11 @@ struct app_env {
     int (*sync)(void *ctx);
     /* optional: the hardware list (PCI devices with their drivers, disks) -> count, or -errno */
     int (*dev_list)(void *ctx, struct ntos_dev_info *out, int max);
+    /* optional: processes (entry 0 = idle time, see SYS_PROC_LIST) -> count or -errno; end one (0 or -errno);
+     * memory in bytes */
+    int (*proc_list)(void *ctx, struct ntos_proc_info *out, int max);
+    int (*proc_kill)(void *ctx, int pid);
+    int (*mem_info)(void *ctx, uint64_t *total, uint64_t *free);
 };
 
 /* menu bar / popup menu items */
@@ -162,7 +167,7 @@ struct app {
     int mx, my, mdown;              /* last pointer position (client coords) and left button state */
     struct ntos_rect content;       /* client area below the menu bar */
     int bar_hover;                  /* hovered menu bar title, -1 none */
-    int dark_seen, blink_on, wants_blink; uint64_t blink_phase;
+    uint32_t theme_seen; int blink_on, wants_blink; uint64_t blink_phase;
     uint64_t now;
     struct app_ov ov[APP_MAX_OV]; int nov;
     char result_text[APP_RESULT_TEXT];
@@ -179,6 +184,11 @@ int  app_run(const struct app_env *env, const struct app_def *def, const char *a
 const struct ntos_theme *app_theme(const struct app *a);
 int app_is_dark(const struct app *a);                 /* system theme (0 if the window client has no theme support) */
 void app_set_dark(struct app *a, int dark);
+uint32_t app_theme_code(const struct app *a);        /* NTOS_THEME_CODE: dark, accent, wallpaper */
+void app_set_theme_code(struct app *a, uint32_t code);  /* global: every window redraws; Settings saves it */
+/* Make the picture at path the desktop wallpaper (gui/app/wallpaper.h), remember it (desktop.conf picture=) and switch
+ * the wallpaper style to NTOS_WALL_PICTURE. 0 or -NTOS_E* (then nothing changed). */
+int  app_set_wallpaper(struct app *a, const char *path);
 void app_invalidate(struct app *a);
 void app_quit(struct app *a);
 void app_set_title(struct app *a, const char *doc, int dirty);       /* "*doc - Name" or just "Name" */

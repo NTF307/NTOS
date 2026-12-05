@@ -263,7 +263,7 @@ static int ensure_wm(void)                              /* mutex held */
     struct wm_backend be = { 0, be_alloc_surface, be_free_surface, be_alloc, be_free, be_present, be_now, be_event };
     wm = wm_init(&be, &screen);
     if (!wm) return -NTOS_ENOMEM;
-    wm_set_theme(wm, theme_id == NTOS_SPLASH_DARK ? &ntos_theme_dark : &ntos_theme_light);
+    wm_set_theme_code(wm, theme_id == NTOS_SPLASH_DARK ? 1u : 0u);
     splash_on = 0;                                      /* the desktop owns the screen from here on */
     input_set_notify(input_notify);
     thread_create("compositor", comp_thread, 0);
@@ -421,9 +421,9 @@ static int64_t win_set(struct proc *p, int id, int prop, uint64_t value)
         value = (uint64_t)title;
     }
     if (prop == NTOS_WINP_FLAGS && (value & NTOS_WIN_DESKTOP) && !p->shell) return -NTOS_EPERM;
-    if (prop == NTOS_WINP_THEME) {                        /* global: any process may switch light/dark */
+    if (prop == NTOS_WINP_THEME) {                        /* global: any process may switch the theme */
         mutex_lock(&wm_mx);
-        if (wm) wm_set_dark(wm, value != 0);
+        if (wm) wm_set_theme_code(wm, (uint32_t)value);
         mutex_unlock(&wm_mx);
         comp_kick();
         return wm ? 0 : -NTOS_ENOENT;
@@ -455,6 +455,14 @@ static int64_t priv_calls(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1)
     case SYS_WIN_ACTIVATE: wm_activate(wm, (int)a0); break;
     case SYS_WIN_MINIMIZE: wm_minimize(wm, (int)a0); break;
     case SYS_WIN_CLOSE_REQ: wm_request_close(wm, (int)a0); break;
+    case SYS_SCREEN_GRAB: {                                    /* screenshots: the composed frame as it is now */
+        int w = screen.width, h = screen.height;
+        if (a1 < (uint64_t)w * (uint64_t)h) { r = -NTOS_ENOMEM; break; }
+        for (int y = 0; y < h && !r; y++)
+            if (copy_to_user((uint32_t *)a0 + (size_t)y * w, screen.pixels + (size_t)y * screen.stride, (size_t)w * 4)) r = -NTOS_EFAULT;
+        if (!r) r = (int64_t)w << 16 | h;
+        break;
+    }
     case SYS_WIN_WORK_AREA: {
         struct ntos_rect rc;
         if (copy_from_user(&rc, (const void *)a0, sizeof rc)) r = -NTOS_EFAULT;
@@ -510,6 +518,7 @@ int64_t gfx_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1, uint6
     case SYS_DISPLAY_MODES: return display_modes(a0, (int)a1);
     case SYS_DISPLAY_SET: return display_set((uint32_t)a0, (uint32_t)a1);
     case SYS_WIN_LIST: case SYS_WIN_ACTIVATE: case SYS_WIN_MINIMIZE: case SYS_WIN_CLOSE_REQ: case SYS_WIN_WORK_AREA:
+    case SYS_SCREEN_GRAB:
         return priv_calls(p, nr, a0, a1);
     }
     return -NTOS_ENOSYS;

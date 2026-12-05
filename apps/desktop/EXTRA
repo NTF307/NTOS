@@ -8,3 +8,4 @@ gui/icons.c
 gui/about.c
 gui/shell/shell.c
 lib/u/wmclient.c
+gui/image/pngenc.c

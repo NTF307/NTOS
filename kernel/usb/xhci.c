@@ -12,7 +12,7 @@
  * USB 2 hub on the companion port, which is where HID devices appear; its
  * SuperSpeed side is left alone. Hot-plug and unplug are handled.
  * Intel 7/8/9-series chipsets route their USB 2.0 ports to EHCI until the OS
- * switches them: probe() does that, as there is no EHCI driver.
+ * switches them: probe() does that (ehci.c then sees those ports empty).
  *
  * Model: probe() takes the controller from the firmware (USB legacy handoff),
  * resets and starts it. Everything after that runs in one kernel thread per
@@ -69,11 +69,12 @@ struct trb { uint64_t param; uint32_t status; uint32_t control; };
 #define TRB_IOC         (1u << 5)
 #define TRB_IDT         (1u << 6)
 #define TRB_DIR_IN      (1u << 16)
+#define TRB_SIA         (1u << 31)                /* isochronous: start in the next available frame */
 #define TRB_TYPE(t)     ((uint32_t)(t) << 10)
 #define TRB_GET_TYPE(c) (((c) >> 10) & 0x3F)
 
 enum {
-    T_NORMAL = 1, T_SETUP = 2, T_DATA = 3, T_STATUS = 4, T_LINK = 6,
+    T_NORMAL = 1, T_SETUP = 2, T_DATA = 3, T_STATUS = 4, T_ISOCH = 5, T_LINK = 6,
     T_ENABLE_SLOT = 9, T_DISABLE_SLOT = 10, T_ADDRESS_DEV = 11, T_CONFIG_EP = 12,
     T_EVAL_CTX = 13, T_RESET_EP = 14, T_SET_TR_DEQ = 16,
     T_EV_TRANSFER = 32, T_EV_CMD_DONE = 33, T_EV_PORT = 34,
@@ -247,6 +248,7 @@ static void process_events_locked(struct xhci *x)
                     if (!p->open || !p->configured || p->dci != dci) continue;
                     uint32_t len = residual <= p->reqlen ? p->reqlen - residual : 0;
                     int st = (cc == CC_SUCCESS || cc == CC_SHORT) ? USB_OK : cc == CC_STALL ? USB_ESTALL : USB_EIO;
+                    p->cc = (uint8_t)cc;
                     if (p->done) p->done(p, st, len);
                 }
             }
@@ -330,6 +332,13 @@ static int control(struct xhci *x, struct usbdev *d, uint8_t rtype, uint8_t req,
 }
 
 static uint8_t int_interval(uint32_t speed, uint8_t binterval);
+/* isochronous bInterval is already an exponent (2^(n-1) frames); the endpoint context wants a 125 us exponent */
+static uint8_t iso_interval(uint32_t speed, uint8_t binterval)
+{
+    uint8_t e = binterval ? (uint8_t)(binterval - 1) : 0;
+    if (speed == 1 || speed == 2) e = (uint8_t)(e + 3);
+    return e > 15 ? 15 : e;
+}
 static void slot_ctx_fill(struct xhci *x, struct usbdev *d, uint32_t ctx_entries);
 
 /* ---- USB core ops -------------------------------------------------------------------------------------------------- */
@@ -347,7 +356,6 @@ static int xhci_control(struct usb_dev *u, uint8_t rtype, uint8_t req, uint16_t 
 static struct usb_pipe *xhci_pipe_open(struct usb_dev *u, const struct usb_ep *ep)
 {
     struct usbdev *d = (struct usbdev *)u;
-    if (ep->type != USB_EP_BULK && ep->type != USB_EP_INTR) return 0;
     for (int i = 0; i < USB_MAX_PIPES; i++) {
         struct usb_pipe *p = &u->pipe[i];
         if (p->open) continue;
@@ -376,12 +384,12 @@ static int xhci_commit(struct usb_dev *u)
         if (p->configured) continue;
         any = 1;
         add |= 1u << p->dci;
-        int intr = p->ep.type == USB_EP_INTR, in = (p->ep.addr & 0x80) != 0;
-        uint32_t etype = intr ? (in ? 7u : 3u) : (in ? 6u : 2u);
-        uint32_t esit = intr ? (uint32_t)p->ep.maxpkt * (p->ep.burst + 1u) : 0;
+        int intr = p->ep.type == USB_EP_INTR, iso = p->ep.type == USB_EP_ISOCH, in = (p->ep.addr & 0x80) != 0;
+        uint32_t etype = iso ? (in ? 5u : 1u) : intr ? (in ? 7u : 3u) : (in ? 6u : 2u);
+        uint32_t esit = (intr || iso) ? (uint32_t)p->ep.maxpkt * (p->ep.burst + 1u) : 0;
         uint32_t *ep = ictx(x, p->dci + 1);
-        ep[0] = intr ? (uint32_t)int_interval(d->speed, p->ep.interval) << 16 : 0;
-        ep[1] = (3u << 1) | (etype << 3) | ((uint32_t)p->ep.burst << 8) | ((uint32_t)p->ep.maxpkt << 16);
+        ep[0] = intr ? (uint32_t)int_interval(d->speed, p->ep.interval) << 16 : iso ? (uint32_t)iso_interval(d->speed, p->ep.interval) << 16 : 0;
+        ep[1] = (iso ? 0u : 3u << 1) | (etype << 3) | ((uint32_t)p->ep.burst << 8) | ((uint32_t)p->ep.maxpkt << 16);   /* CErr 3, none for isochronous */
         ep[2] = (uint32_t)d->pring[i].phys | 1;
         ep[3] = (uint32_t)(d->pring[i].phys >> 32);
         ep[4] = intr ? (p->ep.maxpkt | (esit << 16)) : 1024;
@@ -404,6 +412,40 @@ static int xhci_submit(struct usb_pipe *p, paddr_t phys, uint32_t len)
     return 0;
 }
 
+/* Isochronous: one TD per service interval, "start as soon as possible" after the previous one (SIA); full/low speed devices have
+ * no burst, so TBC and TLBPC stay 0. Underruns and missed intervals do not halt the endpoint. */
+static int xhci_isoch(struct usb_pipe *p, paddr_t phys, uint32_t len)
+{
+    struct usbdev *d = (struct usbdev *)p->dev;
+    struct xhci *x = p->dev->hc->priv;
+    ring_push(&d->pring[p - p->dev->pipe], phys, len, TRB_TYPE(T_ISOCH) | TRB_IOC | TRB_SIA);
+    if (!p->defer_kick) ring_doorbell(x, d->slot, p->dci);
+    return 0;
+}
+
+static void xhci_kick(struct usb_pipe *p)
+{
+    struct usbdev *d = (struct usbdev *)p->dev;
+    ring_doorbell(p->dev->hc->priv, d->slot, p->dci);
+}
+
+static void xhci_pipe_close(struct usb_pipe *p)
+{
+    struct usbdev *d = (struct usbdev *)p->dev;
+    struct xhci *x = p->dev->hc->priv;
+    int i = (int)(p - p->dev->pipe);
+    if (p->configured) {
+        ictx_clear(x);
+        ictx(x, 0)[0] = 1u << p->dci;                                 /* drop the endpoint, keep the slot */
+        ictx(x, 0)[1] = 1;
+        slot_ctx_fill(x, d, d->maxdci);
+        command(x, x->inctx_phys, TRB_TYPE(T_CONFIG_EP) | ((uint32_t)d->slot << 24), 0);
+    }
+    if (d->pring[i].t) dma_free(d->pring[i].t, 4096);
+    memset(&d->pring[i], 0, sizeof d->pring[i]);
+    p->open = p->configured = 0;
+}
+
 static void xhci_reset_pipe(struct usb_pipe *p)
 {
     struct usbdev *d = (struct usbdev *)p->dev;
@@ -415,7 +457,7 @@ static void xhci_poll(struct usb_hc *hc) { process_events(hc->priv); }
 static const struct usb_hc_ops xhci_ops = {
     .poll = xhci_poll,
     .control = xhci_control, .pipe_open = xhci_pipe_open, .commit = xhci_commit,
-    .submit = xhci_submit, .reset_pipe = xhci_reset_pipe, .isoch = 0,
+    .submit = xhci_submit, .reset_pipe = xhci_reset_pipe, .isoch = xhci_isoch, .pipe_close = xhci_pipe_close, .kick = xhci_kick,
 };
 
 /* ---- enumeration --------------------------------------------------------------------------- */
@@ -531,12 +573,27 @@ static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t 
     d->u.vid = vid;
     d->u.pid = pid;
 
-    /* configuration descriptor */
-    if (control(x, d, 0x80, 6, 0x0200, 0, 9) < 0) goto fail;
-    uint16_t total = (uint16_t)(d->ctrlbuf[2] | d->ctrlbuf[3] << 8);
+    uint8_t ncfg = d->ctrlbuf[17];
+
+    /* configuration descriptor; with several configurations prefer one that has a CDC-ECM interface (class 2, sub 6) */
+    uint16_t total = 0;
+    uint8_t config_value = 0;
+    uint8_t pick = 0;
+    for (uint8_t ci = 0; ci < (ncfg > 4 ? 4 : ncfg) || ci == 0; ci++) {
+        if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | ci), 0, 9) < 0) { if (ci == 0) goto fail; break; }
+        uint16_t t = (uint16_t)(d->ctrlbuf[2] | d->ctrlbuf[3] << 8);
+        if (t > 1024) t = 1024;
+        if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | ci), 0, t) < 0) { if (ci == 0) goto fail; break; }
+        int ecm = 0;
+        for (uint16_t o = 0; o + 9 <= t && d->ctrlbuf[o] >= 2; o = (uint16_t)(o + d->ctrlbuf[o]))
+            if (d->ctrlbuf[o + 1] == 4 && d->ctrlbuf[o + 5] == 2 && d->ctrlbuf[o + 6] == 6) ecm = 1;
+        if (ci == 0 || ecm) { pick = ci; if (ecm) break; }
+    }
+    if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | pick), 0, 9) < 0) goto fail;
+    total = (uint16_t)(d->ctrlbuf[2] | d->ctrlbuf[3] << 8);
     if (total > 1024) total = 1024;
-    uint8_t config_value = d->ctrlbuf[5];
-    if (control(x, d, 0x80, 6, 0x0200, 0, total) < 0) goto fail;
+    config_value = d->ctrlbuf[5];
+    if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | pick), 0, total) < 0) goto fail;
 
     if (dev_class == 9) {
         if (speed >= 4) { kprintf("NTOS: usb: port %u: USB 3 hub %04x:%04x, using its USB 2 side\n", port + 1, vid, pid); goto keep; }
@@ -714,10 +771,11 @@ static struct xhci *xhci_list[4];
 static int nxhci;
 
 /* 1 while a controller is still looking at its ports for the first time (a stick may be about to show up as a block device) */
+int ehci_probing(void);
 int usb_probing(void)
 {
     for (int i = 0; i < nxhci; i++) if (xhci_list[i]->scans < 3) return 1;
-    return 0;
+    return ehci_probing();
 }
 
 static void xhci_thread(void *arg)

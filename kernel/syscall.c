@@ -327,13 +327,14 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         return 0;
     }
     case SYS_RTC_SET: return rtc_set(a0, (int)a1);
-    case SYS_DEV_LIST: {                                              /* PCI devices, then disks */
+    case SYS_DEV_LIST: {                                              /* PCI devices, USB devices, then disks */
         int max = (int)a1;
         if (max <= 0) return 0;
         if (max > NTOS_DEV_MAX) max = NTOS_DEV_MAX;
         struct ntos_dev_info *buf = kmalloc((size_t)max * sizeof *buf);
         if (!buf) return -NTOS_ENOMEM;
         int n = pci_dev_list(buf, max);
+        n += usb_dev_list(buf + n, max - n);
         for (int i = 0; i < blk_count() && n < max; i++) {
             struct blkdev *d = blk_get(i);
             if (!d) continue;
@@ -344,6 +345,17 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
             o->size = d->nsect * 512;
             o->flags = (uint8_t)((d->ro ? NTOS_DEVF_RO : 0) | (d->removable ? NTOS_DEVF_REMOVABLE : 0));
         }
+        int r = copy_to_user((void *)a0, buf, (size_t)n * sizeof *buf) ? -NTOS_EFAULT : n;
+        kfree(buf);
+        return r;
+    }
+    case SYS_PROC_LIST: {
+        int max = (int)a1;
+        if (max <= 0) return 0;
+        if (max > 256) max = 256;
+        struct ntos_proc_info *buf = kmalloc((size_t)max * sizeof *buf);
+        if (!buf) return -NTOS_ENOMEM;
+        int n = proc_list(buf, max);
         int r = copy_to_user((void *)a0, buf, (size_t)n * sizeof *buf) ? -NTOS_EFAULT : n;
         kfree(buf);
         return r;
@@ -382,7 +394,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         return 0;
     }
     default:
-        if ((nr >= SYS_WIN_CREATE && nr <= SYS_DISPLAY_SET)) return gfx_syscall(p, nr, a0, a1, a2, a3);
+        if ((nr >= SYS_WIN_CREATE && nr <= SYS_SCREEN_GRAB)) return gfx_syscall(p, nr, a0, a1, a2, a3);
         if (nr >= SYS_SOCKET && nr <= SYS_NET_CONFIG) return net_syscall(p, nr, a0, a1, a2, a3, a4, a5);
         if (nr >= SYS_AUDIO_OPEN && nr <= SYS_AUDIO_STATUS) return audio_syscall(p, nr, a0, a1, a2);
         return -NTOS_ENOSYS;

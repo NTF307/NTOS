@@ -278,6 +278,7 @@ void ata_probe(void)
             d->blk.drv = d;
             d->blk.read = ata_read;
             d->blk.write = ata_write;
+            d->blk.panic_ok = 1;
             d->blk.flush = ata_flush;
             if (blk_register(&d->blk) == 0) ndev++;
         }

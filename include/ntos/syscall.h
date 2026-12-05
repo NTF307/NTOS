@@ -103,6 +103,8 @@ enum ntos_syscall {
                                   without it only NTOS's own clock is adjusted, until restart (internet time does this,
                                   so another OS sharing the hardware clock is never disturbed). SYS_RTC_TIME is UTC */
     SYS_DEV_LIST      = 0x48,  /* (struct ntos_dev_info *out, int max) -> count: PCI devices (and their drivers), disks */
+    SYS_PROC_LIST     = 0x49,  /* (struct ntos_proc_info *out, int max) -> count. Entry 0 is the idle time (pid 0,
+                                  "idle", cpu_ms summed over every CPU), then every process. Task manager, `ps` */
     SYS_INPUT_CONFIG  = 0x47,  /* (const struct ntos_input_config *set or NULL, struct ntos_input_config *get or NULL)
                                   -> 0: pointer speed, acceleration, left-handed buttons, scroll direction */
 
@@ -128,6 +130,8 @@ enum ntos_syscall {
     SYS_DISPLAY_SET   = 0x6F,  /* (uint32 width, uint32 height) -> 0: switches now; every window gets NTOS_EV_RESIZE
                                   as needed and the desktop window is resized to the new screen.
                                   -ENODEV: no driver; -EINVAL: not a listed mode; -ENOMEM: no memory for buffers */
+    SYS_SCREEN_GRAB   = 0x70,  /* privileged (desktop shell): (uint32 *out, size_t max_pixels) -> width << 16 | height:
+                                  copies what is on screen now, ARGB, rows packed. -ENOMEM: max_pixels too small */
 
     /* network: 0x80 (BSD-like, IPv4 first) */
     SYS_SOCKET        = 0x80,  /* (int type: 1=TCP 2=UDP) -> fd */

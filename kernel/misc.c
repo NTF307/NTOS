@@ -22,19 +22,22 @@ static uint64_t rtc_raw(void);
 /* UTC, whichever way the hardware clock is kept */
 uint64_t rtc_unix_time(void)
 {
-    uint64_t t = rtc_raw();
-    return (uint64_t)((int64_t)(tcfg.rtc_local ? t - (int64_t)tcfg.tz_min * 60 : t) + adj);
+    int64_t t = (int64_t)rtc_raw();
+    if (tcfg.rtc_local) t -= ntos_utc_offset(&tcfg, t - (int64_t)tcfg.tz_min * 60);   /* local (with summer time) -> UTC */
+    return (uint64_t)(t + adj);
 }
 
 int time_config(const struct ntos_time_config *set, struct ntos_time_config *get)
 {
     if (set) {
-        if (set->tz_min < -720 || set->tz_min > 840) return -NTOS_EINVAL;
+        if (set->tz_min < -720 || set->tz_min > 840 || set->dst >= NTOS_DST_COUNT) return -NTOS_EINVAL;
         tcfg.tz_min = set->tz_min;
         tcfg.rtc_local = set->rtc_local ? 1 : 0;
-        kprintf("NTOS: time: zone UTC%c%d:%02d, hardware clock in %s\n", tcfg.tz_min < 0 ? '-' : '+',
+        tcfg.dst = set->dst;
+        static const char *const rule[NTOS_DST_COUNT] = { "none", "EU", "US", "AU", "NZ" };
+        kprintf("NTOS: time: zone UTC%c%d:%02d, summer time %s, hardware clock in %s\n", tcfg.tz_min < 0 ? '-' : '+',
                 (tcfg.tz_min < 0 ? -tcfg.tz_min : tcfg.tz_min) / 60, (tcfg.tz_min < 0 ? -tcfg.tz_min : tcfg.tz_min) % 60,
-                tcfg.rtc_local ? "local time" : "UTC");
+                rule[tcfg.dst], tcfg.rtc_local ? "local time" : "UTC");
     }
     if (get) *get = tcfg;
     return 0;
@@ -51,7 +54,7 @@ int rtc_set(uint64_t utc, int flags)
         return 0;
     }
     adj = 0;
-    int64_t t = (int64_t)utc + (tcfg.rtc_local ? (int64_t)tcfg.tz_min * 60 : 0);
+    int64_t t = (int64_t)utc + (tcfg.rtc_local ? ntos_utc_offset(&tcfg, (int64_t)utc) : 0);
     int64_t days = t / 86400, sod = t % 86400;
     int64_t z = days + 719468, era = z / 146097, doe = z - era * 146097;
     int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;

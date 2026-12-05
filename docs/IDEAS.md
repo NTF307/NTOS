@@ -15,14 +15,22 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** 1.2: SameSite cookies, @media re-evaluated on resize, inline position:relative.
 - **doing** 2.0 forms (ntos-e1, in review): inputs, textarea, checkbox/radio/select, GET/POST, DuckDuckGo HTML
   as start page. Known limits: no file inputs, no JS validation, select shows 8 rows, multipart only unit-tested.
-- **doing** Browser completion (ntos-e1, overnight): CSS layout gaps (flexbox basics, inline-block, floats/clear,
-  positioning, auto-margin centering, overflow, tables), history UI, bookmarks, find in page, downloads, error pages.
-- **planned** Mouse back/forward buttons and Alt+Left/Right for history (NTOS_BTN_BACK/FORWARD exist now).
+- **doing** Browser completion (ntos-e1, feat/browser5): done so far: absolute/fixed positioning + z-index, inline
+  margin/padding/border, colspan fix, CSS grid (columns, fr, minmax, repeat/auto-fill, span), calc() with %,
+  gradient first stop as background, bookmarks (Ctrl+D / Ctrl+B, /config/bookmarks.txt), mouse back/forward +
+  Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
+- **planned** Positioned boxes painted by global z-order (dropdowns over later siblings); position:fixed relative to
+  the viewport (today it scrolls with the page).
+- **idea** overflow:auto/scroll scrollbars (content is clipped today), text-overflow:ellipsis, multi-column, inline
+  SVG, real gradients, details/summary toggle.
+- **idea** Bookmarks on the start page; bookmark import/export; download progress/cancel; Content-Disposition names.
 - **planned** JavaScript size test: QuickJS-ng (MIT) built freestanding, report size + RAM; then decide main
   floppy vs add-on. Expect simple scripts only; big sites (Google, YouTube, Gmail) will still not work.
 - **idea** More CSS: grid, better floats, @media range syntax and height queries.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **idea** File inputs in forms; select popup with more than 8 rows.
+- **idea** Images: WebP decoder, animated GIF, srcset / <picture> (pick the best size).
+- **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
 
 ## Display
@@ -52,14 +60,31 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 
 ## Drivers
 Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable, phase 2 real PC).
+- **done** Intel igb NIC (82576 / I350 / I210 / I211; I210/I211 are common on desktop boards). Tested on QEMU `igb`
+  (PIIX + Q35); real I210/I211 untested.
 
 ## Storage and persistence
 - **done** /disk + /config write-through (ATA, AHCI, floppy), Claude API key saved with /config.
 - **done** Write-behind for slow media (`persist-async`), USB mass storage (boot from a stick), `log=disk`,
   NVMe, ATAPI CD-ROM + ISO9660 at /cdrom (ntos-51). Settings > Storage shows where settings are saved + Save now.
-- **doing** (ntos-51) blk unregister on USB unplug, flush the log in the panic handler, AHCI ATAPI (CD on SATA),
-  then virtio-blk, SD card readers, write-behind on every medium.
-- **idea** USB storage: UAS, LUNs other than 0, 4K sectors. NVMe: more namespaces, 4K-native, interrupts.
+- **doing** (ntos-51, feat/persist, rebasing onto the USB core): blk unregister + pinning (USB stick replug reuses the
+  name), panic dump to PANIC.LOG with log=disk (ATA/AHCI/NVMe), AHCI ATAPI, virtio-blk (modern + legacy), SD host
+  controller (SDHCI, PIO), write-behind /config on every medium by default (`persist-sync` turns it off).
+- **idea** Panic dump on USB/floppy boots too; also dump registers + screen text, and show "log saved to disk".
+- **idea** virtio-blk: interrupts, multiqueue, 4K sectors, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
+  Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
+- **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
+- **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
+- **idea** USB storage: UAS, READ/WRITE(16) for disks over 2 TB, card insertion polling (TEST UNIT READY), a quirks
+  table for odd readers, UEFI multi-LUN test.
+- **done** EHCI (USB 2.0) controller driver (ntos-f1): high-speed devices on old PCs and on QEMU's usb-ehci, hubs
+  with split transactions; full/low-speed devices handed to the companion UHCI/OHCI (no driver yet).
+- **done** UHCI + OHCI drivers (ntos-f1): USB 1.1 controllers, standalone and as EHCI companions; keyboards, mice,
+  full-speed hubs, storage.
+- **idea** Isochronous on EHCI/UHCI/OHCI (USB audio on old PCs), interrupt-driven completion on all controllers.
+- **doing** USB audio class 1 (ntos-e1, in review); CDC-ECM USB Ethernet (ntos-e1) + netdev_unregister for hot-unplug.
+- **planned** USB audio: Feature Unit volume/mute, microphone input. **idea** UAC2; mixer unregister for unplugged DACs.
+- **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
 - **idea** Save /home and RAM drives to disk, not only /config.
@@ -68,7 +93,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 ## Networking
 - **done** Settings > Network (DHCP / manual), `ifconfig dhcp|static`, network.conf applied at boot.
 - **idea** Avoid the brief DHCP request at boot when a static address is saved (kernel could read the config).
-- **idea** vmxnet3 driver (VMware's fast virtual NIC).
+- **done** vmxnet3 driver (VMware's fast virtual NIC): QEMU DHCP tested; real VMware activates (host NAT off here).
 
 ## Input
 - **done** Bigger input queues (typed paste from VMware).
@@ -76,7 +101,9 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** Volume/mute keys work everywhere (USB and PS/2 laptop keys); 5-button PS/2 mice; NTOS_KEY_* media codes
   and NTOS_BTN_BACK/FORWARD in include/ntos.
 - **done** Settings > Mouse: speed, acceleration, left-handed, natural scrolling (/config/mouse.conf, `mouse` command).
-- **doing** Shared USB core (`usb_dev` layer, ntos-e1): HID first, USB storage moves onto it; then USB audio.
+- **done** Shared USB core (`usb_dev` layer, ntos-e1): HID and USB storage are class drivers on it.
+- **planned** USB audio (UAC1) on the core (ntos-e1).
+- **idea** USB core: interrupt-driven transfer completion instead of polling in usb_bulk, once xHCI has MSI.
 - **idea** Play/pause/next/previous keys have no consumer yet (a music player would use them).
 - **idea** Horizontal wheel (AC Pan), touchscreens/digitizers, multi-touch. Per-key repeat state for several keys.
 - **idea** Double-click speed setting (the wm's DOUBLE_CLICK_MS).
@@ -86,15 +113,18 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 ## Apps
 Candidates discussed (sizes are compressed estimates):
 - **idea** Terminal app in a window (shell + ANSI colours), ~10-15 KB.
-- **idea** Task manager (processes, CPU, memory, kill), ~10 KB.
+- **done** Task Manager (ntos-f1): CPU graph (last minute), memory, processes with CPU time + memory, End task;
+  shell `ps` / `kill`. **idea** per-thread view, priorities, disk/network graphs.
 - **idea** Calculator, clock/calendar, notes, paint, ~5-20 KB each.
-- **idea** Screenshots (PrtSc -> PNG), ~5 KB.
+- **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
+  **idea** Alt+PrtSc for one window, a snipping tool, dynamic-Huffman PNG (~20% smaller files).
 - **idea** ZIP/GZIP extract in Files (inflate exists), ~10 KB.
 - **idea** Music player: MP3 + OGG, ~30-50 KB.
 - **idea** MPEG-1 video, ~30-40 KB (was on hold).
 - **idea** PDF viewer (text + images), ~60-100 KB.
 - **idea** Games: minesweeper, solitaire, snake, falling blocks, ~5-15 KB each.
-- **idea** Desktop wallpapers, ~20-60 KB.
+- **done** Picture wallpapers: any PNG/JPEG/BMP from Settings or Image Viewer (ntos-f1). Bundled pictures on the
+  add-on disk: **idea**.
 - **idea** More fonts (bold/italic families, monospace, wider Unicode), ~50-150 KB.
 - **idea** Package-free app installer from /disk, ~5 KB.
 
@@ -106,9 +136,15 @@ Candidates discussed (sizes are compressed estimates):
 - **done** Devices page: PCI devices with their driver (or "No driver"), disks; "Save list to a file" writes
   /disk/DEVICES.TXT so a real PC's hardware list can be brought back. Shell: `devices`.
 - **done** Sound: Play test sound. Storage: where settings are saved, Save now.
-- **doing** Appearance: accent colours and wallpaper choice (ntos-f1).
-- **idea** Daylight saving rules per region (needs a small tz table; for now pick the offset in use).
-- **idea** USB devices in the Devices page (after the shared USB core).
+- **done** Appearance: 7 accent colours and 4 drawn wallpaper styles (Shapes, Gradient, Plain, Fox), live in every
+  window, saved in desktop.conf (ntos-f1).
+- **done** Summer time: EU, US, Australia (south-east) and New Zealand rules; each time zone has its rule; an old
+  time.conf is given a rule (ntos-f1).
+- **idea** Full tz database (historic rules, more regions) on the add-on disk.
+- **done** USB devices in the Devices page and `devices`: port, vendor:product, vendor name, kind, speed, driver.
+- **done** Picture wallpaper: Settings > Appearance "Picture" tile and Image Viewer "File > Set as wallpaper";
+  the picture is remembered (desktop.conf picture=) and made again at boot.
+- **idea** Picture tile in Settings showing the chosen picture instead of a drawn landscape.
 - **idea** Users/password lock screen; default apps; notifications settings.
 
 ## System / power

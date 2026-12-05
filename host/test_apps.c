@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../gui/app/wallpaper.h"
 #include "wm_host.h"
 #include "../lib/include/netconf.h"
 #include "../lib/include/prefs.h"
@@ -1199,6 +1200,32 @@ static void test_settings(void)
     /* keyboard: Left selects Light */
     hostwm_press(&H, 0x50, 0); hostwm_settle(&H);
     CHECK(!wm_is_dark(H.wm) && H.sh.th == &ntos_theme_light);
+    /* accent colour: the second swatch (blue) recolours every window and the shell; light/dark keeps it */
+    hostwm_app_click(&H, a, m.x + 40 + 13, m.y + 74 + 128 + 76 + 13, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    const struct ntos_theme *blue = ntos_theme_get(0, NTOS_ACCENT_BLUE);
+    CHECK(NTOS_THEME_ACCENT(wm_theme_code(H.wm)) == NTOS_ACCENT_BLUE && H.sh.th == blue && app_theme(ed) == blue);
+    CHECK(blue->accent != ntos_theme_light.accent && blue->bg == ntos_theme_light.bg && blue->brand_red == ntos_theme_light.brand_red);
+    hostwm_app_click(&H, a, m.x + 190 + 20 + 60, m.y + 74 + 60, NTOS_BTN_LEFT);      /* Dark */
+    hostwm_settle(&H);
+    CHECK(H.sh.th == ntos_theme_get(1, NTOS_ACCENT_BLUE) && H.sh.th->is_dark);
+    shot("settings_accent_dark");
+    /* wallpaper: "Plain" fills the desktop with one colour; "Shapes" brings back the default */
+    hostwm_app_click(&H, a, m.x + 2 * 100 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(NTOS_THEME_WALL(wm_theme_code(H.wm)) == NTOS_WALL_SOLID && H.sh.wall_style == NTOS_WALL_SOLID);
+    wm_surface(H.wm, H.sh.wall, &s);
+    CHECK(s.pixels[10 * s.stride + 10] == H.sh.th->desktop_bottom && s.pixels[300 * s.stride + 900] == H.sh.th->desktop_bottom);
+    hostwm_app_click(&H, a, m.x + 3 * 100 + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);   /* Fox */
+    hostwm_settle(&H);
+    CHECK(H.sh.wall_style == NTOS_WALL_FOX);
+    shot("desktop_fox");
+    hostwm_app_click(&H, a, m.x + 50, m.y + 74 + 128 + 144 + 28, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, m.x + 13, m.y + 74 + 128 + 76 + 13, NTOS_BTN_LEFT);         /* red again */
+    hostwm_app_click(&H, a, m.x + 60, m.y + 74 + 60, NTOS_BTN_LEFT);                     /* Light */
+    hostwm_settle(&H);
+    CHECK(wm_theme_code(H.wm) == 0 && H.sh.th == &ntos_theme_light && H.sh.wall_style == NTOS_WALL_SHAPES);
+    CHECK(hostwm_verify_full(&H) == 0);
     /* clock format */
     hostwm_app_click(&H, a, 60, 12 + 38 + 19, NTOS_BTN_LEFT);                          /* "Date & time" */
     hostwm_settle(&H);
@@ -1242,6 +1269,190 @@ static void test_settings(void)
 }
 
 /* Settings > Display: live mode list from the (fake) driver; picking one resizes the screen, the desktop follows */
+/* picture wallpaper: gui/app/wallpaper.c makes /etc/wallpaper.bin, the shell scales it to cover the screen */
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static void test_wallpaper(void)
+{
+    fresh(&ntos_theme_light);
+    /* a 2048 x 1024 BMP: left half red, right half blue */
+    int bw = 2048, bh = 1024;
+    size_t row = (size_t)bw * 3, n = 54 + row * bh;
+    uint8_t *b = calloc(1, n);
+    b[0] = 'B'; b[1] = 'M'; put32(b + 2, (uint32_t)n); put32(b + 10, 54); put32(b + 14, 40);
+    put32(b + 18, (uint32_t)bw); put32(b + 22, (uint32_t)bh); b[26] = 1; b[28] = 24;
+    for (int y = 0; y < bh; y++)
+        for (int x = 0; x < bw; x++) { uint8_t *q = b + 54 + (size_t)y * row + (size_t)x * 3; if (x < bw / 2) q[2] = 0xFF; else q[0] = 0xFF; }
+    CHECK(fs_write_file(&H.fs, "/pictures/big.bmp", b, n) == 0);
+    free(b);
+
+    struct app *a = hostwm_launch_app(&H, "settings", NULL);
+    hostwm_settle(&H);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);
+    /* the Picture tile asks for a file first; cancelling changes nothing */
+    hostwm_app_click(&H, a, m.x + 4 * 100 + 44, m.y + 74 + 128 + 144 + 25, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_FILE && H.sh.wall_style == NTOS_WALL_SHAPES);
+    shot("settings_wallpaper_pick");
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && NTOS_THEME_WALL(wm_theme_code(H.wm)) == NTOS_WALL_SHAPES);
+
+    /* not a picture / missing: an error, the wallpaper stays as it was */
+    struct fs_stat st;
+    CHECK(app_set_wallpaper(a, "/pictures/notanimage.png") < 0 && app_set_wallpaper(a, "/pictures/missing.png") < 0);
+    CHECK(H.fs.stat(H.fs.ctx, NTOS_WALLPAPER_FILE, &st) < 0 && H.sh.wall_style == NTOS_WALL_SHAPES);
+
+    /* the big picture: shrunk to 1536 x 768 (just covers 1024 x 768), the shell crops the middle */
+    CHECK(app_set_wallpaper(a, "/pictures/big.bmp") == 0);
+    hostwm_settle(&H);
+    size_t fn; char *f = slurp_h(NTOS_WALLPAPER_FILE, &fn);
+    struct ntos_wall_hdr hd; memset(&hd, 0, sizeof hd);
+    if (f && fn >= sizeof hd) memcpy(&hd, f, sizeof hd);
+    CHECK(hd.magic == NTOS_WALLPAPER_MAGIC && hd.width == 1536 && hd.height == 768 && fn == sizeof hd + 1536u * 768u * 4u);
+    if (f && fn == sizeof hd + 1536u * 768u * 4u) {
+        const uint32_t *px = (const uint32_t *)(f + sizeof hd);
+        CHECK(px[10] == 0xFFFF0000u && px[1525] == 0xFF0000FFu && px[767 * 1536 + 767] == 0xFFFF0000u);
+    }
+    free(f);
+    CHECK(NTOS_THEME_WALL(wm_theme_code(H.wm)) == NTOS_WALL_PICTURE && H.sh.wall_style == NTOS_WALL_PICTURE);
+    char v[FS_PATH_MAX] = "";
+    CHECK(a->env->pref_get(a->env->ctx, "desktop", "picture", v, sizeof v) == 0 && !strcmp(v, "/pictures/big.bmp"));
+    struct ntos_surface s;
+    wm_surface(H.wm, H.sh.wall, &s);
+    CHECK(s.pixels[10 * s.stride + 10] == 0xFFFF0000u && s.pixels[10 * s.stride + 1010] == 0xFF0000FFu);
+    CHECK(s.pixels[700 * s.stride + 500] == 0xFFFF0000u && s.pixels[700 * s.stride + 530] == 0xFF0000FFu);   /* middle of the picture in the middle */
+    uint32_t reads = H.wall_reads;
+    for (int i = 0; i < 5; i++) hostwm_step(&H);
+    CHECK(H.wall_reads == reads);                                     /* unchanged serial: no reload, no redraw */
+    shot("desktop_picture");
+
+    /* a small picture is kept at its size and stretched by the shell; the new serial redraws the desktop */
+    H.now_ms += 1000;
+    CHECK(app_set_wallpaper(a, "/pictures/jpeg_64x48_420.jpg") == 0);
+    hostwm_settle(&H);
+    CHECK(H.wall_reads == reads + 1 && H.wall_w == 64 && H.wall_h == 48);
+    wm_surface(H.wm, H.sh.wall, &s);
+    CHECK(s.pixels[10 * s.stride + 10] != 0xFFFF0000u);
+    CHECK(hostwm_verify_full(&H) == 0);
+
+    /* the file going away: the shell falls back to the gradient instead of an old or broken picture */
+    CHECK(H.fs.unlink(H.fs.ctx, NTOS_WALLPAPER_FILE) == 0);
+    hostwm_mouse(&H, 5, 5); hostwm_settle(&H);
+    /* back to Shapes from the tile */
+    hostwm_app_click(&H, a, m.x + 44, m.y + 74 + 128 + 144 + 25, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.sh.wall_style == NTOS_WALL_SHAPES);
+    finish();
+}
+
+/* screenshots: PrtSc goes to the desktop whatever is focused; the PNG writer round-trips through our decoder */
+static void *t_re(void *ctx, void *p, size_t n) { (void)ctx; if (!n) { free(p); return NULL; } return realloc(p, n); }
+static void test_screenshot(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", "/documents/notes.txt");
+    hostwm_settle(&H);
+    CHECK(ed && H.screenshots == 0);
+    hostwm_press(&H, NTOS_KEY_PRINTSCREEN, 0); hostwm_settle(&H);
+    CHECK(H.screenshots == 1);
+    hostwm_type(&H, "Q"); hostwm_settle(&H);                         /* other keys still go to the editor */
+    size_t tn; int dirty;
+    const char *tt = editor_text(ed, &tn, &dirty, 0, 0);
+    CHECK(H.screenshots == 1 && dirty && tt && tt[0] == 'Q');
+    /* the whole screen as a PNG, decoded again: same pixels, much smaller than raw */
+    int w = H.screen.width, h = H.screen.height;
+    uint8_t *png = NULL; size_t n = 0;
+    CHECK(ntos_png_encode(H.screen.pixels, w, h, H.screen.stride, t_re, NULL, &png, &n) == 0 && png && n > 100);
+    struct ntos_image_info info;
+    CHECK(png && ntos_image_info(png, n, &info) == 0 && info.format == NTOS_IMG_PNG && info.width == w && info.height == h);
+    uint32_t *px = malloc((size_t)w * h * 4);
+    void *work = malloc(info.work_size ? info.work_size : 1);
+    CHECK(png && ntos_image_decode(png, n, px, w, work, info.work_size) == 0);
+    int bad = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        if ((px[(size_t)y * w + x] & 0xFFFFFFu) != (H.screen.pixels[(size_t)y * H.screen.stride + x] & 0xFFFFFFu)) bad++;
+    CHECK(bad == 0);
+    printf("  screenshot %dx%d: %zu bytes PNG (raw %zu)\n", w, h, n, (size_t)w * h * 3);
+    CHECK(n < (size_t)w * h * 3 / 8);
+    if (getenv("NTOS_SHOTS") && png) { FILE *f = fopen("build/host/screenshot.png", "wb"); if (f) { fwrite(png, 1, n, f); fclose(f); } }
+    free(png); free(work);
+    /* noise (no matches, every filter bad) and odd sizes still round-trip */
+    static const int sz[][2] = { { 1, 1 }, { 3, 2 }, { 257, 13 }, { 640, 9 } };
+    uint32_t seed = 12345;
+    for (int k = 0; k < 4; k++) {
+        int sw = sz[k][0], sh = sz[k][1];
+        for (int i = 0; i < sw * sh; i++) { seed = seed * 1103515245u + 12345u; px[i] = 0xFF000000u | (seed >> 8); }
+        CHECK(ntos_png_encode(px, sw, sh, sw, t_re, NULL, &png, &n) == 0);
+        struct ntos_image_info ii;
+        uint32_t *back = malloc((size_t)sw * sh * 4);
+        int okk = png && ntos_image_info(png, n, &ii) == 0 && ii.width == sw && ii.height == sh;
+        void *wk = okk ? malloc(ii.work_size ? ii.work_size : 1) : NULL;
+        okk = okk && ntos_image_decode(png, n, back, sw, wk, ii.work_size) == 0;
+        for (int i = 0; okk && i < sw * sh; i++) if ((back[i] & 0xFFFFFFu) != (px[i] & 0xFFFFFFu)) okk = 0;
+        CHECK(okk);
+        free(back); free(wk); free(png);
+    }
+    CHECK(ntos_png_encode(px, 0, 5, 0, t_re, NULL, &png, &n) < 0 && png == NULL);
+    free(px);
+    finish();
+}
+
+/* Task manager: CPU and memory from the (fake) process list, sorting, End task with confirmation, protected processes */
+static void test_taskmgr(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "taskmgr", NULL);
+    hostwm_settle(&H);
+    int n, sel, cpu, mem;
+    taskmgr_info(a, &n, &sel, &cpu, &mem);
+    CHECK(a && n == 5 && sel == -1 && cpu == 0 && mem == 25);
+    /* a second later: the idle time grew by a quarter of the CPU time, the browser used the rest */
+    H.now_ms += 300; hostwm_step(&H);                                 /* a refresh 1 s after the first */
+    H.procs[0].cpu_ms += 500; H.procs[4].cpu_ms += 1500;             /* next second, 2 CPUs = 2000 CPU-ms */
+    H.now_ms += 1000; hostwm_step(&H);
+    taskmgr_info(a, &n, &sel, &cpu, &mem);
+    CHECK(cpu == 75);
+    hostwm_press(&H, 0x4A, 0); hostwm_settle(&H);                     /* Home: the busiest process */
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(sel == 4);
+    shot("taskmgr");
+    CHECK(hostwm_verify_full(&H) == 0);
+    /* End task asks first; Cancel keeps it */
+    hostwm_press(&H, 0x4C, 0); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && H.proc_kills == 0 && H.nprocs == 6);
+    /* the button, then Enter on "End task" */
+    struct ntos_rect c = a->content;
+    hostwm_app_click(&H, a, c.x + c.w - NTOS_SPACE_L - 55, c.y + c.h - 28, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(a->nov == 1);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(a->nov == 0 && H.proc_kills == 1 && H.nprocs == 5 && n == 4 && sel == -1);
+    /* the desktop (and init) cannot be ended: nothing happens */
+    hostwm_press(&H, 0x4A, 0); hostwm_settle(&H);                     /* by memory now: desktop first */
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(sel == 2);
+    hostwm_press(&H, 0x4C, 0); hostwm_settle(&H);
+    CHECK(a->nov == 0 && H.proc_kills == 1);
+    /* clicking a row selects it: the second row is the editor */
+    hostwm_app_click(&H, a, c.x + 100, c.y + NTOS_SPACE_L + 96 + NTOS_SPACE_L + 26 + 26 + 13, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(sel == 5);
+    /* the list cannot be read: a message, no crash */
+    H.proc_fail = -NTOS_EIO;
+    hostwm_press(&H, 0x3E, 0); hostwm_settle(&H);
+    taskmgr_info(a, &n, &sel, NULL, NULL);
+    CHECK(n == 0);
+    H.proc_fail = 0;
+    H.now_ms += 1500; hostwm_step(&H);
+    taskmgr_info(a, &n, NULL, NULL, NULL);
+    CHECK(n == 4);
+    CHECK(hostwm_verify_full(&H) == 0);
+    finish();
+}
+
 static void test_settings_display(void)
 {
     fresh(&ntos_theme_light);
@@ -1304,6 +1515,35 @@ static void test_prefs(void)
 }
 
 /* lib/sntp.c: request / reply */
+/* daylight-saving transitions (include/ntos/sysconf.h), 2026, one second either side */
+static int64_t dst_off(int tz, int rule, int64_t t)
+{
+    struct ntos_time_config c;
+    memset(&c, 0, sizeof c);
+    c.tz_min = (int16_t)tz; c.dst = (uint8_t)rule;
+    return ntos_utc_offset(&c, t);
+}
+
+static void test_dst(void)
+{
+    static const struct { int tz, rule; int64_t on, off; } k[] = {
+        { 60, NTOS_DST_EU, 1774746000, 1792890000 },     /* Paris: 29 Mar 01:00 UTC .. 25 Oct 01:00 UTC */
+        { 0, NTOS_DST_EU, 1774746000, 1792890000 },      /* London: same instants */
+        { -300, NTOS_DST_US, 1772953200, 1793512800 },   /* New York: 8 Mar 02:00 EST .. 1 Nov 02:00 EDT */
+        { -480, NTOS_DST_US, 1772953200 + 3 * 3600, 1793512800 + 3 * 3600 },   /* Los Angeles: local 02:00 too */
+        { 600, NTOS_DST_AU, 1791043200, 1775318400 },    /* Sydney: 4 Oct 02:00 AEST .. 5 Apr 03:00 AEDT */
+        { 720, NTOS_DST_NZ, 1790431200, 1775311200 },    /* Auckland: 27 Sep 02:00 .. 5 Apr 03:00 */
+    };
+    for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
+        int64_t std = k[i].tz * 60;
+        CHECK(dst_off(k[i].tz, k[i].rule, k[i].on - 1) == std && dst_off(k[i].tz, k[i].rule, k[i].on) == std + 3600);
+        CHECK(dst_off(k[i].tz, k[i].rule, k[i].off - 1) == std + 3600 && dst_off(k[i].tz, k[i].rule, k[i].off) == std);
+    }
+    CHECK(dst_off(60, NTOS_DST_EU, 1806195600 - 1) == 3600 && dst_off(60, NTOS_DST_EU, 1806195600) == 7200);   /* 2027 */
+    CHECK(dst_off(60, NTOS_DST_NONE, 1780000000) == 3600 && dst_off(-210, NTOS_DST_NONE, 0) == -210 * 60);
+    CHECK(dst_off(600, NTOS_DST_AU, 1767225600) == 39600 && dst_off(600, NTOS_DST_AU, 1782864000) == 36000);  /* Jan: summer, Jul: winter */
+}
+
 static void test_sntp(void)
 {
     uint8_t q[NTOS_SNTP_LEN], r[NTOS_SNTP_LEN];
@@ -1335,12 +1575,13 @@ static void test_settings_time_mouse(void)
     hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 36 + 16, my + 118 + 16, NTOS_BTN_LEFT);   /* zone > : UTC+01:00 */
     hostwm_settle(&H);
     char v[16];
-    CHECK(H.tcfg.tz_min == 60 && H.tcfg_sets == 1);
+    CHECK(H.tcfg.tz_min == 60 && H.tcfg.dst == NTOS_DST_EU && H.tcfg_sets == 1);                   /* Paris: EU summer time */
     CHECK(H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "60"));
-    hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);         /* < twice: UTC-01:00 */
-    hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);
+    CHECK(H.env.pref_get(&H, "time", "dst", v, sizeof v) == 0 && !strcmp(v, "1"));
+    for (int i = 0; i < 3; i++)                                                               /* < 3 times: Reykjavik, London, Cape Verde */
+        hostwm_app_click(&H, a, mx + 130 + 300 + 4 + 16, my + 118 + 16, NTOS_BTN_LEFT);
     hostwm_settle(&H);
-    CHECK(H.tcfg.tz_min == -60 && H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "-60"));
+    CHECK(H.tcfg.tz_min == -60 && H.tcfg.dst == NTOS_DST_NONE && H.env.pref_get(&H, "time", "tz", v, sizeof v) == 0 && !strcmp(v, "-60"));
     hostwm_app_click(&H, a, mx + 8, my + 170 + 12, NTOS_BTN_LEFT);                       /* hardware clock in local time */
     hostwm_settle(&H);
     CHECK(H.tcfg.rtc_local == 1 && H.env.pref_get(&H, "time", "rtc", v, sizeof v) == 0 && !strcmp(v, "local"));
@@ -1426,7 +1667,13 @@ static void test_settings_devices(void)
     H.devs[0] = e; H.devs[1] = w; H.devs[2] = k;
     struct ntos_dev_info v = { NTOS_DEV_PCI, 0x03, 0x00, 0x00, 0x1234, 0x1111, 0, 2, 0, 0, "", "bochs-display", 0 };
     struct ntos_dev_info u = { NTOS_DEV_PCI, 0x0C, 0x03, 0x30, 0x1B36, 0x000D, 0, 4, 0, 0, "", "xhci", 0 };
-    H.devs[3] = v; H.devs[4] = u; H.ndevs = 5;
+    struct ntos_dev_info m = { NTOS_DEV_USB, 0x03, 0x01, 0x02, 0x046D, 0xC077, 2, 1, 2, 0, "", "usb-hid", 0 };
+    ntos_dev_line(&m, line, sizeof line);
+    CHECK(!strcmp(line, "usb port 02  046d:c077  Logitech USB mouse  low speed  [usb-hid]") && ntos_dev_group(&m) == NTOS_DEVGRP_USBDEV);
+    struct ntos_dev_info q = { NTOS_DEV_USB, 0xFF, 0, 0, 0x1234, 0x5678, 1, 1, 4, 0, "", "", 0 };
+    ntos_dev_line(&q, line, sizeof line);
+    CHECK(!strcmp(line, "usb port 01  1234:5678  USB vendor-specific device  SuperSpeed  [no driver]"));
+    H.devs[3] = v; H.devs[4] = u; H.devs[5] = m; H.devs[6] = q; H.ndevs = 7;
     struct app *a = hostwm_launch_app(&H, "settings", "Devices");
     hostwm_settle(&H);
     CHECK(a != NULL && hostwm_verify_full(&H) == 0);
@@ -2153,8 +2400,9 @@ static void test_keymap(void)
 static void test_start_menu(void)
 {
     fresh(&ntos_theme_light);
-    CHECK(shell_app_count == 9 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
-          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "claude-gui") && !strcmp(shell_apps[6].id, "video") && !strcmp(shell_apps[7].id, "about") && !strcmp(shell_apps[8].id, "power"));
+    CHECK(shell_app_count == 10 && !strcmp(shell_apps[0].id, "browser") && !strcmp(shell_apps[1].id, "files") && !strcmp(shell_apps[2].id, "editor") &&
+          !strcmp(shell_apps[3].id, "imgview") && !strcmp(shell_apps[4].id, "settings") && !strcmp(shell_apps[5].id, "taskmgr") && !strcmp(shell_apps[6].id, "claude-gui") &&
+          !strcmp(shell_apps[7].id, "video") && !strcmp(shell_apps[8].id, "about") && !strcmp(shell_apps[9].id, "power"));
     int sx = NTOS_SPACE_M + NTOS_START_BTN_W / 2, sy = 768 - NTOS_TASKBAR_H / 2;
     static const char *const ids[] = { "files", "editor", "imgview", "settings" };
     for (int i = 0; i < 4; i++) {
@@ -2711,10 +2959,14 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_imgview();
     test_files();
     test_settings();
+    test_wallpaper();
+    test_screenshot();
+    test_taskmgr();
     test_netconf();
     test_settings_display();
     test_prefs();
     test_sntp();
+    test_dst();
     test_settings_time_mouse();
     test_settings_devices();
     test_settings_net_sound();

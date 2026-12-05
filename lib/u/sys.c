@@ -123,6 +123,7 @@ int  sys_rtc_set(uint64_t utc, int flags) { return (int)S2(SYS_RTC_SET, utc, fla
 int  sys_input_config(const struct ntos_input_config *set, struct ntos_input_config *get) { return (int)S2(SYS_INPUT_CONFIG, set, get); }
 int  sys_sync(void) { return (int)S0(SYS_SYNC); }
 int  sys_dev_list(struct ntos_dev_info *out, int max) { return (int)S2(SYS_DEV_LIST, out, max); }
+int  sys_proc_list(struct ntos_proc_info *out, int max) { return (int)S2(SYS_PROC_LIST, out, max); }
 int  sys_persist_status(struct ntos_persist_status *st) { return (int)S1(SYS_PERSIST_STATUS, st); }
 
 /* ---- threads and locks -------------------------------------------------------------------------------- */
