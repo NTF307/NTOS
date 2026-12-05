@@ -16,7 +16,7 @@
 #define MAXROWS 4096
 #define MAXFLEX 256
 
-enum { IT_RUN, IT_ATOM, IT_BR, IT_FLOAT };
+enum { IT_RUN, IT_ATOM, IT_BR, IT_FLOAT, IT_GAP };      /* IT_GAP: horizontal margin/padding/border of an inline element, width in len */
 
 struct item {
     uint8_t kind, preserve, nobreak;
@@ -28,6 +28,17 @@ struct item {
     uint32_t bg;
     struct b_box *box;
 };
+
+/* position: absolute / fixed boxes are taken out of the flow; they are queued on the nearest positioned ancestor (the containing block)
+ * and laid out when that box has its final size. */
+struct absq {
+    const struct b_node *n;
+    const struct b_style *s;
+    const struct b_box *fbox;                           /* block whose flow the element sat in: gives the static position */
+    int sy;
+    struct absq *next;
+};
+struct cbinfo { struct absq *head, *tail; struct cbinfo *up; };
 
 struct fl { int x, y, w, h; uint8_t side; };            /* side 0 = left, 1 = right; BFC coordinates */
 struct bfc { struct fl *f; int n, cap; int bottom, miny; };
@@ -42,6 +53,7 @@ struct ctx {
     struct b_box sink;
     int mk_n, mk_valid;                                 /* list marker handed from place_block to layout_box */
     const struct b_node *cur_tn;                        /* text node being added (see struct b_box tn) */
+    struct cbinfo *cb, *icb;                            /* containing block for absolute boxes, and the root (fixed) */
     int rel_x, rel_y;                                   /* accumulated position: relative offset of the inline elements being walked */
 };
 
@@ -70,6 +82,7 @@ static int rl(const struct b_len *l, int base)
 {
     if (l->kind == L_PX) return px(l->v);
     if (l->kind == L_PCT) return base < 0 ? AUTO : (int)((int64_t)l->v * base / (100 * V_FP));
+    if (l->kind == L_CALC) return base < 0 ? AUTO : (int)((int64_t)l->v * base / (100 * V_FP)) + px(l->add);
     return AUTO;
 }
 static int nz(int v) { return v == AUTO ? 0 : v; }
@@ -356,6 +369,7 @@ static void ln_open(struct flow *f, struct line *ln)
     f->top_open = 0;
     f->y += f->pend_mb; f->pend_mb = 0;
     band(f, f->y, lh, &L, &R, &nb);
+    if (R < L) R = L;                                   /* floats wider than the box leave no room, not negative room */
     ln->open = 1; ln->lb = 0; ln->y0 = f->y;
     ln->x0 = L; ln->avail = R - L; ln->cur = 0; ln->pend = 0; ln->nfrag = 0; ln->cur_item = -1; ln->curfrag = 0;
     int half = (lh - fh) >> 1;
@@ -538,6 +552,30 @@ static void place_atom(struct flow *f, struct line *ln, int idx)
     }
 }
 
+/* An inline element's left/right margin, padding and border: an empty fragment of that width (it carries the element's background
+ * and link, so a padded link is clickable and a padded span shows its colour). */
+static void place_gap(struct flow *f, struct line *ln, int idx)
+{
+    struct ctx *c = f->c;
+    struct item *it = &c->items[idx];
+    int w = (int)it->len;
+    if (w <= 0) return;
+    new_line_if_needed(f, ln);
+    if (!ln->lb) ln->lb = newbox(c, BK_LINE);
+    struct b_box *fr = newbox(c, BK_TEXT);
+    const struct b_style *st = it->st;
+    int lh = style_lh(st, it->font), fh = it->font->ascent + it->font->descent;
+    fr->flags = BF_INLINE; fr->style = st; fr->text = ""; fr->len = 0; fr->font = it->font;
+    fr->color = st->color; fr->bg = it->bg; fr->link = it->link; fr->rx = it->rx; fr->ry = it->ry;
+    fr->x = ln->cur; fr->w = w; fr->h = lh;
+    fr->base = (int16_t)(((lh - fh) >> 1) + it->font->ascent);
+    fr->raise = (int16_t)raise_of(st);
+    ln_note(ln, fr, fr->base + fr->raise, lh - fr->base - fr->raise);
+    if (fr != &c->sink) append(c, ln->lb, fr);
+    ln->cur = fr->x + w;
+    ln->curfrag = 0; ln->cur_item = -1;
+}
+
 static void flush_inline(struct flow *f)
 {
     struct ctx *c = f->c;
@@ -547,6 +585,7 @@ static void flush_inline(struct flow *f)
         switch (c->items[i].kind) {
         case IT_RUN: place_run(f, &ln, i); break;
         case IT_ATOM: place_atom(f, &ln, i); break;
+        case IT_GAP: place_gap(f, &ln, i); break;
         case IT_BR:
             new_line_if_needed(f, &ln);
             ln_close(f, &ln);
@@ -615,6 +654,88 @@ static void rel_offset(const struct b_style *s, int cw, int *dx, int *dy)
     *dy = t != AUTO ? t : -nz(b);
 }
 
+static int out_of_flow(const struct b_style *s) { return s->position == K_absolute || s->position == K_fixed; }
+
+static void abs_register(struct flow *f, const struct b_node *n, const struct b_style *s)
+{
+    struct ctx *c = f->c;
+    struct cbinfo *cb = s->position == K_fixed ? c->icb : c->cb;
+    if (!cb) return;
+    for (struct absq *a = cb->head; a; a = a->next)
+        if (a->n == n) { a->fbox = f->box; a->sy = f->y; return; }              /* laid out again (flex, tables): the last pass wins */
+    struct absq *a = b_alloc(c->a, sizeof *a);
+    if (!a) return;
+    a->n = n; a->s = s; a->fbox = f->box; a->sy = f->y; a->next = 0;
+    if (cb->tail) cb->tail->next = a; else cb->head = a;
+    cb->tail = a;
+}
+
+static void abs_place(struct ctx *c, struct b_box *cbx, const struct absq *a)
+{
+    const struct b_style *s = a->s;
+    int fixed = s->position == K_fixed;
+    int pw = cbx->w - cbx->bor[1] - cbx->bor[3], ph = cbx->h - cbx->bor[0] - cbx->bor[2];
+    if (fixed) { pw = c->vw; ph = c->vh; }
+    int l = rl(&s->off[3], pw), r = rl(&s->off[1], pw), t = rl(&s->off[0], ph), bt = rl(&s->off[2], ph);
+    int wspec = rl(&s->width, pw), forced = AUTO, shrink = 0;
+    if (wspec == AUTO) {
+        if (l != AUTO && r != AUTO) { forced = pw - l - r - nz(rl(&s->margin[3], pw)) - nz(rl(&s->margin[1], pw)); if (forced < 0) forced = 0; }
+        else shrink = 1;
+    }
+    struct b_box *b = layout_box(c, 0, a->n, s, pw, ph, forced, shrink, 0, 0, 0);
+    if (b == &c->sink) return;
+    if (rl(&s->height, ph) == AUTO && t != AUTO && bt != AUTO) {                    /* top and bottom both set: stretch (overlays) */
+        int want = ph - t - bt - b->mar[0] - b->mar[2];
+        if (b->h < want) b->h = want;
+    }
+    int sxc = 0, syc = 0, guard = 0;                                                /* static position: where the flow box sits in the containing block */
+    const struct b_box *q = a->fbox;
+    while (q && q != cbx && guard++ < 256) { sxc += q->x + b_box_content_x(q); syc += q->y + b_box_content_y(q); q = q->parent; }
+    if (q != cbx) sxc = syc = 0;
+    int x, y;                                                                       /* content coordinates of the containing block */
+    int ox = fixed ? -(b_box_content_x(cbx) + nz(cbx->mar[3])) : -cbx->pad[3];      /* padding-box origin */
+    int oy = fixed ? -(b_box_content_y(cbx) + nz(cbx->mar[0])) : -cbx->pad[0];
+    if (l != AUTO) x = ox + l + b->mar[3];
+    else if (r != AUTO) x = ox + pw - r - b->mar[1] - b->w;
+    else x = fixed ? ox + b->mar[3] : sxc + b->mar[3];
+    if (t != AUTO) y = oy + t + b->mar[0];
+    else if (bt != AUTO) y = oy + ph - bt - b->mar[2] - b->h;
+    else y = fixed ? oy + b->mar[0] : syc + a->sy + b->mar[0];
+    b->x = x; b->y = y;
+    b->pos = (uint8_t)(fixed ? BP_FIXED : BP_ABS);
+    b->parent = cbx; b->next = 0;
+    int z = s->z_index;
+    struct b_box *prev = 0, *ch = cbx->first;
+    if (z < 0) ch = cbx->first;                                                     /* behind the in-flow content */
+    else for (; ch; ch = ch->next) { if (ch->pos && ch->style && ch->style->z_index > z) break; prev = ch; }
+    b->next = ch;
+    if (prev) prev->next = b; else cbx->first = b;
+    if (!ch) cbx->last = b;
+}
+
+static void abs_flush(struct ctx *c, struct b_box *cbx, struct cbinfo *cb)
+{
+    if (cbx == &c->sink) return;
+    for (struct absq *a = cb->head; a; a = a->next) abs_place(c, cbx, a);
+    cb->head = cb->tail = 0;
+}
+
+/* Horizontal edges of an inline element: margin, then padding + border (which carries the background). */
+static void inline_edges(const struct b_style *s, int cw, int side, int *margin, int *inner)
+{
+    int m = nz(rl(&s->margin[side], cw)), p = nz(rl(&s->padding[side], cw)) + px(s->border_w[side]);
+    *margin = m < 0 ? 0 : m;
+    *inner = p < 0 ? 0 : p;
+}
+
+static void add_gap(struct flow *f, const struct b_style *s, int w, const struct b_node *link, uint32_t bg)
+{
+    if (w <= 0) return;
+    struct item *it = item_add(f->c, IT_GAP);
+    if (!it) return;
+    it->len = (uint32_t)w; it->st = s; it->font = b_style_font(s); it->link = link; it->bg = bg;
+}
+
 static void place_block(struct flow *f, const struct b_node *n, const struct b_style *s);
 static void walk(struct flow *f, const struct b_node *parent, const struct b_node *link, uint32_t bg);
 
@@ -625,6 +746,7 @@ static void walk_one(struct flow *f, const struct b_node *ch, const struct b_sty
     if (ch->type != B_NODE_ELEMENT) return;
     const struct b_style *s = ch->style;
     if (!s || s->display == K_none) return;
+    if (out_of_flow(s)) { abs_register(f, ch, s); return; }
     if (ch->tag == B_T_br) {
         struct item *it = item_add(c, IT_BR);
         if (it) { it->st = s; it->font = b_style_font(s); }
@@ -654,16 +776,24 @@ static void walk_one(struct flow *f, const struct b_node *ch, const struct b_sty
     case K_inline:
         if (ch->tag == B_T_img) goto atom;
         if (ctl_text(c, ch)) goto atom;
-        if (s->position == K_relative) {                            /* shifts everything inline inside it, not the flow */
-            int sx = c->rel_x, sy = c->rel_y, dx, dy;
-            rel_offset(s, f->cw, &dx, &dy);
-            c->rel_x += dx; c->rel_y += dy;
-            walk(f, ch, (ch->tag == B_T_a && b_attr(ch, "href")) ? ch : link, nbg);
+        {
+            const struct b_node *lk = (ch->tag == B_T_a && b_attr(ch, "href")) ? ch : link;
+            int sx = c->rel_x, sy = c->rel_y, ml, pl, mr, pr;
+            inline_edges(s, f->cw, 3, &ml, &pl);
+            inline_edges(s, f->cw, 1, &mr, &pr);
+            if (s->position == K_relative) {                        /* shifts everything inline inside it, not the flow */
+                int dx, dy;
+                rel_offset(s, f->cw, &dx, &dy);
+                c->rel_x += dx; c->rel_y += dy;
+            }
+            add_gap(f, s, ml, lk, 0);
+            add_gap(f, s, pl, lk, s->bg);
+            walk(f, ch, lk, nbg);
+            add_gap(f, s, pr, lk, s->bg);
+            add_gap(f, s, mr, lk, 0);
             c->rel_x = sx; c->rel_y = sy;
             return;
         }
-        walk(f, ch, (ch->tag == B_T_a && b_attr(ch, "href")) ? ch : link, nbg);
-        return;
     case K_contents:
         walk(f, ch, link, bg);
         return;
@@ -958,6 +1088,7 @@ static void i_walk(struct ist *st, const struct b_node *parent)
         if (ch->type == B_NODE_TEXT) { i_text(st, ch->text, ch->len, pst); continue; }
         if (ch->type != B_NODE_ELEMENT || !ch->style || NSTY(ch)->display == K_none) continue;
         const struct b_style *s = ch->style;
+        if (out_of_flow(s)) continue;
         if (ch->tag == B_T_br) { i_endline(st); continue; }
         if (ch->tag == B_T_img) {
             int w, h, known;
@@ -975,7 +1106,14 @@ static void i_walk(struct ist *st, const struct b_node *parent)
             intr_box(c, ch, s, &mn, &mx);
             st->mn = imax(st->mn, mn);
             st->line += st->pend + mx; st->pend = 0;
-        } else if (s->display == K_contents || s->display == K_inline) i_walk(st, ch);
+        } else if (s->display == K_contents || s->display == K_inline) {
+            int ml, pl, mr, pr;
+            inline_edges(s, -1, 3, &ml, &pl);
+            inline_edges(s, -1, 1, &mr, &pr);
+            st->line += ml + pl;
+            i_walk(st, ch);
+            st->line += pr + mr;
+        }
     }
     c->depth--;
 }
@@ -1082,8 +1220,16 @@ static void grid_measure(struct ctx *c, struct tgrid *g)
                 int sn = 0, sx = 0;
                 for (int k = t->col; k < t->col + t->cs; k++) { sn += g->cmin[k]; sx += g->cmax[k]; }
                 int extra = g->ns * (t->cs - 1);
-                if (mn > sn + extra) { int d = (mn - sn - extra) / t->cs; for (int k = t->col; k < t->col + t->cs; k++) g->cmin[k] += d; }
-                if (mx > sx + extra) { int d = (mx - sx - extra) / t->cs; for (int k = t->col; k < t->col + t->cs; k++) g->cmax[k] += d; }
+                if (mn > sn + extra) {                           /* spread the shortfall, the rounding remainder goes to the last column */
+                    int tot = mn - sn - extra, d = tot / t->cs;
+                    for (int k = t->col; k < t->col + t->cs; k++) g->cmin[k] += d;
+                    g->cmin[t->col + t->cs - 1] += tot - d * t->cs;
+                }
+                if (mx > sx + extra) {
+                    int tot = mx - sx - extra, d = tot / t->cs;
+                    for (int k = t->col; k < t->col + t->cs; k++) g->cmax[k] += d;
+                    g->cmax[t->col + t->cs - 1] += tot - d * t->cs;
+                }
                 for (int k = t->col; k < t->col + t->cs; k++) if (g->cmax[k] < g->cmin[k]) g->cmax[k] = g->cmin[k];
             }
         }
@@ -1109,7 +1255,7 @@ static void table_intr(struct ctx *c, const struct b_node *n, int *mn, int *mx)
 /* ---- flex: shared item collection -------------------------------------------------------------------------------- */
 struct fitem {
     const struct b_node *n; const struct b_node *text; const struct b_style *s;
-    int ml, mr, mt, mb, ph, pv, base, mn, mx, fin, grow, shrink, order, aml, amr;
+    int ml, mr, mt, mb, ph, pv, base, mn, mx, fin, grow, shrink, order, aml, amr, gcol, span;
     struct b_box *box;
 };
 
@@ -1140,7 +1286,7 @@ static int flex_collect(struct b_arena *a, const struct b_node *parent, struct f
     for (const struct b_node *ch = parent->first; ch; ch = ch->next) {
         const struct b_style *s;
         const struct b_node *tx = 0;
-        if (ch->type == B_NODE_ELEMENT) { s = ch->style; if (!s || s->display == K_none) continue; }
+        if (ch->type == B_NODE_ELEMENT) { s = ch->style; if (!s || s->display == K_none || out_of_flow(s)) continue; }
         else if (ch->type == B_NODE_TEXT) {
             int blank = 1;
             for (uint32_t i = 0; i < ch->len; i++) if (!b_isspace((unsigned char)ch->text[i])) { blank = 0; break; }
@@ -1193,7 +1339,7 @@ static void intr_content(struct ctx *c, const struct b_node *n, const struct b_s
     c->depth++;
     scratch_begin(c);
     if (s->display == K_table || s->display == K_inline_table) table_intr(c, n, mn, mx);
-    else if (s->display == K_flex || s->display == K_inline_flex) flex_intr(c, n, s, mn, mx);
+    else if (s->display == K_flex || s->display == K_inline_flex || s->display == K_grid) flex_intr(c, n, s, mn, mx);
     else {
         struct ist st = { c, 0, 0, 0, 0 };
         const char *ct = n->type == B_NODE_ELEMENT ? ctl_text(c, n) : 0;
@@ -1329,15 +1475,126 @@ static int ai_of(const struct b_style *container, const struct b_style *item)
     return container->align_items;
 }
 
+/* ---- grid (columns only): display:grid lays its items out as rows of grid-template-columns tracks ------------------ */
+#define MAXTRACKS 24
+struct gtr { int fr, w, min; };                          /* fr > 0: flexible (x1000); else fixed width w */
+
+static const char *gt_skip(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ',') p++; return p; }
+
+/* one number with optional fraction (x1000) and a unit; returns the end or 0 */
+static const char *gt_num(const char *p, long *num, char *unit)
+{
+    int neg = 0;
+    long v = 0, frac = 0, div = 1;
+    if (*p == '-') { neg = 1; p++; }
+    if (!(*p >= '0' && *p <= '9') && *p != '.') return 0;
+    while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+    if (*p == '.') { p++; while (*p >= '0' && *p <= '9') { if (div < 1000) { frac = frac * 10 + (*p - '0'); div *= 10; } p++; } }
+    *num = (v * 1000 + (frac * 1000) / div) * (neg ? -1 : 1);
+    int k = 0;
+    while (((*p >= 'a' && *p <= 'z') || *p == '%') && k < 6) unit[k++] = *p++;
+    unit[k] = 0;
+    return p;
+}
+
+static int gt_len(long num, const char *unit, const struct b_style *s, int cw)
+{
+    if (!strcmp(unit, "%")) return (int)((int64_t)cw * num / 100000);
+    if (!strcmp(unit, "em") || !strcmp(unit, "rem")) return (int)((int64_t)px(s->font_px) * num / 1000);
+    return (int)(num / 1000);
+}
+
+static const char *gt_close(const char *p)               /* p just after '(' : the matching ')' */
+{
+    int d = 1;
+    while (*p && d) { if (*p == '(') d++; else if (*p == ')') d--; if (d) p++; }
+    return p;
+}
+
+static int gt_list(const char *p, const char *end, const struct b_style *s, int cw, int gap, struct gtr *t, int n, int depth)
+{
+    while (n < MAXTRACKS) {
+        p = gt_skip(p);
+        if (p >= end || !*p) break;
+        long num; char unit[8];
+        struct gtr g = { 0, 0, 0 };
+        if (!strncmp(p, "repeat(", 7) && depth < 2) {
+            const char *a = p + 7, *e = gt_close(a);
+            a = gt_skip(a);
+            int cnt = 1, autofit = 0;
+            if (!strncmp(a, "auto-fill", 9) || !strncmp(a, "auto-fit", 8)) { autofit = 1; while (*a && *a != ',') a++; }
+            else { const char *q = gt_num(a, &num, unit); if (q) { cnt = (int)(num / 1000); a = q; } while (*a && *a != ',') a++; }
+            if (*a == ',') a++;
+            struct gtr in[MAXTRACKS];
+            int ni = gt_list(a, e, s, cw, gap, in, 0, depth + 1);
+            if (autofit) {
+                int mw = 0;
+                for (int i = 0; i < ni; i++) mw += imax(in[i].min, in[i].fr ? 0 : in[i].w);
+                int per = mw + gap * ni;
+                cnt = per > 0 ? imax(1, (cw + gap) / per) : 1;
+            }
+            for (int r = 0; r < cnt && n < MAXTRACKS; r++) for (int i = 0; i < ni && n < MAXTRACKS; i++) t[n++] = in[i];
+            p = *e ? e + 1 : e;
+            continue;
+        }
+        if (!strncmp(p, "minmax(", 7)) {
+            const char *a = p + 7, *e = gt_close(a);
+            long n1, n2; char u1[8], u2[8];
+            const char *q = gt_num(gt_skip(a), &n1, u1);
+            if (q) g.min = gt_len(n1, u1, s, cw);
+            while (*a && *a != ',' && a < e) a++;
+            if (*a == ',') a++;
+            q = gt_num(gt_skip(a), &n2, u2);
+            if (q && !strcmp(u2, "fr")) g.fr = (int)n2;
+            else if (q) g.w = imax(g.min, gt_len(n2, u2, s, cw));
+            else g.fr = 1000;                              /* auto, max-content, ... */
+            t[n++] = g;
+            p = *e ? e + 1 : e;
+            continue;
+        }
+        const char *q = gt_num(p, &num, unit);
+        if (q) {
+            if (!strcmp(unit, "fr")) g.fr = (int)num; else g.w = gt_len(num, unit, s, cw);
+            p = q;
+        } else {                                           /* auto, min-content, fit-content(...), a line name */
+            if (*p == '[') { while (*p && *p != ']') p++; if (*p) p++; continue; }
+            g.fr = 1000;
+            while (*p && *p != ' ' && *p != '(') p++;
+            if (*p == '(') p = gt_close(p + 1) + (*gt_close(p + 1) ? 1 : 0);
+        }
+        t[n++] = g;
+    }
+    return n;
+}
+
+/* Column widths for the container: fixed tracks first, the rest shared by fr weight (never below a minmax minimum). */
+static int grid_columns(const struct b_style *s, int cw, int gap, int *out)
+{
+    struct gtr t[MAXTRACKS];
+    int n = s->grid_cols ? gt_list(s->grid_cols, s->grid_cols + strlen(s->grid_cols), s, cw, gap, t, 0, 0) : 0;
+    if (n == 0) { t[0].fr = 1000; t[0].w = t[0].min = 0; n = 1; }
+    int fixed = 0, frs = 0;
+    for (int i = 0; i < n; i++) { if (t[i].fr) frs += t[i].fr; else fixed += t[i].w; }
+    int rem = cw - gap * (n - 1) - fixed;
+    if (rem < 0) rem = 0;
+    for (int i = 0; i < n; i++) out[i] = t[i].fr ? imax(t[i].min, (int)((int64_t)rem * t[i].fr / (frs ? frs : 1))) : t[i].w;
+    return n;
+}
+
 static void flex_fill(struct flow *f, const struct b_node *n)
 {
     struct ctx *c = f->c;
     const struct b_style *s = f->st;
     struct fitem *it;
+    for (const struct b_node *ch = n->first; ch; ch = ch->next)                    /* absolute children of a flex container are not flex items */
+        if (ch->type == B_NODE_ELEMENT && ch->style && NSTY(ch)->display != K_none && out_of_flow(NSTY(ch))) abs_register(f, ch, NSTY(ch));
     int cnt = flex_collect(c->a, n, &it);
     if (!cnt) return;
-    int row = s->flex_dir == K_row || s->flex_dir == K_row_reverse;
-    int rev = s->flex_dir == K_row_reverse || s->flex_dir == K_column_reverse;
+    int grid = s->display == K_grid;
+    int row = grid || s->flex_dir == K_row || s->flex_dir == K_row_reverse;
+    int rev = !grid && (s->flex_dir == K_row_reverse || s->flex_dir == K_column_reverse);
+    int gcw[MAXTRACKS], ncols = 0;
+    if (grid) ncols = grid_columns(s, f->cw, px(s->column_gap), gcw);
     if (rev) for (int i = 0, j = cnt - 1; i < j; i++, j--) { struct fitem t = it[i]; it[i] = it[j]; it[j] = t; }
     int gm = px(row ? s->column_gap : s->row_gap), gc = px(row ? s->row_gap : s->column_gap);
     int just = s->justify;
@@ -1363,13 +1620,28 @@ static void flex_fill(struct flow *f, const struct b_node *n)
             q->base = bb; q->mn = mn + q->ph; q->mx = mx + q->ph;
             q->fin = bb;
         }
+        if (grid) {                                        /* every item takes its cell: columns by auto placement, spans from grid-column */
+            int col = 0;
+            for (int i = 0; i < cnt; i++) {
+                struct fitem *q = &it[i];
+                int sp = q->s->grid_span > 1 ? q->s->grid_span : 1;
+                if (sp > ncols) sp = ncols;
+                if (col + sp > ncols) col = 0;
+                q->gcol = col; q->span = sp;
+                int w = gm * (sp - 1);
+                for (int k = col; k < col + sp; k++) w += gcw[k];
+                q->base = q->fin = imax(0, w - q->ml - q->mr);
+                q->mn = q->mx = q->fin; q->grow = q->shrink = 0;
+                col = (col + sp) % ncols;
+            }
+        }
         /* split into lines */
         int i = 0, y = 0;
         while (i < cnt) {
             int j = i, sum = 0;
             while (j < cnt) {
                 int outer = it[j].base + it[j].ml + it[j].mr;
-                if (s->flex_wrap != K_nowrap && j > i && sum + gm + outer > f->cw) break;
+                if (grid ? (j > i && it[j].gcol == 0) : (s->flex_wrap != K_nowrap && j > i && sum + gm + outer > f->cw)) break;
                 sum += (j > i ? gm : 0) + outer;
                 j++;
             }
@@ -1468,7 +1740,7 @@ static struct b_box *layout_box(struct ctx *c, struct flow *pf, const struct b_n
     struct b_box *b = newbox(c, BK_BLOCK);
     b->node = n; b->style = s;
     int d = s->display;
-    int is_table = d == K_table || d == K_inline_table, is_flex = d == K_flex || d == K_inline_flex;
+    int is_table = d == K_table || d == K_inline_table, is_flex = d == K_flex || d == K_inline_flex || d == K_grid;
     if (is_table) b->flags |= BF_TABLE;
     if (is_flex) b->flags |= BF_FLEX;
     if (cbw < 0) cbw = 0;
@@ -1523,6 +1795,9 @@ static struct b_box *layout_box(struct ctx *c, struct flow *pf, const struct b_n
     else { f.bfc = pf->bfc; f.ox = pf->ox + x_est + bd[3] + p[3]; f.oy = pf->oy + y_est + bd[0] + p[0]; }
     f.ibase = c->nitems;
     if (mk && d == K_list_item && s->list_inside) f.inside_mk = mkn;
+    struct cbinfo cbi = { 0, 0, c->cb };
+    int is_cb = s->position != K_static_ || (n->tag == B_T_html && !c->icb);        /* the root is the initial containing block */
+    if (is_cb) { c->cb = &cbi; if (!c->icb) c->icb = &cbi; }
     if (c->depth <= MAXDEPTH) {
         c->depth++;
         int sd = c->nitems;
@@ -1545,6 +1820,11 @@ static struct b_box *layout_box(struct ctx *c, struct flow *pf, const struct b_n
     b->mar[0] = (int16_t)(topcol ? mcoll(mt, f.esc_mt) : mt);
     b->mar[1] = (int16_t)mr; b->mar[2] = (int16_t)mb_eff; b->mar[3] = (int16_t)ml;
     for (int i = 0; i < 4; i++) { b->pad[i] = (int16_t)p[i]; b->bor[i] = (int16_t)bd[i]; }
+    if (is_cb) {
+        if (cbi.head) abs_flush(c, b, &cbi);                /* fixed boxes met meanwhile queue on the root list being walked */
+        c->cb = cbi.up;
+        if (c->icb == &cbi) c->icb = 0;
+    }
     return b;
 }
 

@@ -373,7 +373,7 @@ void test_layout(void)
         static const char *props[] = { "float:left", "float:right", "display:flex", "display:inline-block", "width:30px", "width:50%", "margin:0 auto",
             "margin:-5px", "padding:7px", "clear:both", "height:20px", "display:table-cell", "flex-wrap:wrap", "flex:1", "overflow:hidden",
             "border:3px solid", "max-width:40px", "min-width:90px", "text-align:center", "white-space:nowrap", "display:table", "display:none",
-            "flex-direction:column", "justify-content:space-around", "vertical-align:middle", "line-height:3", "font-size:30px" };
+            "display:grid", "grid-template-columns:1fr 2fr", "grid-template-columns:repeat(auto-fill,minmax(40px,1fr))", "grid-column:span 2", "gap:5px", "position:absolute", "position:relative", "position:fixed", "left:5px", "top:3px", "right:0", "bottom:10%", "z-index:-1", "flex-direction:column", "justify-content:space-around", "vertical-align:middle", "line-height:3", "font-size:30px" };
         unsigned seed = 12345;
 #define RND() rnd(&seed)
         for (int iter = 0; iter < 300; iter++) {
@@ -395,6 +395,63 @@ void test_layout(void)
             CHECK(L->root && sane(L->root, 0));
         }
     }
+    /* ---- grid: columns from grid-template-columns, gap, spans ---- */
+    L = run("<div style='display:grid;grid-template-columns:100px 1fr 1fr;gap:10px;width:430px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
+    a = find(L->root, "a"); b = find(L->root, "b");
+    CHECK(a->x == 0 && a->w == 100 && b->x == 110 && b->w == 155);
+    CHECK(find(L->root, "c")->x == 275 && find(L->root, "d")->x == 0 && find(L->root, "d")->y > a->y);        /* the fourth wraps to row 2 */
+    L = run("<div style='display:grid;grid-template-columns:repeat(3,1fr);width:300px'><div id=a style='grid-column:span 2'>1</div><div id=b>2</div></div>", "", 800);
+    CHECK(find(L->root, "a")->w == 200 && find(L->root, "b")->x == 200 && find(L->root, "b")->y == find(L->root, "a")->y);
+    L = run("<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:0;width:350px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
+    CHECK(find(L->root, "a")->w == 116 && find(L->root, "d")->y > find(L->root, "a")->y);                     /* 3 columns of 350/3 */
+    CHECK(sane(L->root, 0));
+    L = run("<div id=a style='width:calc(100% - 40px);height:10px'></div>", "", 500);
+    CHECK(find(L->root, "a")->w == 460);                             /* calc() with a percentage */
+    /* ---- colspan: the spanning cell gets the width of the columns it spans, its text does not wrap ---- */
+    L = run("<table><tr><td>a</td><td>b</td></tr><tr><td id=w colspan=2>wide text here</td></tr></table>", "", 800);
+    b = find(L->root, "w");
+    CHECK(b && b->h <= lh + 2);
+    CHECK(sane(L->root, 0));
+    /* ---- inline horizontal margin / padding ---- */
+    L = run("<div id=d><span style='margin-left:10px;padding-left:5px'>a</span></div>", "", 800);
+    b = find(L->root, "d");
+    CHECK(b->first && b->first->first && b->first->last->kind == BK_TEXT && b->first->last->x == 15);
+    CHECK(sane(L->root, 0));
+    /* ---- position: absolute / fixed ---- */
+    L = run("<div id=p style='position:relative;width:200px;height:100px;padding:10px'><div id=a style='position:absolute;left:5px;top:7px;width:40px;height:20px'></div></div>", "", 800);
+    a = find(L->root, "a"); b = find(L->root, "p");
+    CHECK(a->parent == b && a->pos == BP_ABS);                       /* a child of its containing block ... */
+    CHECK(a->x == 5 - 10 && a->y == 7 - 10 && a->w == 40 && a->h == 20);   /* ... measured from the padding box */
+    CHECK(b->h == 120 && sane(L->root, 0));                          /* and taken out of the flow */
+    L = run("<div id=p style='position:relative'><div id=a style='position:absolute;top:0;left:0;width:50px;height:50px'></div><div id=b>text</div></div>", "", 800);
+    CHECK(find(L->root, "b")->y == 0 && find(L->root, "p")->h == lh);
+    L = run("<div id=p style='position:relative;width:200px;height:100px'><div id=a style='position:absolute;right:10px;bottom:5px;width:40px;height:20px'></div></div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->x == 150 && a->y == 75);
+    L = run("<div id=p style='position:relative;width:200px;height:100px'><div id=a style='position:absolute;left:10px;right:20px;top:0;bottom:0'></div></div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->x == 10 && a->w == 170 && a->h == 100);                 /* both offsets: stretches (overlays) */
+    L = run("<div id=p style='position:relative'><div style='height:30px'></div><div id=a style='position:absolute;width:10px;height:10px'></div></div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->x == 0 && a->y == 30);                                  /* no offsets: static position */
+    L = run("<div id=p style='position:relative;width:300px'><span id=a style='position:absolute;left:0;top:0'>Hello</span></div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->w == W("Hello") && a->parent == find(L->root, "p"));    /* shrink to fit */
+    L = run("<div style='height:50px'></div><div><div id=a style='position:absolute;top:5px;left:6px;width:10px;height:10px'></div></div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->parent == L->root && a->x == 6 && a->y == 5);           /* no positioned ancestor: the root */
+    L = run("<div id=a style='position:fixed;bottom:0;right:0;width:100px;height:40px'></div>", "", 800);
+    a = find(L->root, "a");
+    CHECK(a->pos == BP_FIXED && a->x == 700 && a->y == 560);         /* viewport 800x600 */
+    L = run("<div id=p style='position:relative'>in flow<div id=n style='position:absolute;z-index:-1;width:5px;height:5px'></div><div id=h style='position:absolute;z-index:5;width:5px;height:5px'></div><div id=m style='position:absolute;z-index:2;width:5px;height:5px'></div></div>", "", 800);
+    b = find(L->root, "p");
+    CHECK(b->first == find(L->root, "n"));                           /* negative z-index: behind the content */
+    CHECK(b->last == find(L->root, "h") && find(L->root, "m")->next == find(L->root, "h"));   /* positive: in z order, last on top */
+    L = run("<div style='display:flex'><div id=a style='position:absolute;left:3px;top:4px;width:9px;height:9px'></div><div id=b style='flex:1'>x</div></div>", "", 800);
+    CHECK(find(L->root, "b")->x == 0 && find(L->root, "a")->pos == BP_ABS);   /* not a flex item */
+    L = run("<div id=o style='position:relative;overflow:hidden;width:100px;height:50px'><div style='position:relative'><div id=a style='position:absolute;left:80px;top:0;width:100px;height:10px'></div></div></div>", "", 800);
+    CHECK(sane(L->root, 0) && find(L->root, "a")->w == 100);         /* nested containing blocks */
+
     b_layout_free(&lay); have_lay = 0;
     if (doc) { b_doc_free(doc); doc = 0; }
     (void)bt_verbose;

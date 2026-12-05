@@ -100,7 +100,8 @@ static void set_len(struct b_len *l, const struct b_val *v, const struct vctx *c
 {
     switch (v->kind) {
     case V_AUTO: l->kind = L_AUTO; l->v = 0; break;
-    case V_PCT: l->kind = L_PCT; l->v = v->n; break;
+    case V_PCT: l->kind = L_PCT; l->v = v->n; l->add = 0; break;
+    case V_CALC: l->kind = L_CALC; l->v = v->n; l->add = (int32_t)v->color; break;
     case V_PX: case V_EM: case V_REM: case V_VW: case V_VH: case V_NUM: l->kind = L_PX; l->v = px_of(c, v); break;
     default: break;
     }
@@ -185,6 +186,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
         case P_FLEX_GROW: s->flex_grow = src->flex_grow; return;
         case P_FLEX_SHRINK: s->flex_shrink = src->flex_shrink; return;
         case P_ORDER: s->order = src->order; return;
+        case P_Z_INDEX: s->z_index = src->z_index; return;
         case P_LIST_STYLE_POSITION: s->list_inside = src->list_inside; return;
         }
         return;
@@ -232,6 +234,9 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_FLEX_GROW: s->flex_grow = v->n; break;
     case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
     case P_ORDER: s->order = v->n / V_FP; break;
+    case P_Z_INDEX: s->z_index = v->n / V_FP; break;
+    case P_GRID_COLS: s->grid_cols = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_COLUMN: s->grid_span = v->n / V_FP; break;
     case P_LIST_STYLE_POSITION: s->list_inside = v->kw == K_inside; break;
     case P_TABLE_LAYOUT: s->table_fixed = v->kw == K_fixed; break;
     default: break;

@@ -29,6 +29,7 @@ browser/mem.c
 browser/encoding.c
 browser/url.c
 browser/cookie.c
+browser/gif.c
 browser/page.c
 browser/form.c
 gui/image/inflate.c
