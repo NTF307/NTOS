@@ -253,6 +253,12 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     "busy" while the queued /config and /home saves are written, then "safe to remove". Writing a full queue to a floppy
     can take minutes and the desktop must not freeze. Eject refuses (-EBUSY) while a file on the disk is open instead of
     leaving a half-unmounted volume. No new syscall or event type: two media flags and documented behaviour.
+62. **Terminal colours without colouring the shell yet.** The Terminal window now understands ANSI colour codes, but
+    `ls` stays plain: the text console and the serial log would show the raw codes, and the tests read the serial
+    log. Colour palettes are per theme (dark "black" and light "white" stay readable) and live in gui/theme.h.
+63. **Paint's text tool reuses the UI fonts** (12, 14, 14 bold, 20 px on the four size buttons) instead of shipping
+    a scalable font: no extra bytes on the floppy. Text stays editable until Esc or a click, then it is pixels, like
+    the other tools; an empty text box leaves no undo step.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
