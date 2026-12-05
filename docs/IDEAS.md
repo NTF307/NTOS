@@ -118,16 +118,18 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   control (`hw_volume`). **done** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1, in review). **idea** `play rec` saves a WAV file; a dropped-frame counter on capture status. **done** HDA capture (hda-duplex; ntos-e1, in review). **idea** AC'97 and virtio-snd capture; mic gain and mute. **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
-- **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
+- **done** CD Joliet names (UCS-2 to UTF-8; Rock Ridge preferred when both). **idea** CD: El Torito boot info,
+  multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
 - **done** Save user files (/home) to disk: opt-in in Settings > Storage ("Save my files"), 1 MiB cap on a floppy /
   64 MiB elsewhere, restored into RAM at boot, full-disk safe (ntos-51 kernel, ntos-f1 Settings). **idea** a size
   limit chooser in Settings; a per-drive "save this drive" flag for /ram drives; /home saves in persist-sync mode;
   re-queue saves when a USB boot stick comes back (done: same serial + label remounts /disk and drains the queue).
 - **done** Floppy swap test with /home files; names deleted during the /home restore are not brought back (32-path set).
-- **doing** "Safely remove" (ntos-51, feat/eject): SYS_MEDIA_EJECT refuses with -EBUSY while files are open; the boot disk
-  (floppy/USB) can be ejected: its /config and /home saves are written first (async, NTOS_MEDIA_BUSY), then "safe to
-  remove"; desktop told when the NTOS disk goes and comes back. Files/toast side: ntos-f1. Then CD Joliet names.
+- **done** "Safely remove" (ntos-51 kernel, ntos-f1 UI): eject refused (-EBUSY, log names the file) while a file is open;
+  the NTOS disk on a floppy/USB stick can be ejected from Files (saves written first, async), desktop toasts when it is
+  taken out / can be taken out / is back. **idea** Cancel or timeout for a stuck eject; "saving N files" on the busy
+  state; directory handles not counting as open files.
 - **idea** Boot-disk identity by serial only for re-formatted sticks.
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
