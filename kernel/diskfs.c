@@ -221,7 +221,7 @@ int diskfs_read(struct vnode *v, uint64_t off, void *buf, size_t n)
     struct diskvol *dv = v->fs;
     if (dv->gone) return -NTOS_EIO;
     mutex_lock(&dv->mx);
-    int r = dv->iso ? iso_read(&dv->isov, v->fcl, (uint32_t)v->size, off, buf, n) : fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
+    int r = dv->iso ? iso_read(&dv->isov, v->fcl, (uint64_t)v->size, off, buf, n) : fat_read(&dv->fat, v->fcl, (uint32_t)v->size, off, buf, n);
     mutex_unlock(&dv->mx);
     return r < 0 ? -NTOS_EIO : r;
 }
@@ -869,10 +869,10 @@ static void usbmedia_thread(void *arg)
         kprintf("NTOS: usbmedia ok %d '%s'\n", ++round, buf);
         if (round == 1) {
             struct file *hold;
-            int bz = vfs_open(0, "/usb/HELLO.TXT", NTOS_O_READ, &hold) == 0 ? media_eject("/usb") : 1;   /* a file is open: refused, nothing changes */
+            int bz = vfs_open(0, "/usb/HELLO.TXT", NTOS_O_READ, &hold) == 0 ? media_eject("/usb", 0) : 1;   /* a file is open: refused, nothing changes */
             kprintf("NTOS: usbmedia busy %d still=%d\n", bz, usbmedia_present(buf, sizeof buf));
             if (bz != 1) file_unref(hold);
-            int r = media_eject("/usb");
+            int r = media_eject("/usb", 0);
             kprintf("NTOS: usbmedia eject %d\n", r);
             sleep_ms(3000);                                           /* quiet: the stick stays plugged in, must not come back */
             kprintf(usbmedia_present(buf, sizeof buf) ? "NTOS: usbmedia FAIL remounted after eject\n" : "NTOS: usbmedia quiet\n");
@@ -1103,15 +1103,33 @@ static void bootback_thread(void *arg)
             bad += put_file(nm, 60 + (uint32_t)i, 2000, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
         }
         if (home) bad += put_file("/home/eject.dat", 66, 40000, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
-        int r0 = vfs_open(0, "/disk/NTOS.SYS", NTOS_O_READ, &hold) == 0 ? media_eject("/disk") : 1;
+        if (cmdline_has("ejcancel") || cmdline_has("ejtimeout")) {      /* an eject that is cancelled / gives up: /disk stays, saves go on, a later eject works */
+            int rr = media_eject("/disk", 0), rc = -99, busy = 1, mounted = 0, away;
+            if (cmdline_has("ejcancel")) { sleep_ms(300); rc = media_eject("/disk", NTOS_MEDIA_EJECT_CANCEL); }
+            for (int i = 0; i < 300 && busy; i++) {
+                struct ntos_media_info mi[NTOS_MEDIA_MAX];
+                int n = media_list(mi, NTOS_MEDIA_MAX);
+                busy = 0;
+                for (int k = 0; k < n; k++) if (mi[k].flags & NTOS_MEDIA_BOOT) { busy = (mi[k].flags & NTOS_MEDIA_BUSY) != 0; mounted = (mi[k].flags & NTOS_MEDIA_MOUNTED) != 0; }
+                sleep_ms(100);
+            }
+            away = diskfs_boot_away();
+            int again = media_eject("/disk", NTOS_MEDIA_EJECT_CANCEL);
+            kprintf("NTOS: bootback ejfail r=%d cancel=%d busy=%d mounted=%d away=%d again=%d\n", rr, rc, busy, mounted, away, again);
+            bad += put_file("/config/afterfail.txt", 68, 500, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
+            for (int i = 0; i < 300; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(100); }
+            bad += expect_file("/disk/CONFIG/AFTERFAIL.TXT", 68, 500);                      /* saving still works after the failed eject */
+            kprintf("NTOS: bootback afterfail %s\n", bad ? "FAIL" : "ok");
+        }
+        int r0 = vfs_open(0, "/disk/NTOS.SYS", NTOS_O_READ, &hold) == 0 ? media_eject("/disk", 0) : 1;
         if (hold) file_unref(hold);
         kprintf("NTOS: bootback eject-open %d\n", r0);                 /* -16 = refused while a file on /disk is open */
-        int r = media_eject("/disk"), busy = 0, listed = 0, boot = 0;
+        int r = media_eject("/disk", 0), busy = 0, listed = 0, boot = 0;
         for (int i = 0; i < 2400 && !diskfs_boot_away(); i++) {
             struct ntos_media_info mi[NTOS_MEDIA_MAX];
             int n = media_list(mi, NTOS_MEDIA_MAX);
             for (int k = 0; k < n; k++) if (mi[k].flags & NTOS_MEDIA_BOOT) { listed = 1; boot = 1; busy |= (mi[k].flags & NTOS_MEDIA_BUSY) != 0; }
-            if (i == 0) { int r2 = media_eject("/disk"); kprintf("NTOS: bootback eject-again %d\n", r2); }
+            if (i == 0) { int r2 = media_eject("/disk", 0); kprintf("NTOS: bootback eject-again %d\n", r2); }
             sleep_ms(50);
         }
         persist_status(&ps);
@@ -1159,6 +1177,11 @@ void diskfs_mount_cdrom(void)
         root->fcl = dv->isov.root_extent;                    /* the root directory's extent and length */
         root->size = dv->isov.root_size;
         kprintf("NTOS: disk: /cdrom = %s ISO9660 label='%s' %u MiB\n", dev->name, dv->isov.label, dv->isov.blocks / 512);
+        struct iso_boot ib;
+        if (iso_boot_info(&dv->isov, &ib) == 0)                  /* El Torito: information only, nothing is booted from the disc */
+            for (int k = 0; k < ib.count; k++)
+                kprintf("NTOS: disk: /cdrom is bootable (El Torito): %s, %s, image at block %u, %u sectors\n", ib.e[k].platform == 0xEF ? "UEFI" : ib.e[k].platform == 0 ? "BIOS" : "other",
+                        ib.e[k].media == ISO_BOOT_NOEMU ? "no emulation" : ib.e[k].media == ISO_BOOT_HD ? "hard disk" : "floppy", ib.e[k].image_block, ib.e[k].sectors);
         return;
     }
 }

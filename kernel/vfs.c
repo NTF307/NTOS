@@ -969,22 +969,30 @@ int vfs_disk_unmount(const char *name, void **fs)
     return r;
 }
 
-/* Is a file (or directory) open on the disk volume `name`? Returns the count of open nodes and the first one's path. skip_persist: the
- * boot disk's /CONFIG and /HOME trees are the save queue's own business and do not count. */
-static int busy_walk(struct vnode *v, int skip, char *path, size_t psz, int depth)
+/* Is a file open on the disk volume `name`? Returns the count of open files and the first one's path. Directory handles do not count
+ * (nothing can be lost through one). skip_persist: the boot disk's /CONFIG and /HOME trees are the save queue's own business. */
+static int under(const char *p, const char *dir)                    /* p is dir itself or inside it (case-insensitive, whole path component) */
+{
+    size_t n = strlen(dir);
+    for (size_t k = 0; k < n; k++) {
+        char x = p[k], y = dir[k];
+        if (x >= 'a' && x <= 'z') x = (char)(x - 32);
+        if (y >= 'a' && y <= 'z') y = (char)(y - 32);
+        if (x != y) return 0;
+    }
+    return p[n] == 0 || p[n] == '/';
+}
+
+static int busy_walk(struct vnode *v, int skip, char *path, size_t psz, char *tmp, int depth)
 {
     int n = 0;
     if (depth > 40) return 0;
     for (struct vnode *c = v->child; c; c = c->sibling) {
-        if (c->refs) {
-            char p[PATH_MAX];
-            if (node_path(c, p, sizeof p) == 0 &&
-                !(skip && (!strncmp(p, "/disk/CONFIG", 12) || !strncmp(p, "/disk/HOME", 10) || !strncmp(p, "/disk/config", 12) || !strncmp(p, "/disk/home", 10)))) {
-                if (path && !path[0]) { strncpy(path, p, psz - 1); path[psz - 1] = 0; }
-                n++;
-            }
+        if (c->refs && c->type != VN_DIR && node_path(c, tmp, PATH_MAX) == 0 && !(skip && (under(tmp, "/disk/CONFIG") || under(tmp, "/disk/HOME")))) {
+            if (path && !path[0]) { strncpy(path, tmp, psz - 1); path[psz - 1] = 0; }
+            n++;
         }
-        n += busy_walk(c, skip, path && !path[0] ? path : 0, psz, depth + 1);
+        n += busy_walk(c, skip, path, psz, tmp, depth + 1);
     }
     return n;
 }
@@ -993,10 +1001,13 @@ int vfs_disk_busy(const char *name, int skip_persist, char *path, size_t psz)
 {
     int n = 0;
     if (path) path[0] = 0;
+    char *tmp = kmalloc(PATH_MAX);
+    if (!tmp) return 0;
     mutex_lock(&vfs_mx);
     int i = vol_find(name);
-    if (i >= 0 && vols[i].root) n = busy_walk(vols[i].root, skip_persist, path, psz, 0);
+    if (i >= 0 && vols[i].root) n = busy_walk(vols[i].root, skip_persist, path, psz, tmp, 0);
     mutex_unlock(&vfs_mx);
+    kfree(tmp);
     return n;
 }
 

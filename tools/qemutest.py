@@ -1471,13 +1471,13 @@ def main():
                      "data/deep/er/big.bin": bytes((i * 7 + i // 251) & 255 for i in range(300000)),
                      "data/Jöliet naïve ☃ name.txt": b"joliet name\n" * 20}          # long Unicode name: only the Joliet tree has it (no Rock Ridge)
             iso = Path(tmp) / "test.iso"
-            iso.write_bytes(mkiso.make(files, joliet=True, rock=False))
+            iso.write_bytes(mkiso.make(dict(files, **{"boot/boot.img": bytes(2048)}), joliet=True, rock=False, boot=[{"file": "boot/boot.img", "platform": 0, "sectors": 4}]))
             cimg = Path(tmp) / "ntos-cdrom.img"
             with_cmdline(IMG, "disktest=cdrom", cimg)
             for kind in ("bios-hdd", "bios-q35"):         # legacy IDE (PIIX) and AHCI (ICH9): both ATAPI paths
                 text, err = boot(kind, cimg, 2, a.timeout or 100, tmp, lambda t: "NTOS: cdtest" in t or "PANIC" in t, a.verbose, f"cdrom-{kind}",
                                  extra=["-drive", f"if=none,id=cd0,format=raw,media=cdrom,readonly=on,file={iso}", "-device", "ide-cd,drive=cd0,bus=ide.1"])
-                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text, "ISO 9660 CD with a Joliet tree mounted at /cdrom; 4 files (long names, a Unicode name, nested dir, 300 kB) read back with the right size and CRC32"
+                ok, info = "NTOS: cdtest ok" in text and "NTOS: disk: /cdrom = cd0" in text and "NTOS: disk: /cdrom is bootable (El Torito): BIOS, no emulation, image at block" in text, "ISO 9660 CD with a Joliet tree mounted at /cdrom; 4 files (long names, a Unicode name, nested dir, 300 kB) read back with the right size and CRC32; the El Torito boot catalog is reported"
                 for path, data in files.items():
                     want_line = f"cdtest file /cdrom/{path} size={len(data)} crc={zlib.crc32(data):08x}"
                     if ok and want_line not in text:

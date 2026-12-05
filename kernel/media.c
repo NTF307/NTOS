@@ -124,13 +124,47 @@ int media_list(struct ntos_media_info *out, int max)
 
 /* The NTOS disk is ejected from the desktop: the queued /config and /home saves are written first (minutes on a floppy), so this runs
  * in a thread. The entry is BUSY meanwhile; when it is done /disk is unmounted (saves wait for the disk from now on) and EJECTED is sent. */
-static volatile int ej_running;
+static volatile int ej_running;                                             /* 1 = writing the queue (cancellable), 2 = unmounting (not any more) */
+static volatile int ej_cancel;
+
+static uint32_t cmd_ms(const char *key, uint32_t def)                       /* tests: ejectstall=<ms>, ejecttimeout=<ms> */
+{
+    const char *v = cmdline_get(key);
+    if (!v || *v < '0' || *v > '9') return def;
+    uint32_t n = 0;
+    while (*v >= '0' && *v <= '9') n = n * 10 + (uint32_t)(*v++ - '0');
+    return n;
+}
+
+static void eject_failed(uint32_t id, const char *why)
+{
+    mutex_lock(&mx);
+    for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].i.id == id) tab[i].i.flags &= ~NTOS_MEDIA_BUSY;
+    mutex_unlock(&mx);
+    kprintf("NTOS: media: eject of the NTOS disk %s: /disk stays mounted, the saves go on as usual\n", why);
+    ej_running = 0;
+    post(NTOS_MEDIA_EJECT_FAILED, id);
+}
 
 static void boot_eject_thread(void *arg)
 {
     uint32_t id = (uint32_t)(uintptr_t)arg;
     struct blkdev *b = 0;
-    persist_flush();                                                        /* the queue first: /config, then /home */
+    static int stall_used;
+    uint64_t t0 = time_ms(), last = t0, stall = stall_used ? 0 : cmd_ms("ejectstall", 0), limit = cmd_ms("ejecttimeout", 60000);
+    stall_used = 1;                                                         /* the test stall applies to the first eject only */
+    unsigned prev = ~0u;
+    for (;;) {                                                              /* the queue first: /config, then /home; no progress for a minute = give up */
+        struct ntos_persist_status ps;
+        persist_status(&ps);
+        uint64_t now = time_ms();
+        if (now - t0 >= stall && (!ps.pending || diskfs_boot_away())) break;
+        if (ps.pending < prev) { prev = ps.pending; last = now; }
+        if (ej_cancel) { ej_cancel = 0; eject_failed(id, "was cancelled"); return; }
+        if (now - last > limit) { eject_failed(id, "gave up: the saves made no progress"); return; }
+        sleep_ms(50);
+    }
+    ej_running = 2;
     vfs_sync();                                                             /* and the FAT with the "clean" mark */
     mutex_lock(&mx);
     for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].i.id == id) b = tab[i].b;
@@ -160,8 +194,14 @@ static int refuse_open(const char *mount, int skip)
 }
 
 /* Only a mount point of a listed, present medium: never /config or anything else; /disk only as the listed NTOS disk */
-int media_eject(const char *mount)
+int media_eject(const char *mount, uint32_t flags)
 {
+    if (flags & NTOS_MEDIA_EJECT_CANCEL) {                                  /* only a running eject of the NTOS disk */
+        if (strcmp(mount, "/disk") || !ej_running) return -NTOS_ENOENT;
+        if (ej_running != 1) return -NTOS_EBUSY;                            /* already unmounting: too late */
+        ej_cancel = 1;
+        return 0;
+    }
     struct blkdev *b = 0;
     int boot = 0;
     uint32_t id = 0;
@@ -183,6 +223,7 @@ int media_eject(const char *mount)
     mutex_lock(&mx);
     if (ej_running) { mutex_unlock(&mx); return -NTOS_EBUSY; }
     ej_running = 1;
+    ej_cancel = 0;
     for (int i = 0; i < NTOS_MEDIA_MAX; i++) if (tab[i].used && tab[i].i.id == id) tab[i].i.flags |= NTOS_MEDIA_BUSY;
     mutex_unlock(&mx);
     kprintf("NTOS: media: ejecting the NTOS disk %s: writing the queued saves first\n", b->name);

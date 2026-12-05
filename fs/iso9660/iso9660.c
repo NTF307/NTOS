@@ -140,9 +140,9 @@ int iso_list(struct iso_vol *v, uint32_t extent, uint32_t size, int (*cb)(void *
 {
     if (!size || extent >= v->blocks || (uint64_t)extent + (size + BLK - 1) / BLK > v->blocks) return ISO_ECORRUPT;
     uint8_t *b = v->io.alloc(BLK);
-    struct iso_dirent *e = v->io.alloc(sizeof *e);
-    if (!b || !e) { if (b) v->io.release(b); if (e) v->io.release(e); return ISO_ENOMEM; }
-    int ret = 0;
+    struct iso_dirent *e = v->io.alloc(sizeof *e), *pe = v->io.alloc(sizeof *pe);        /* pe: a multi-extent file being collected */
+    if (!b || !e || !pe) { if (b) v->io.release(b); if (e) v->io.release(e); if (pe) v->io.release(pe); return ISO_ENOMEM; }
+    int ret = 0, pend = 0, broken = 0;
     uint32_t nblk = (size + BLK - 1) / BLK;
     for (uint32_t k = 0; k < nblk && !ret; k++) {
         if (rd_blocks(v, extent + k, 1, b)) { ret = ISO_EIO; break; }
@@ -185,20 +185,29 @@ int iso_list(struct iso_vol *v, uint32_t extent, uint32_t size, int (*cb)(void *
                 if (!e->name[0]) continue;
             }
             if (strchr(e->name, '/')) continue;
+            if (pend) {                                             /* a further part of a multi-extent file: it must follow the previous one on the disc */
+                if (pe->size % BLK || (uint64_t)pe->extent + pe->size / BLK != e->extent || strcmp(pe->name, e->name)) broken = 1;
+                pe->size += e->size;
+                if (r[25] & 0x80) continue;
+                pend = 0;
+                if (broken) continue;
+                *e = *pe;
+            } else if ((r[25] & 0x80) && !e->is_dir) { *pe = *e; pend = 1; broken = 0; continue; }
             ret = cb(arg, e);
             if (ret) break;
         }
     }
     v->io.release(b);
     v->io.release(e);
+    v->io.release(pe);
     return ret;
 }
 
-int iso_read(struct iso_vol *v, uint32_t extent, uint32_t size, uint64_t off, void *buf, size_t n)
+int iso_read(struct iso_vol *v, uint32_t extent, uint64_t size, uint64_t off, void *buf, size_t n)
 {
     if (off >= size || !n) return 0;
     if (n > size - off) n = (size_t)(size - off);
-    if (extent >= v->blocks || (uint64_t)extent + ((uint64_t)size + BLK - 1) / BLK > v->blocks) return ISO_ECORRUPT;
+    if (extent >= v->blocks || (uint64_t)extent + (size + BLK - 1) / BLK > v->blocks) return ISO_ECORRUPT;
     uint64_t byte0 = (uint64_t)extent * BLK + off;                  /* byte position on the volume */
     uint8_t *out = buf;
     size_t done = 0;
@@ -222,4 +231,47 @@ int iso_read(struct iso_vol *v, uint32_t extent, uint32_t size, uint64_t off, vo
     }
     if (sec) v->io.release(sec);
     return (int)done;
+}
+
+/* ---- El Torito ---------------------------------------------------------------------------- */
+int iso_boot_info(struct iso_vol *v, struct iso_boot *out)
+{
+    memset(out, 0, sizeof *out);
+    uint8_t *b = v->io.alloc(BLK);
+    if (!b) return ISO_ENOMEM;
+    uint32_t cat = 0;
+    int r = 1;
+    for (uint32_t blk = 16; blk < 32 && (uint64_t)(blk + 1) * SPB <= (uint64_t)v->blocks * SPB; blk++) {
+        if (rd_blocks(v, blk, 1, b)) { r = ISO_EIO; break; }
+        if (memcmp(b + 1, "CD001", 5) != 0 || b[6] != 1 || b[0] == 255) { if (b[0] == 255) break; continue; }
+        if (b[0] == 0 && !memcmp(b + 7, "EL TORITO SPECIFICATION", 23)) { cat = le32(b + 71); r = 0; break; }
+    }
+    if (r == 0) {
+        if (cat == 0 || cat >= v->blocks || rd_blocks(v, cat, 1, b)) r = cat == 0 || cat >= v->blocks ? ISO_ECORRUPT : ISO_EIO;
+        else {
+            uint32_t sum = 0;
+            for (int i = 0; i < 32; i += 2) sum += le16(b + i);
+            if (b[0] != 1 || b[30] != 0x55 || b[31] != 0xAA || (sum & 0xFFFF) != 0) r = ISO_ECORRUPT;      /* validation entry */
+            else {
+                uint8_t plat = b[1];
+                for (int o = 32; o + 32 <= (int)BLK && out->count < ISO_BOOT_MAX; o += 32) {
+                    const uint8_t *x = b + o;
+                    if (x[0] == 0x91 || x[0] == 0x90) { plat = x[1]; continue; }   /* section header: new platform */
+                    if (x[0] == 0x44) continue;                                                        /* extension record of the entry before */
+                    if (x[0] != 0x88 && x[0] != 0x00) break;
+                    if (x[0] == 0x00 && o > 32) continue;                                              /* a non-bootable section entry */
+                    struct iso_boot_entry *e = &out->e[out->count++];
+                    e->bootable = x[0];
+                    e->platform = plat;
+                    e->media = x[1] & 15;
+                    e->load_seg = (uint16_t)le16(x + 2);
+                    e->sectors = (uint16_t)le16(x + 6);
+                    e->image_block = le32(x + 8);
+                }
+                if (!out->count) r = 1;
+            }
+        }
+    }
+    v->io.release(b);
+    return r;
 }

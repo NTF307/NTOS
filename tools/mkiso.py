@@ -54,9 +54,13 @@ def nm(real):
     return out
 
 
-def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock=True):
+def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock=True, multi=None, boot=None):
     """files: {"dir/sub/name.ext": bytes}. joliet: add a Joliet tree (UCS-2BE names, SVD with escape %/E); rock: Rock Ridge NM names.
-    Returns the image."""
+    multi: {"leaf name": (part_bytes, scatter)}: the file is stored as several extents of part_bytes (a multiple of 2048); scatter=True puts
+    the parts in reverse order on the disc (not contiguous). boot: El Torito catalog entries [{"file": "boot/x.img", "platform": 0 (BIOS) or
+    0xEF (UEFI), "media": 0 (no emulation), "sectors": 4}] (the first one is the default entry). Returns the image."""
+    multi = multi or {}
+    boot = boot or []
     tree = {}
     for path, data in files.items():
         node = tree
@@ -109,6 +113,22 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock
                 kind, ref, nb, su = r
                 if kind == "D":
                     rec = dir_record(nodes[ref]["jextent" if j else "extent"], nodes[ref]["jsize" if j else "size"], 2, nb, mtime, su)
+                elif ref in multi:                        # several records, flag bit 7 on all but the last
+                    ext, size = resolve(ref, d)
+                    total = len(d["node"][ref])
+                    chunk = multi[ref][0]
+                    nparts = max(1, (total + chunk - 1) // chunk)
+                    rec = b""
+                    for k in range(nparts):
+                        slot = nparts - 1 - k if multi[ref][1] else k
+                        psize = min(chunk, total - k * chunk)
+                        rec_k = dir_record(ext + slot * chunk // BLK, psize, (0x80 if k < nparts - 1 else 0), nb, mtime, su)
+                        if len(out) % BLK + len(rec) + len(rec_k) > BLK and rec:
+                            out += rec
+                            rec = b""
+                        if len(out) % BLK + len(rec) + len(rec_k) > BLK:
+                            out += bytes(BLK - len(out) % BLK)
+                        rec += rec_k
                 else:
                     ext, size = resolve(ref, d)
                     rec = dir_record(ext, size, 1 if ref in hidden else 0, nb, mtime, su)
@@ -121,7 +141,12 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock
         nodes[i]["size"] = len(pack(i, lambda ref, d: (0, 0))) or BLK
         if joliet:
             nodes[i]["jsize"] = len(pack(i, lambda ref, d: (0, 0), True)) or BLK
-    pos = 19 if joliet else 18                            # 0..15 system area, 16 PVD, 17 SVD (Joliet), then the terminator
+    nvd = 1 + (1 if boot else 0) + (1 if joliet else 0)
+    pos = 17 + nvd                                        # 0..15 system area, 16 PVD, then the boot record (El Torito), the SVD (Joliet), the terminator
+    cat_blk = 0
+    if boot:
+        cat_blk = pos
+        pos += 1
     for n in nodes:
         n["extent"] = pos
         pos += max(1, n["size"] // BLK)
@@ -146,8 +171,22 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock
         for name, v in n["node"].items():
             if not isinstance(v, dict) and v:
                 e, s = file_ext[(i, name)]
-                img[e * BLK:e * BLK + s] = v
+                if name in multi:                         # part k lives in slot k (or reversed when scattered)
+                    chunk, scat = multi[name]
+                    np_ = max(1, (s + chunk - 1) // chunk)
+                    for k in range(np_):
+                        slot = np_ - 1 - k if scat else k
+                        piece = v[k * chunk:(k + 1) * chunk]
+                        img[(e + slot * chunk // BLK) * BLK:(e + slot * chunk // BLK) * BLK + len(piece)] = piece
+                else:
+                    img[e * BLK:e * BLK + s] = v
     root = nodes[0]
+
+    def locate(path):                                     # (directory index, leaf) of a file path
+        node, parts = tree, path.strip("/").split("/")
+        for p in parts[:-1]:
+            node = node[p]
+        return next(k for k, n in enumerate(nodes) if n["node"] is node), parts[-1]
 
     def volume_descriptor(kind, ext, size, ucs):
         vd = bytearray(BLK)
@@ -170,14 +209,41 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock
         return vd
 
     img[16 * BLK:17 * BLK] = volume_descriptor(1, root["extent"], root["size"], False)
+    vdn = 17
+    if boot:
+        br = bytearray(BLK)
+        br[1:6] = b"CD001"
+        br[6] = 1
+        br[7:30] = b"EL TORITO SPECIFICATION"
+        br[71:75] = struct.pack("<I", cat_blk)
+        img[vdn * BLK:(vdn + 1) * BLK] = br
+        vdn += 1
+        cat = bytearray(BLK)
+        cat[0], cat[1] = 1, boot[0].get("platform", 0)                  # validation entry
+        cat[4:28] = b"NTOS test".ljust(24, b" ")
+        cat[30], cat[31] = 0x55, 0xAA
+        cat[28:30] = struct.pack("<H", (-sum(struct.unpack("<16H", bytes(cat[:32])) ) ) & 0xFFFF)
+        o = 32
+        for k, b in enumerate(boot):
+            if k:                                                       # every further entry gets its own section header
+                cat[o:o + 32] = bytes([0x91 if k == len(boot) - 1 else 0x90, b.get("platform", 0)]) + struct.pack("<H", 1) + bytes(28)
+                o += 32
+            bi, bn = locate(b["file"])
+            cat[o] = 0x88
+            cat[o + 1] = b.get("media", 0)
+            cat[o + 2:o + 4] = struct.pack("<H", b.get("load_seg", 0))
+            cat[o + 6:o + 8] = struct.pack("<H", b.get("sectors", 1))
+            cat[o + 8:o + 12] = struct.pack("<I", file_ext[(bi, bn)][0])
+            o += 32
+        img[cat_blk * BLK:(cat_blk + 1) * BLK] = cat
     if joliet:
-        img[17 * BLK:18 * BLK] = volume_descriptor(2, root["jextent"], root["jsize"], True)
+        img[vdn * BLK:(vdn + 1) * BLK] = volume_descriptor(2, root["jextent"], root["jsize"], True)
+        vdn += 1
     term = bytearray(BLK)
     term[0] = 255
     term[1:6] = b"CD001"
     term[6] = 1
-    t = 18 if joliet else 17
-    img[t * BLK:(t + 1) * BLK] = term
+    img[vdn * BLK:(vdn + 1) * BLK] = term
     return bytes(img)
 
 

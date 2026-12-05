@@ -54,17 +54,28 @@ def main():
             "joliet": {"Ein sehr langer Dateiname mit Leerzeichen.Und.Punkten.txt": b"j1", "Ünïcode Fïle ☃.txt": b"j2", "日本語/テスト ファイル.txt": b"j3" * 700,
                        "emoji 😀 name.dat": b"j4", "Mixed CASE/Sub Dir/deep file.bin": bytes(range(256)) * 9, "README": b"j5"},
             "joliet+rr": {"Long Name With Spaces And More Than Eight Chars.Dat": b"k1", "dir one/Fichier été.txt": b"k2" * 900},
+            # multi-extent files: parts that follow each other on the disc are one file; scattered parts are left out
+            "multi": {"Split file.bin": bytes(rng.randrange(256) for _ in range(50000)), "Scatter file.bin": bytes(rng.randrange(256) for _ in range(30000)),
+                      "plain.txt": b"plain"},
+            "boot": {"boot/boot.img": bytes(rng.randrange(256) for _ in range(2048)), "efi/efiboot.img": bytes(rng.randrange(256) for _ in range(4096)), "README": b"r"},
         }
-        opts = {"joliet": {"joliet": True, "rock": False}, "joliet+rr": {"joliet": True, "rock": True}}
+        opts = {"joliet": {"joliet": True, "rock": False}, "joliet+rr": {"joliet": True, "rock": True},
+                "multi": {"multi": {"Split file.bin": (4096, False), "Scatter file.bin": (4096, True)}},
+                "boot": {"boot": [{"file": "boot/boot.img", "platform": 0, "sectors": 4}, {"file": "efi/efiboot.img", "platform": 0xEF, "sectors": 8}]}}
+        omit = {"multi": {"/Scatter file.bin"}}                  # a file whose parts are not contiguous is not shown
         for tag, files in trees.items():
             img = td / f"{tag}.iso"
             img.write_bytes(mkiso.make(files, label="TEST " + tag.upper(), **opts.get(tag, {})))
             res = run("list", img)
             got = {}
             label = ""
+            boots = []
             for line in res.stdout.splitlines():
                 if line.startswith("label="):
                     label = line[6:]
+                    continue
+                if line.startswith("boot="):
+                    boots.append(line[5:])
                     continue
                 path, size, crc = line.rsplit(" ", 2)
                 got[path] = (int(size), crc)
@@ -74,7 +85,18 @@ def main():
                 for k in range(1, len(parts)):
                     want["/" + "/".join(parts[:k]) + "/"] = (0, "0")
                 want["/" + path] = (len(data), "%08x" % (zlib.crc32(data) & 0xFFFFFFFF))
+            for o in omit.get(tag, ()):
+                want.pop(o, None)
             ok = res.returncode == 0 and got == want and label == "TEST " + tag.upper()
+            if ok and tag == "boot":                              # the catalog: BIOS entry then UEFI entry, each pointing at its image
+                raw = img.read_bytes()
+                exp = [(0, 4, files["boot/boot.img"]), (0xEF, 8, files["efi/efiboot.img"])]
+                ok = len(boots) == 2
+                for b, (plat, secs, data) in zip(boots, exp):
+                    f = b.split()
+                    ok = ok and int(f[0]) == plat and int(f[1]) == 0 and int(f[2]) == secs and int(f[4]) == 0x88 and raw[int(f[3]) * 2048:int(f[3]) * 2048 + len(data)] == data
+            elif ok and tag != "boot" and boots != ["none 1"]:
+                ok = False                                        # a disc without a boot record reports "not bootable"
             check(ok, f"iso tree {tag}", res.stdout[:300] + res.stderr if not ok else "")
             if ok:
                 print(f"iso {tag}: {len(files)} files listed, names + sizes + CRC32 of every file match, label ok")
