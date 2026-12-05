@@ -20,7 +20,8 @@
 
 enum { F_PAGE = 0, F_ADDR, F_FIND, F_CTL };
 
-struct hist { char url[URL_MAX]; int scroll; uint8_t posted; };      /* posted: the page was the result of a form POST */
+struct hist { char url[URL_MAX]; int scroll; uint8_t posted; uint32_t doc, st; };      /* posted: the page was the result of a form POST. doc: serial of the document the entry belongs to
+                                                                                         * (entries of the document on screen are reached without a reload); st: its history.state number */
 
 struct bf;                                  /* form controls state, browser_form.c */
 
@@ -44,6 +45,8 @@ struct br {
     const struct b_node *down_link, *hover_link;
     int sb_drag, sb_grab;
     int in_drag;                            /* dragging the bar of an inner overflow box */
+    uint32_t docser;                        /* serial of the document on screen (bumped for every new page) */
+    int nojs;                               /* the page has scripts that do not run: 1 JavaScript is off, 2 the add-on is missing (hint in the status line) */
     int js_mask;                            /* what the page's script process listens for (BRE_JS): 1 click, 2 input/change, 4 keys, 8 submit */
     const struct b_node *pend_form, *pend_sub;   /* a form submission waiting for the script process to say whether it prevented it */
     uint64_t pend_form_at;
@@ -110,6 +113,7 @@ int  bf_key(struct app *a, const struct ntos_event *e);          /* focus is a c
 void bf_blur(struct app *a);
 uint32_t bf_cur_id(const struct app *a);                         /* node id of the focused control, 0 = none */
 void bf_submit_now(struct app *a, const struct b_node *form, const struct b_node *submitter);   /* the scripts did not veto it */
+void bf_submit_id(struct app *a, uint32_t id);                                                  /* a script called form.submit() */
 void bf_set_value(struct app *a, uint32_t id, int kind, const char *text);                       /* a script set a value ('V') or ticked box ('C') */
 int  bf_has_controls(const struct app *a);
 

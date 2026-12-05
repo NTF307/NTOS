@@ -80,7 +80,8 @@ static void apply(char *line)
 {
     struct b_js_msg m;
     memset(&m, 0, sizeof m);
-    switch (b_js_line(cpg->doc, line, &m)) {
+    int r = b_js_line(cpg->doc, line, &m);
+    switch (r) {
     case B_JS_CHANGED:
         dirty = 1;
         if (m.reply && nrep < 16) rep[nrep++] = m.reply;     /* answered from js_service: writing here could re-enter the pump */
@@ -113,6 +114,22 @@ static void apply(char *line)
         memset(&ev, 0, sizeof ev);
         ev.kind = BRE_VALUE; ev.gen = (uint32_t)m.flags; ev.final = atoi(m.fetch[0]);
         snprintf(ev.err, sizeof ev.err, "%s", m.fetch[1]);
+        br_qpush(&ev);
+        break;
+    }
+    case B_JS_NAV: case B_JS_PUSH: {
+        struct br_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = r == B_JS_NAV ? BRE_NAV : BRE_PUSH; ev.final = m.flags;
+        if (r == B_JS_PUSH) ev.gen = (uint32_t)strtoul(m.fetch[1], 0, 10);
+        snprintf(ev.err, sizeof ev.err, "%s", m.fetch[0]);
+        br_qpush(&ev);
+        break;
+    }
+    case B_JS_FORM: {
+        struct br_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = BRE_FORM; ev.final = atoi(m.fetch[0]);
         br_qpush(&ev);
         break;
     }
@@ -204,15 +221,16 @@ void js_page_loaded(struct b_load *ld, struct b_page *pg)
 {
     js_stop();
     long budget;
-    if (!read_conf(&budget)) return;                     /* scripts are switched off: nothing starts, the page is shown as loaded */
+    int on = read_conf(&budget);
     struct ntos_stat st;
     const struct b_node *sc[MAX_SCRIPT];
     int n = pg->doc ? b_js_scripts(pg->doc, sc, MAX_SCRIPT) : 0;
     if (!n) return;
+    if (!on) { event(BRE_NOJS, 1); return; }             /* scripts are switched off: nothing starts, the page is shown as loaded (with a hint) */
     if (sys_stat(QJS, &st) != 0 && sys_time_ms() < 90000 && conf_lists_js()) {      /* add-ons are installed at boot, in parallel with a first page */
         for (uint64_t t = sys_time_ms(); sys_time_ms() - t < 8000 && sys_stat(QJS, &st) != 0; ) sys_sleep_ms(100);
     }
-    if (sys_stat(QJS, &st) != 0) return;
+    if (sys_stat(QJS, &st) != 0) { event(BRE_NOJS, 2); return; }
     int in[2], out[2];
     if (sys_pipe(in) < 0) return;
     if (sys_pipe(out) < 0) { sys_close(in[0]); sys_close(in[1]); return; }
@@ -222,7 +240,7 @@ void js_page_loaded(struct b_load *ld, struct b_page *pg)
     int fds[3] = { in[0], out[1], out[1] };
     pid = sys_spawn_ex(QJS, argv, fds);
     sys_close(in[0]); sys_close(out[1]);
-    if (pid <= 0) { sys_close(in[1]); sys_close(out[0]); pid = -1; return; }
+    if (pid <= 0) { sys_close(in[1]); sys_close(out[0]); pid = -1; event(BRE_NOJS, 2); return; }
     fdw = in[1]; fdr = out[0];
     cld = ld; cpg = pg;
     br_log("NTOS: js start");
@@ -238,10 +256,11 @@ void js_page_loaded(struct b_load *ld, struct b_page *pg)
     }
     char nl;
     if (got_ready && sys_read(fdr, &nl, 1) < 0) got_ready = 0;           /* the newline after R */
-    if (!got_ready) { js_stop(); return; }
+    if (!got_ready) { js_stop(); event(BRE_NOJS, 2); return; }
     sent_at = sys_time_ms();
     b_js_hide_noscript(pg->doc);                         /* scripts run: what is inside <noscript> is not shown */
     dirty = 1;
+    b_js_send_url(pg->url, jwrite, 0);
     b_js_send_dom(pg->doc, jwrite, 0);
     for (int i = 0; i < n && pid > 0; i++) {
         size_t len = 0;
@@ -295,6 +314,9 @@ void js_service(struct b_load *ld, struct b_page *pg)
                 char line[24];
                 int len = snprintf(line, sizeof line, "c %u\n", (unsigned)c[i].id);
                 jwrite(0, line, (size_t)len);
+            } else if ((c[i].kind == 'K' || c[i].kind == 'k') && c[i].text && c[i].text[0] && c[i].text[1]) {
+                unsigned md = (unsigned)(c[i].text[0] <= '9' ? c[i].text[0] - '0' : (c[i].text[0] | 32) - 'a' + 10);
+                b_js_send_key(c[i].kind, c[i].id, c[i].text + 1, md, jwrite, 0);
             } else b_js_send_event(c[i].kind, c[i].id, c[i].text, jwrite, 0);
         }
         free(c[i].text);

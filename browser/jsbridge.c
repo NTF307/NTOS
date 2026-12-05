@@ -278,6 +278,28 @@ void b_js_send_event(int kind, unsigned id, const char *text, b_js_sink sink, vo
     flushb(&b);
 }
 
+void b_js_send_key(int kind, unsigned id, const char *key, unsigned mods, b_js_sink sink, void *user)
+{
+    char tmp[1024];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    char k[2] = { (char)kind, 0 };
+    puts_(&b, k); puts_(&b, " "); putnum(&b, id); puts_(&b, " ");
+    put(&b, key, strlen(key), 1);
+    puts_(&b, " "); putnum(&b, mods & 15);
+    puts_(&b, "\n");
+    flushb(&b);
+}
+
+void b_js_send_url(const char *url, b_js_sink sink, void *user)
+{
+    char tmp[1024];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    puts_(&b, "u ");
+    put(&b, url, strlen(url), 1);
+    puts_(&b, "\n");
+    flushb(&b);
+}
+
 void b_js_send_fetch(unsigned id, int status, const char *ctype, const char *body, size_t len, b_js_sink sink, void *user)
 {
     char tmp[1024];
@@ -382,6 +404,18 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
         if (n < 2) return B_JS_NONE;
         m->flags = tok[0][0]; m->fetch[0] = tok[1]; m->fetch[1] = n > 2 ? tok[2] : "";
         return B_JS_VALUE;
+    case 'N':                                                           /* N mode url: 0 assign, 1 replace, 2 reload, 3 history delta */
+        if (n < 2) return B_JS_NONE;
+        m->flags = atoi(tok[1]); m->fetch[0] = n > 2 ? tok[2] : "";
+        return B_JS_NAV;
+    case 'P':                                                           /* P mode url seq: pushState (0) / replaceState (1) */
+        if (n < 3) return B_JS_NONE;
+        m->flags = atoi(tok[1]); m->fetch[0] = tok[2]; m->fetch[1] = n > 3 ? tok[3] : "0";
+        return B_JS_PUSH;
+    case 'W':                                                           /* W id: form.submit() */
+        if (n < 2) return B_JS_NONE;
+        m->fetch[0] = tok[1];
+        return B_JS_FORM;
     case 'R': return B_JS_READY;
     case '.': m->flags = n > 1 ? atoi(tok[1]) : 0; return B_JS_FLUSH;
     }

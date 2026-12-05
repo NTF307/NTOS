@@ -328,10 +328,8 @@ static void submit(struct app *a, const struct b_node *form, const struct b_node
 }
 
 /* A script set a control's value ('V': text, or the option whose value matches) or ticked box ('C'). */
-void bf_set_value(struct app *a, uint32_t id, int kind, const char *text)
+static struct b_node *node_by_id(struct br *b, uint32_t id)
 {
-    struct br *b = B(a);
-    if (!b->pg || !ensure(a)) return;
     struct b_node *n = b->pg->doc->root;
     while (n && n->id != id) {
         if (n->first) { n = n->first; continue; }
@@ -339,6 +337,23 @@ void bf_set_value(struct app *a, uint32_t id, int kind, const char *text)
         if (!n) break;
         n = n->next;
     }
+    return n;
+}
+
+/* form.submit(): the form is sent now, without a submit event */
+void bf_submit_id(struct app *a, uint32_t id)
+{
+    struct br *b = B(a);
+    if (!b->pg || !b->got_first) return;
+    struct b_node *n = node_by_id(b, id);
+    if (n && n->type == B_NODE_ELEMENT && n->tag == B_T_form) do_submit(a, n, 0);
+}
+
+void bf_set_value(struct app *a, uint32_t id, int kind, const char *text)
+{
+    struct br *b = B(a);
+    if (!b->pg || !ensure(a)) return;
+    struct b_node *n = node_by_id(b, id);
     struct field *fl = n ? get_field(a, n) : 0;
     if (!fl) return;
     if (kind == 'C') set_checked_q(a, fl, text[0] == '1');

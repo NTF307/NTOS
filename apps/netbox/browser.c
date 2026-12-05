@@ -3,6 +3,7 @@
 /* Browser window: toolbar (back, forward, reload/stop, address bar), find bar, the page, a scroll bar and a status line.
  * Chrome colours come from the theme only; page colours come from the page's CSS (browser/paint.c). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "browser_priv.h"
 
@@ -79,6 +80,20 @@ void br_say(struct app *a, const char *text)
     app_invalidate(a);
 }
 
+/* A new empty entry after the current one (the oldest goes when the list is full). */
+static void hist_push(struct br *b)
+{
+    if (b->nhist && b->hpos >= 0) b->hist[b->hpos].scroll = b->scroll;
+    if (b->hpos + 1 < MAX_HIST) {
+        b->nhist = b->hpos + 2;
+        b->hpos++;
+    } else {
+        memmove(&b->hist[0], &b->hist[1], sizeof b->hist[0] * (MAX_HIST - 1));
+        b->nhist = MAX_HIST; b->hpos = MAX_HIST - 1;
+    }
+    memset(&b->hist[b->hpos], 0, sizeof b->hist[0]);
+}
+
 /* post: a form submission (NULL = GET). redact: the URL carries form data, so the status line shows it without the query. */
 void br_navigate(struct app *a, const char *url, const struct b_req *post, int push, int restore, int redact)
 {
@@ -90,22 +105,14 @@ void br_navigate(struct app *a, const char *url, const struct b_req *post, int p
     if (frag && *frag) { snprintf(b->anchor, sizeof b->anchor, "%s", frag); b->anchor_on = 1; }
     b_url_strip_fragment(u);
     if (push) {
-        if (b->nhist && b->hpos >= 0) b->hist[b->hpos].scroll = b->scroll;
-        if (b->hpos + 1 < MAX_HIST) {
-            b->nhist = b->hpos + 2;
-            b->hpos++;
-        } else {                                                    /* full: drop the oldest */
-            memmove(&b->hist[0], &b->hist[1], sizeof b->hist[0] * (MAX_HIST - 1));
-            b->nhist = MAX_HIST; b->hpos = MAX_HIST - 1;
-        }
+        hist_push(b);
         snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u);
-        b->hist[b->hpos].scroll = 0;
         b->hist[b->hpos].posted = post != 0;
     }
     if (!redact) b->warn[0] = 0;
     b->gen++;
     b->req_w = 0;
-    b->js_mask = 0; b->pend_link = 0; b->pend_form = 0;
+    b->js_mask = 0; b->pend_link = 0; b->pend_form = 0; b->nojs = 0;
     b->loading = 1; b->have_err = 0; b->got_first = 0;
     b->restore = restore; b->restore_on = restore >= 0;
     snprintf(b->want, sizeof b->want, "%s", u);
@@ -156,6 +163,16 @@ static void go_hist(struct app *a, int delta)
     int np = b->hpos + delta;
     if (np < 0 || np >= b->nhist) return;
     b->hist[b->hpos].scroll = b->scroll;
+    if (b->pg && b->got_first && !b->loading && b->docser && b->hist[b->hpos].doc == b->docser && b->hist[np].doc == b->docser) {
+        b->hpos = np;                                               /* same document (a pushState or fragment entry): no reload, scripts get popstate */
+        snprintf(b->url, sizeof b->url, "%s", b->hist[np].url);
+        b_url_strip_fragment(b->url);
+        set_addr_text(a, b->hist[np].url);
+        set_scroll(b, b->hist[np].scroll);
+        if ((b->js_mask & 16) && br_backend->event) br_backend->event(br_backend->ctx, 'p', b->hist[np].st, b->hist[np].url);
+        app_invalidate(a);
+        return;
+    }
     b->hpos = np;
     if (b->hist[np].posted) b->post_note = 1;                       /* a POST result is reloaded with GET, not resent */
     start_nav(a, b->hist[np].url, 0, b->hist[np].scroll);
@@ -183,6 +200,8 @@ static void resolve_link(const struct br *b, const struct b_node *link, char *ou
     if (b_url_resolve(base, href, out, cap) != 0) out[0] = 0;
 }
 
+static void go_url(struct app *a, const char *u, int replace);
+
 static void follow_link(struct app *a, const struct b_node *link)
 {
     struct br *b = B(a);
@@ -190,6 +209,13 @@ static void follow_link(struct app *a, const struct b_node *link)
     resolve_link(b, link, u, sizeof u);
     if (!u[0] || (!b_url_is_http(u) && !b_url_is_file(u))) { snprintf(b->status, sizeof b->status, "This link type is not supported"); app_invalidate(a); return; }
     if (b_url_is_file(u) && b->url[0] && !b_url_is_file(b->url)) { snprintf(b->status, sizeof b->status, "Blocked: web pages cannot open local files"); log_msg("NTOS: browser blocked file link"); app_invalidate(a); return; }
+    go_url(a, u, 0);
+}
+
+/* Open an absolute, already checked URL like a link does (replace: instead of adding a history entry). */
+static void go_url(struct app *a, const char *u, int replace)
+{
+    struct br *b = B(a);
     char cur[URL_MAX], tgt[URL_MAX];
     snprintf(cur, sizeof cur, "%s", b->url);
     snprintf(tgt, sizeof tgt, "%s", u);
@@ -199,11 +225,12 @@ static void follow_link(struct app *a, const struct b_node *link)
     if (b->lay && !strcmp(cur, tgt) && frag && *frag) {             /* same document: just scroll */
         if (b->nhist) b->hist[b->hpos].scroll = b->scroll;
         if (b_layout_anchor_y(b->lay, frag, &y)) set_scroll(b, y);
-        if (b->hpos + 1 < MAX_HIST) { b->nhist = b->hpos + 2; b->hpos++; snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u); b->hist[b->hpos].scroll = b->scroll; }
+        if (replace) snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u);
+        else { hist_push(b); snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u); b->hist[b->hpos].scroll = b->scroll; b->hist[b->hpos].doc = b->docser; }
         app_invalidate(a);
         return;
     }
-    start_nav(a, u, 1, -1);
+    start_nav(a, u, !replace, -1);
 }
 
 /* ---- results from the loader ------------------------------------------------------------------------------------- */
@@ -219,7 +246,7 @@ static void key_event(struct app *a, const struct ntos_event *e, int kind)
 {
     struct br *b = B(a);
     if (!(b->js_mask & 4) || !br_backend->event || (b->focus != F_PAGE && b->focus != F_CTL)) return;
-    char buf[8];
+    char buf[10];
     const char *n = 0;
     switch (e->key) {
     case KEY_ENTER: n = "Enter"; break;       case KEY_ESC: n = "Escape"; break;      case KEY_BACKSPACE: n = "Backspace"; break;
@@ -230,7 +257,49 @@ static void key_event(struct app *a, const struct ntos_event *e, int kind)
     }
     if (!n && e->codepoint >= 0x20 && e->codepoint != 0x7F) { buf[b_utf8_encode(e->codepoint, buf)] = 0; n = buf; }
     if (!n && e->key >= KEY_A && e->key <= KEY_Z) { buf[0] = (char)('a' + e->key - KEY_A); buf[1] = 0; n = buf; }
-    if (n) br_backend->event(br_backend->ctx, kind, bf_cur_id(a), n);
+    if (n) {
+        char kb[24];                                                /* one hex digit of modifiers, then the key name */
+        snprintf(kb, sizeof kb, "%x%s", (unsigned)(e->mods & 15), n);
+        br_backend->event(br_backend->ctx, kind, bf_cur_id(a), kb);
+    }
+}
+
+/* Scripts may only stay on their own site: the address of the page on screen and the target share scheme, host and port. */
+static int same_origin(const char *x, const char *y)
+{
+    const char *p = strstr(x, "://");
+    const char *q = strstr(y, "://");
+    if (!p || !q) return 0;
+    size_t lx = (size_t)(p - x) + 3, ly = (size_t)(q - y) + 3;
+    while (x[lx] && x[lx] != '/' && x[lx] != '?' && x[lx] != '#') lx++;
+    while (y[ly] && y[ly] != '/' && y[ly] != '?' && y[ly] != '#') ly++;
+    return lx == ly && b_strneq_ci(x, y, lx);
+}
+
+/* location.* / history.* from a script (BRE_NAV, BRE_PUSH) */
+static void js_nav(struct app *a, const struct br_event *ev)
+{
+    struct br *b = B(a);
+    const char *u = ev->err;
+    if (!b->pg || !b->got_first) return;
+    if (ev->kind == BRE_NAV && ev->final == 2) { reload(a); return; }
+    if (ev->kind == BRE_NAV && ev->final == 3) { int d = atoi(u); if (d) go_hist(a, d); else reload(a); return; }
+    if (!b_url_is_http(b->url) || !b_url_is_http(u) || !same_origin(u, b->url)) {
+        snprintf(b->status, sizeof b->status, "Blocked: a script tried to leave this site");
+        log_msg("NTOS: browser blocked script navigation");
+        app_invalidate(a);
+        return;
+    }
+    if (ev->kind == BRE_NAV) { go_url(a, u, ev->final == 1); return; }
+    if (ev->final == 0) { hist_push(b); b->hist[b->hpos].scroll = b->scroll; }                        /* pushState: a new entry, no load */
+    struct hist *h = &b->hist[b->hpos < 0 ? 0 : b->hpos];
+    if (b->hpos < 0) { b->hpos = 0; b->nhist = 1; }
+    snprintf(h->url, URL_MAX, "%s", u);
+    h->doc = b->docser; h->st = ev->gen;
+    snprintf(b->url, sizeof b->url, "%s", u);
+    b_url_strip_fragment(b->url);
+    set_addr_text(a, u);
+    app_invalidate(a);
 }
 
 static void take_event(struct app *a, struct br_event *ev)
@@ -254,6 +323,9 @@ static void take_event(struct app *a, struct br_event *ev)
         return;
     }
     if (ev->kind == BRE_SUBMIT) { const struct b_node *f = b->pend_form, *s = b->pend_sub; b->pend_form = 0; if (f && !ev->final) bf_submit_now(a, f, s); return; }
+    if (ev->kind == BRE_NOJS) { b->nojs = ev->final; log_msg(ev->final == 1 ? "NTOS: browser scripts off (switched off)" : "NTOS: browser scripts off (no add-on)"); app_invalidate(a); return; }
+    if (ev->kind == BRE_FORM) { bf_submit_id(a, (uint32_t)ev->final); return; }
+    if (ev->kind == BRE_NAV || ev->kind == BRE_PUSH) { js_nav(a, ev); return; }
     if (ev->kind == BRE_VALUE) { bf_set_value(a, (uint32_t)ev->final, ev->gen, ev->err); return; }
     if (ev->kind == BRE_CLICK) { const struct b_node *l = b->pend_link; b->pend_link = 0; if (l && !ev->final) follow_link(a, l); return; }
     if (ev->gen != b->gen) {                                        /* stale: release what it carries */
@@ -286,7 +358,8 @@ static void take_event(struct app *a, struct br_event *ev)
         b->selecting = 0;
         b->find_ver++;
         snprintf(b->url, sizeof b->url, "%s", b->pg->url);
-        if (b->nhist && b->hpos >= 0) snprintf(b->hist[b->hpos].url, URL_MAX, "%s", b->url);
+        b->docser++;
+        if (b->nhist && b->hpos >= 0) { snprintf(b->hist[b->hpos].url, URL_MAX, "%s", b->url); b->hist[b->hpos].doc = b->docser; b->hist[b->hpos].st = 0; }
         set_addr_text(a, b->url);
         app_set_title(a, b->pg->title[0] ? b->pg->title : b->url, 0);
         b->scroll = 0;
@@ -505,6 +578,12 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         app_button(a, gc, th, &cb, "Cancel", 0);
         stw = bar.x - 20;
         st = t;
+    }
+    if (b->nojs && !b->dl_on) {                                      /* scripts on this page are not running */
+        const char *h = b->nojs == 1 ? "JavaScript is off" : "JavaScript add-on not available";
+        int hw = ntos_font_width(fsm, h, (int)strlen(h));
+        ntos_font_draw(gc, fsm, sr.w - hw - 10, sr.y + 5, h, -1, th->accent);
+        stw = sr.w - hw - 40;
     }
     ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, stw, th->text_dim);
     ntos_gc_restore_clip(gc, sold);

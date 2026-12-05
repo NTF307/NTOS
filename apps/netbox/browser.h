@@ -10,10 +10,13 @@
 #include "../../browser/page.h"
 #include "../../browser/paint.h"
 
-enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD, BRE_JS, BRE_CLICK, BRE_SUBMIT, BRE_VALUE };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked.
+enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD, BRE_JS, BRE_CLICK, BRE_SUBMIT, BRE_VALUE, BRE_NAV, BRE_PUSH, BRE_FORM, BRE_NOJS };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked.
                                                      BRE_JS: the page's script process is running and wants clicks (final = 1) or is gone (0).
                                                      BRE_CLICK: the script process answered a click (final = 1: it called preventDefault).
-                                                     BRE_SUBMIT: the same for a form submission. BRE_VALUE: a script set a control: final = its node id, gen = 'V' (value, in err) or 'C' (checked, "1"/"0"). */
+                                                     BRE_SUBMIT: the same for a form submission. BRE_VALUE: a script set a control: final = its node id, gen = 'V' (value, in err) or 'C' (checked, "1"/"0").
+                                                     BRE_NAV: a script navigates: final = 0 assign, 1 replace, 2 reload, 3 history (err = the delta); err = the absolute URL.
+                                                     BRE_PUSH: history.pushState (final 0) / replaceState (1): gen = the state number, err = the URL. BRE_FORM: form.submit(): final = the form's node id.
+                                                     BRE_NOJS: the page has scripts that do not run: final = 1 JavaScript is switched off, 2 the add-on is missing. */
 
 struct br_event {
     int kind;
@@ -21,7 +24,7 @@ struct br_event {
     struct b_page *pg;                      /* BRE_PAGE: a reference the UI owns and must release */
     struct b_layout *lay;                   /* BRE_PAGE: owned by the UI, freed with b_layout_free + mem->free */
     int final;                              /* BRE_PAGE: nothing more will follow for this navigation */
-    char err[128];                          /* BRE_ERROR */
+    char err[1024];                         /* BRE_ERROR; the URL of BRE_NAV / BRE_PUSH */
 };
 
 struct br_backend {
@@ -48,7 +51,8 @@ struct br_backend {
     /* A download is in flight: returns 1 and the bytes received / expected (0 = unknown). May be NULL. */
     int (*dl_progress)(void *ctx, unsigned long *got, unsigned long *total);
     /* An event for the page's scripts: kind 'i' input / 'g' change (node = the control, text = its value, "1"/"0" for a box), 'K' / 'k' key down /
-     * up (node = the focused control or 0, text = the key name), 's' submit (node = the form; answered by BRE_SUBMIT). May be NULL. */
+     * up (node = the focused control or 0, text = one hex digit of modifiers (1 shift, 2 ctrl, 4 alt, 8 meta) then the key name),
+     * 'p' popstate (node = the state number, text = the URL), 's' submit (node = the form; answered by BRE_SUBMIT). May be NULL. */
     void (*event)(void *ctx, int kind, uint32_t node, const char *text);
 };
 
