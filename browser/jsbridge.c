@@ -6,6 +6,8 @@
 #include <string.h>
 
 #define MAX_NODES 6000
+#define JS_ID_BASE (1u << 24)                                   /* ids the script process may choose start here */
+#define MAX_JS_NODES 20000                                      /* nodes scripts may create in one page */
 
 struct buf { char *p; size_t n, cap; b_js_sink sink; void *user; };
 
@@ -262,12 +264,13 @@ void b_js_hide_noscript(struct b_doc *d)
 static int insert_line(struct b_doc *d, char **tok, int n)             /* A parent before id tag [name value]... / S parent before id text */
 {
     if (n < 5) return 0;
+    uint32_t id = (uint32_t)strtoul(tok[3], 0, 10);
+    if (id < JS_ID_BASE || d->js_nodes >= MAX_JS_NODES || find(d->root, id)) return 0;     /* own range only, no duplicates, bounded */
     struct b_node *p = find(d->root, (unsigned)strtoul(tok[1], 0, 10));
     if (!p || p->type != B_NODE_ELEMENT) return 0;
     unsigned bid = (unsigned)strtoul(tok[2], 0, 10);
     struct b_node *before = 0;
     if (bid) for (before = p->first; before && before->id != bid; ) before = before->next;
-    uint32_t id = (uint32_t)strtoul(tok[3], 0, 10);
     struct b_node *c;
     if (tok[0][0] == 'S') c = new_text(d, id, tok[4]);
     else {
@@ -276,6 +279,7 @@ static int insert_line(struct b_doc *d, char **tok, int n)             /* A pare
     }
     if (!c) return 0;
     link_child(p, c, before);
+    d->js_nodes++;
     return 1;
 }
 
@@ -298,7 +302,12 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
         if (!e) return B_JS_NONE;
         if (tok[0][0] == 'T' && e->type == B_NODE_TEXT) return set_data(d, e, n > 2 ? tok[2] : "") ? B_JS_CHANGED : B_JS_NONE;
         if (e->type != B_NODE_ELEMENT) return B_JS_NONE;
-        if (tok[0][0] == 'T') return set_text(d, e, n > 2 ? tok[2] : "", n > 3 ? (uint32_t)strtoul(tok[3], 0, 10) : 0) ? B_JS_CHANGED : B_JS_NONE;
+        if (tok[0][0] == 'T') {
+            uint32_t tid = n > 3 ? (uint32_t)strtoul(tok[3], 0, 10) : 0;
+            if (e == d->html) return B_JS_NONE;                             /* <html> keeps its head and body */
+            if (tid && (tid < JS_ID_BASE || find(d->root, tid))) tid = 0;
+            return set_text(d, e, n > 2 ? tok[2] : "", tid) ? B_JS_CHANGED : B_JS_NONE;
+        }
         if (tok[0][0] == 'r') {
             for (struct b_attr **pp = &e->attrs; *pp; pp = &(*pp)->next) if (!strcmp((*pp)->name, tok[2])) { *pp = (*pp)->next; return B_JS_CHANGED; }
             return B_JS_NONE;
@@ -314,7 +323,7 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
     }
     case 'H': {
         struct b_node *e = n > 1 ? find(d->root, (unsigned)strtoul(tok[1], 0, 10)) : 0;
-        if (!e || e->type != B_NODE_ELEMENT) return B_JS_NONE;
+        if (!e || e->type != B_NODE_ELEMENT || e == d->html) return B_JS_NONE;
         if (!set_inner_html(d, e, n > 2 ? tok[2] : "")) return B_JS_NONE;
         m->reply = e->id;
         return B_JS_CHANGED;

@@ -53,6 +53,7 @@ struct b_doc {
     const char *title;                          /* text of the first <title>, whitespace-trimmed, or "" */
     const char *base_href;                      /* <base href> or NULL */
     uint32_t nnodes;
+    uint32_t js_nodes;                          /* nodes the script process created (A/S lines), capped */
     int truncated;                              /* hit a size limit while parsing */
     int utf8_input;                             /* 1 = input was valid UTF-8 (or declared so) */
 };

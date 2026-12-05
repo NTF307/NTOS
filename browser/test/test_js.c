@@ -119,5 +119,25 @@ void test_js(void)
         }
         CHECK(hidden == 1);
     }
+    /* hardening: ids outside the script's range or already used, nodes capped, <html> not emptied */
+    struct b_node *hf = d->html->first, *hl = d->html->last;
+    CHECK(line(d, "A 1 0 5 p", &m) == B_JS_NONE);                                 /* below 1<<24: the browser's own range */
+    snprintf(buf, sizeof buf, "A %u 0 %u p", ul->id, 16777219u);
+    CHECK(line(d, buf, &m) == B_JS_NONE);                                         /* 16777219 exists (my-tag) */
+    snprintf(buf, sizeof buf, "S %u 0 %u t", ul->id, x->id);
+    CHECK(line(d, buf, &m) == B_JS_NONE);                                         /* a browser id again */
+    snprintf(buf, sizeof buf, "H %u x", d->html->id);
+    CHECK(line(d, buf, &m) == B_JS_NONE && d->html->first == hf && d->html->last == hl);
+    snprintf(buf, sizeof buf, "T %u x", d->html->id);
+    CHECK(line(d, buf, &m) == B_JS_NONE && d->html->first == hf);
+    snprintf(buf, sizeof buf, "a %u lang en", d->html->id);                       /* attributes on <html> stay allowed */
+    CHECK(line(d, buf, &m) == B_JS_CHANGED && !strcmp(b_attr(d->html, "lang"), "en"));
+    snprintf(buf, sizeof buf, "H %u <p>x</p>", d->body->id);                      /* body keeps its place, only the children change */
+    CHECK(line(d, buf, &m) == B_JS_CHANGED && d->html->last == hl && d->body->first && d->body->first->tag == B_T_p);
+    for (unsigned i = 0; i < 25000; i++) {
+        snprintf(buf, sizeof buf, "A %u 0 %u i", d->body->id, 20000000u + i);
+        if (line(d, buf, &m) == B_JS_NONE) { CHECK(i == 20000 - 3 && d->js_nodes == 20000); break; }
+        if (i == 24999) CHECK(!"the node cap held");
+    }
     b_doc_free(d);
 }
