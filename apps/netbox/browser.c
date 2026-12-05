@@ -774,9 +774,11 @@ static int init(struct app *a, const char *arg)
     a->content = ntos_rect_make(0, 0, a->def->width, a->def->height);
     update_geometry(a);
     snprintf(b->home, sizeof b->home, "%s", "https://html.duckduckgo.com/html/");
+    int list_start = bm_count(a) > 0;                                /* bookmarks exist: the list is the start page, unless --home= says otherwise */
     if (arg && !strncmp(arg, "--home=", 7)) {                       /* tests and kiosks: a different start page */
+        list_start = 0;
         char u[URL_MAX];
-        if (!strcmp(arg + 7, "bookmarks")) { b->home[0] = 0; b->focus = F_ADDR; }      /* no page at start: the bookmark list is the start page */
+        if (!strcmp(arg + 7, "bookmarks")) list_start = 1;
         else if (b_url_from_input(arg + 7, u, sizeof u) == 0) snprintf(b->home, sizeof b->home, "%s", u);
         arg = 0;
     }
@@ -784,10 +786,10 @@ static int init(struct app *a, const char *arg)
         char u[URL_MAX];
         if (b_url_from_input(arg, u, sizeof u) == 0) { start_nav(a, u, 1, -1); b->focus = F_PAGE; }
         else set_addr_text(a, arg);
-    } else if (b->home[0]) {                                         /* no address: the start page */
+    } else if (!list_start) {                                        /* no address: the start page */
         start_nav(a, b->home, 1, -1);
         b->focus = F_PAGE;
-    } else log_msg("NTOS: browser start page");                    /* no home page: the bookmark list is shown */
+    } else log_msg("NTOS: browser start page");                    /* the bookmark list is shown */
     return 0;
 }
 

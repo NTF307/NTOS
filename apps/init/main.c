@@ -151,11 +151,11 @@ static void browsertest(const char *url)
 {
     char home[220];
     const char *argv[3] = { "/sys/bin/browser", url, 0 };
-    if (!strncmp(url, "bookmarks:", 10)) {          /* browsertest=bookmarks:<url>: one bookmark, and the bookmark list as the start page */
+    if (!strncmp(url, "bookmarks:", 10)) {          /* browsertest=bookmarks:<url>: one bookmark, browser started with no address */
         char line[260];
         int n = snprintf(line, sizeof line, "%s\tMock page\n", url + 10), fd = sys_open("/config/bookmarks.txt", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
         if (fd >= 0) { sys_write(fd, line, (size_t)n); sys_close(fd); }
-        argv[1] = "--home=bookmarks";
+        argv[1] = 0;                                  /* no argument: with a bookmark saved, the list is the start page */
         sys_spawn(argv[0], argv);
         return;
     }

@@ -88,6 +88,7 @@ void bm_free(struct app *a);
 void bm_toggle(struct app *a);
 void bm_toggle_page(struct app *a);
 int  bm_open(struct app *a);
+int  bm_count(struct app *a);                                    /* saved bookmarks */
 int  bm_has(struct app *a);
 struct ntos_rect bm_button(const struct app *a);
 void bm_paint_button(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);

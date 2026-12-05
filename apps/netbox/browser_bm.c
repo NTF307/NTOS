@@ -72,6 +72,7 @@ static int find(const struct bm *m, const char *url)
     return -1;
 }
 
+int bm_count(struct app *a) { struct bm *m = get(a, 1); return m ? m->n : 0; }
 int bm_open(struct app *a) { struct bm *m = get(a, 0); return m && m->open; }
 int bm_has(struct app *a) { struct bm *m = get(a, 1); return m && B(a)->url[0] && find(m, B(a)->url) >= 0; }
 
