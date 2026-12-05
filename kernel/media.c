@@ -100,7 +100,11 @@ void media_start(void)
     diskfs_floppy_start();
 }
 
-void media_removed(struct blkdev *b) { gone(b, NTOS_MEDIA_REMOVED, 0); }
+void media_removed(struct blkdev *b)
+{
+    diskfs_boot_removed(b);                                                 /* the boot stick: /disk goes away until it is back */
+    gone(b, NTOS_MEDIA_REMOVED, 0);
+}
 
 int media_list(struct ntos_media_info *out, int max)
 {

@@ -1338,6 +1338,7 @@ def main():
             for kind in ("bios-floppy", "bios-q35", "bios-usb"):
                 home_case(kind, "home", "", f"home save {kind}", "boot 1 filled /home (dirs, 120 KB file, rename, delete, truncate) and waited for pending=0, power cut; boot 2 restored every file byte for byte; fatcheck clean")
             home_case("bios-hdd", "home", "", "home save via storage.conf bios-hdd", "home=1 / cap=2048 in /config/storage.conf (no command-line flag) switched /home saving on; boot 2 restored every file; fatcheck clean", conf=True)
+            home_case("bios-hdd", "homedel", " homerestoredelay=500", "home restore skips names deleted meanwhile bios-hdd", "a name deleted while the (slowed) restore was running did not come back, its saved copy was removed, the other files were restored; fatcheck clean")
             home_case("bios-hdd", "homedisk", "", "home save disk space runs out bios-hdd", "4 x 250 KiB into ~840 KB free (no cap): the 128 KiB /config reserve held, the files that did not fit were refused (state FULL), a /config save still landed; boot 2 restored what was saved; fatcheck clean")
             home_case("bios-hdd", "homefull", " homecap=300", "home save full disk bios-hdd", "300 KiB cap: two 100 KiB files saved, the 200 KiB one refused (state FULL), a /config save still landed; boot 2 restored exactly those; fatcheck clean")
         if want("persist"):                      # data written by one boot is there after the next one (disk image NOT in snapshot mode)
@@ -1418,7 +1419,7 @@ def main():
             report("floppy B: writable bios-hdd", ok, "floppyrw=1: a file written to /floppy and synced is on the add-on disk, fatcheck clean, old file intact" if ok else
                    f"wrote={wrote!r} hello={hello!r} fatcheck={errs[:2]} | {[l for l in text.splitlines() if 'floppytest' in l]}", text, err)
             bootcopy = Path(tmp) / "ntos-floppyswap.img"
-            with_cmdline(IMG, "console=1 disktest=floppy floppyburst", bootcopy)
+            with_cmdline(IMG, "console=1 disktest=floppy floppyburst homesave", bootcopy)
             keep = Path(tmp) / "ntos-floppyswap-keep.img"
             keep.write_bytes(bootcopy.read_bytes())
 
@@ -1431,9 +1432,9 @@ def main():
 
             text, err = boot("bios-floppy", bootcopy, 2, a.timeout or 600, tmp, lambda t: "floppytest restored" in t or "floppytest FAIL" in t or "PANIC" in t, a.verbose,
                              "floppy-swap", script=(r"NTOS: persist: /config", swap_script), stall=300)
-            need = [("NTOS: disk: the boot floppy was taken out", "swap seen"), ("NTOS: floppytest ok 1 'hello-from-addon'", "/floppy/HELLO.TXT readable after the swap"),
+            need = [("NTOS: disk: the boot disk was taken out", "swap seen"), ("NTOS: floppytest ok 1 'hello-from-addon'", "/floppy/HELLO.TXT readable after the swap"),
                     ("floppytest away pending=", "a save was queued while away"), ("addon-clean=1", "nothing written to the add-on disk"),
-                    ("NTOS: disk: the boot floppy is back", "boot floppy recognised"), ("floppytest burst=8", "all 8 queued saves (one of them in flight at the swap) reached /disk"), ("floppytest restored pending=0", "queued /config save reached /disk")]
+                    ("NTOS: disk: the boot disk is back", "boot floppy recognised"), ("floppytest burst=8", "all 8 queued saves (one of them in flight at the swap) reached /disk"), ("floppytest hburst=4", "the 4 /home files queued with them reached /disk/HOME"), ("floppytest restored pending=0", "queued /config save reached /disk")]
             missing = [w for s, w in need if s not in text]
             m_pend = re.search(r"floppytest away pending=(\d+)", text)
             if m_pend and int(m_pend.group(1)) == 0: missing.append("pending count was 0 while away")

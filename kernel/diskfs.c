@@ -140,7 +140,7 @@ static int mount_pass(int match_only, int from)
             return 1;
         }
         boot_vol = dv;
-        if (dev->changed) { boot_dev = dev; boot_serial = dv->fat.serial; strncpy(boot_label, dv->fat.label, sizeof boot_label - 1); }
+        if (dev->removable) { boot_dev = dev; boot_serial = dv->fat.serial; strncpy(boot_label, dv->fat.label, sizeof boot_label - 1); }
         kprintf("NTOS: disk: /disk = %s FAT%u label='%s' serial=%08x %llu KiB free\n", dev->name, dv->fat.type, dv->fat.label,
                 dv->fat.serial, (unsigned long long)(fat_free_bytes(&dv->fat) >> 10));
         return 1;
@@ -313,6 +313,8 @@ void diskfs_sync(void *fs)
 static struct diskvol *rvols[MAX_RVOLS];                                 /* mounted removable volumes (zombies included until released) */
 static struct mutex rv_mx = MUTEX_INIT;
 
+static int boot_return(struct blkdev *b, struct diskvol *dv);
+
 static int floppy_writable(void)
 {
     const char *v = cmdline_get("floppyrw");
@@ -331,6 +333,7 @@ int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, s
         dv = scan_device(dev, 0);
     }
     if (!dv) { blk_unpin(dev); return -1; }
+    if (boot_away && boot_return(dev, dv)) return 1;                      /* the boot stick, plugged in again */
     if (floppy && !floppy_writable()) dv->fat.ro = 1;                    /* floppyrw=1 on the command line: add-on disks can be written */
     mutex_lock(&rv_mx);
     int slot = -1;
@@ -376,34 +379,43 @@ void diskfs_media_unmount(struct blkdev *dev, int flush)
 
 /* A floppy disk was swapped or removed (blk_changed). The old volume (/disk when it was the boot floppy, else /floppy) is dropped; the
  * new disk is mounted at /disk when it is the boot floppy again (same serial and label), else read-only at /floppy. */
+/* The boot volume's device is gone (floppy taken out, USB stick pulled): /disk goes away, /config and /home saves wait in their queue */
+int diskfs_boot_removed(struct blkdev *b)
+{
+    if (!boot_vol || boot_vol->dev != b) return 0;
+    struct diskvol *dv = boot_vol;
+    boot_vol = 0;
+    boot_away = 1;
+    dv->gone = 1;
+    void *fs = 0;
+    if (vfs_disk_unmount("disk", &fs) == 1) diskfs_release(fs);
+    kprintf("NTOS: disk: the boot disk was taken out (%s)\n", b->name);
+    return 1;
+}
+
+/* A volume with the boot volume's serial and label shows up while /disk is away: it becomes /disk again (dv is scanned and its device pinned) */
+static int boot_return(struct blkdev *b, struct diskvol *dv)
+{
+    if (!boot_away || dv->fat.serial != boot_serial || strcmp(dv->fat.label, boot_label)) return 0;
+    if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) return 0;
+    boot_vol = dv;
+    boot_dev = b;
+    boot_away = 0;
+    kprintf("NTOS: disk: the boot disk is back, /disk mounted (%s)\n", b->name);
+    persist_kick();
+    return 1;
+}
+
 void diskfs_disk_changed(struct blkdev *b)
 {
-    if (boot_vol && boot_vol->dev == b) {
-        struct diskvol *dv = boot_vol;
-        boot_vol = 0;
-        boot_away = 1;                                                   /* /config saves wait in their queue until it is back */
-        dv->gone = 1;
-        void *fs = 0;
-        if (vfs_disk_unmount("disk", &fs) == 1) diskfs_release(fs);
-        kprintf("NTOS: disk: the boot floppy was taken out (%s)\n", b->name);
-    } else {
-        media_removed(b);
-    }
+    if (!diskfs_boot_removed(b)) media_removed(b);
     blk_ack_change(b);
     if (b->nomedia) { kprintf("NTOS: disk: %s is empty\n", b->name); return; }
     if (blk_pin(b)) return;
     struct diskvol *dv = scan_device(b, 0);
     if (!dv) { blk_unpin(b); media_inserted(b); return; }                 /* not FAT: announced, not mounted */
-    if (boot_away && boot_dev == b && dv->fat.serial == boot_serial && !strcmp(dv->fat.label, boot_label)) {
-        if (vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
-            boot_vol = dv;
-            boot_away = 0;
-            kprintf("NTOS: disk: the boot floppy is back, /disk mounted (%s)\n", b->name);
-            persist_kick();
-            return;
-        }
-        fat_unmount(&dv->fat); kfree(dv); blk_unpin(b);
-        return;
+    if (boot_away) {
+        if (boot_return(b, dv)) return;
     }
     prescan = dv; prescan_dev = b;
     media_inserted(b);
@@ -878,6 +890,12 @@ static void floppy_test_thread(void *arg)
             ksnprintf(nm, sizeof nm, "/config/burst%d.txt", i);
             if (vfs_open(0, nm, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &w) == 0) { file_write(w, "burst-data", 10, 0); file_unref(w); }
         }
+        if (cmdline_has("homesave"))                      /* and /home files in the same queue */
+            for (int i = 0; i < 4; i++) {
+                char nm[40];
+                ksnprintf(nm, sizeof nm, "/home/hburst%d.txt", i);
+                put_file(nm, 70 + (uint32_t)i, 3000, NTOS_O_CREATE | NTOS_O_TRUNC);
+            }
     }
     for (;;) {
         sleep_ms(250);
@@ -929,6 +947,15 @@ static void floppy_test_thread(void *arg)
                     burst += vfs_stat(0, nm, &st) == 0;
                 }
             kprintf("NTOS: floppytest burst=%d\n", burst);
+            if (cmdline_has("homesave")) {
+                int hb = 0;
+                for (int i = 0; i < 4; i++) {
+                    char nm[48];
+                    ksnprintf(nm, sizeof nm, "/disk/HOME/hburst%d.txt", i);
+                    hb += expect_file(nm, 70 + (uint32_t)i, 3000) == 0;
+                }
+                kprintf("NTOS: floppytest hburst=%d\n", hb);
+            }
             kprintf("NTOS: floppytest %s pending=%u\n", there && !ps.pending && (burst == 8 || !cmdline_has("floppyburst")) ? "restored" : "FAIL not saved", ps.pending);
             was_away = 0;
         }
@@ -955,6 +982,32 @@ static void home_test_thread(void *arg)
     int full = (int)(uintptr_t)arg, bad = 0;
     struct ntos_stat st;
     struct ntos_persist_status ps;
+    if (full == 3 && vfs_stat(0, "/disk/HOME/DONE.TXT", &st) == 0) {      /* boot 2 of homedel: delete a name the (slowed) restore has not reached yet */
+        bad += put_file("/home/f5.txt", 99, 50, NTOS_O_CREATE) != 0;     /* same name as a saved file: the restore skips it, ... */
+        bad += vfs_unlink(0, "/home/f5.txt") != 0;                       /* ... and must not bring the saved one back after this */
+        if (!home_wait(1, 300)) bad++;
+        if (vfs_stat(0, "/home/f5.txt", &st) == 0) { kprintf("NTOS: home FAIL a name deleted during the restore came back\n"); bad++; }
+        if (vfs_stat(0, "/disk/HOME/F5.TXT", &st) == 0) { kprintf("NTOS: home FAIL the saved copy was not removed\n"); bad++; }
+        for (int i = 0; i < 5; i++) {
+            char nm[32];
+            ksnprintf(nm, sizeof nm, "/home/f%d.txt", i);
+            bad += expect_file(nm, 60 + (uint32_t)i, 200);
+        }
+        kprintf(bad ? "NTOS: home verify FAIL\n" : "NTOS: home verify ok\n");
+        return;
+    }
+    if (full == 3) {                                                    /* boot 1 of homedel */
+        for (int i = 0; i < 6; i++) {
+            char nm[32];
+            ksnprintf(nm, sizeof nm, "/home/f%d.txt", i);
+            bad += put_file(nm, 60 + (uint32_t)i, 200, NTOS_O_CREATE) != 0;
+        }
+        bad += put_file("/home/DONE.TXT", 1, 4, NTOS_O_CREATE) != 0;
+        int idle = home_wait(1, 300);
+        if (bad || !idle) kprintf("NTOS: home write FAIL (%d)\n", bad);
+        else kprintf("NTOS: home write ok pending=0 files=6\n");
+        return;
+    }
     if (!home_wait(0, 300)) { kprintf("NTOS: home FAIL restore did not finish\n"); return; }
     if (vfs_stat(0, "/home/DONE.TXT", &st) == 0) {                    /* second boot */
         if (!full) {
@@ -1023,6 +1076,33 @@ static void home_test_thread(void *arg)
 }
 
 void diskfs_home_test(int full) { thread_create("hometest", home_test_thread, (void *)(uintptr_t)full); }
+
+/* disktest=bootback: the boot disk (a USB stick) is pulled and plugged in again; saves made meanwhile must wait and then land on it */
+static void bootback_thread(void *arg)
+{
+    (void)arg;
+    struct ntos_persist_status ps;
+    int bad = 0, home = cmdline_has("homesave");
+    bad += put_file("/config/back1.txt", 51, 64, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
+    if (home) bad += put_file("/home/back1.dat", 52, 20000, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
+    for (int i = 0; i < 240; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(500); }
+    kprintf("NTOS: bootback ready pending=%u\n", ps.pending);
+    while (!diskfs_boot_away()) sleep_ms(100);
+    kprintf("NTOS: bootback away\n");
+    bad += put_file("/config/back2.txt", 53, 64, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
+    if (home) bad += put_file("/home/back2.dat", 54, 30000, NTOS_O_CREATE | NTOS_O_TRUNC) != 0;
+    sleep_ms(2500);
+    persist_status(&ps);
+    kprintf("NTOS: bootback queued pending=%u state=%u\n", ps.pending, ps.state);
+    while (diskfs_boot_away()) sleep_ms(200);
+    for (int i = 0; i < 240; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(500); }
+    bad += expect_file("/disk/CONFIG/BACK2.TXT", 53, 64);
+    if (home) bad += expect_file("/disk/HOME/back2.dat", 54, 30000);
+    if (bad || ps.pending) kprintf("NTOS: bootback FAIL (%d) pending=%u\n", bad, ps.pending);
+    else kprintf("NTOS: bootback restored ok\n");
+}
+
+void diskfs_bootback_start(void) { thread_create("bootback", bootback_thread, 0); }
 
 void diskfs_usbhot_start(void) { thread_create("usbhot", usbhot_thread, 0); }
 void diskfs_usbmulti_start(void) { thread_create("usbmulti", usbmulti_thread, 0); }
