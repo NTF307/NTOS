@@ -146,6 +146,24 @@ void test_paint(void)
     L = run("<div style='width:30px;height:30px;background:rgb(255,0,0);visibility:hidden'></div>", "");
     render(L, &v);
     CHECK(pix[10 * SW + 10] == white);
+    {   /* overflow:auto box with taller content: a bar is drawn, the wheel and the thumb scroll the content */
+        L = run("<div style='width:100px;height:50px;overflow:auto'><div style='height:30px;background:rgb(255,0,0)'></div><div style='height:170px;background:rgb(0,0,255)'></div></div>", "");
+        render(L, &v);
+        CHECK(L->scrollers && pix[10 * SW + 10] == red && pix[40 * SW + 10] == blue);
+        CHECK(pix[3 * SW + 95] != red && pix[3 * SW + 95] != blue && pix[3 * SW + 95] != white);     /* the bar sits at the right edge */
+        CHECK(b_scroll_wheel(L, 10, 10, 40) == 1);
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == blue && pix[0 * SW + 10] == blue);
+        CHECK(b_scroll_wheel(L, 200, 10, 40) == 0 && b_scroll_wheel(L, 10, 10, -400) == 1);          /* outside: not consumed; back to the top */
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == red);
+        struct b_sdrag d;
+        CHECK(b_scroll_press(L, 95, 3, &d) == 1);                                                   /* the thumb starts at the top */
+        b_scroll_drag(&d, 3 + 40);
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == blue && L->scrollers->scroll > 50);
+        CHECK(b_scroll_press(L, 10, 10, &d) == 0);
+    }
     {   /* text-overflow: ellipsis cuts the line at the box edge and draws "..." there; clip just cuts */
         static uint32_t keep[SW * SH];
         const char *txt = "<div style='width:60px;overflow:hidden;white-space:nowrap%s'>Overflowing text line</div>";

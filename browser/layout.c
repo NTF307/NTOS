@@ -1841,6 +1841,38 @@ static void extent(const struct b_box *b, int ox, int *maxx)
     for (const struct b_box *ch = b->first; ch; ch = ch->next) extent(ch, cx, maxx);
 }
 
+int b_scroller_set(struct b_scroller *s, int y)
+{
+    int mx = s->content_h - s->view_h;
+    if (y > mx) y = mx;
+    if (y < 0) y = 0;
+    int d = s->scroll - y;
+    if (!d) return 0;
+    for (struct b_box *c = s->box->first; c; c = c->next) if (c->pos != BP_FIXED) c->y += d;
+    s->scroll = y;
+    return 1;
+}
+
+static void collect_scrollers(struct b_layout *L, struct b_box *b, int depth)
+{
+    if (depth > 64) return;
+    const struct b_style *s = b->style;
+    if (b != L->root && b->kind == BK_BLOCK && s && (s->overflow_y == K_auto || s->overflow_y == K_scroll)) {
+        int ext = 0;
+        for (const struct b_box *c = b->first; c; c = c->next) {
+            int e = c->y + c->h + nz(c->mar[2]);
+            if (c->pos != BP_FIXED && e > ext) ext = e;
+        }
+        int vh = b->h - b->bor[0] - b->bor[2];
+        int ch = b->pad[0] + ext + b->pad[2];
+        if (ch > vh && vh > 0) {
+            struct b_scroller *sc = b_alloc(&L->arena, sizeof *sc);
+            if (sc) { sc->box = b; sc->content_h = ch; sc->view_h = vh; sc->scroll = 0; sc->next = L->scrollers; L->scrollers = sc; }
+        }
+    }
+    for (struct b_box *c = b->first; c; c = c->next) collect_scrollers(L, c, depth + 1);
+}
+
 static void number_text(struct b_box *b, int depth, int *seq)
 {
     if (b->kind == BK_TEXT) b->aux = (*seq)++;
@@ -1869,11 +1901,12 @@ int b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_styl
     int mx = 0;
     extent(root, 0, &mx);
     if (mx > L->width) L->width = mx;
+    collect_scrollers(L, root, 0);
     if (c->scratch.chunks) b_arena_free(&c->scratch);
     return L->arena.oom ? -1 : 0;
 }
 
-void b_layout_free(struct b_layout *L) { b_arena_free(&L->arena); L->root = 0; L->fixed = 0; }
+void b_layout_free(struct b_layout *L) { b_arena_free(&L->arena); L->root = 0; L->fixed = 0; L->scrollers = 0; }
 
 void b_layout_scroll(struct b_layout *L, int sx, int sy)
 {

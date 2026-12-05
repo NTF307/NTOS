@@ -44,6 +44,10 @@ struct b_layout_env {
 
 struct b_fixed { struct b_box *box; int32_t x0, y0; struct b_fixed *next; };   /* position:fixed boxes: layout position at scroll 0 */
 
+/* An overflow:auto/scroll box whose content is taller than the box. Scrolling moves its children (like b_fixed), so hit testing,
+ * selection and form control positions all see the scrolled coordinates. */
+struct b_scroller { struct b_box *box; int32_t content_h, view_h, scroll; struct b_scroller *next; };
+
 struct b_layout {
     struct b_arena arena;
     struct b_box *root;                     /* box of <html> (NULL for an empty document) */
@@ -51,6 +55,7 @@ struct b_layout {
     int32_t width;                          /* widest extent in px (>= viewport when content overflows) */
     int viewport_w, viewport_h;
     struct b_fixed *fixed;                  /* every position:fixed box, see b_layout_scroll */
+    struct b_scroller *scrollers;           /* scrollable inner boxes, see b_scroller_set */
 };
 
 /* Lays out an already styled document. mem_limit bounds the box arena (0 = unlimited). Returns 0, or -1 when memory ran out
@@ -60,6 +65,8 @@ int  b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_sty
 void b_layout_free(struct b_layout *L);
 /* Keeps position:fixed boxes at the same place in the viewport: call with the current scroll before painting or hit testing. */
 void b_layout_scroll(struct b_layout *L, int sx, int sy);
+/* Scrolls an inner box to y (clamped to its range). Returns 1 if it moved. */
+int b_scroller_set(struct b_scroller *s, int y);
 
 /* The face a style maps to (CSS font-size to the nearest of the 5 faces). */
 const struct ntos_font *b_style_font(const struct b_style *s);
