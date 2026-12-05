@@ -114,7 +114,10 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
-- **planned** Save user files to disk, not only /config (ntos-51: design proposal first; Settings part ntos-f1).
+- **done** Save user files (/home) to disk: opt-in in Settings > Storage ("Save my files"), 1 MiB cap on a floppy /
+  64 MiB elsewhere, restored into RAM at boot, full-disk safe (ntos-51 kernel, ntos-f1 Settings). **idea** a size
+  limit chooser in Settings; a per-drive "save this drive" flag for /ram drives; /home saves in persist-sync mode;
+  re-queue saves when a USB boot stick comes back (doing, ntos-51).
 - **idea** A journal so power cuts cannot tear FAT12 entries at all.
 
 ## Networking
