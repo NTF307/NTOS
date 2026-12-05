@@ -29,6 +29,7 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **idea** More CSS: grid, better floats, @media range syntax and height queries.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **idea** File inputs in forms; select popup with more than 8 rows.
+- **idea** Images: WebP decoder, animated GIF, srcset / <picture> (pick the best size).
 - **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
 
@@ -73,7 +74,13 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** virtio-blk: interrupts, multiqueue, 4K sectors, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
-- **idea** USB storage: UAS, multi-LUN card readers, 4K sectors. NVMe: more namespaces, 4K-native, interrupts.
+- **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
+- **idea** USB storage: UAS, READ/WRITE(16) for disks over 2 TB, card insertion polling (TEST UNIT READY), a quirks
+  table for odd readers, UEFI multi-LUN test.
+- **done** EHCI (USB 2.0) controller driver (ntos-f1): high-speed devices on old PCs and on QEMU's usb-ehci, hubs
+  with split transactions; full/low-speed devices handed to the companion UHCI/OHCI (no driver yet).
+- **idea** UHCI/OHCI drivers (USB 1.1 companions), EHCI isochronous (USB audio on old PCs), EHCI interrupts.
+- **idea** NVMe: more namespaces, 4K-native, interrupts.
 - **idea** CD: El Torito boot, Joliet names, multi-extent files, hot insertion.
 - **idea** FAT12 loses about 1 cluster in 341 (straddling entries never allocated, for crash safety).
 - **idea** Save /home and RAM drives to disk, not only /config.
@@ -102,9 +109,11 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 ## Apps
 Candidates discussed (sizes are compressed estimates):
 - **idea** Terminal app in a window (shell + ANSI colours), ~10-15 KB.
-- **idea** Task manager (processes, CPU, memory, kill), ~10 KB.
+- **done** Task Manager (ntos-f1): CPU graph (last minute), memory, processes with CPU time + memory, End task;
+  shell `ps` / `kill`. **idea** per-thread view, priorities, disk/network graphs.
 - **idea** Calculator, clock/calendar, notes, paint, ~5-20 KB each.
-- **idea** Screenshots (PrtSc -> PNG), ~5 KB.
+- **done** Screenshots (ntos-f1): PrtSc saves the screen as a PNG in /pictures (own ~3 KB PNG encoder).
+  **idea** Alt+PrtSc for one window, a snipping tool, dynamic-Huffman PNG (~20% smaller files).
 - **idea** ZIP/GZIP extract in Files (inflate exists), ~10 KB.
 - **idea** Music player: MP3 + OGG, ~30-50 KB.
 - **idea** MPEG-1 video, ~30-40 KB (was on hold).
