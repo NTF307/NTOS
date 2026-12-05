@@ -642,7 +642,7 @@ static void ctl_rec(const struct b_box *b, int ox, int oy, int depth, struct b_c
 {
     int ax = ox + b->x, ay = oy + b->y;
     int cx = b->kind == BK_BLOCK ? ax + b->bor[3] + b->pad[3] : ax, cy = b->kind == BK_BLOCK ? ay + b->bor[0] + b->pad[0] : ay;
-    if (b->kind == BK_BLOCK && b->node && (b->node->tag == B_T_input || b->node->tag == B_T_textarea || b->node->tag == B_T_select || b->node->tag == B_T_button) && *n < max) {
+    if (b->kind == BK_BLOCK && b->node && (b->node->tag == B_T_input || b->node->tag == B_T_textarea || b->node->tag == B_T_select || b->node->tag == B_T_button || b->node->tag == B_T_summary) && *n < max) {
         struct b_ctlbox *c = &out[(*n)++];
         c->node = b->node; c->style = b->style;
         c->x = ax; c->y = ay; c->w = b->w; c->h = b->h;

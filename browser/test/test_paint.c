@@ -2,6 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "btest.h"
 #include "../paint.h"
+#include "../form.h"
 
 #define SW 240
 #define SH 160
@@ -120,6 +121,14 @@ void test_paint(void)
             CHECK(cb[1].x >= cb[0].x + cb[0].w && cb[2].x >= cb[1].x + cb[1].w && cb[2].h >= 3 * 10);
         }
         CHECK(b_layout_controls(L, cb, 2) == 2 && b_layout_controls(0, cb, 2) == 0);
+    }
+    /* the first <summary> of a <details> is a tab stop (control box); a second summary and a stray summary are not */
+    {
+        struct b_layout *L = run("<details><summary id=a>A</summary><summary id=b>B</summary>x</details><summary id=c>C</summary>", "");
+        struct b_ctlbox cb[8];
+        int n = b_layout_controls(L, cb, 8), got = 0;
+        for (int i = 0; i < n; i++) if (b_ctl_kind(cb[i].node) == B_CK_SUMMARY) got++;
+        CHECK(got == 1);
     }
 
     struct b_layout *L;

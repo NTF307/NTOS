@@ -734,6 +734,13 @@ class MockWeb:
                     h.reply(b"<html><head><title>Details</title></head><body style=\"margin:0\"><details><summary style=\"background:rgb(255,0,0)\">Sum</summary>"
                             b"<div style=\"height:60px;background:rgb(0,0,255)\"></div></details><div style=\"height:30px;background:rgb(0,255,0)\"></div></body></html>")
                     return
+                if h.path == "/select.html":                    # 12-option select (more than the 8 visible rows), submit, then a closed <details>
+                    names = [b"Alpha", b"Bravo", b"Charlie", b"Delta", b"Echo", b"Foxtrot", b"Golf", b"Hotel", b"India", b"Juliet", b"Kilo", b"Lima"]
+                    opts = b"".join(b"<option value=%s>%s</option>" % (n.lower(), n) for n in names)
+                    h.reply(b"<html><head><title>Select</title></head><body style=\"margin:0\"><form action=/pick method=get><select name=c>" + opts +
+                            b"</select><input type=submit value=Go></form><details><summary>More</summary>"
+                            b"<div style=\"height:60px;background:rgb(0,0,255)\"></div></details></body></html>")
+                    return
                 if h.path == "/login.html" or h.path == "/login":
                     h.reply(b"<html><head><title>Login</title></head><body><h1>Log in</h1><form action=/login method=post>"
                             b"<input name=user><input type=password name=pass><input type=submit value=Login></form></body></html>")
@@ -1189,7 +1196,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,browserscroll,browserdetails,audio,tls,gui,shots,panic")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,floppy,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,browserscroll,browserdetails,browserselect,audio,tls,gui,shots,panic")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1935,6 +1942,58 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser details {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserselect"):                       # long <select>: type-to-find picks an option below the visible rows; Tab reaches the summary
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserselect.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/select.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    shots = {k: ROOT / "build" / "qemu" / f"browserselect-{k}-{kind}.ppm" for k in ("closed", "popup", "open")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserselect-{kind}.log"
+
+                    def drive(m, shots=shots, state=state):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.screendump(shots["closed"])
+                        m.cmd("sendkey tab", 0.5)                         # the select
+                        m.cmd("sendkey ret", 0.7)                         # popup opens
+                        m.screendump(shots["popup"])
+                        m.type("ju")                                      # type-to-find: Juliet (row 10 of 12)
+                        time.sleep(0.4)
+                        m.cmd("sendkey ret", 0.5)
+                        m.cmd("sendkey tab", 0.4)                         # Go button
+                        m.cmd("sendkey tab", 0.4)                         # the summary
+                        m.cmd("sendkey ret", 1.5)                         # opens the details
+                        m.screendump(shots["open"])
+                        m.cmd("sendkey shift-tab", 0.4)                   # back to Go
+                        m.cmd("sendkey ret", 1.5)                         # submit
+                        time.sleep(1.5)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserselect-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        B = (0, 0, 255)
+                        picks = [h for h in mock.hits if h.startswith("/pick")]
+                        if find_color(read_ppm(shots["closed"]), B, min_run=40):
+                            ok, info = False, "the closed details must not show its body"
+                        elif not find_color(read_ppm(shots["open"]), B, min_run=40):
+                            ok, info = False, "Tab to the summary and Enter should open the details"
+                        elif not picks or "c=juliet" not in picks[-1]:
+                            ok, info = False, "type-to-find should have picked Juliet, got %r" % picks
+                        else:
+                            ok, info = True, "popup type-to-find picked Juliet (%s), Tab+Enter on the summary opened the details" % picks[-1]
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser select/summary keys {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
