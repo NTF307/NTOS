@@ -138,6 +138,7 @@ int  usb_bind(struct usb_dev *d);             /* after SET_CONFIGURATION: probe,
 void usb_unbind(struct usb_dev *d);           /* before the device goes away: disconnect every bound driver */
 
 /* HID class driver */
+void usb_ecm_register(void);                  /* CDC Ethernet (ECM) -> ntos_netdev */
 void usb_msc_register(void);                  /* mass storage (Bulk-Only Transport + SCSI) -> block devices "usb0".. */
 int  usb_probing(void);                       /* 1 while the controllers are still doing their first port scans */
 void usb_hid_register(void);

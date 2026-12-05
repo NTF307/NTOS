@@ -573,12 +573,27 @@ static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t 
     d->u.vid = vid;
     d->u.pid = pid;
 
-    /* configuration descriptor */
-    if (control(x, d, 0x80, 6, 0x0200, 0, 9) < 0) goto fail;
-    uint16_t total = (uint16_t)(d->ctrlbuf[2] | d->ctrlbuf[3] << 8);
+    uint8_t ncfg = d->ctrlbuf[17];
+
+    /* configuration descriptor; with several configurations prefer one that has a CDC-ECM interface (class 2, sub 6) */
+    uint16_t total = 0;
+    uint8_t config_value = 0;
+    uint8_t pick = 0;
+    for (uint8_t ci = 0; ci < (ncfg > 4 ? 4 : ncfg) || ci == 0; ci++) {
+        if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | ci), 0, 9) < 0) { if (ci == 0) goto fail; break; }
+        uint16_t t = (uint16_t)(d->ctrlbuf[2] | d->ctrlbuf[3] << 8);
+        if (t > 1024) t = 1024;
+        if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | ci), 0, t) < 0) { if (ci == 0) goto fail; break; }
+        int ecm = 0;
+        for (uint16_t o = 0; o + 9 <= t && d->ctrlbuf[o] >= 2; o = (uint16_t)(o + d->ctrlbuf[o]))
+            if (d->ctrlbuf[o + 1] == 4 && d->ctrlbuf[o + 5] == 2 && d->ctrlbuf[o + 6] == 6) ecm = 1;
+        if (ci == 0 || ecm) { pick = ci; if (ecm) break; }
+    }
+    if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | pick), 0, 9) < 0) goto fail;
+    total = (uint16_t)(d->ctrlbuf[2] | d->ctrlbuf[3] << 8);
     if (total > 1024) total = 1024;
-    uint8_t config_value = d->ctrlbuf[5];
-    if (control(x, d, 0x80, 6, 0x0200, 0, total) < 0) goto fail;
+    config_value = d->ctrlbuf[5];
+    if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | pick), 0, total) < 0) goto fail;
 
     if (dev_class == 9) {
         if (speed >= 4) { kprintf("NTOS: usb: port %u: USB 3 hub %04x:%04x, using its USB 2 side\n", port + 1, vid, pid); goto keep; }
