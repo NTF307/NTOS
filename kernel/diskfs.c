@@ -619,6 +619,22 @@ static void usbmulti_thread(void *arg)
         e |= blk_flush(dev);
         e |= blk_read(dev, 0, 64, r);
         if (e || memcmp(w, r, 64 * 512)) { kprintf("NTOS: usbmulti FAIL %s (%d)\n", dev->name, e); bad++; continue; }
+        if (dev->nsect > 0x100000000ull) {                                      /* over 2 TB: READ/WRITE(16); a truncated LBA would alias low sectors */
+            uint64_t hi = dev->nsect - 64, alias = hi & 0xFFFFFFFFull;
+            uint8_t *before = kmalloc(64 * 512);
+            usbio_fill(w, 77, 64);
+            int e2 = !before || blk_read(dev, alias, 64, before);
+            e2 |= blk_write(dev, hi, 64, w);
+            e2 |= blk_flush(dev);
+            e2 |= blk_read(dev, hi, 64, r);
+            e2 |= memcmp(w, r, 64 * 512) != 0;
+            if (!e2) e2 |= blk_read(dev, alias, 64, r) || memcmp(before, r, 64 * 512);   /* the low sectors must be untouched */
+            kfree(before);
+            if (e2) { kprintf("NTOS: usbmulti FAIL %s high sectors\n", dev->name); bad++; continue; }
+            kprintf("NTOS: usbmulti ok %s beyond 2 TB (sector %llu)\n", dev->name, (unsigned long long)hi);
+            usbio_fill(w, 0, 64);                                                   /* the model of sectors 0..63 again */
+            memcpy(w + 5 * 512, o, 11 * 512);
+        }
         uint8_t one[512];                                                       /* a single sector read at an odd place */
         if (blk_read(dev, 7, 1, one) || memcmp(one, w + 7 * 512, 512)) { kprintf("NTOS: usbmulti FAIL %s single sector\n", dev->name); bad++; continue; }
         kprintf("NTOS: usbmulti ok %s %llu sectors\n", dev->name, (unsigned long long)dev->nsect);
@@ -628,6 +644,35 @@ static void usbmulti_thread(void *arg)
     kfree(w); kfree(r); kfree(o);
 }
 
+/* disktest=usbhot: watches the USB block devices; every time one appears (a card inserted in a reader that stayed plugged in) it
+ * reads the first 32 KiB and compares them with the pattern the test image holds. Runs until the power goes. */
+static void usbhot_thread(void *arg)
+{
+    (void)arg;
+    uint8_t *w = kmalloc(64 * 512), *r = kmalloc(64 * 512);
+    struct blkdev *seen[4] = { 0, 0, 0, 0 };
+    if (!w || !r) return;
+    usbio_fill(w, 0, 64);
+    for (;;) {
+        sleep_ms(300);
+        struct blkdev *now[4] = { 0, 0, 0, 0 };
+        int n = 0;
+        for (int i = 0; i < blk_count() && n < 4; i++) {
+            struct blkdev *b = blk_get(i);
+            if (b && !strncmp(b->name, "usb", 3) && !(boot_vol && boot_vol->dev == b)) now[n++] = b;
+        }
+        for (int k = 0; k < n; k++) {
+            int known = 0;
+            for (int j = 0; j < 4; j++) known |= seen[j] == now[k];
+            if (known) continue;
+            if (blk_read(now[k], 0, 64, r) || memcmp(w, r, 64 * 512)) kprintf("NTOS: usbhot FAIL %s\n", now[k]->name);
+            else kprintf("NTOS: usbhot ok %s %llu sectors\n", now[k]->name, (unsigned long long)now[k]->nsect);
+        }
+        for (int j = 0; j < 4; j++) seen[j] = now[j];
+    }
+}
+
+void diskfs_usbhot_start(void) { thread_create("usbhot", usbhot_thread, 0); }
 void diskfs_usbmulti_start(void) { thread_create("usbmulti", usbmulti_thread, 0); }
 void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, "usb"); }
 void diskfs_mmcio_start(void) { thread_create("mmcio", usbio_thread, "mmc"); }

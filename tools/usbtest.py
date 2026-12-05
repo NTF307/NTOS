@@ -15,6 +15,7 @@ qemu-xhci controller, a USB keyboard and a USB mouse attached, then:
 Run from the repo root: python tools/usbtest.py   (builds nothing: run build.py image first)
 """
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qemutest  # noqa: E402
+import toolchain  # noqa: E402
 
 USB_DEVS = ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0,id=umouse"]
 # keyboard behind one hub, mouse behind two (tier 2: exercises the route string), like a front panel / monitor hub
@@ -250,6 +252,57 @@ def main():
                         print("      | " + line)
             passed += ok
             failed += not ok
+        # ---- a disk over 2 TB (sparse qcow2): READ/WRITE(16) ----
+        big = Path(tmp) / "big.qcow2"
+        subprocess.run([str(Path(toolchain.tool("qemu-system-x86_64")).with_name("qemu-img.exe")), "create", "-q", "-f", "qcow2", str(big), "3T"], check=True)
+        devs = ["-device", "qemu-xhci,id=xhci", "-drive", f"if=none,id=bigd,format=qcow2,file={big},snapshot=on",
+                "-device", "usb-storage,bus=xhci.0,drive=bigd"]
+        bimg = Path(tmp) / "usb-big.img"
+        qemutest.with_cmdline(img, "console=1 disktest=usbmulti", bimg)
+        text, err = qemutest.boot("bios-hdd", bimg, 2, 150, tmp, lambda t: "usbmulti done" in t or "PANIC" in t or "usbmulti FAIL" in t, False, "usb-bigdisk")
+        need = [(r"usbmulti ok usb0 6442450944 sectors", "3 TiB disk written and verified"), (r"usbmulti ok usb0 beyond 2 TB", "READ/WRITE(16) beyond 2 TB, no LBA aliasing"),
+                (r"usbmulti done devices=1", "done")]
+        missing = [what for rx, what in need if not re.search(rx, text)]
+        ok = not missing and "PANIC" not in text
+        print(f"{'PASS' if ok else 'FAIL'}  usb-bigdisk-bios-hdd   " + ("ok: 3 TiB disk, sector 6442450880 written and read back, low sectors untouched" if ok else "missing: " + ", ".join(missing)))
+        if not ok:
+            for line in text.splitlines():
+                if "usb" in line.lower() or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
+
+        # ---- a card reader with no card: insert, pull, insert again (2048-byte blocks: the "card" is a CD-ROM drive) ----
+        pat = bytes(((i * 13 + (i >> 8)) & 255) for i in range(32768)) + bytes(2 * 1024 * 1024 - 32768)
+        card1, card2 = Path(tmp) / "card1.img", Path(tmp) / "card2.img"
+        card1.write_bytes(pat)
+        card2.write_bytes(pat)
+        devs = ["-device", "qemu-xhci,id=xhci", "-drive", f"if=none,id=card,media=cdrom,format=raw,readonly=on,file={card1}",
+                "-device", "usb-storage,bus=xhci.0,drive=card"]
+        himg = Path(tmp) / "usb-hot.img"
+        qemutest.with_cmdline(img, "console=1 disktest=usbhot", himg)
+
+        def hot_script(m):
+            time.sleep(2.0)
+            m.cmd("eject -f card", 1.0)                                  # pull the card
+            time.sleep(4.0)
+            m.cmd(f"change card {card2} raw", 1.0)                       # insert another one
+            time.sleep(6.0)
+
+        text, err = qemutest.boot("bios-hdd", himg, 2, 120, tmp, lambda t: len(re.findall(r"usbhot ok", t)) >= 2 or "PANIC" in t or "usbhot FAIL" in t,
+                                  False, "usb-media", script=(r"usbhot ok usb0", hot_script))
+        need = [(r"usb storage ok .* lun=0 block=2048", "card inserted: block device registered (2048-byte blocks)"),
+                (r"usbhot ok usb0 \d+ sectors", "first card read back"), (r"usb storage: usb0 medium removed", "card pull noticed"),
+                (r"(?s)medium removed.*usbhot ok usb0", "second card read back after re-insert")]
+        missing = [what for rx, what in need if not re.search(rx, text)]
+        ok = not missing and "PANIC" not in text and "usbhot FAIL" not in text
+        print(f"{'PASS' if ok else 'FAIL'}  usb-media-bios-hdd     " + ("ok: card inserted, read, pulled and inserted again in a plugged-in reader" if ok else "missing: " + ", ".join(missing)))
+        if not ok:
+            for line in text.splitlines():
+                if "usb" in line.lower() or "panic" in line.lower():
+                    print("      | " + line)
+        passed += ok
+        failed += not ok
         devs = []
         qemutest.machine_args = _orig_machine_args                  # these boot FROM the stick: the machine kinds define it
         bs_img = Path(tmp) / "usb-bootstick.img"

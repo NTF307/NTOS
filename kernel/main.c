@@ -97,6 +97,7 @@ static void kmain(void)
     if (dt && !strncmp(dt, "usbio", 5)) diskfs_usbio_start();
     else if (dt && !strncmp(dt, "mmcio", 5)) diskfs_mmcio_start();
     else if (dt && !strncmp(dt, "usbmulti", 8)) diskfs_usbmulti_start();
+    else if (dt && !strncmp(dt, "usbhot", 6)) diskfs_usbhot_start();
     else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
     else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
     else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();

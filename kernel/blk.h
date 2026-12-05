@@ -56,6 +56,7 @@ void diskfs_config_test(void);        /* disktest=config: /config survives a reb
 void diskfs_cdtest(void);
 void diskfs_configq_test(void);       /* disktest=configq: /config saves queued when the power goes */
 void diskfs_mmcio_start(void);        /* disktest=mmcio: write + verify on a scratch SD card */
+void diskfs_usbhot_start(void);       /* disktest=usbhot: verify every USB medium that shows up (card insertion test) */
 void diskfs_usbmulti_start(void);     /* disktest=usbmulti: write/verify on every scratch USB block device (LUNs, 4K sectors) */
 void diskfs_usbio_start(void);        /* disktest=usbio: scratch USB stick I/O until it is unplugged */
 void diskfs_churn(void);               /* disktest=churn: never returns */
