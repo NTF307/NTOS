@@ -25,6 +25,8 @@ struct msc_lun {
     struct msc  *m;
     uint8_t      state;                 /* 0 free, 1 registered, 2 dead (medium gone while a volume still points at it: never reused) */
     volatile uint8_t absent;            /* medium removed: I/O fails at once */
+    uint8_t      rmb;                   /* INQUIRY: removable medium (card reader slot, CD): polled every second; fixed media every 5 s */
+    uint64_t     next_poll;             /* time_ms() of the next media check */
     uint8_t      lun;
     uint8_t      shift;                 /* log2(block size / 512) */
 };
@@ -207,9 +209,16 @@ static int msc_probe(struct usb_dev *d, const struct usb_iface *ifc, void **priv
  * Called with m->mx NOT held. Returns 1 when a block device was registered. */
 static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
 {
-    uint8_t key = 0, asc = 0;
+    uint8_t key = 0, asc = 0, rmb = 1;                                           /* unknown: treat as removable */
     int ready = 0;
     mutex_lock(&m->mx);
+    if (!m->gone) {
+        static const uint8_t inq[6] = { 0x12, 0, 0, 0, 36, 0 };
+        uint32_t n = 0;
+        int r = msc_cmd(m, lun, inq, 6, 1, 36, &n);
+        if (r == 0 && n >= 2) rmb = (m->buf[MSC_DATA_OFF + 1] & 0x80) != 0;
+        else if (r == 1) msc_request_sense(m, lun, 0, 0);
+    }
     for (int i = 0; i < (quick ? 1 : lun ? 3 : 15) && !ready && !m->gone; i++) {
         static const uint8_t tur[6] = { 0 };
         int r = msc_cmd(m, lun, tur, 6, 0, 0, 0);
@@ -253,6 +262,8 @@ static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
     if (!lu) return 0;
     memset(lu, 0, sizeof *lu);
     lu->m = m; lu->lun = (uint8_t)lun;
+    lu->rmb = rmb;
+    lu->next_poll = time_ms() + (rmb ? 1000 : 5000);
     for (lu->shift = 0; (512u << lu->shift) < bsz; lu->shift++) {}
     lu->blk.drv = lu;
     lu->blk.nsect = blocks << lu->shift;
@@ -307,7 +318,9 @@ static void msc_poller(void *arg)
             for (int lun = 0; lun <= m->maxlun && !m->gone; lun++) {
                 struct msc_lun *lu = 0;
                 for (int s = 0; s < MSC_LSLOTS; s++) if (m->lun[s].state == 1 && m->lun[s].lun == lun) lu = &m->lun[s];
+                if (lu && time_ms() < lu->next_poll) continue;                    /* fixed sticks: every 5 s only */
                 int st = msc_media_state(m, lun);
+                if (lu) lu->next_poll = time_ms() + (lu->rmb ? 1000 : 5000);
                 if (st == -2 || st == -1) continue;
                 if (lu && st != 0) {                                             /* removed, or swapped for another card */
                     msc_lun_remove(lu);
