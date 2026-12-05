@@ -1103,6 +1103,19 @@ static void test_addon_settings(void)
     ACLICK(mx + mw - 112 + 50, my + 94 + 44 + 20); hostwm_settle(&H);
     CHECK(exists_h("/addons/another/x.txt") && !exists_h("/disk/ADDONS/OTHER.NPK"));
     CHECK(a->env->pref_get(a->env->ctx, "addons", "another", v, sizeof v) == 0 && !v[0]);
+    /* the JavaScript switch: hidden (a click does nothing) until the add-on's qjs exists, then off/on in browser.conf */
+    ACLICK(mx + 10, my + 448 + 10); hostwm_settle(&H);
+    CHECK(a->env->pref_get(a->env->ctx, "browser", "js", v, sizeof v) != 0 || !v[0]);
+    H.fs.mkdir(H.fs.ctx, "/addons/javascript"); H.fs.mkdir(H.fs.ctx, "/addons/javascript/bin");
+    CHECK(fs_write_file(&H.fs, "/addons/javascript/bin/qjs", "x", 1) == 0);
+    H.now_ms += 2500; hostwm_settle(&H);                                         /* the page rescans */
+    shot("settings_addons_js");
+    ACLICK(mx + 10, my + 448 + 10); hostwm_settle(&H);
+    CHECK(a->env->pref_get(a->env->ctx, "browser", "js", v, sizeof v) == 0 && !strcmp(v, "0"));
+    CHECK(H.nlog > 0 && strstr(H.logs[H.nlog - 1], "javascript off"));
+    ACLICK(mx + 10, my + 448 + 10); hostwm_settle(&H);
+    CHECK(a->env->pref_get(a->env->ctx, "browser", "js", v, sizeof v) == 0 && !strcmp(v, "1"));
+    H.fs.unlink(H.fs.ctx, "/config/browser.conf");
 #undef ACLICK
     fs_remove_tree(&H.fs, ra, NULL, "/usb"); fs_remove_tree(&H.fs, ra, NULL, "/disk"); fs_remove_tree(&H.fs, ra, NULL, ADDON_ROOT);
     H.fs.unlink(H.fs.ctx, "/config/addons.conf");
