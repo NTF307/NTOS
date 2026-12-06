@@ -40,6 +40,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   resolves against the sheet; bookmark export/import as a Netscape file (untrusted input checks). **doing** (browser11)
   per-page paint budget, spreadMethod/gradientTransform, gradient strokes, <clipPath>. **idea** <pattern>; focal point;
   import bookmark folders as lists.
+- **doing** (browser12, ntos-e1) zoom (Ctrl +/-/0, Ctrl+wheel, per host); HTTPS error page with the reason and a padlock
+  in the address bar; tabs. **planned** drag-select text + copy; history page (Ctrl+H) and address-bar suggestions.
+  **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **idea** print to PDF;
+  favicon in the bar; target=_blank as a new tab/window; reader mode; forced dark pages; page-info panel.
   **idea** auto-clean .part files older than 30 days; download history kept in /config.
 - **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
   classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,

@@ -332,6 +332,11 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     (b_url_from_input), so Settings only rejects spaces, control characters and the four keywords; one parser, not two.
 78. **A .part.url file on a disk is untrusted.** Sticks and floppies can come from elsewhere, so browser8 takes the final
     download path from the directory entry name, never from the file content (asked of e1 before merging).
+79. **The browser work turns from SVG polish to everyday gaps.** You asked for a completed browser; e1 ranked the gaps
+    by user impact and cost, and browser12 takes zoom, an HTTPS error page with a padlock, and tabs, in that order.
+    Drag-select with copy and a history page come next.
+80. **No "proceed anyway" on certificate errors, and no password saving, until you decide.** Both trade security for
+    convenience, and both are your decision. The error page shows the reason, the host and a Back button; the rest is in IDEAS.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
