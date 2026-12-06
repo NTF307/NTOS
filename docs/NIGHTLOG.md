@@ -64,6 +64,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 37 | feat/css2 (ntos-e1) | **CSS gradients** (linear/radial), **inline SVG** (rect, circle, ellipse, line, polyline, polygon, path), aspect-ratio, download names from Content-Disposition | qemutest 234/0 (panic dump green on the fuller image now), usbtest 38/0, vmware 7/0, host 357/0, browser 1298/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 785,408 |
 | 38 | feat/css3 (ntos-e1) | SVG arcs, S/T curves, rotate/matrix, `<use>`, `<text>`; **repeating and conic gradients**; aspect-ratio on img/svg | qemutest 234/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 782,848 |
 | 39 | feat/apps12 (ntos-f1) + feat/storage9 (ntos-51) | **"Use USB stick for settings"** (Settings > Storage, shell `usestick`) when started from a CD, /config/ram-backup; **Settings > Browser** start page; **mouse side buttons** reach apps (back/forward); `eject` shell command | qemutest 235/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1643), browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 779,776 |
+| 40 | feat/storage10 (ntos-51) | PANIC.LOG created on a contiguous run **under one volume lock** (fat_create_contig); **NVMe 4K logical blocks** (data disks); TRIM decided no for now | qemutest 236/0, blkbench 9/0 (nvme-4k 172 MiB/s), usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 779,264 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -353,9 +354,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage10 (ntos-51) | PANIC.LOG create under one lock, NVMe 4K blocks | approved, batch 40 |
-| feat/browser7 (ntos-e1) | streaming downloads + resume, start= key, bookmark keys | approved, batch 41 |
-| feat/browser8 (ntos-e1) | Downloads panel, resume across reboots, disk-full + side-button tests | approved, batch 42 |
+| feat/browser9 (ntos-e1) | browser7 + browser8 + Downloads panel Clear finished / Delete orphans | approved, batch 41 |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
