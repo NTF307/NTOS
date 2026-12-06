@@ -382,15 +382,16 @@ int diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name)
     return ferr(e);
 }
 
-void diskfs_sync(void *fs)
+int diskfs_sync(void *fs)
 {
     struct diskvol *dv = fs;
-    if (dv->iso || dv->gone) return;        /* read only, or the medium is gone */
+    if (dv->iso || dv->gone) return 0;      /* read only, or the medium is gone */
     mutex_lock(&dv->mx);
     int e = fat_sync(&dv->fat);
-    if (!e) blk_flush(dv->dev);
+    if (!e) e = blk_flush(dv->dev) ? FAT_EIO : 0;
     mutex_unlock(&dv->mx);
-    if (e) kprintf("NTOS: disk: sync error %d\n", e);
+    if (e) { kprintf("NTOS: disk: sync error %d\n", e); persist_note_error(-NTOS_EIO); }
+    return e ? -NTOS_EIO : 0;
 }
 
 /* ---- removable media: FAT volumes of USB sticks / card-reader slots at /usb, /usb2, ... ---- */

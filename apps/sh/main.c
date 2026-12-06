@@ -317,7 +317,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime dmesg cpus date clear exit ifconfig/net ver timesync mouse devices eject usestick ps kill");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime sync dmesg cpus date clear exit ifconfig/net ver timesync mouse devices eject usestick ps kill");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -389,6 +389,11 @@ static int exec_line(char *line)
     else if (!strcmp(c, "mem")) rc = cmd_mem();
     else if (!strcmp(c, "ifconfig") || !strcmp(c, "net")) rc = argc > 1 ? cmd_netset(argc, argv) : cmd_net();
     else if (!strcmp(c, "uptime")) rc = cmd_uptime();
+    else if (!strcmp(c, "sync")) {
+        int r = sys_sync();
+        if (r) { printf("sync: error %d (a save to the disk failed; it was tried again, run sync once more to be sure)\n", r); rc = 1; }
+        else puts("sync: ok");
+    }
     else if (!strcmp(c, "dmesg")) rc = cmd_dmesg();
     else if (!strcmp(c, "cpus")) rc = cmd_cpus();
     else if (!strcmp(c, "date")) rc = cmd_date(argc, argv);
