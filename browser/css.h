@@ -182,6 +182,9 @@ struct b_styles {                                       /* per-document style co
     const struct b_node *hover;
     const char *doc_base;                               /* set by the caller before b_style_document: the document address (after <base>), for <style> and style="" url()s */
     const char *const *sheet_base;                      /* the same per <link>ed sheet: its own final address (entries may be NULL) */
+    struct b_snode **ibuck;                             /* interned computed styles (identical styles are stored once and shared; never modified) */
+    int nintern;                                        /* distinct styles stored */
+    struct b_style *tmp;                                /* the style being computed (one at a time: it is interned before the children are visited) */
 };
 
 /* Build the UA sheet, collect <style> elements (and the caller-supplied external sheets) and compute every element's style.
