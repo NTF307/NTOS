@@ -586,6 +586,22 @@ void fat_unmount(struct fat_vol *v)
     v->cdata = 0;
 }
 
+/* Points the allocator at the first run of `bytes` worth of consecutive free clusters (FAT12 clusters whose entry straddles two FAT sectors are never
+ * allocated, so they end a run), so that the next file written grows contiguously there. 0 = done; FAT_ENOSPC = no such run (the hint is unchanged). */
+int fat_reserve_contig(struct fat_vol *v, uint64_t bytes)
+{
+    if (v->ro) return FAT_ERO;
+    uint32_t csz = v->spc * 512u, want = (uint32_t)((bytes + csz - 1) / csz), run = 0;
+    if (!want) return FAT_EINVAL;
+    for (uint32_t c = 2; c < v->nclusters + 2; c++) {
+        uint32_t e = fat_raw(v, c);
+        if (e == RAW_ERR) return FAT_EIO;
+        if (e || (v->type == 12 && (c + c / 2) % 512 == 511)) { run = 0; continue; }
+        if (++run == want) { v->next_free = c - want + 1; return 0; }
+    }
+    return FAT_ENOSPC;
+}
+
 int fat_contig(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t *lba)
 {
     if (!first || !size) return FAT_EINVAL;

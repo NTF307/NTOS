@@ -60,6 +60,7 @@ void *blk_dma_low(size_t size, paddr_t *phys);   /* contiguous, 64 KiB aligned, 
 int  usb_probing(void);                 /* kernel/usb/xhci.c: USB ports are still being enumerated for the first time */
 /* where a file of the boot volume lives on the device, if its clusters are consecutive (log=disk panic dump) */
 int  diskfs_boot_panic_ok(void);         /* the boot volume is writable and its driver supports panic-time writes */
+int  diskfs_boot_reserve(uint32_t bytes);                    /* the next file written on the boot volume gets consecutive clusters (0 = a run was found) */
 int  diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uint32_t *nsect);
 int  logdisk_armed(void);               /* log=disk: the panic dump file is set up */
 int  logdisk_panic(void);               /* kernel/logdisk.c: called by the panic handler, interrupts off */

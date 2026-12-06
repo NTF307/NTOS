@@ -122,6 +122,12 @@ def main():
                     if ok:
                         print(f"write ops FAT{fat}{' frag' if frag else ''} seed {seed}: {nops} ops OK, fatcheck clean ({info['owned']} clusters, lost {info['lost']})")
 
+        # ---- PANIC.LOG: a contiguous file must skip the FAT12 cluster whose entry straddles two FAT sectors ----
+        cb = td / "contig.img"
+        cb.write_bytes(mkfat.make({"KEEP.TXT": b"x" * 3000}, fat=12, sectors=2880, spc=1, seed=3))
+        res = runw("contig", cb)
+        check(res.returncode == 0 and res.stdout.startswith("OK"), "contiguous file skips a straddling FAT12 cluster", res.stdout + res.stderr)
+
         # ---- power loss at every Nth sector write: structural invariants + untouched files intact ----
         base_files = {"KEEP1.TXT": b"keep me" * 100, "dir/keep two.bin": bytes(range(256)) * 12, "Another Long Name.dat": b"z" * 5000}
         # 1.44 MB geometry, 1 sector per cluster: chains span several FAT sectors (341 FAT12 entries each), so a chain link and the

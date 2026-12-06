@@ -45,6 +45,7 @@ static void panic_setup(void)
     }
     if (vfs_stat(0, PANIC_FILE, &st)) {
         struct file *f;
+        diskfs_boot_reserve(want * 512u);                                  /* a run of free clusters: the file must be contiguous (the dump is written by sector) */
         if (vfs_open(0, PANIC_FILE, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f)) return;
         memset(pbuf, 0, want * 512u);
         ssize_t w = file_write(f, pbuf, want * 512u, 0);
