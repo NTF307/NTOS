@@ -1060,10 +1060,17 @@ static void blkbench_thread(void *arg)
 {
     (void)arg;
     const char *want = cmdline_get("benchdev");
+    size_t wlen = 0;
+    while (want && want[wlen] && want[wlen] != ' ') wlen++;                  /* the value ends at a space (cmdline_get points into the whole line) */
     struct blkdev *b = 0;
-    for (int i = 0; i < blk_count(); i++) {
-        struct blkdev *x = blk_get(i);
-        if (x && (want ? !strncmp(x->name, want, strlen(want)) && strlen(x->name) == strlen(want) : (!strncmp(x->name, "vblk", 4) || !strncmp(x->name, "nvme", 4)))) b = x;
+    uint64_t tw = time_ms();
+    for (;;) {                                                                  /* a named USB disk may still be probing: wait up to 8 s */
+        for (int i = 0; i < blk_count(); i++) {
+            struct blkdev *x = blk_get(i);
+            if (x && (want ? !strncmp(x->name, want, wlen) && strlen(x->name) == wlen : (!strncmp(x->name, "vblk", 4) || !strncmp(x->name, "nvme", 4)))) b = x;
+        }
+        if (b || !want || time_ms() - tw > 8000) break;
+        sleep_ms(50);
     }
     if (!b || b->ro) { kprintf("NTOS: blkbench FAIL no writable scratch disk\n"); return; }
     uint8_t *w = kmalloc(1100 * 512), *r = kmalloc(1100 * 512), *e = kmalloc(1100 * 512);
@@ -1195,6 +1202,36 @@ static int usbmedia_present(char *out, size_t n)
     return 1;
 }
 
+/* usbfs: write through the VFS to the stick (create, a write that grows a file over several clusters, rename, delete, mkdir), flush.
+ * The host side then runs fatcheck strict on the image. */
+static int usbfs_put(const char *path, int flags, const uint8_t *src, size_t n)
+{
+    struct file *f;
+    int e = vfs_open(0, path, flags, &f);
+    if (e) return e;
+    ssize_t w = n ? file_write(f, src, n, 0) : 0;
+    file_unref(f);
+    return w < 0 ? (int)w : (n && (size_t)w != n) ? -1 : 0;
+}
+
+static void usbfs_ops(void)
+{
+    static uint8_t pat[6000];
+    for (size_t i = 0; i < sizeof pat; i++) pat[i] = (uint8_t)('A' + (i * 7 + i / 251) % 26);
+    int bad = 0, e;
+    if ((e = vfs_mkdir(0, "/usb/SUB"))) { kprintf("NTOS: usbfs mkdir %d\n", e); bad++; }
+    if ((e = usbfs_put("/usb/SUB/A.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, pat, 5000))) { kprintf("NTOS: usbfs create %d\n", e); bad++; }
+    if ((e = usbfs_put("/usb/B.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, pat, 100))) { kprintf("NTOS: usbfs create2 %d\n", e); bad++; }
+    for (int k = 0; k < 5; k++)                                         /* append: the file grows to 100 + 5 * 6000 bytes across clusters */
+        if ((e = usbfs_put("/usb/B.TXT", NTOS_O_WRITE | NTOS_O_APPEND, pat, sizeof pat))) { kprintf("NTOS: usbfs grow %d\n", e); bad++; break; }
+    if ((e = vfs_rename(0, "/usb/B.TXT", "/usb/SUB/MOVED.TXT"))) { kprintf("NTOS: usbfs rename %d\n", e); bad++; }
+    if ((e = usbfs_put("/usb/GONE.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, pat, 3000))) { kprintf("NTOS: usbfs create3 %d\n", e); bad++; }
+    if ((e = vfs_unlink(0, "/usb/GONE.TXT"))) { kprintf("NTOS: usbfs unlink %d\n", e); bad++; }
+    vfs_sync();
+    e = media_eject("/usb", 0);                                          /* unmount: everything flushed */
+    kprintf("NTOS: usbfs %s eject=%d\n", bad ? "FAIL" : "done", e);
+}
+
 static void usbmedia_thread(void *arg)
 {
     (void)arg;
@@ -1204,6 +1241,7 @@ static void usbmedia_thread(void *arg)
         sleep_ms(200);
         if (!usbmedia_present(buf, sizeof buf)) continue;
         kprintf("NTOS: usbmedia ok %d '%s'\n", ++round, buf);
+        if (round == 1 && cmdline_has("usbfs")) usbfs_ops();
         if (round == 1) {
             struct file *hold;
             int bz = vfs_open(0, "/usb/HELLO.TXT", NTOS_O_READ, &hold) == 0 ? media_eject("/usb", 0) : 1;   /* a file is open: refused, nothing changes */

@@ -401,6 +401,21 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_RANDOM: return sys_random(a0, a1);
     case SYS_POWER: return power_syscall(p, a0);
     case SYS_SYNC: vfs_sync(); return 0;
+    case SYS_KLOG_READ: {
+        if (!a1) return (int64_t)klog_total_bytes();
+        char tmp[512];
+        uint64_t pos = a2;
+        size_t done = 0, len = (size_t)a1;
+        while (done < len) {
+            int lost;
+            size_t want = len - done < sizeof tmp ? len - done : sizeof tmp;
+            size_t n = klog_read(&pos, tmp, want, &lost);
+            if (!n) break;
+            if (copy_to_user((char *)a0 + done, tmp, n)) return done ? (int64_t)done : -NTOS_EFAULT;
+            done += n;
+        }
+        return (int64_t)done;
+    }
     case SYS_PERSIST_STATUS: {
         struct ntos_persist_status ps;
         persist_status(&ps);

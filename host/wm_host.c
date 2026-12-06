@@ -297,6 +297,17 @@ static int env_media_store(void *ctx, const char *mount)
     return 0;
 }
 
+static long env_klog_read(void *ctx, void *buf, size_t len, uint64_t offset)
+{
+    struct hostwm *h = ctx;
+    size_t total = h->klog ? strlen(h->klog) : 0;
+    if (!len) return (long)total;
+    if (offset >= total) return 0;
+    size_t n = total - (size_t)offset < len ? total - (size_t)offset : len;
+    memcpy(buf, h->klog + offset, n);
+    return (long)n;
+}
+
 static int env_media_flags(void *ctx, const char *mount)
 {
     struct hostwm *h = ctx;
@@ -382,6 +393,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.media_flags = env_media_flags;
     h->env.media_eject_cancel = env_media_eject_cancel;
     h->env.media_store = env_media_store;
+    h->env.klog_read = env_klog_read;
     h->env.keep_awake = env_keep_awake;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */

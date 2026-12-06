@@ -1418,7 +1418,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1924,6 +1924,54 @@ def main():
                     missing = [w for s, w in ((f"completes by {want_mode}", f"{dev} completes by {want_mode}"), *((("4096-byte logical blocks", "4096-byte logical blocks seen"),) if dev.endswith("4k") else ()), ("verify ok", "write/read-back verify"), ("NTOS: blkbench ok", "bench finished")) if s not in text]
                     if not m: missing.append("no throughput line")
                     report(f"blkbench {dev} {mode}", not missing and "PANIC" not in text, (f"{m.group(1)} MiB in {m.group(2)} ms = {m.group(3)} MiB/s, cpu idle {m.group(4)}%, busiest cpu {m.group(5)}% busy" if m else "") + (" missing: " + ", ".join(missing) if missing else ""), text, err)
+        if want("uas"):                          # USB Attached SCSI (bulk streams on xHCI): a FAT stick on UAS mounts and reads, raw write+verify, a BOT-vs-UAS speed number
+            import mkfat
+            fimg = Path(tmp) / "uas-fat.img"
+            fimg.write_bytes(mkfat.make({"HELLO.TXT": b"hello-from-stick"}, fat=16, sectors=16384, label="UASSTICK"))
+            mimg = Path(tmp) / "ntos-uasmedia.img"
+            with_cmdline(IMG, "console=1 disktest=usbmedia", mimg)
+            text, err = boot("bios-hdd", mimg, 2, a.timeout or 120, tmp, lambda t: "usbmedia ok 1" in t or "PANIC" in t or "usbmedia FAIL" in t, a.verbose, "uas-media",
+                             extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={fimg},snapshot=on",
+                                    "-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])
+            need = [("on UAS (bulk streams)", "the disk runs on UAS"), ("usbmedia ok 1 'hello-from-stick'", "FAT16 volume mounted at /usb, HELLO.TXT read over UAS")]
+            missing = [w for s, w in need if s not in text]
+            report("uas mount + read", not missing and "PANIC" not in text, "FAT16 stick on UAS (bulk streams): mounted at /usb, HELLO.TXT read" if not missing else "missing: " + ", ".join(missing), text, err)
+            import fatcheck
+            wimg = Path(tmp) / "uas-fat-rw.img"
+            wimg.write_bytes(fimg.read_bytes())
+            uimg = Path(tmp) / "ntos-uasfs.img"
+            with_cmdline(IMG, "console=1 disktest=usbmedia usbfs", uimg)
+            text, err = boot("bios-hdd", uimg, 2, a.timeout or 120, tmp, lambda t: "usbfs done" in t or "usbfs FAIL" in t or "PANIC" in t, a.verbose, "uas-fs",
+                             extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={wimg},snapshot=off",
+                                    "-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])
+            time.sleep(0.5)
+            errs, tree, _ = fatcheck.check(wimg.read_bytes(), strict=True)
+            def tget(name): return next((v for k, v in tree.items() if k.upper().replace("\\", "/").strip("/") == name), None)
+            pat = bytes(ord("A") + (i * 7 + i // 251) % 26 for i in range(6000))
+            a_ok, m_ok = tget("SUB/A.TXT") == pat[:5000], tget("SUB/MOVED.TXT") == pat[:100] + pat * 5
+            gone = tget("GONE.TXT") is None and tget("B.TXT") is None
+            ok = "usbfs done" in text and "on UAS (bulk streams)" in text and a_ok and m_ok and gone and tget("HELLO.TXT") == b"hello-from-stick" and not errs
+            report("uas fat write + fatcheck", ok, "mkdir, create, a file grown to 30100 bytes over several appends, rename, delete through the UAS stick; fatcheck strict clean, contents byte for byte" if ok else
+                   f"A={a_ok} moved={m_ok} gone={gone} fatcheck={errs[:3]} tree={sorted(tree)[:8]} | {[l for l in text.splitlines() if 'usbfs' in l]}", text, err)
+            scratch = Path(tmp) / "uas-bench.img"
+            with scratch.open("wb") as fh:
+                fh.truncate(256 << 20)
+            speeds = {}
+            for tag, devs in (("bot", ["-device", "usb-storage,bus=sx.0,drive=sc"]),
+                              ("uas", ["-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])):
+                bimg = Path(tmp) / f"ntos-uasbench-{tag}.img"
+                with_cmdline(IMG, "disktest=blkbench benchdev=usb0 benchmb=" + os.environ.get("BENCHMB", "64"), bimg)
+                text, err = boot("bios-hdd", bimg, 2, a.timeout or 180, tmp, lambda t: "NTOS: blkbench ok" in t or "NTOS: blkbench FAIL" in t or "PANIC" in t, a.verbose, f"uasbench-{tag}",
+                                 extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={scratch},snapshot=on"] + devs)
+                m = re.search(r"NTOS: blkbench \S+ read (\d+) MiB in (\d+) ms = (\d+) MiB/s", text)
+                is_uas = "on UAS (bulk streams)" in text
+                miss = [w for s, w in (("verify ok", "write/read-back verify"), ("NTOS: blkbench ok", "bench finished")) if s not in text]
+                if is_uas != (tag == "uas"): miss.append("UAS in use" if tag == "uas" else "bulk-only in use")
+                if not m: miss.append("no throughput line")
+                else: speeds[tag] = int(m.group(3))
+                report(f"uas bench {tag}", not miss and "PANIC" not in text, (f"{m.group(1)} MiB in {m.group(2)} ms = {m.group(3)} MiB/s" if m else "") + (" missing: " + ", ".join(miss) if miss else ""), text, err)
+            if len(speeds) == 2:
+                print(f"      UAS vs BOT read speed: BOT {speeds['bot']} MiB/s, UAS {speeds['uas']} MiB/s")
         if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
             scratch = Path(tmp) / "sd.img"
             scratch.write_bytes(bytes(16 * 1024 * 1024))
@@ -2035,6 +2083,31 @@ def main():
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"shell {kind} smp=4", ok, info, text, err)
+        if want("dmesg"):                        # SYS_KLOG_READ through the shell: `dmesg` prints the boot log, `dmesg > file` saves it (checked in the saved image)
+            import fatcheck
+            dm_img = Path(tmp) / "ntos-dmesg.img"
+            with_cmdline(IMG, "console=1", dm_img)
+            def dm_keys(m):
+                m.type("dmesg\n")                                           # to the console: every boot line shows up a second time on the serial log
+                time.sleep(3.0)
+                m.type("dmesg > /config/dm.txt\n")
+                time.sleep(8.0)                                            # the /config save to the disk is debounced
+            SNAPSHOT = "off"
+            try:
+                text, err = boot("bios-hdd", dm_img, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos:/> ") >= 3, a.verbose, "dmesg",
+                                 script=(r"ntos:/> ", dm_keys), cpu="max")
+                time.sleep(2.0)
+            finally:
+                SNAPSHOT = "on"
+            errs, tree, _ = fatcheck.check(dm_img.read_bytes(), strict=False)
+            saved = next((v for k, v in tree.items() if k.upper().replace(chr(92), "/") == "CONFIG/DM.TXT"), b"").decode("latin-1")
+            miss = []
+            if text.count("NTOS: acpi ok") < 2: miss.append("dmesg printed nothing to the console")
+            for what, marker in (("first kernel line", "NTOS: kernel ok"), ("late boot line", "NTOS: utest ok"), ("shell banner", "NTOS shell - type help")):
+                if marker not in saved: miss.append(f"the saved log lacks the {what}")
+            if len(saved) < 1500: miss.append(f"saved log only {len(saved)} bytes")
+            if errs: miss.append(f"fatcheck {errs[:2]}")
+            report("dmesg (SYS_KLOG_READ)", not miss and "PANIC" not in text, f"dmesg printed the boot log to the console; `dmesg > /config/dm.txt` saved {len(saved)} bytes, from the first kernel line to the shell banner; fatcheck clean" if not miss else "; ".join(miss), text, err)
         if want("shellnet"):
             sn_img = Path(tmp) / "ntos-shellnet.img"
             with_cmdline(IMG, "console=1", sn_img)

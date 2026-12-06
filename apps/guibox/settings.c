@@ -1656,16 +1656,20 @@ static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_t
         ntos_ui_scrollbar(gc, th, &sb, s->dscroll, vis, s->ndrow);
     }
     struct ntos_rect sv = dsave_rect(a);
-    app_button(a, gc, th, &sv, "Save list to a file", 0);
+    app_button(a, gc, th, &sv, "Save system report", 0);
     if (s->devmsg[0]) ntos_font_draw(gc, f, sv.x + sv.w + 14, sv.y + (sv.h - ntos_font_height(f)) / 2, s->devmsg, -1, th->text_dim);
 }
 
-/* /disk/DEVICES.TXT on the boot disk when there is one (to bring the list to another computer), else /home */
+/* The system report: the device list, then the kernel log (driver steps, errors), to send to whoever helps with this
+ * computer. /disk/DEVICES.TXT on the boot disk when there is one (to bring it to another computer), else /home */
 static void dev_save(struct app *a)
 {
     struct st *s = ST(a);
     const struct app_fs *fs = a->env->fs;
-    size_t cap = (size_t)(s->ndev + 8) * 168, len = 0;
+    long klen = a->env->klog_read ? a->env->klog_read(a->env->ctx, 0, 0, 0) : -1;
+    uint64_t kstart = klen > NTOS_KLOG_SIZE ? (uint64_t)klen - NTOS_KLOG_SIZE : 0;
+    size_t kbytes = klen > 0 ? (size_t)((uint64_t)klen - kstart) : 0;
+    size_t cap = (size_t)(s->ndev + 8) * 168 + kbytes + 64, len = 0;
     char *t = app_realloc(a, 0, cap);
     if (!t) return;
     t[0] = 0;
@@ -1680,6 +1684,19 @@ static void dev_save(struct app *a)
         }
     }
     len = strlen(t);
+    if (kbytes) {                                      /* the kernel log, read straight into the report (no console echo) */
+        static const char H[] = "\nKernel log:\n";
+        memcpy(t + len, H, sizeof H - 1); len += sizeof H - 1;
+        uint64_t pos = kstart;
+        while (pos < (uint64_t)klen && len < cap - 1) {
+            size_t want = cap - 1 - len;
+            if (want > 16384) want = 16384;
+            long got = a->env->klog_read(a->env->ctx, t + len, want, pos);
+            if (got <= 0) break;
+            len += (size_t)got; pos += (uint64_t)got;
+        }
+        t[len] = 0;
+    }
     struct fs_stat st;
     const char *path = fs->stat && fs->stat(fs->ctx, "/disk", &st) == 0 ? "/disk/DEVICES.TXT" : "/home/devices.txt";
     int r = fs_write_file(fs, path, t, len);

@@ -3136,6 +3136,7 @@ static void test_settings_devices(void)
     ntos_dev_line(&rd, line, sizeof line);
     CHECK(strstr(line, "[no driver]  RAID mode hides the disks: set SATA/NVMe mode to AHCI") != NULL);
     H.devs[3] = v; H.devs[4] = u; H.devs[5] = m; H.devs[6] = q; H.devs[7] = rd; H.ndevs = 8;
+    H.klog = "NTOS: kernel ok\ne1000: pch: id 15fb I219-LM13 gen CNP, ME present\nNTOS: desktop ok\n";
     struct app *a = hostwm_launch_app(&H, "settings", "Devices");
     hostwm_settle(&H);
     CHECK(a != NULL && hostwm_verify_full(&H) == 0);
@@ -3144,6 +3145,16 @@ static void test_settings_devices(void)
     hostwm_settle(&H);
     struct fs_stat st;
     CHECK(H.fs.stat(H.fs.ctx, "/home/devices.txt", &st) == 0 && st.size > 100);
+    {                                                                                 /* the report carries the kernel log */
+        char rep[4096] = "";
+        int fd = H.fs.open(H.fs.ctx, "/home/devices.txt", FS_READ);
+        CHECK(fd >= 0);
+        long got = fd >= 0 ? H.fs.read(H.fs.ctx, fd, rep, sizeof rep - 1) : 0;
+        if (fd >= 0) H.fs.close(H.fs.ctx, fd);
+        rep[got > 0 ? got : 0] = 0;
+        CHECK(strstr(rep, "RAID mode") && strstr(rep, "\nKernel log:\nNTOS: kernel ok\ne1000: pch: id 15fb") && strstr(rep, "desktop ok"));
+    }
+    H.klog = NULL;
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);

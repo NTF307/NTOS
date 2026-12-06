@@ -97,6 +97,12 @@ struct ring {
 #define MAX_HUB_PORTS 15                          /* a route-string nibble */
 #define MAX_TIER    5
 
+#define SSTREAMS 4                                /* primary stream array of 4 contexts: stream ids 1..3 (entry 0 is reserved) */
+struct streams {
+    uint64_t   *ctx;  paddr_t phys;               /* stream context array, 16 bytes per stream */
+    struct ring ring[SSTREAMS];                   /* a transfer ring per stream id (ring[0] unused) */
+};
+
 struct usbdev {
     struct usb_dev u;                             /* must be first: the USB core hands out &d->u */
     int         used;
@@ -115,6 +121,7 @@ struct usbdev {
     void       *outctx;  paddr_t outctx_phys;
     uint8_t    *ctrlbuf; paddr_t ctrlbuf_phys;    /* 4 KiB: control data + HID report buffers */
     struct ring pring[USB_MAX_PIPES];             /* transfer ring of each u.pipe[] */
+    struct streams *streams[USB_MAX_PIPES];       /* bulk streams of a pipe that has them (UAS), else 0 */
     uint8_t     maxdci;                           /* highest endpoint in use (slot context entries) */
     struct ring hubring;                          /* a hub's status-change endpoint ring (configured, never used) */
     /* last EP0 completion */
@@ -249,6 +256,11 @@ static void process_events_locked(struct xhci *x)
                     uint32_t len = residual <= p->reqlen ? p->reqlen - residual : 0;
                     int st = (cc == CC_SUCCESS || cc == CC_SHORT) ? USB_OK : cc == CC_STALL ? USB_ESTALL : USB_EIO;
                     p->cc = (uint8_t)cc;
+                    p->last_stream = 0;
+                    if (d->streams[i]) for (uint32_t s = 1; s < SSTREAMS; s++) {      /* which stream's ring holds the completed TRB */
+                        const struct ring *r = &d->streams[i]->ring[s];
+                        if (e->param >= r->phys && e->param < r->phys + 4096) p->last_stream = (uint8_t)s;
+                    }
                     if (p->done) p->done(p, st, len);
                 }
             }
@@ -392,6 +404,11 @@ static int xhci_commit(struct usb_dev *u)
         ep[1] = (iso ? 0u : 3u << 1) | (etype << 3) | ((uint32_t)p->ep.burst << 8) | ((uint32_t)p->ep.maxpkt << 16);   /* CErr 3, none for isochronous */
         ep[2] = (uint32_t)d->pring[i].phys | 1;
         ep[3] = (uint32_t)(d->pring[i].phys >> 32);
+        if (d->streams[i]) {                                           /* bulk streams: MaxPStreams = 1 (4 contexts), LSA = 1 (a linear array, no secondary arrays), TR dequeue points at the array */
+            ep[0] |= (1u << 10) | (1u << 15);
+            ep[2] = (uint32_t)d->streams[i]->phys;
+            ep[3] = (uint32_t)(d->streams[i]->phys >> 32);
+        }
         ep[4] = intr ? (p->ep.maxpkt | (esit << 16)) : 1024;
     }
     if (!any) return 0;
@@ -429,6 +446,49 @@ static void xhci_kick(struct usb_pipe *p)
     ring_doorbell(p->dev->hc->priv, d->slot, p->dci);
 }
 
+static void streams_free(struct usbdev *d, int i)
+{
+    struct streams *s = d->streams[i];
+    if (!s) return;
+    for (int k = 1; k < SSTREAMS; k++) if (s->ring[k].t) dma_free(s->ring[k].t, 4096);
+    if (s->ctx) dma_free(s->ctx, SSTREAMS * 16);
+    kfree(s);
+    d->streams[i] = 0;
+}
+
+/* Bulk streams on a pipe opened but not yet committed (UAS): a linear primary stream context array of SSTREAMS entries and one transfer ring per stream id. */
+static int xhci_pipe_streams(struct usb_pipe *p, uint32_t n)
+{
+    struct usbdev *d = (struct usbdev *)p->dev;
+    struct xhci *x = p->dev->hc->priv;
+    int i = (int)(p - p->dev->pipe);
+    if (n != SSTREAMS || p->configured || ((rd(x->cap, CAP_HCCPARAMS1) >> 12) & 0xF) < 1) return -1;      /* MaxPSASize: the controller must allow 2^(n+1) >= 4 */
+    struct streams *s = kzalloc(sizeof *s);
+    if (!s) return -1;
+    s->ctx = dma_alloc(SSTREAMS * 16, 64, &s->phys);
+    if (!s->ctx) { kfree(s); return -1; }
+    memset(s->ctx, 0, SSTREAMS * 16);
+    for (int k = 1; k < SSTREAMS; k++) {
+        if (ring_init(&s->ring[k])) { d->streams[i] = s; streams_free(d, i); return -1; }
+        s->ctx[2 * k] = s->ring[k].phys | (1u << 1) | 1;                 /* SCT 1: primary transfer ring, dequeue cycle state 1 */
+        s->ctx[2 * k + 1] = 0;
+    }
+    d->streams[i] = s;
+    p->nstreams = SSTREAMS;
+    return 0;
+}
+
+static int xhci_submit_stream(struct usb_pipe *p, uint32_t id, paddr_t phys, uint32_t len)
+{
+    struct usbdev *d = (struct usbdev *)p->dev;
+    struct xhci *x = p->dev->hc->priv;
+    struct streams *s = d->streams[p - p->dev->pipe];
+    if (!s || id < 1 || id >= SSTREAMS) return USB_ENOTSUP;
+    ring_push(&s->ring[id], phys, len, TRB_TYPE(T_NORMAL) | TRB_IOC);
+    ring_doorbell(x, d->slot, p->dci | (id << 16));
+    return 0;
+}
+
 static void xhci_pipe_close(struct usb_pipe *p)
 {
     struct usbdev *d = (struct usbdev *)p->dev;
@@ -443,13 +503,26 @@ static void xhci_pipe_close(struct usb_pipe *p)
     }
     if (d->pring[i].t) dma_free(d->pring[i].t, 4096);
     memset(&d->pring[i], 0, sizeof d->pring[i]);
+    streams_free(d, i);
     p->open = p->configured = 0;
 }
 
 static void xhci_reset_pipe(struct usb_pipe *p)
 {
     struct usbdev *d = (struct usbdev *)p->dev;
-    reset_endpoint(p->dev->hc->priv, d, p->dci, &d->pring[p - p->dev->pipe]);
+    struct xhci *x = p->dev->hc->priv;
+    struct streams *s = d->streams[p - p->dev->pipe];
+    if (!s) { reset_endpoint(x, d, p->dci, &d->pring[p - p->dev->pipe]); return; }
+    command(x, 0, TRB_TYPE(T_RESET_EP) | ((uint32_t)p->dci << 16) | ((uint32_t)d->slot << 24), 0);
+    for (uint32_t k = 1; k < SSTREAMS; k++) {                              /* every stream continues after what was queued: the Set TR Dequeue Pointer command names the stream in bits 31:16 of its status */
+        struct ring *r = &s->ring[k];
+        mutex_lock(&x->cmd_mx);
+        x->cmd_done_ptr = 0;
+        paddr_t cp = ring_push(&x->cmd, ring_enq_phys(r) | r->cycle | (1u << 1), k << 16, TRB_TYPE(T_SET_TR_DEQ) | ((uint32_t)p->dci << 16) | ((uint32_t)d->slot << 24));
+        ring_doorbell(x, 0, 0);
+        for (int w = 0; w < 1000 && x->cmd_done_ptr != cp; w++) { process_events(x); sleep_ms(1); }
+        mutex_unlock(&x->cmd_mx);
+    }
 }
 
 static void xhci_poll(struct usb_hc *hc) { process_events(hc->priv); }
@@ -458,6 +531,7 @@ static const struct usb_hc_ops xhci_ops = {
     .poll = xhci_poll,
     .control = xhci_control, .pipe_open = xhci_pipe_open, .commit = xhci_commit,
     .submit = xhci_submit, .reset_pipe = xhci_reset_pipe, .isoch = xhci_isoch, .pipe_close = xhci_pipe_close, .kick = xhci_kick,
+    .pipe_streams = xhci_pipe_streams, .submit_stream = xhci_submit_stream,
 };
 
 /* ---- enumeration --------------------------------------------------------------------------- */
@@ -504,7 +578,7 @@ static void dev_free(struct xhci *x, struct usbdev *d)
     if (d->ep0.t) dma_free(d->ep0.t, 4096);
     if (d->ctrlbuf) dma_free(d->ctrlbuf, 4096);
     usb_unbind(&d->u);
-    for (int i = 0; i < USB_MAX_PIPES; i++) if (d->pring[i].t) dma_free(d->pring[i].t, 4096);
+    for (int i = 0; i < USB_MAX_PIPES; i++) { if (d->pring[i].t) dma_free(d->pring[i].t, 4096); streams_free(d, i); }
     if (d->hubring.t) dma_free(d->hubring.t, 4096);
     if (d->u.cfg) kfree(d->u.cfg);
     memset(d, 0, sizeof *d);
