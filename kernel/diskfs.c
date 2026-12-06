@@ -596,6 +596,15 @@ static int extent_cb(void *arg, const struct fat_dirent *e)
     return 0;
 }
 
+int diskfs_boot_reserve(uint32_t bytes)
+{
+    if (!boot_vol || boot_vol->iso) return -1;
+    mutex_lock(&boot_vol->mx);
+    int r = fat_reserve_contig(&boot_vol->fat, bytes);
+    mutex_unlock(&boot_vol->mx);
+    return r ? -1 : 0;
+}
+
 int diskfs_boot_extent(const char *name, struct blkdev **dev, uint64_t *lba, uint32_t *nsect)
 {
     if (!boot_vol || boot_vol->iso) return -1;
