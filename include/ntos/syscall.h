@@ -125,6 +125,7 @@ enum ntos_syscall {
     SYS_INPUT_IDLE    = 0x4C,  /* (int keep_awake) -> ms since the last keyboard or mouse event from any device (or since
                                   boot). keep_awake 1 counts as input now: a video player calls it while playing so the
                                   screen does not lock. The desktop locks after the time set in Settings > Lock screen */
+    SYS_MEDIA_STORE   = 0x4D,  /* (const char *mount, e.g. "/usb") -> 0: NTOS runs from a CD and `mount` is a writable FAT stick without NTOSCFG.TXT: writes NTOSCFG.TXT to it and makes it the NTOS disk (/disk, the settings store: /config is loaded from it and saved to it). -ENOENT: not a listed, mounted medium; -EINVAL: NTOS did not start from a CD, or the medium is the NTOS disk already; -EROFS: write protected; -EBUSY: a file on it is open. The entry then has NTOS_MEDIA_BOOT and mount "/disk"; the INSERTED event is not repeated. */
 
     /* GUI: 0x60 (see gfx.h) */
     SYS_WIN_CREATE    = 0x60,  /* (const struct ntos_win_desc *) -> window id */

@@ -113,7 +113,10 @@ struct ntos_dev_info {
 #define NTOS_MEDIA_INSERTED 1          /* ntos_event.button */
 #define NTOS_MEDIA_REMOVED  2
 #define NTOS_MEDIA_EJECTED  3
-#define NTOS_MEDIA_EJECT_FAILED 4      /* the NTOS disk eject was cancelled or gave up (no progress); /disk is still mounted and saved as usual */
+#define NTOS_MEDIA_EJECT_FAILED 4      /* the NTOS disk eject was cancelled or gave up (no progress); /disk is still mounted and saved as usual.
+                                        * Other media: an eject (the drive's button) was refused because a file on it is open */
+#define NTOS_MEDIA_SETTINGS_LOADED 5   /* the stick became the settings store (NTOSCFG.TXT found, or the button): its /config was loaded; toast "Settings loaded from the USB stick" */
+#define NTOS_MEDIA_SETTINGS_KEPT   6   /* the same, and /config had been changed in RAM before: those files were kept in /config/ram-backup (and saved to the stick too); toast "Settings from the USB stick loaded; changes made before it was plugged in were kept in /config/ram-backup" */
 #define NTOS_MEDIA_EJECT_CANCEL 1      /* SYS_MEDIA_EJECT flags: cancel a running eject of the NTOS disk */
 #define NTOS_MEDIA_MOUNTED  0x1        /* ntos_media_info.flags */
 #define NTOS_MEDIA_RO       0x2
@@ -121,6 +124,7 @@ struct ntos_dev_info {
 #define NTOS_MEDIA_NOFS     0x8        /* no FAT volume found: not mounted */
 #define NTOS_MEDIA_BOOT     0x10       /* the NTOS disk (mounted at /disk) on removable media (floppy, USB stick); hard disks are not listed */
 #define NTOS_MEDIA_BUSY     0x20       /* eject in progress: queued /config and /home saves are still being written; EJECTED follows */
+#define NTOS_MEDIA_CAN_STORE 0x40   /* NTOS runs from a CD and this mounted, writable FAT volume could be made the settings store: SYS_MEDIA_STORE (the "Use this stick for settings" button) */
 #define NTOS_MEDIA_MAX      16
 struct ntos_media_info {
     uint32_t id;                       /* grows with every insertion */
