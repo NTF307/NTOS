@@ -47,7 +47,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   **done** Settings > Browser "Keep a history of visited pages" (history=, ntos-f1). **done** (browser13) double-click
   selects a word, Shift+click extends, right-click menu (Copy, Select all, open link in new tab, copy link address);
   history page (Ctrl+H, last 200 in /config/history.txt, Clear); address-bar suggestions from bookmarks and history.
-  **doing** (browser14) target=_blank as a tab, per-site zoom (not saved with history=0), tab icons, history file hardening.
+  **done** (browser14) target=_blank and window.open open a tab (a script needs a click in the last 2 s, else "Blocked");
+  per-site zoom (64 sites; session-only with history=0; Clear wipes it); tab icons (<link rel=icon>, PNG/ICO, 64 KB cap);
+  history file hardening (browser/histfile.c). **doing** (browser15) fuzzing under ASan + large-page check. **idea**
+  /favicon.ico fallback and SVG icons; live background tabs; tab reorder/pin/session restore.
   **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
   reorder/pin/session restore.
   **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **idea** print to PDF;
