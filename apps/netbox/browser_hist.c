@@ -7,10 +7,11 @@
 #include <string.h>
 #include "browser.h"
 #include "browser_priv.h"
+#include "../../browser/histfile.h"
 
 #define HS_MAX 200
-#define HS_URL 256
-#define HS_TITLE 48
+#define HS_URL B_HF_URL
+#define HS_TITLE B_HF_TITLE
 #define HS_ROW 26
 #define HS_HDR 36
 #define HS_STORE "history.txt"
@@ -18,7 +19,7 @@
 #define SG_MAX 6
 #define SG_ROW 26
 
-struct hent { char url[HS_URL], title[HS_TITLE]; };
+#define hent b_hf_entry
 struct sug { char url[HS_URL], title[HS_TITLE]; int from_bm; };
 
 struct hs {
@@ -57,21 +58,7 @@ static struct hs *get(struct app *a, int create)
         if (h->keep && br_backend->load) {
             static char buf[HS_MAX * (HS_URL + HS_TITLE + 2) + 1];
             long len = br_backend->load(br_backend->ctx, HS_STORE, buf, sizeof buf - 1);
-            if (len > 0) {
-                buf[len] = 0;
-                for (char *p = buf; *p && h->n < HS_MAX;) {
-                    char *nl = strchr(p, 10), *tab = strchr(p, 9);
-                    if (nl) *nl = 0;
-                    if (tab && (!nl || tab < nl) && (size_t)(tab - p) < HS_URL && (!strncmp(p, "http://", 7) || !strncmp(p, "https://", 8))) {
-                        *tab = 0;
-                        snprintf(h->e[h->n].url, HS_URL, "%s", p);
-                        snprintf(h->e[h->n].title, HS_TITLE, "%s", tab + 1);
-                        h->n++;
-                    }
-                    if (!nl) break;
-                    p = nl + 1;
-                }
-            }
+            if (len > 0) h->n = b_hf_parse(buf, (size_t)len, h->e, HS_MAX);          /* untrusted text: histfile.c checks every line */
         }
     }
     return b->hs;
@@ -82,8 +69,7 @@ static void flush(struct app *a)
     struct hs *h = get(a, 0);
     if (!h || !h->keep || !h->dirty || !br_backend->save) return;
     static char buf[HS_MAX * (HS_URL + HS_TITLE + 2) + 1];
-    size_t n = 0;
-    for (int i = 0; i < h->n; i++) n += (size_t)snprintf(buf + n, sizeof buf - n, "%s\t%s\n", h->e[i].url, h->e[i].title);
+    size_t n = b_hf_format(h->e, h->n, buf, sizeof buf);
     br_backend->save(br_backend->ctx, HS_STORE, buf, n);
     h->dirty = 0;
     h->last_flush = a->now;
@@ -102,25 +88,18 @@ void hs_free(struct app *a)
     if (b->hs) { app_free(a, b->hs); b->hs = 0; }
 }
 
-static void clean(char *dst, size_t cap, const char *src)
-{
-    size_t k = 0;
-    for (; *src && k + 1 < cap; src++) dst[k++] = (*src == 9 || *src == 10 || *src == 13) ? ' ' : *src;
-    dst[k] = 0;
-}
-
 /* a page was shown: it goes to the top of the list (an older entry for the same address goes) */
 void hs_record(struct app *a, const char *url, const char *title)
 {
     struct hs *h = get(a, 1);
     if (!h || !h->keep || strlen(url) >= HS_URL) return;
-    if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return;
+    if (!b_hf_url_ok(url)) return;
     int at = h->n < HS_MAX ? h->n : HS_MAX - 1;
     for (int i = 0; i < h->n; i++) if (!strcmp(h->e[i].url, url)) { at = i; break; }
     memmove(&h->e[1], &h->e[0], sizeof h->e[0] * (size_t)at);
     if (at == h->n && h->n < HS_MAX) h->n++;
     snprintf(h->e[0].url, HS_URL, "%s", url);
-    clean(h->e[0].title, HS_TITLE, title && *title ? title : url);
+    b_hf_clean(h->e[0].title, HS_TITLE, title && *title ? title : url);
     h->dirty = 1;
     br_log("NTOS: browser history recorded");
 }
@@ -130,7 +109,7 @@ void hs_set_title(struct app *a, const char *url, const char *title)
 {
     struct hs *h = get(a, 0);
     if (!h || !h->keep || !h->n || strcmp(h->e[0].url, url) || !title || !*title) return;
-    clean(h->e[0].title, HS_TITLE, title);
+    b_hf_clean(h->e[0].title, HS_TITLE, title);
     h->dirty = 1;
 }
 
