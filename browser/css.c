@@ -1476,7 +1476,7 @@ static int media_matches(struct b_sheet *sh, const char *q, size_t n)
                 int d = 1;
                 k++;
                 while (k < l && d) { if (s[k] == '(') d++; else if (s[k] == ')') d--; k++; }
-                if (media_feature(sh, s + st, k - 1 - st)) any = 1; else ok = 0;
+                if (media_feature(sh, s + st, d ? k - st : k - 1 - st)) any = 1; else ok = 0;      /* d != 0: no closing parenthesis */
                 continue;
             }
             size_t ws = k;
