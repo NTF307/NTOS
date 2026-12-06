@@ -194,6 +194,14 @@ def make(files, fat=16, sectors=None, spc=None, fragment=False, serial=0x1234ABC
         struct.pack_into("<BBBI11s8s", bs, 64, 0x80, 0, 0x29, serial, label.ljust(11).encode(), b"FAT32   ")
     else:
         struct.pack_into("<BBBI11s8s", bs, 36, 0x80, 0, 0x29, serial, label.ljust(11).encode(), (b"FAT%d" % fat).ljust(8))
+    if fat == 32:                                   # FSInfo (sector 1): lead/struct/trail signatures, free count and the next free cluster hint
+        nfree = sum(1 for v in fatv[2:] if v == 0)
+        nxt = next((c for c in range(2, ncl + 2) if fatv[c] == 0), 0xFFFFFFFF)
+        fi = bytearray(512)
+        struct.pack_into("<I", fi, 0, 0x41615252)
+        struct.pack_into("<III", fi, 484, 0x61417272, nfree, nxt)
+        struct.pack_into("<I", fi, 508, 0xAA550000)
+        img[512:1024] = fi
     bs[510:512] = b"\x55\xAA"
     img[0:512] = bs
     return bytes(img)
