@@ -9,7 +9,7 @@
 static const char ua_css[] =
     "html,body,address,article,aside,blockquote,center,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,header,hgroup,"
     "main,menu,nav,ol,p,section,summary,ul,h1,h2,h3,h4,h5,h6,hr,pre,xmp,legend,optgroup,noscript,frameset,frame{display:block}"
-    "head,link,meta,script,style,title,base,template,area,param,source,track,datalist,noframes,svg,canvas,audio,video,iframe,object,embed,map{display:none}"
+    "head,link,meta,script,style,title,base,template,area,param,source,track,datalist,noframes,canvas,audio,video,iframe,object,embed,map{display:none}"
     "body{margin:8px}"
     "h1{font-size:2em;font-weight:bold;margin:.67em 0}h2{font-size:1.5em;font-weight:bold;margin:.83em 0}"
     "h3{font-size:1.17em;font-weight:bold;margin:1em 0}h4{font-weight:bold;margin:1.33em 0}"
@@ -346,7 +346,7 @@ static struct b_decl *presentational(struct b_arena *a, const struct b_node *n)
         }
         if ((v = b_attr(n, "face")) && (strstr(v, "mono") || strstr(v, "Courier") || strstr(v, "courier"))) hint_decl(a, &list, "font-family:monospace");
     }
-    if (t == B_T_img || t == B_T_table || t == B_T_td || t == B_T_th || t == B_T_hr || t == B_T_col || t == B_T_iframe) {
+    if (t == B_T_img || t == B_T_svg || t == B_T_table || t == B_T_td || t == B_T_th || t == B_T_hr || t == B_T_col || t == B_T_iframe) {
         if ((v = b_attr(n, "width"))) length_hint(a, &list, "width", v);
         if ((v = b_attr(n, "height"))) length_hint(a, &list, "height", v);
     }

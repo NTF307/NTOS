@@ -7,6 +7,9 @@
  * (text runs, atoms, breaks, floats) per block flow and broken into lines by flush_inline(). intr_*() compute min/max
  * content widths for shrink-to-fit, tables and flex without building boxes. */
 #include "layout.h"
+#include "svg.h"
+
+#define IS_REPL(n) ((n)->tag == B_T_img || (n)->tag == B_T_svg)          /* replaced elements: laid out as a box of known size, painted by paint.c */
 #include <string.h>
 
 #define AUTO ((int)0x80000000)
@@ -206,7 +209,8 @@ static char *prep_text(struct b_arena *a, const char *t, size_t len, const struc
 static void img_size(struct ctx *c, const struct b_node *n, const struct b_style *s, int cbw, int *ow, int *oh, int *known)
 {
     int nw = 0, nh = 0, have = 0;
-    if (c->env && c->env->image_size && c->env->image_size(c->env->user, n, &nw, &nh) && nw > 0 && nh > 0) have = 1;
+    if (n->tag == B_T_svg) { b_svg_size(n, &nw, &nh); have = 1; }
+    else if (c->env && c->env->image_size && c->env->image_size(c->env->user, n, &nw, &nh) && nw > 0 && nh > 0) have = 1;
     int w = rl(&s->width, cbw), h = rl(&s->height, -1);
     if (w == AUTO) { w = attr_int(n, "width", AUTO); }
     if (h == AUTO) { h = attr_int(n, "height", AUTO); }
@@ -756,7 +760,7 @@ static void walk_one(struct flow *f, const struct b_node *ch, const struct b_sty
         if (it) { it->st = s; it->font = b_style_font(s); }
         return;
     }
-    if (ch->tag == B_T_img && s->display != K_none) {
+    if (IS_REPL(ch) && s->display != K_none) {
         int w, h, known;
         img_size(c, ch, s, f->cw, &w, &h, &known);
         const char *alt = b_attr(ch, "alt");
@@ -778,7 +782,7 @@ static void walk_one(struct flow *f, const struct b_node *ch, const struct b_sty
     uint32_t nbg = s->bg ? s->bg : bg;
     switch (s->display) {
     case K_inline:
-        if (ch->tag == B_T_img) goto atom;
+        if (IS_REPL(ch)) goto atom;
         if (ctl_text(c, ch)) goto atom;
         {
             const struct b_node *lk = (ch->tag == B_T_a && b_attr(ch, "href")) ? ch : link;
@@ -804,7 +808,7 @@ static void walk_one(struct flow *f, const struct b_node *ch, const struct b_sty
     case K_inline_block: case K_inline_flex: case K_inline_grid: case K_inline_table:
     atom: {
         struct b_box *b;
-        if (ch->tag == B_T_img) {
+        if (IS_REPL(ch)) {
             int w, h, known;
             img_size(c, ch, s, f->cw, &w, &h, &known);
             b = newbox(c, BK_IMG);
@@ -971,7 +975,7 @@ static void place_block(struct flow *f, const struct b_node *n, const struct b_s
         if (band(f, y_est, 1, &L, &R, &nb)) { if (R < L) R = L; } else { L = 0; R = f->cw; }
     }
     struct b_box *b;
-    if (n->tag == B_T_img) b = build_img(c, n, s, R - L, 1);
+    if (IS_REPL(n)) b = build_img(c, n, s, R - L, 1);
     else b = layout_box(c, f, n, s, R - L, f->defh, AUTO, 0, L + ml_est, y_est, 0);
     c->mk_valid = 0;
     int mt = nz(b->mar[0]), mb = nz(b->mar[2]);
@@ -1096,12 +1100,12 @@ static void i_walk(struct ist *st, const struct b_node *parent)
         const struct b_style *s = ch->style;
         if (out_of_flow(s)) continue;
         if (ch->tag == B_T_br) { i_endline(st); continue; }
-        if (ch->tag == B_T_img) {
+        if (IS_REPL(ch)) {
             int w, h, known;
             img_size(c, ch, s, -1, &w, &h, &known);
             if (!known) { const char *alt = b_attr(ch, "alt"); if (alt && *alt) i_text(st, alt, strlen(alt), s); continue; }
         }
-        int atom = ch->tag == B_T_img || ctl_text(c, ch) || s->display == K_inline_block || s->display == K_inline_flex || s->display == K_inline_grid || s->display == K_inline_table;
+        int atom = IS_REPL(ch) || ctl_text(c, ch) || s->display == K_inline_block || s->display == K_inline_flex || s->display == K_inline_grid || s->display == K_inline_table;
         if (s->float_ != K_none || (is_block_level(s) && !atom)) {
             i_endline(st);
             int mn, mx;
@@ -1364,7 +1368,7 @@ static void intr_box(struct ctx *c, const struct b_node *n, const struct b_style
     if (s->display == K_none) return;
     int mar = 0;
     for (int k = 1; k < 4; k += 2) mar += nz(rl(&s->margin[k], -1));
-    if (n->tag == B_T_img) {
+    if (IS_REPL(n)) {
         int w, h, known;
         img_size(c, n, s, -1, &w, &h, &known);
         *mn = *mx = w + mar;
@@ -1945,7 +1949,7 @@ static struct b_box *layout_box(struct ctx *c, struct flow *pf, const struct b_n
 {
     int mk = c->mk_valid, mkn = c->mk_n;
     c->mk_valid = 0;
-    if (n->tag == B_T_img) return build_img(c, n, s, cbw, forced_bw == AUTO && !shrink);
+    if (IS_REPL(n)) return build_img(c, n, s, cbw, forced_bw == AUTO && !shrink);
     struct b_box *b = newbox(c, BK_BLOCK);
     b->node = n; b->style = s;
     int d = s->display;

@@ -2,6 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "paint.h"
 #include "gradient.h"
+#include "svg.h"
 #include <string.h>
 
 #define PDEPTH 100
@@ -228,6 +229,7 @@ static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
     int sw, sh, stride;
     if (b->style && b->style->visibility != K_visible) return;
     if (b->w <= 0 || b->h <= 0) return;
+    if (b->node && b->node->tag == B_T_svg) { b_svg_paint(gc, b->node, b->style ? b->style->color : 0xff000000u, ax, ay, b->w, b->h); return; }
     if (p->env && p->env->image_pixels && p->env->image_pixels(p->env->user, b->node, &px, &sw, &sh, &stride) && sw > 0 && sh > 0) {
         blit_scaled(gc, ax, ay, b->w, b->h, px, sw, sh, stride);
         return;
