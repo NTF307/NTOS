@@ -873,6 +873,7 @@ class MockWeb:
                             b"<div class=b></div><div class=c></div>"
                             b"<svg width=\"120\" height=\"20\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"rgb(0,255,0)\"/><stop offset=\"0.5\" stop-color=\"rgb(0,255,0)\"/>"
                             b"<stop offset=\"0.5\" stop-color=\"rgb(255,255,0)\"/><stop offset=\"1\" stop-color=\"rgb(255,255,0)\"/></linearGradient></defs><rect width=\"120\" height=\"20\" fill=\"url(#g)\"/></svg>"
+                            b"<svg width=\"60\" height=\"30\"><defs><clipPath id=\"cp\"><circle cx=\"15\" cy=\"15\" r=\"15\"/></clipPath></defs><rect width=\"60\" height=\"30\" fill=\"rgb(255,128,0)\" clip-path=\"url(#cp)\"/></svg>"
                             b"</body></html>")
                     return
                 if h.path == "/css2.html":                      # gradients (hard stops = exact colours), inline SVG, aspect-ratio
@@ -3276,9 +3277,11 @@ def main():
                 if not B: return False, "the SVG background-image (blue 30x20) is missing"
                 if B[1] - R[1] < 70: return False, "the background div sits below the image: red at %r, blue at %r" % (R, B)
                 if not M: return False, "url(img/bg2.svg) in /css/bgx.css should resolve against /css/ (/css/img/bg2.svg): the magenta 60x20 background is missing"
+                O, Ow = F((255, 128, 0), 20), F((255, 128, 0), 45)
+                if not O or Ow: return False, "the clipPath (circle r=15) should leave an orange disc at most 30px wide, not the 60px rect: %r %r" % (O, Ow)
                 if not (G and Y): return False, "the gradient halves (green, yellow) are missing: %r %r" % (G, Y)
                 if Y[0] - G[0] < 55 or Y[0] - G[0] > 65 or G[1] != Y[1]: return False, "green then yellow side by side, 60px apart: %r %r" % (G, Y)
-                return True, "an SVG <img> and a background SVG render, and a linearGradient fill gives its two hard-stop halves"
+                return True, "an SVG <img> and a background SVG render, a linearGradient fill gives its two hard-stop halves, and a clipPath cuts a rect to a disc"
             js_case("browsersvgimg", "svgimg.html", None, "NTOS: browser page ready", 40, chk)
 
         if want("browserjsnav"):                       # M4: FormData/URLSearchParams, pushState and popstate (no reload), form.submit(), location.replace, a script cannot leave the site

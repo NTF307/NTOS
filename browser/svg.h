@@ -14,4 +14,8 @@ void b_svg_size(const struct b_node *svg, int *w, int *h);
 /* Draws into the box x,y,w,h (clipped to it); `cur` is the colour for currentColor. */
 void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int x, int y, int w, int h);
 
+/* Starts a paint pass: the work budgets (elements, polygon fills, pixels) are shared by every SVG drawn until the next call, so tiling one SVG
+ * over a big box or a page of hostile ones stays bounded. b_paint calls it. */
+void b_svg_frame_begin(void);
+
 #endif

@@ -163,6 +163,97 @@ static void test_gradient(void)
 }
 
 /* a hostile SVG draws what its budget allows and returns: huge element counts, <use> chains that fan out, screen-sized gradient rects */
+/* the work budget belongs to the paint pass, not to one SVG: many heavy SVGs together stop at the limit, and the next pass starts fresh */
+static void test_svg_frame_budget(void)
+{
+    struct b_view v = view();
+    static char big[300000];
+    size_t k = 0;
+    for (int s = 0; s < 4; s++) {
+        k += (size_t)snprintf(big + k, sizeof big - k, "<svg width='10' height='5' style='display:block'>");
+        for (int i = 0; i < 2000; i++) k += (size_t)snprintf(big + k, sizeof big - k, "<rect width='1' height='1'/>");
+        k += (size_t)snprintf(big + k, sizeof big - k, "</svg>");
+    }
+    snprintf(big + k, sizeof big - k, "<svg width='20' height='10' style='display:block'><rect width='20' height='10' fill='#f00'/></svg>");
+    struct b_layout *L = run(big, "");
+    render(L, &v);
+    CHECK(pix[22 * SW + 5] == 0xffffffffu);                                   /* the last one found the budget spent */
+    render(L, &v);
+    CHECK(pix[22 * SW + 5] == 0xffffffffu);                                   /* same every pass: deterministic, nothing carried over */
+    L = run("<svg width='20' height='10' style='display:block'><rect width='20' height='10' fill='#f00'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 5] == 0xffff0000u);
+}
+
+static void test_svg_grad2(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    const uint32_t white = 0xffffffffu;
+    #define RED(p) ((int)((p) >> 16 & 255))
+    #define BLU(p) ((int)((p) & 255))
+    /* spreadMethod: the gradient spans the left half only (x2 = 0.5); pad holds blue, repeat starts over, reflect runs back */
+    const char *tmpl = "<svg width='100' height='10'><defs><linearGradient id='g' x2='0.5' spreadMethod='%s'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+                       "<rect width='100' height='10' fill='url(#g)'/></svg>";
+    char doc[600];
+    snprintf(doc, sizeof doc, tmpl, "pad");
+    L = run(doc, ""); render(L, &v);
+    CHECK(RED(pix[5 * SW + 2]) > 220 && BLU(pix[5 * SW + 70]) > 240 && RED(pix[5 * SW + 70]) < 15 && BLU(pix[5 * SW + 98]) > 240);
+    snprintf(doc, sizeof doc, tmpl, "repeat");
+    L = run(doc, ""); render(L, &v);
+    CHECK(BLU(pix[5 * SW + 46]) > 200 && RED(pix[5 * SW + 53]) > 200 && BLU(pix[5 * SW + 96]) > 200);          /* blue at the end of the period, red again just after */
+    snprintf(doc, sizeof doc, tmpl, "reflect");
+    L = run(doc, ""); render(L, &v);
+    CHECK(BLU(pix[5 * SW + 46]) > 200 && BLU(pix[5 * SW + 53]) > 200 && RED(pix[5 * SW + 97]) > 200);          /* blue on both sides of the fold, red at the far end */
+    /* gradientTransform: shifted half a box to the right (bbox units), then rotated a quarter turn so the ramp runs downward */
+    L = run("<svg width='100' height='10'><defs><linearGradient id='g' gradientTransform='translate(0.5 0)'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+            "<rect width='100' height='10' fill='url(#g)'/></svg>", "");
+    render(L, &v);
+    CHECK(RED(pix[5 * SW + 40]) > 240 && BLU(pix[5 * SW + 40]) < 15 && BLU(pix[5 * SW + 95]) > 90 && BLU(pix[5 * SW + 95]) < 140);
+    L = run("<svg width='40' height='40'><defs><linearGradient id='g' gradientTransform='rotate(90)'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+            "<rect width='40' height='40' fill='url(#g)'/></svg>", "");
+    render(L, &v);
+    CHECK(RED(pix[2 * SW + 20]) > 200 && BLU(pix[37 * SW + 20]) > 200 && abs(RED(pix[20 * SW + 2]) - RED(pix[20 * SW + 37])) < 12);
+    /* a gradient on the stroke */
+    L = run("<svg width='100' height='20'><defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+            "<line x1='0' y1='10' x2='100' y2='10' stroke='url(#g)' stroke-width='8'/></svg>", "");
+    render(L, &v);
+    CHECK(RED(pix[10 * SW + 3]) > 220 && BLU(pix[10 * SW + 96]) > 220 && pix[2 * SW + 50] == white && pix[18 * SW + 50] == white);
+    /* clipPath: a rect, a circle, and a group clipped as a whole */
+    L = run("<svg width='60' height='60'><defs><clipPath id='c'><rect x='10' y='10' width='20' height='20'/></clipPath></defs>"
+            "<rect width='60' height='60' fill='#f00' clip-path='url(#c)'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 20] == 0xffff0000u && pix[5 * SW + 5] == white && pix[40 * SW + 40] == white && pix[20 * SW + 35] == white);
+    L = run("<svg width='60' height='60'><defs><clipPath id='c'><circle cx='30' cy='30' r='20'/></clipPath></defs>"
+            "<g clip-path='url(#c)'><rect width='60' height='30' fill='#f00'/><rect y='30' width='60' height='30' fill='#00f'/></g></svg>", "");
+    render(L, &v);
+    CHECK(pix[25 * SW + 30] == 0xffff0000u && pix[35 * SW + 30] == 0xff0000ffu && pix[2 * SW + 2] == white && pix[58 * SW + 58] == white && pix[30 * SW + 5] == white);
+    /* the clip is in the clipped element's own coordinates (its transform moves it too); two shapes in a clipPath add up */
+    L = run("<svg width='80' height='40'><defs><clipPath id='c'><rect width='10' height='10'/><rect x='20' width='10' height='10'/></clipPath></defs>"
+            "<rect transform='translate(30 0)' width='40' height='40' fill='#f00' clip-path='url(#c)'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 35] == 0xffff0000u && pix[5 * SW + 55] == 0xffff0000u && pix[5 * SW + 45] == white && pix[5 * SW + 5] == white && pix[20 * SW + 35] == white);
+    /* a clip-path naming nothing leaves the element unclipped... */
+    L = run("<svg width='20' height='20'><rect width='20' height='20' fill='#f00' clip-path='url(#nope)'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == 0xffff0000u);
+    /* huge boxes: the scratch surfaces are two fixed 256 KB buffers worked in row chunks, bounded by the visible clip,
+     * so a 1900x1900 clipped group with a gradient and nested clips costs time, never memory */
+    clock_t t0 = clock();
+    L = run("<svg width='1900' height='1900' style='display:block'><defs><clipPath id='c'><rect width='1900' height='1900'/></clipPath>"
+            "<linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+            "<g clip-path='url(#c)'><g clip-path='url(#c)'><rect width='1900' height='1900' fill='url(#g)' clip-path='url(#c)'/></g></g></svg>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 5] != 0xffffffffu);                                    /* drawn at the visible corner */
+    L = run("<svg width='10000' height='10000' style='display:block'><defs><clipPath id='c'><rect width='10000' height='10000'/></clipPath></defs>"
+            "<rect width='10000' height='10000' fill='#f00' clip-path='url(#c)'/></svg>", "");
+    render(L, &v);                                                            /* over the 2000 px limit: not drawn at all */
+    CHECK(pix[5 * SW + 5] == 0xffffffffu);
+    CHECK(clock() - t0 < 5 * CLOCKS_PER_SEC);
+    #undef RED
+    #undef BLU
+}
+
 static void test_svg_hostile(void)
 {
     struct b_view v = view();
@@ -536,6 +627,8 @@ void test_paint(void)
     test_svg();
     test_svg_grad();
     test_bg_image();
+    test_svg_grad2();
+    test_svg_frame_budget();
     test_svg_hostile();
     test_stack();
     if (have) { b_layout_free(&lay); have = 0; }

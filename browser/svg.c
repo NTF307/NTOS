@@ -11,7 +11,7 @@
 typedef int32_t fx;                                      /* 16.16 */
 struct xf { int64_t a, b, c, d, e, f; };                 /* affine: X = a x + c y + e, Y = b x + d y + f (16.16) */
 struct pt { int32_t x, y; };
-struct paint { uint32_t fill, stroke, cur; fx sw; int op, fop, sop; const struct b_node *fg; };    /* colours 0 = none; opacities 0..255; fg: the gradient element fill="url(#id)" names */
+struct paint { uint32_t fill, stroke, cur; fx sw; int op, fop, sop; const struct b_node *fg, *sg; };    /* colours 0 = none; opacities 0..255; fg: the gradient element fill="url(#id)" names */
 
 #define MAXPTS 1024
 #define MAXSUB 48
@@ -20,10 +20,12 @@ static struct { int first, n, closed; } subs[MAXSUB];
 static int npts, nsubs;
 
 /* Work limits for one b_svg_paint call: a hostile file (a million paths, a <use> chain that fans out, huge gradient rects) draws what fits and no more. */
-#define SVG_MAX_ELEMS 2500
-#define SVG_MAX_POLYS 5000
-#define SVG_MAX_PIXELS (6 << 20)                                  /* polygon bounding-box pixels filled, summed */
-static int elem_budget, poly_budget, px_budget;
+#define SVG_MAX_ELEMS 6000
+#define SVG_MAX_POLYS 12000
+#define SVG_MAX_PIXELS (16 << 20)                                 /* polygon bounding-box pixels filled, summed */
+static int elem_budget = SVG_MAX_ELEMS, poly_budget = SVG_MAX_POLYS, px_budget = SVG_MAX_PIXELS;           /* shared by every SVG of one b_paint pass */
+
+void b_svg_frame_begin(void) { elem_budget = SVG_MAX_ELEMS; poly_budget = SVG_MAX_POLYS; px_budget = SVG_MAX_PIXELS; }
 
 static int isqrt64(uint64_t v)
 {
@@ -113,7 +115,17 @@ static void read_paint(const struct b_node *n, struct paint *ps)
             else { ps->fg = 0; ps->fill = 0; }
         } else if (color_of(v, ps, &c)) { ps->fill = c; ps->fg = 0; }
     }
-    if ((v = prop(n, "stroke", buf, sizeof buf)) && color_of(v, ps, &c)) ps->stroke = c;
+    if ((v = prop(n, "stroke", buf, sizeof buf))) {
+        if (!strncmp(v, "url(#", 5)) {
+            char id[40];
+            size_t k = 0;
+            for (const char *q = v + 5; *q && *q != ')' && *q != 39 && *q != '"' && k + 1 < sizeof id; q++) id[k++] = *q;
+            id[k] = 0;
+            const struct b_node *g = svg_root ? find_id(svg_root, id) : 0;
+            if (g && g->name && (!strcmp(g->name, "lineargradient") || !strcmp(g->name, "radialgradient"))) { ps->sg = g; ps->stroke = NTOS_ARGB(255, 0, 0, 0); }
+            else { ps->sg = 0; ps->stroke = 0; }
+        } else if (color_of(v, ps, &c)) { ps->stroke = c; ps->sg = 0; }
+    }
     if ((v = prop(n, "stroke-width", buf, sizeof buf))) ps->sw = plen(v, ps->sw);
     if ((v = prop(n, "opacity", buf, sizeof buf))) { fx o = plen(v, 65536); ps->op = ps->op * (o < 0 ? 0 : o > 65536 ? 256 : (o >> 8)) >> 8; }
     if ((v = prop(n, "fill-opacity", buf, sizeof buf))) { fx o = plen(v, 65536); ps->fop = o < 0 ? 0 : o > 65536 ? 255 : (o >> 8); if (ps->fop > 255) ps->fop = 255; }
@@ -428,9 +440,11 @@ static void text_node(const struct b_node *n, char *out, size_t cap, size_t *len
 
 static void draw_node(struct dctx *dc, const struct b_node *n, struct xf t, struct paint ps, int depth);
 
-/* ---- gradient fills ---------------------------------------------------------------------------------------------- */
-#define GS 16384                                                                /* pixels per scratch pass */
+/* ---- gradients and clip paths ------------------------------------------------------------------------------------ */
+#define GS 65536                                                                /* pixels per scratch pass */
 static uint32_t gmask[GS], gcol[GS];
+static int clip_off;                                                            /* > 0 while drawing a clipped element's content (no nested clip-path) */
+static int clip_mode;                                                           /* > 0 while drawing a <clipPath>'s shapes: solid white coverage only */
 
 static const struct b_node *grad_href(const struct b_node *g)
 {
@@ -439,37 +453,47 @@ static const struct b_node *grad_href(const struct b_node *g)
     return h && h[0] == '#' && svg_root ? find_id(svg_root, h + 1) : 0;
 }
 
-/* a coordinate attribute as a fraction of the box (objectBoundingBox) or a user-space number; 16.16 */
-static fx gattr(const struct b_node *g, const char *name, fx def, int *pct)
+/* an attribute of the gradient or, failing that, of the gradients it refers to (href chain) */
+static const char *gget(const struct b_node *g, const char *name)
 {
-    const char *v = b_attr(g, name);
-    *pct = 0;
-    if (!v) { *pct = def == 32768 || def == 65536 || def == 0; return def; }
+    for (int hop = 0; hop < 4 && g; hop++) {
+        const char *v = b_attr(g, name);
+        if (v) return v;
+        g = grad_href(g);
+    }
+    return 0;
+}
+
+/* a coordinate: a fraction of the box (objectBoundingBox) or a user-space number; 16.16 */
+static fx gcoord(const struct b_node *g, const char *name, fx def)
+{
+    const char *v = gget(g, name);
+    if (!v) return def;
     fx r = plen(v, def);
-    for (const char *q = v; *q; q++) if (*q == '%') { *pct = 1; r /= 100; }
+    if (strchr(v, '%')) r /= 100;
     return r;
 }
 
-static void pct_text(char *o, size_t cap, int permille)
+static void pct_text(char *o, size_t cap, int64_t permille)
 {
-    int neg = permille < 0, a = neg ? -permille : permille;
-    snprintf(o, cap, "%s%d.%d%%", neg ? "-" : "", a / 10, a % 10);
+    int neg = permille < 0;
+    int64_t a = neg ? -permille : permille;
+    snprintf(o, cap, "%s%d.%d%%", neg ? "-" : "", (int)(a / 10), (int)(a % 10));
 }
 
-/* the CSS gradient text for gradient element g painted over the device box bx,by,bw,bh (SVG pixels) */
-static int grad_text(const struct b_node *g, int bx, int by, int bw, int bh, const struct xf *xt, char *out, size_t cap)
+struct gstop { int r, g, b, a, pm; };
+
+static int grad_stops(const struct b_node *g, struct gstop *st, int max)
 {
     const struct b_node *sg = g;
-    for (int hop = 0; hop < 3 && sg; hop++) {                                  /* stops come from the first gradient in the href chain that has any */
-        for (const struct b_node *e = sg->first; e; e = e->next) if (e->type == B_NODE_ELEMENT && e->name && !strcmp(e->name, "stop")) goto have_stops;
+    for (int hop = 0; hop < 4 && sg; hop++) {                                  /* stops come from the first gradient in the href chain that has any */
+        for (const struct b_node *e = sg->first; e; e = e->next) if (e->type == B_NODE_ELEMENT && e->name && !strcmp(e->name, "stop")) goto have;
         sg = grad_href(sg);
     }
     return 0;
-have_stops:;
-    char stops[400];
-    size_t sl = 0;
-    int ns = 0, prev = 0;
-    for (const struct b_node *e = sg->first; e && ns < 10; e = e->next) {
+have:;
+    int n = 0, prev = 0;
+    for (const struct b_node *e = sg->first; e && n < max - 2; e = e->next) {
         if (e->type != B_NODE_ELEMENT || !e->name || strcmp(e->name, "stop")) continue;
         char b1[40], b2[16];
         const char *ov = b_attr(e, "offset"), *cv = prop(e, "stop-color", b1, sizeof b1), *av = prop(e, "stop-opacity", b2, sizeof b2);
@@ -479,81 +503,89 @@ have_stops:;
         if (pm < prev) pm = prev;
         prev = pm;
         uint32_t c = NTOS_ARGB(255, 0, 0, 0);
-        if (cv && b_parse_color(cv, strlen(cv), &c)) { /* parsed */ }
+        if (cv) b_parse_color(cv, strlen(cv), &c);
         int a = (int)(c >> 24);
         if (av) { fx o = plen(av, 65536); a = a * (o < 0 ? 0 : o > 65536 ? 256 : (o >> 8)) >> 8; }
-        char pt[16];
-        sl += (size_t)snprintf(stops + sl, sizeof stops - sl, "%srgba(%d,%d,%d,%d.%02d) @%d@", ns ? "," : "", (int)(c >> 16 & 255), (int)(c >> 8 & 255), (int)(c & 255), a / 255, a * 100 / 255 % 100, pm);
-        (void)pt;
-        if (sl >= sizeof stops - 40) break;
-        ns++;
+        st[n].r = (int)(c >> 16 & 255); st[n].g = (int)(c >> 8 & 255); st[n].b = (int)(c & 255); st[n].a = a; st[n].pm = pm;
+        n++;
     }
+    if (!n) return 0;
+    if (st[0].pm > 0) { memmove(st + 1, st, sizeof st[0] * (size_t)n); st[0].pm = 0; n++; }          /* the colours before the first stop */
+    if (st[n - 1].pm < 1000) { st[n] = st[n - 1]; st[n].pm = 1000; n++; }
+    return n;
+}
+
+static size_t stop_text(char *out, size_t cap, size_t k, const struct gstop *s, int first, const char *sep, int64_t s0, int64_t s1, int rev)
+{
+    char t[24];
+    int64_t len = s1 - s0;
+    pct_text(t, sizeof t, rev ? s1 + len * (1000 - s->pm) / 1000 : s0 + len * s->pm / 1000);
+    return k + (size_t)snprintf(out + k, cap - k, "%s%srgba(%d,%d,%d,%d.%02d) %s", first ? "" : sep, "", s->r, s->g, s->b, s->a / 255, s->a * 100 / 255 % 100, t);
+}
+
+/* the CSS gradient text for gradient element g painted over the device box bx,by,bw,bh (SVG pixels) */
+static int grad_text(const struct b_node *g, int bx, int by, int bw, int bh, const struct xf *xt, char *out, size_t cap)
+{
+    struct gstop st[14];
+    int ns = grad_stops(g, st, 14);
     if (!ns) return 0;
-    int user = 0;
-    { const char *gu = b_attr(g, "gradientunits"); user = gu && !strncmp(gu, "userSpaceOnUse", 14) ? 1 : (gu && b_strneq_ci(gu, "userspaceonuse", 14)); }
+    const char *gu = gget(g, "gradientunits"), *sm = gget(g, "spreadmethod"), *gtv = gget(g, "gradienttransform");
+    int user = gu && b_strneq_ci(gu, "userspaceonuse", 14);
+    int reflect = sm && b_strneq_ci(sm, "reflect", 7), repeat = sm && b_strneq_ci(sm, "repeat", 6);
+    struct xf gt = { 65536, 0, 0, 65536, 0, 0 };
+    if (gtv) parse_xform(gtv, &gt);
     int rad = !strcmp(g->name, "radialgradient");
-    char head[160];
-    /* stop positions: "@pm@" becomes (s0 + pm * (s1 - s0)) as a percent; s0,s1 in permille of the CSS line / radius */
+    /* gradient-space point (16.16) -> device pixels (16.16) */
+#define DEVX(gx, gy, X, Y) do { \
+        int64_t ux_ = (((int64_t)(gx) * gt.a + (int64_t)(gy) * gt.c) >> 16) + gt.e, uy_ = (((int64_t)(gx) * gt.b + (int64_t)(gy) * gt.d) >> 16) + gt.f; \
+        if (user) { X = ((ux_ * xt->a + uy_ * xt->c) >> 16) + xt->e; Y = ((ux_ * xt->b + uy_ * xt->d) >> 16) + xt->f; } \
+        else { X = ((int64_t)bx << 16) + ux_ * bw; Y = ((int64_t)by << 16) + uy_ * bh; } } while (0)
+    char head[200];
     int64_t s0 = 0, s1 = 1000;
     if (!rad) {
-        int pc;
-        fx x1f = gattr(g, "x1", 0, &pc), y1f = gattr(g, "y1", 0, &pc), x2f = gattr(g, "x2", 65536, &pc), y2f = gattr(g, "y2", 0, &pc);
-        int64_t X1, Y1, X2, Y2;                                                 /* device px x 65536, relative to the svg origin */
-        if (user) {
-            X1 = ((int64_t)x1f * xt->a >> 16) + xt->e; Y1 = ((int64_t)y1f * xt->d >> 16) + xt->f;
-            X2 = ((int64_t)x2f * xt->a >> 16) + xt->e; Y2 = ((int64_t)y2f * xt->d >> 16) + xt->f;
-        } else {
-            X1 = ((int64_t)bx << 16) + (int64_t)x1f * bw; Y1 = ((int64_t)by << 16) + (int64_t)y1f * bh;
-            X2 = ((int64_t)bx << 16) + (int64_t)x2f * bw; Y2 = ((int64_t)by << 16) + (int64_t)y2f * bh;
-        }
+        int64_t X1, Y1, X2, Y2;
+        DEVX(gcoord(g, "x1", 0), gcoord(g, "y1", 0), X1, Y1);
+        DEVX(gcoord(g, "x2", 65536), gcoord(g, "y2", 0), X2, Y2);
         int64_t dx = X2 - X1, dy = Y2 - Y1;
-        int len = isqrt64((uint64_t)(dx * dx + dy * dy) >> 0);                  /* x 65536 */
+        int len = isqrt64((uint64_t)(dx * dx + dy * dy));                       /* 16.16 px */
         if (len < 16) return 0;
         int64_t ux = dx * 65536 / len, uy = dy * 65536 / len;                   /* unit direction, 16.16 */
         int64_t cxm = ((int64_t)bx << 16) + ((int64_t)bw << 15), cym = ((int64_t)by << 16) + ((int64_t)bh << 15);
-        int64_t lcss = ((int64_t)bw * (ux < 0 ? -ux : ux)) + ((int64_t)bh * (uy < 0 ? -uy : uy));          /* 16.16 px */
+        int64_t lcss = ((int64_t)bw * (ux < 0 ? -ux : ux)) + ((int64_t)bh * (uy < 0 ? -uy : uy));
         if (lcss < 65536) lcss = 65536;
-        int64_t d0 = ((X1 - cxm) * ux + (Y1 - cym) * uy) >> 16;                 /* P0 along the line from the centre, 16.16 px */
+        int64_t d0 = ((X1 - cxm) * ux + (Y1 - cym) * uy) >> 16;
         s0 = (d0 * 1000 / lcss) + 500;
         s1 = s0 + (int64_t)len * 1000 / lcss;
         int deg = b_iatan2(ux, -uy) / 16;
         if (deg < 0) deg += 360;
-        snprintf(head, sizeof head, "linear-gradient(%ddeg, ", deg);
+        snprintf(head, sizeof head, "%slinear-gradient(%ddeg, ", reflect || repeat ? "repeating-" : "", deg);
     } else {
-        int pc;
-        fx cxf = gattr(g, "cx", 32768, &pc), cyf = gattr(g, "cy", 32768, &pc), rf = gattr(g, "r", 32768, &pc);
-        int64_t CX, CY, RX, RY;
+        int64_t CX, CY;
+        fx rf = gcoord(g, "r", 32768);
+        DEVX(gcoord(g, "cx", 32768), gcoord(g, "cy", 32768), CX, CY);
+        int64_t sx = isqrt64((uint64_t)((int64_t)gt.a * gt.a + (int64_t)gt.b * gt.b)), sy = isqrt64((uint64_t)((int64_t)gt.c * gt.c + (int64_t)gt.d * gt.d));
+        int64_t RX, RY;
         if (user) {
-            CX = ((int64_t)cxf * xt->a >> 16) + xt->e; CY = ((int64_t)cyf * xt->d >> 16) + xt->f;
-            RX = (int64_t)rf * xt->a >> 16; RY = (int64_t)rf * xt->d >> 16;
-        } else {
-            CX = ((int64_t)bx << 16) + (int64_t)cxf * bw; CY = ((int64_t)by << 16) + (int64_t)cyf * bh;
-            RX = (int64_t)rf * bw >> 0; RY = (int64_t)rf * bh >> 0;
-        }
+            int64_t ax = isqrt64((uint64_t)(xt->a * xt->a + xt->b * xt->b)), ay = isqrt64((uint64_t)(xt->c * xt->c + xt->d * xt->d));
+            RX = ((int64_t)rf * sx >> 16) * ax >> 16; RY = ((int64_t)rf * sy >> 16) * ay >> 16;
+        } else { RX = ((int64_t)rf * sx >> 16) * bw; RY = ((int64_t)rf * sy >> 16) * bh; }
         if (RX < 0) RX = -RX;
         if (RY < 0) RY = -RY;
         if (RX < 65536 || RY < 65536) return 0;
-        snprintf(head, sizeof head, "radial-gradient(%dpx %dpx at %dpx %dpx, ", (int)(RX >> 16), (int)(RY >> 16), (int)((CX >> 16) - bx), (int)((CY >> 16) - by));
+        snprintf(head, sizeof head, "%sradial-gradient(%dpx %dpx at %dpx %dpx, ", reflect || repeat ? "repeating-" : "", (int)(RX >> 16), (int)(RY >> 16), (int)((CX >> 16) - bx), (int)((CY >> 16) - by));
     }
+#undef DEVX
     size_t k = (size_t)snprintf(out, cap, "%s", head);
-    for (const char *q = stops; *q && k + 60 < cap; ) {                        /* substitute the @pm@ markers */
-        if (*q == '@') {
-            int pm = 0;
-            q++;
-            while (*q >= '0' && *q <= '9') pm = pm * 10 + (*q++ - '0');
-            q++;
-            char t[24];
-            pct_text(t, sizeof t, (int)(s0 + (s1 - s0) * pm / 1000));
-            k += (size_t)snprintf(out + k, cap - k, "%s", t);
-        } else out[k++] = *q++;
-    }
+    for (int i = 0; i < ns && k + 80 < cap; i++) k = stop_text(out, cap, k, &st[i], i == 0, ", ", s0, s1, 0);
+    if (reflect) for (int i = ns - 1; i >= 0 && k + 80 < cap; i--) k = stop_text(out, cap, k, &st[i], 0, ", ", s0, s1, 1);
     if (k + 2 >= cap) return 0;
     out[k++] = ')'; out[k] = 0;
     return 1;
 }
 
-/* Fills the contours in pts[] with gradient g: the shape's coverage is drawn into one scratch surface, the gradient into another, and the product is blended on. */
-static int fill_grad(struct dctx *dc, const struct b_node *g, const struct xf *xt, int a_op)
+/* Paints gradient g through the contours in pts[]: the shape's coverage (its fill, or its stroke when `stroke`) is drawn into one scratch surface, the
+ * gradient into another, and the product is blended on. */
+static int fill_grad(struct dctx *dc, const struct b_node *g, const struct xf *xt, int a_op, int stroke, fx sw, int64_t scale)
 {
     int minx = 1 << 30, miny = 1 << 30, maxx = -(1 << 30), maxy = -(1 << 30);
     for (int i = 0; i < nsubs; i++)
@@ -568,9 +600,10 @@ static int fill_grad(struct dctx *dc, const struct b_node *g, const struct xf *x
     int bx = minx >> 16, by = miny >> 16, bw = ((maxx + 65535) >> 16) - bx, bh = ((maxy + 65535) >> 16) - by;
     if (bw < 1) bw = 1;
     if (bh < 1) bh = 1;
-    char text[700];
+    char text[1300];
     if (px_budget <= 0 || !grad_text(g, bx, by, bw, bh, xt, text, sizeof text)) return 0;
-    struct ntos_rect bb = ntos_rect_make(dc->ox + bx, dc->oy + by, bw, bh), r;
+    int margin = stroke ? (int)(((int64_t)sw * scale >> 17) >> 16) + 3 : 0;
+    struct ntos_rect bb = ntos_rect_make(dc->ox + bx - margin, dc->oy + by - margin, bw + 2 * margin, bh + 2 * margin), r;
     if (!ntos_rect_intersect(&bb, &dc->gc->clip, &r)) return 1;
     if (r.w > GS) return 1;
     int rh = GS / r.w;
@@ -585,7 +618,7 @@ static int fill_grad(struct dctx *dc, const struct b_node *g, const struct xf *x
         ntos_gc_init(&g1, &s1);
         ntos_gc_init(&g2, &s2);
         struct dctx d1 = { &g1, dc->ox - r.x, dc->oy - y0 };
-        fill_all(&d1, NTOS_ARGB(255, 255, 255, 255));
+        if (stroke) stroke_all(&d1, NTOS_ARGB(255, 255, 255, 255), sw, scale); else fill_all(&d1, NTOS_ARGB(255, 255, 255, 255));
         b_gradient_paint(&g2, text, dc->ox + bx - r.x, dc->oy + by - y0, bw, bh);
         for (int i = 0; i < r.w * h; i++) {
             uint32_t cov = gmask[i] >> 24, c = gcol[i];
@@ -597,13 +630,70 @@ static int fill_grad(struct dctx *dc, const struct b_node *g, const struct xf *x
     return 1;
 }
 
+/* clip-path="url(#id)" naming a <clipPath> */
+static const struct b_node *clip_ref(const struct b_node *e)
+{
+    char buf[80];
+    const char *v = prop(e, "clip-path", buf, sizeof buf);
+    if (!v || strncmp(v, "url(#", 5)) return 0;
+    char id[40];
+    size_t k = 0;
+    for (const char *q = v + 5; *q && *q != ')' && *q != '\'' && *q != '"' && k + 1 < sizeof id; q++) id[k++] = *q;
+    id[k] = 0;
+    const struct b_node *cp = svg_root ? find_id(svg_root, id) : 0;
+    return cp && cp->name && !strcmp(cp->name, "clippath") ? cp : 0;
+}
+
+static void draw_one(struct dctx *dc, const struct b_node *e, struct xf t, struct paint ps, int depth);
+
+/* Draws e through <clipPath> cp: e goes into one scratch surface, the clip's shapes (solid) into another, and only the covered part of e is blended on. */
+static void clipped_draw(struct dctx *dc, const struct b_node *e, struct xf t, struct paint ps, int depth, const struct b_node *cp)
+{
+    struct xf ct = t;
+    const char *v;
+    if ((v = b_attr(e, "transform"))) parse_xform(v, &ct);                     /* the clip lives in e's own user space */
+    if ((v = b_attr(cp, "transform"))) parse_xform(v, &ct);
+    struct ntos_rect r = dc->gc->clip;
+    if (r.w <= 0 || r.h <= 0 || r.w > GS) return;
+    int rh = GS / r.w;
+    for (int y0 = r.y; y0 < r.y + r.h; y0 += rh) {
+        int h = r.y + r.h - y0 < rh ? r.y + r.h - y0 : rh;
+        px_budget -= r.w * h * 2;
+        if (px_budget <= 0) break;
+        struct ntos_surface s1 = { gmask, r.w, h, r.w, 0 }, s2 = { gcol, r.w, h, r.w, 0 };
+        struct ntos_gc g1, g2;
+        memset(gmask, 0, (size_t)r.w * (size_t)h * 4);
+        memset(gcol, 0, (size_t)r.w * (size_t)h * 4);
+        ntos_gc_init(&g1, &s1);
+        ntos_gc_init(&g2, &s2);
+        struct dctx d1 = { &g1, dc->ox - r.x, dc->oy - y0 }, d2 = { &g2, dc->ox - r.x, dc->oy - y0 };
+        clip_off++;
+        draw_one(&d1, e, t, ps, depth);
+        clip_off--;
+        clip_mode++;
+        struct paint cps = { NTOS_ARGB(255, 255, 255, 255), 0, ps.cur, 65536, 255, 255, 255, 0, 0 };
+        for (const struct b_node *c = cp->first; c; c = c->next) if (c->type == B_NODE_ELEMENT && c->name) draw_one(&d2, c, ct, cps, depth + 1);
+        clip_mode--;
+        for (int i = 0; i < r.w * h; i++) {
+            uint32_t a = (gmask[i] >> 24) * (gcol[i] >> 24) / 255;
+            gmask[i] = (gmask[i] & NTOS_M_RGB) | a << 24;
+        }
+        ntos_blit_alpha(dc->gc, r.x, y0, &s1, 0, 255);
+    }
+}
+
 static void draw_one(struct dctx *dc, const struct b_node *e, struct xf t, struct paint ps, int depth)
 {
     struct xf xt = t;
     const char *nm = e->name, *v;
     if (!nm || --elem_budget < 0) return;
+    if (!clip_off && !clip_mode) {
+        const struct b_node *cp = clip_ref(e);
+        if (cp) { clipped_draw(dc, e, t, ps, depth, cp); return; }
+    }
     if ((v = b_attr(e, "transform"))) parse_xform(v, &xt);
     read_paint(e, &ps);
+    if (clip_mode) { ps.fill = NTOS_ARGB(255, 255, 255, 255); ps.fg = 0; ps.stroke = 0; ps.sg = 0; ps.op = ps.fop = 255; }       /* a clip path is geometry only */
     if (!strcmp(nm, "g") || !strcmp(nm, "a") || !strcmp(nm, "svg")) { if (depth < 8) draw_node(dc, e, xt, ps, depth + 1); return; }
     if (!strcmp(nm, "use")) {
         const char *h = b_attr(e, "href");
@@ -650,8 +740,11 @@ static void draw_one(struct dctx *dc, const struct b_node *e, struct xf t, struc
     } else if (!strcmp(nm, "polyline") || !strcmp(nm, "polygon")) { if ((v = b_attr(e, "points"))) points(&xt, v, nm[4] == 'g'); }
     else if (!strcmp(nm, "path")) { if ((v = b_attr(e, "d"))) path(&xt, v); }
     else return;
-    if (ps.fill && !is_line) { if (ps.fg) fill_grad(dc, ps.fg, &xt, ps.op * ps.fop / 255); else fill_all(dc, with_op(ps.fill, ps.op, ps.fop)); }
-    if (ps.stroke && ps.sw > 0) stroke_all(dc, with_op(ps.stroke, ps.op, ps.sop), ps.sw, xf_scale(&xt));
+    if (ps.fill && !is_line) { if (ps.fg) fill_grad(dc, ps.fg, &xt, ps.op * ps.fop / 255, 0, 0, 0); else fill_all(dc, with_op(ps.fill, ps.op, ps.fop)); }
+    if (ps.stroke && ps.sw > 0) {
+        if (ps.sg) fill_grad(dc, ps.sg, &xt, ps.op * ps.sop / 255, 1, ps.sw, xf_scale(&xt));
+        else stroke_all(dc, with_op(ps.stroke, ps.op, ps.sop), ps.sw, xf_scale(&xt));
+    }
 }
 
 static void draw_node(struct dctx *dc, const struct b_node *n, struct xf t, struct paint ps, int depth)
@@ -712,11 +805,10 @@ void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int
         t.e = ((int64_t)w << 16) / 2 - (((int64_t)vb[2] * s >> 16) / 2) - ((int64_t)vb[0] * s >> 16);
         t.f = ((int64_t)h << 16) / 2 - (((int64_t)vb[3] * s >> 16) / 2) - ((int64_t)vb[1] * s >> 16);
     } else { t.a = t.d = 65536; t.b = t.c = 0; t.e = t.f = 0; }
-    struct paint ps = { NTOS_ARGB(255, 0, 0, 0), 0, cur, 65536, 255, 255, 255, 0 };
+    struct paint ps = { NTOS_ARGB(255, 0, 0, 0), 0, cur, 65536, 255, 255, 255, 0, 0 };
     struct dctx dc = { gc, x, y };
     read_paint(svg, &ps);
     svg_root = svg;
-    elem_budget = SVG_MAX_ELEMS; poly_budget = SVG_MAX_POLYS; px_budget = SVG_MAX_PIXELS;
     draw_node(&dc, svg, t, ps, 0);
     svg_root = 0;
     ntos_gc_restore_clip(gc, old);
