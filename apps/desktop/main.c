@@ -42,7 +42,8 @@ static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, 
     long n = sys_call6(SYS_MEDIA_LIST, (long)mi, NTOS_MEDIA_MAX, 0, 0, 0, 0);
     for (long i = 0; i < n; i++) {
         if (mi[i].id != id) continue;
-        const char *name = mi[i].label[0] ? mi[i].label : "USB stick";
+        int cd = !strncmp(mi[i].dev, "cd", 2) || !strncmp(mi[i].mount, "/cdrom", 6);         /* read only: nothing to lose when it goes */
+        const char *name = mi[i].label[0] ? mi[i].label : cd ? "CD" : !strncmp(mi[i].dev, "sata", 4) ? "Disk" : "USB stick";
         if (mi[i].flags & NTOS_MEDIA_BOOT) {                     /* the NTOS disk itself: settings and /home saves wait for it */
             struct ntos_persist_status ps;
             int waiting = sys_call6(SYS_PERSIST_STATUS, (long)&ps, 0, 0, 0, 0, 0) == 0 ? (int)ps.pending : 0;
@@ -64,12 +65,12 @@ static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, 
             snprintf(ad, sizeof ad, "%s/ADDONS", mi[i].mount);
             if (sys_stat(ad, &st) == 0) snprintf(sub, sn, "It has add-ons: see Settings > Add-ons");
         } else if (event == NTOS_MEDIA_INSERTED) {
-            snprintf(text, tn, "%s: no FAT volume, not opened", name);
+            snprintf(text, tn, cd ? "%s: no readable files on this disc" : "%s: no FAT volume, not opened", name);
         } else if (event == NTOS_MEDIA_EJECTED) {
             snprintf(text, tn, "%s can be taken out now", name);
         } else {
             snprintf(text, tn, "%s was removed", name);
-            snprintf(sub, sn, "Eject it first next time, so no write is lost");
+            if (!cd) snprintf(sub, sn, "Eject it first next time, so no write is lost");
         }
         char msg[128];
         snprintf(msg, sizeof msg, "NTOS: desktop: toast: %s", text);
