@@ -159,6 +159,7 @@ struct b_style {
     int32_t order;
     int32_t z_index;                                    /* integer; 0 when auto */
     const char *bg_image;
+    const char *bg_grad;                                /* "linear-gradient(...)" / "radial-gradient(...)" text, painted by gradient.c */
     const char *grid_cols, *grid_rows, *grid_areas, *grid_auto_rows;   /* grid-template-columns / -rows / -areas, grid-auto-rows: text, parsed at layout against the container */
     const char *grid_area;                              /* grid-area (a name, or "r / c / r / c") */
     const char *gpl[4];                                 /* grid-column-start, -end, grid-row-start, -end: text ("2", "-1", "span 2", "name") */

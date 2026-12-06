@@ -105,6 +105,36 @@ static void test_stack(void)
 static void test_stack(void) {}
 #endif
 
+static void test_gradient(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    /* to right: red -> blue */
+    L = run("<div style='width:100px;height:20px;background:linear-gradient(to right, rgb(255,0,0), rgb(0,0,255))'></div>", "");
+    render(L, &v);
+    uint32_t l = pix[10 * SW + 1], m = pix[10 * SW + 50], r = pix[10 * SW + 98];
+    CHECK((l >> 16 & 255) > 240 && (l & 255) < 15);
+    CHECK((m >> 16 & 255) > 110 && (m >> 16 & 255) < 145 && (m & 255) > 110 && (m & 255) < 145);
+    CHECK((r >> 16 & 255) < 15 && (r & 255) > 240);
+    CHECK(pix[1 * SW + 50] == pix[18 * SW + 50]);
+    /* 180deg default: top to bottom; stop positions */
+    L = run("<div style='width:20px;height:100px;background:linear-gradient(rgb(255,0,0) 50%, rgb(0,255,0) 50%)'></div>", "");
+    render(L, &v);
+    CHECK((pix[10 * SW + 5] >> 16 & 255) > 240 && (pix[90 * SW + 5] >> 8 & 255) > 240);
+    /* 45deg: bottom-left darkest stop colour, top-right the last */
+    L = run("<div style='width:100px;height:100px;background:linear-gradient(45deg, rgb(0,0,0), rgb(255,255,255))'></div>", "");
+    render(L, &v);
+    CHECK((pix[97 * SW + 2] & 255) < 20 && (pix[2 * SW + 97] & 255) > 235);
+    /* radial: centre is the first stop, the corner the last */
+    L = run("<div style='width:100px;height:100px;background:radial-gradient(circle, rgb(255,255,255), rgb(0,0,0))'></div>", "");
+    render(L, &v);
+    CHECK((pix[50 * SW + 50] & 255) > 240 && (pix[1 * SW + 1] & 255) < 15);
+    /* shorthand and a nonsense gradient fall back to the flat colour */
+    L = run("<div style='width:40px;height:40px;background:linear-gradient(to bottom, rgb(0,0,255), rgb(0,255,0))'></div>", "");
+    render(L, &v);
+    CHECK((pix[1 * SW + 5] & 255) > 240);
+}
+
 void test_paint(void)
 {
     /* form controls: document order, border and content rectangles in page coordinates */
@@ -331,6 +361,7 @@ void test_paint(void)
     }
     v.x = v.y = 0;
 
+    test_gradient();
     test_stack();
     if (have) { b_layout_free(&lay); have = 0; }
     if (doc) { b_doc_free(doc); doc = 0; }

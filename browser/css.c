@@ -447,7 +447,7 @@ static int parse_color_token(const struct tok *t, struct b_val *v)
     return 0;
 }
 
-/* No gradients are painted: the colour of the first stop stands in, so light text on a gradient does not land on white. */
+/* The first stop colour stands in as background-color (so light text on a gradient does not land on white); the gradient itself is painted by gradient.c. */
 static int gradient_color(const struct tok *t, struct b_val *v)
 {
     if (t->kind != T_FUNC || t->n < 15) return 0;
@@ -688,7 +688,13 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     }
     case P_BACKGROUND_IMAGE: {
         tok_next(&p, ve, &t);
-        if (gradient_color(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); return; }
+        if (gradient_color(&t, &v)) {
+            emit(c, P_BACKGROUND_COLOR, v);
+            memset(&v, 0, sizeof v);
+            v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + 1 - t.s));
+            emit(c, P_BACKGROUND_IMAGE, v);
+            return;
+        }
         if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
             const char *a = t.arg, *e = t.arg + t.argn;
             while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
@@ -747,7 +753,13 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             const char *q = p;
             tok_next(&q, ve, &t);
             if (t.kind == T_END) break;
-            if (parse_color_token(&t, &v) || gradient_color(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); got_color = 1; }
+            if (parse_color_token(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); got_color = 1; }
+            else if (gradient_color(&t, &v)) {
+                emit(c, P_BACKGROUND_COLOR, v); got_color = 1;
+                memset(&v, 0, sizeof v);
+                v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + 1 - t.s));
+                emit(c, P_BACKGROUND_IMAGE, v);
+            }
             else if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
                 const char *a = t.arg, *e = t.arg + t.argn;
                 while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;

@@ -211,7 +211,14 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     switch (p) {
     case P_COLOR: if (v->kind == V_COLOR) s->color = v->color == COLOR_CURRENT ? (par ? par->color : 0xFF000000u) : v->color; break;
     case P_BACKGROUND_COLOR: if (v->kind == V_COLOR) s->bg = v->color == COLOR_CURRENT ? s->color : v->color; break;
-    case P_BACKGROUND_IMAGE: if (v->kind == V_STR) s->bg_image = v->str && v->str[0] ? v->str : 0; break;
+    case P_BACKGROUND_IMAGE:
+        if (v->kind == V_STR) {
+            const char *t = v->str && v->str[0] ? v->str : 0;
+            int g = t && (b_strneq_ci(t, "linear-gradient(", 16) || b_strneq_ci(t, "radial-gradient(", 16));
+            s->bg_grad = g ? t : 0;
+            s->bg_image = g ? 0 : t;
+        }
+        break;
     case P_BORDER_TOP_COLOR: case P_BORDER_RIGHT_COLOR: case P_BORDER_BOTTOM_COLOR: case P_BORDER_LEFT_COLOR:
         if (v->kind == V_COLOR) s->border_color[p - P_BORDER_TOP_COLOR] = v->color;
         break;
