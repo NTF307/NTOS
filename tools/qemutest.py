@@ -1379,7 +1379,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2738,6 +2738,50 @@ def main():
                         ok, info = False, "boot 2 should resume with a Range request; saw %r" % mock.ranges
                     if ok and ("PANIC" in t1 + t2): ok, info = False, "panic in serial output"
                     report(f"browser download disk full + resume across reboot {kind} smp=2", ok, info, t1 + t2, e1 + e2)
+            finally:
+                mock.close()
+
+        if want("browserdlurl"):                        # a planted .part.url naming another path (/config/x) must not steer the rename
+            mock = MockWeb()
+            try:
+                import fatcheck
+                for kind in ("bios-hdd",):
+                    del mock.hits[:]
+                    del mock.ranges[:]
+                    bimg = Path(tmp) / f"ntos-browserdlurl-{kind}.img"
+                    url = f"http://10.0.2.2:{mock.port}/slow.bin"
+                    meta = (url + chr(10) + "/config/x" + chr(10) + '"slow1"' + chr(10)).encode()
+                    with_cmdline(IMG, f"browsertest={url}", bimg, extra_files={"slow.bin.part": bytes(4096), "slow.bin.part.url": meta})
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browserdlurl-{kind}.log"
+
+                    def drive(m, state=state):
+                        end = time.time() + 40
+                        while time.time() < end and "NTOS: browser error" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                        time.sleep(0.5)
+                        m.cmd("sendkey ctrl-s", 0.5)
+                        end = time.time() + 240
+                        while time.time() < end:
+                            t = logp.read_text(errors="replace")
+                            if "NTOS: browser download Saved " in t:
+                                state["stage"] = 1
+                                time.sleep(4)
+                                break
+                            time.sleep(0.25)
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        text, err = boot(kind, bimg, 2, a.timeout or 300, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserdlurl-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    finally:
+                        SNAPSHOT = "on"
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                    names = {k.lower(): len(v) for k, v in tree.items() if v is not None}
+                    ok = state["stage"] == 1 and names.get("slow.bin") == 400000 and "config/x" not in names and "x" not in names and "slow.bin.part" not in names and not errs
+                    info = "a .part.url whose line 2 was /config/x was ignored: the file was saved as /disk/slow.bin (400000 bytes) after a Range resume, nothing was written to /config/x"
+                    if not ok: info = f"stage {state['stage']}, files {sorted(k for k in names if 'slow' in k or k.endswith('x'))}, fatcheck {errs[:2]}"
+                    if ok and not any(re.match(r"bytes=4096-$", r[1]) for r in mock.ranges): ok, info = False, "expected Range bytes=4096-, saw %r" % mock.ranges
+                    report(f"browser download untrusted .part.url {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

@@ -161,7 +161,8 @@ static int dl_state_find(const char *url)
             snprintf(pp, sizeof pp, "%s", sp);
             pp[strlen(pp) - 4] = 0;                                         /* NAME.part */
             if (sys_stat(pp, &st) != 0 || st.size == 0) continue;
-            snprintf(dls.fin, sizeof dls.fin, "%s", l2 + 1);
+            snprintf(dls.fin, sizeof dls.fin, "%s", pp);                                      /* the final path comes from the file name, never from the (untrusted) content */
+            dls.fin[strlen(dls.fin) - 5] = 0;                                    /* NAME */
             snprintf(dls.etag, sizeof dls.etag, "%s", l3 + 1);
             for (char *e = dls.etag; *e; e++) if (*e == 10) *e = 0;
             dls.offset = (unsigned long)st.size;
