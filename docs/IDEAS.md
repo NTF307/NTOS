@@ -32,8 +32,11 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (decision 60).
 - **done** Settings > Browser: start page (automatic, bookmarks, DuckDuckGo, empty page or an address) as start= in
   browser.conf (ntos-f1); mouse side buttons 4/5 reach apps, so back/forward works (gfxsrv + wm fix, ntos-f1).
-- **doing** (browser7, ntos-e1) streaming downloads to disk with .part, Range resume and Retry; redirects followed;
-  start= key; keyboard navigation of start-page bookmarks. **idea** bookmark import/export.
+- **done** (browser7-9, ntos-e1) streaming downloads to disk with .part, Range resume and Retry, also across reboots
+  (NAME.part.url; the path comes from the file name, decision 78); redirects followed; start= key; keyboard navigation
+  of start-page bookmarks; Downloads panel (Ctrl+J: Open, Show in Files, Retry, Cancel, Clear finished, Delete orphans);
+  disk-full and side-button tests. **doing** (browser10) <img src=x.svg>, SVG gradients, bookmark import/export.
+  **idea** auto-clean .part files older than 30 days; download history kept in /config.
 - **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
   classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,
   appendChild, innerHTML...), <noscript> hidden, on/off switch (Settings > Add-ons), kill-path test. **done** M3: fetch/XHR
