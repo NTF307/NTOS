@@ -1392,7 +1392,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1898,6 +1898,37 @@ def main():
                     missing = [w for s, w in ((f"completes by {want_mode}", f"{dev} completes by {want_mode}"), *((("4096-byte logical blocks", "4096-byte logical blocks seen"),) if dev.endswith("4k") else ()), ("verify ok", "write/read-back verify"), ("NTOS: blkbench ok", "bench finished")) if s not in text]
                     if not m: missing.append("no throughput line")
                     report(f"blkbench {dev} {mode}", not missing and "PANIC" not in text, (f"{m.group(1)} MiB in {m.group(2)} ms = {m.group(3)} MiB/s, cpu idle {m.group(4)}%, busiest cpu {m.group(5)}% busy" if m else "") + (" missing: " + ", ".join(missing) if missing else ""), text, err)
+        if want("uas"):                          # USB Attached SCSI (bulk streams on xHCI): a FAT stick on UAS mounts and reads, raw write+verify, a BOT-vs-UAS speed number
+            import mkfat
+            fimg = Path(tmp) / "uas-fat.img"
+            fimg.write_bytes(mkfat.make({"HELLO.TXT": b"hello-from-stick"}, fat=16, sectors=16384, label="UASSTICK"))
+            mimg = Path(tmp) / "ntos-uasmedia.img"
+            with_cmdline(IMG, "console=1 disktest=usbmedia", mimg)
+            text, err = boot("bios-hdd", mimg, 2, a.timeout or 120, tmp, lambda t: "usbmedia ok 1" in t or "PANIC" in t or "usbmedia FAIL" in t, a.verbose, "uas-media",
+                             extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={fimg},snapshot=on",
+                                    "-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])
+            need = [("on UAS (bulk streams)", "the disk runs on UAS"), ("usbmedia ok 1 'hello-from-stick'", "FAT16 volume mounted at /usb, HELLO.TXT read over UAS")]
+            missing = [w for s, w in need if s not in text]
+            report("uas mount + read", not missing and "PANIC" not in text, "FAT16 stick on UAS (bulk streams): mounted at /usb, HELLO.TXT read" if not missing else "missing: " + ", ".join(missing), text, err)
+            scratch = Path(tmp) / "uas-bench.img"
+            with scratch.open("wb") as fh:
+                fh.truncate(256 << 20)
+            speeds = {}
+            for tag, devs in (("bot", ["-device", "usb-storage,bus=sx.0,drive=sc"]),
+                              ("uas", ["-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])):
+                bimg = Path(tmp) / f"ntos-uasbench-{tag}.img"
+                with_cmdline(IMG, "disktest=blkbench benchdev=usb0 benchmb=" + os.environ.get("BENCHMB", "64"), bimg)
+                text, err = boot("bios-hdd", bimg, 2, a.timeout or 180, tmp, lambda t: "NTOS: blkbench ok" in t or "NTOS: blkbench FAIL" in t or "PANIC" in t, a.verbose, f"uasbench-{tag}",
+                                 extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={scratch},snapshot=on"] + devs)
+                m = re.search(r"NTOS: blkbench \S+ read (\d+) MiB in (\d+) ms = (\d+) MiB/s", text)
+                is_uas = "on UAS (bulk streams)" in text
+                miss = [w for s, w in (("verify ok", "write/read-back verify"), ("NTOS: blkbench ok", "bench finished")) if s not in text]
+                if is_uas != (tag == "uas"): miss.append("UAS in use" if tag == "uas" else "bulk-only in use")
+                if not m: miss.append("no throughput line")
+                else: speeds[tag] = int(m.group(3))
+                report(f"uas bench {tag}", not miss and "PANIC" not in text, (f"{m.group(1)} MiB in {m.group(2)} ms = {m.group(3)} MiB/s" if m else "") + (" missing: " + ", ".join(miss) if miss else ""), text, err)
+            if len(speeds) == 2:
+                print(f"      UAS vs BOT read speed: BOT {speeds['bot']} MiB/s, UAS {speeds['uas']} MiB/s")
         if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
             scratch = Path(tmp) / "sd.img"
             scratch.write_bytes(bytes(16 * 1024 * 1024))

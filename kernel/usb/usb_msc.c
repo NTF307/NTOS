@@ -102,6 +102,8 @@ struct msc {
     uint8_t      maxlun;
     uint8_t      qflags;                /* Q_* */
     uint8_t      ejected;               /* bit per LUN: ejected from the desktop, stays unmounted until re-plug (or the card is pulled) */
+    uint8_t      uas;                   /* 1: alternate setting 1 (UAS, bulk streams), else Bulk-Only; in/out are then the data pipes */
+    struct { struct usb_pipe *p[4]; struct { volatile int done; int status; uint32_t len; } w[4]; } u;   /* UAS: command, status, data-in, data-out */
 };
 static struct msc msc_pool[MSC_MAX];
 static struct mutex pool_mx = MUTEX_INIT;      /* slot allocation / release, and the media poller walking the pool */
@@ -138,7 +140,7 @@ static int msc_bulk(struct msc *m, int out, paddr_t buf, uint32_t len, uint32_t 
 
 static void msc_reset_recovery(struct msc *m)
 {
-    if (m->gone || panic_mode) return;
+    if (m->gone || panic_mode || m->uas) return;
     usb_control(m->d, 0x21, 0xFF, 0, m->iface, 0, 0);                            /* Bulk-Only Mass Storage Reset */
     usb_pipe_reset(m->in);
     usb_control(m->d, 0x02, 1, 0, m->in->ep.addr, 0, 0);
@@ -148,8 +150,10 @@ static void msc_reset_recovery(struct msc *m)
 
 /* One SCSI command. data points into the DMA buffer at MSC_DATA_OFF (dir_in: device -> host). Returns 0 = good, 1 = command
  * failed (CHECK CONDITION: ask for sense), <0 = transport error. */
+static int uas_cmd(struct msc *m, int lun, const uint8_t *cdb, uint8_t cdblen, int dir_in, uint32_t len, uint32_t *got);
 static int msc_cmd(struct msc *m, int lun, const uint8_t *cdb, uint8_t cdblen, int dir_in, uint32_t len, uint32_t *got)
 {
+    if (m->uas) return uas_cmd(m, lun, cdb, cdblen, dir_in, len, got);
     uint8_t *cbw = m->buf, *csw = m->buf + 64;
     uint32_t n = 0;
     memset(cbw, 0, 31);
@@ -261,7 +265,7 @@ static int msc_rw(struct blkdev *b, uint64_t lba, uint32_t n, void *buf, int wri
 static int msc_panic_prep(struct blkdev *b)
 {
     struct msc_lun *lu = b->drv;
-    if (lu->m->gone || lu->absent || !lu->m->buf) return -1;
+    if (lu->m->gone || lu->absent || !lu->m->buf || lu->m->uas) return -1;        /* UAS: no polled panic path */
     panic_mode = 1;
     return 0;
 }
@@ -281,10 +285,150 @@ static int msc_flush(struct blkdev *b)
     return r < 0 ? -1 : 0;
 }
 
+
+/* ---- USB Attached SCSI (UAS) -------------------------------------------------------------------------------------------
+ * Alternate setting 1 of the storage interface (class 08, subclass 06, protocol 62): four bulk pipes instead of two. Commands go out on the command pipe as 32-byte
+ * Command IUs; the status IU (and Read/Write Ready IUs) come back on the status pipe, and data moves on the data pipes. The status and data pipes use bulk
+ * streams: the stream id is the command's tag, so the device can answer each command on its own stream. One command at a time here (the I/O path is serialised),
+ * tags cycle 1..3. If the controller or the device has no streams, the device stays on alternate setting 0 (BOT, above): nothing is lost but speed. */
+#define UAS_IU_COMMAND 0x01
+#define UAS_IU_STATUS  0x03
+#define UAS_IU_READY_R 0x06
+#define UAS_IU_READY_W 0x07
+enum { UW_CMD, UW_STAT, UW_DIN, UW_DOUT };
+
+static void uas_done(struct usb_pipe *p, int status, uint32_t len)
+{
+    struct msc *m = p->ctx;
+    int i = p == m->u.p[UW_CMD] ? UW_CMD : p == m->u.p[UW_STAT] ? UW_STAT : p == m->u.p[UW_DIN] ? UW_DIN : UW_DOUT;
+    m->u.w[i].status = status;
+    m->u.w[i].len = len;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    m->u.w[i].done = 1;
+}
+
+/* Waits (polling the controller) until pipe i completed; 0 = done, -1 = timeout, -2 = device gone */
+static int uas_wait(struct msc *m, int i, uint32_t timeout_ms)
+{
+    struct usb_dev *d = m->d;
+    uint64_t t0 = time_ms();
+    for (;;) {
+        d->hc->ops->poll(d->hc);
+        if (m->u.w[i].done) return 0;
+        if (d->gone || m->gone) return -2;
+        uint64_t dt = time_ms() - t0;
+        if (dt > timeout_ms) return -1;
+        if (dt < 3) udelay(30); else sleep_ms(1);
+    }
+}
+
+static void uas_recover(struct msc *m)                                          /* after a timeout or an error: empty every pipe, drop whatever was queued */
+{
+    if (m->gone) return;
+    for (int i = 0; i < 4; i++) {
+        usb_pipe_reset(m->u.p[i]);
+        usb_control(m->d, 0x02, 1, 0, m->u.p[i]->ep.addr, 0, 0);
+    }
+}
+
+static int uas_cmd(struct msc *m, int lun, const uint8_t *cdb, uint8_t cdblen, int dir_in, uint32_t len, uint32_t *got)
+{
+    struct usb_dev *d = m->d;
+    uint8_t *iu = m->buf, *st = m->buf + 64;
+    if (cdblen > 16) return -1;
+    __atomic_fetch_add(&d->busy, 1, __ATOMIC_SEQ_CST);
+    int rc = -1;
+    uint32_t tag = 1 + (m->tag++ % 3);
+    int di = dir_in ? UW_DIN : UW_DOUT;
+    for (int i = 0; i < 4; i++) m->u.w[i].done = 0;
+    memset(iu, 0, 32);
+    iu[0] = UAS_IU_COMMAND;
+    iu[2] = (uint8_t)(tag >> 8); iu[3] = (uint8_t)tag;
+    iu[9] = (uint8_t)lun;                                                          /* single-level LUN: byte 1 of the 8 */
+    memcpy(iu + 16, cdb, cdblen);
+    memset(st, 0, 64);
+    if (usb_submit_stream(m->u.p[UW_STAT], tag, m->buf_phys + 64, 64) < 0) goto out;      /* the status first, like the device may answer at once */
+    if (usb_submit(m->u.p[UW_CMD], m->buf_phys, 32) < 0) goto out;
+    if (len && usb_submit_stream(m->u.p[di], tag, m->buf_phys + MSC_DATA_OFF, len) < 0) goto out;
+    int r;
+    for (;;) {                                                                     /* the status IU; Read/Write Ready IUs on the way are only flow control */
+        r = uas_wait(m, UW_STAT, 8000);
+        if (r) { if (r == -1) { kprintf("NTOS: usb storage: UAS command %02x timed out\n", cdb[0]); uas_recover(m); } rc = r == -2 ? -2 : -1; goto out; }
+        if (m->u.w[UW_STAT].status != USB_OK) { uas_recover(m); goto out; }
+        uint8_t id = st[0];
+        uint32_t rtag = (uint32_t)st[2] << 8 | st[3];
+        if (rtag != tag) { uas_recover(m); goto out; }
+        if (id == UAS_IU_READY_R || id == UAS_IU_READY_W) {
+            m->u.w[UW_STAT].done = 0;
+            if (usb_submit_stream(m->u.p[UW_STAT], tag, m->buf_phys + 64, 64) < 0) goto out;
+            continue;
+        }
+        if (id != UAS_IU_STATUS) { uas_recover(m); goto out; }
+        break;
+    }
+    uint8_t status = st[6];
+    uint32_t n = 0;
+    if (len) {                                                                     /* the data stage has completed or never started (error status) */
+        r = uas_wait(m, di, status ? 100 : 8000);
+        if (r == 0) n = m->u.w[di].status == USB_OK ? m->u.w[di].len : 0;
+        else if (r == -2) { rc = -2; goto out; }
+        else if (status == 0) { kprintf("NTOS: usb storage: UAS data stage timed out\n"); uas_recover(m); goto out; }
+        else uas_recover(m);                                                       /* error status and no data: drop the queued data TRB */
+    }
+    if (got) *got = n;
+    rc = status == 0 ? 0 : 1;
+out:
+    __atomic_fetch_sub(&d->busy, 1, __ATOMIC_SEQ_CST);
+    return rc;
+}
+
+/* Opens the four UAS pipes of interface alt (streams on the status and data pipes) and, when `select`, switches interface `num` to alternate setting 1.
+ * 0 = on UAS (m->u filled, m->in/out set), <0 = not possible (nothing left open). */
+static int uas_open(struct usb_dev *d, const struct usb_iface *alt_ifc, uint8_t num, struct msc *m, int select)
+{
+    const struct usb_iface alt = *alt_ifc;
+    struct usb_ep ep[4];
+    int have = 0;
+    for (int n = 0; n < 8; n++) {
+        struct usb_ep e;
+        if (usb_find_ep(&alt, -1, USB_EP_BULK, n, &e)) break;
+        if (e.pipe_id >= 1 && e.pipe_id <= 4 && !(have & (1 << e.pipe_id))) { ep[e.pipe_id - 1] = e; have |= 1 << e.pipe_id; }
+    }
+    if (have != 0x1E) return -1;
+    const char *why = 0;
+    for (int i = 1; i < 4 && !why; i++) if (ep[i].maxstreams < 2) why = "the device offers fewer than 4 streams";
+    if (why) { kprintf("NTOS: usb storage: %04x:%04x speaks UAS but %s\n", d->vid, d->pid, why); return -1; }
+    for (int i = 0; i < 4; i++) {
+        m->u.p[i] = usb_pipe_open(d, &ep[i], uas_done, m);
+        if (!m->u.p[i]) why = "no pipe";
+        else if (i && usb_pipe_streams(m->u.p[i], 4)) why = "the controller has no bulk streams";
+        if (why) break;
+    }
+    if (!why && select && usb_set_interface(d, num, 1) < 0) why = "SET_INTERFACE failed";
+    if (why) {
+        kprintf("NTOS: usb storage: %04x:%04x speaks UAS but %s\n", d->vid, d->pid, why);
+        for (int i = 0; i < 4; i++) if (m->u.p[i]) { usb_pipe_close(m->u.p[i]); m->u.p[i] = 0; }
+        return -1;
+    }
+    m->uas = 1;
+    m->in = m->u.p[UW_DIN]; m->out = m->u.p[UW_DOUT];
+    return 0;
+}
+
+/* A device with a Bulk-Only alternate setting 0 and a UAS alternate setting 1: use UAS when possible. */
+static int uas_try(struct usb_dev *d, const struct usb_iface *ifc, struct msc *m)
+{
+    struct usb_iface alt;
+    if (cmdline_has("nouas")) return -1;
+    if (usb_find_alt(d, ifc->num, 1, &alt) || alt.cls != 8 || alt.sub != 6 || alt.proto != 0x62) return -1;
+    return uas_open(d, &alt, ifc->num, m, 1);
+}
+
 static int msc_probe(struct usb_dev *d, const struct usb_iface *ifc, void **priv)
 {
     struct usb_ep ein, eout;
-    if (usb_find_ep(ifc, 1, USB_EP_BULK, 0, &ein) || usb_find_ep(ifc, 0, USB_EP_BULK, 0, &eout)) return -1;
+    int uas_only = ifc->proto == 0x62;                                           /* alternate setting 0 is UAS itself (no Bulk-Only fallback exists) */
+    if (uas_only ? cmdline_has("nouas") : (usb_find_ep(ifc, 1, USB_EP_BULK, 0, &ein) || usb_find_ep(ifc, 0, USB_EP_BULK, 0, &eout))) return -1;
     struct msc *m = 0;
     mutex_lock(&pool_mx);
     for (int i = 0; i < MSC_MAX && !m; i++)
@@ -298,8 +442,18 @@ static int msc_probe(struct usb_dev *d, const struct usb_iface *ifc, void **priv
     m->maxlun = q.luns ? (uint8_t)(q.luns - 1) : 0;                              /* start(): forced LUN count */
     if (q.flags || q.luns) kprintf("NTOS: usb storage: %04x:%04x quirks: luns=%u flags=%x\n", d->vid, d->pid, q.luns, q.flags);
     m->buf = dma_alloc(65536, 65536, &m->buf_phys);
-    m->in = usb_pipe_open(d, &ein, 0, m);
-    m->out = usb_pipe_open(d, &eout, 0, m);
+    if (uas_only) {
+        if (!m->buf || uas_open(d, ifc, ifc->num, m, 0)) {                       /* UAS-only device without streams: nothing to fall back to */
+            if (m->buf) dma_free(m->buf, 65536);
+            m->buf = 0; m->used = 0;
+            return -1;
+        }
+        kprintf("NTOS: usb storage: %04x:%04x on UAS (bulk streams)\n", d->vid, d->pid);
+    } else if (m->buf && uas_try(d, ifc, m) == 0) kprintf("NTOS: usb storage: %04x:%04x on UAS (bulk streams)\n", d->vid, d->pid);
+    else {
+        m->in = usb_pipe_open(d, &ein, 0, m);
+        m->out = usb_pipe_open(d, &eout, 0, m);
+    }
     *priv = m;
     return 0;                                      /* a failed allocation is noticed in start(); disconnect() cleans up either way */
 }
@@ -500,7 +654,7 @@ static void msc_start(struct usb_dev *d, const struct usb_iface *ifc, void *priv
     (void)ifc;
     if (!m->buf || !m->in || !m->out) return;
     uint8_t maxlun = m->maxlun;                                                  /* forced by a quirk, else 0 */
-    if (!maxlun && !(m->qflags & Q_NO_MAXLUN)) {
+    if (!maxlun && !m->uas && !(m->qflags & Q_NO_MAXLUN)) {                       /* (GET MAX LUN is a Bulk-Only request) */
         if (usb_control(d, 0xA1, 0xFE, 0, m->iface, &maxlun, 1) < 0) maxlun = 0;
         if (maxlun >= MSC_LUNS) maxlun = MSC_LUNS - 1;
     }
@@ -540,9 +694,14 @@ static void msc_disconnect(struct usb_dev *d, void *priv)
     mutex_unlock(&pool_mx);
 }
 
+static const struct usb_driver uas_driver = {
+    .name = "uas", .match = USB_M_CLASS | USB_M_SUB | USB_M_PROTO, .cls = 8, .sub = 6, .proto = 0x62,
+    .probe = msc_probe, .start = msc_start, .disconnect = msc_disconnect,
+};
+
 static const struct usb_driver msc_driver = {
     .name = "msc", .match = USB_M_CLASS | USB_M_SUB | USB_M_PROTO, .cls = 8, .sub = 6, .proto = 0x50,
     .probe = msc_probe, .start = msc_start, .disconnect = msc_disconnect,
 };
 
-void usb_msc_register(void) { usb_register(&msc_driver); }
+void usb_msc_register(void) { usb_register(&msc_driver); usb_register(&uas_driver); }

@@ -1060,10 +1060,17 @@ static void blkbench_thread(void *arg)
 {
     (void)arg;
     const char *want = cmdline_get("benchdev");
+    size_t wlen = 0;
+    while (want && want[wlen] && want[wlen] != ' ') wlen++;                  /* the value ends at a space (cmdline_get points into the whole line) */
     struct blkdev *b = 0;
-    for (int i = 0; i < blk_count(); i++) {
-        struct blkdev *x = blk_get(i);
-        if (x && (want ? !strncmp(x->name, want, strlen(want)) && strlen(x->name) == strlen(want) : (!strncmp(x->name, "vblk", 4) || !strncmp(x->name, "nvme", 4)))) b = x;
+    uint64_t tw = time_ms();
+    for (;;) {                                                                  /* a named USB disk may still be probing: wait up to 8 s */
+        for (int i = 0; i < blk_count(); i++) {
+            struct blkdev *x = blk_get(i);
+            if (x && (want ? !strncmp(x->name, want, wlen) && strlen(x->name) == wlen : (!strncmp(x->name, "vblk", 4) || !strncmp(x->name, "nvme", 4)))) b = x;
+        }
+        if (b || !want || time_ms() - tw > 8000) break;
+        sleep_ms(50);
     }
     if (!b || b->ro) { kprintf("NTOS: blkbench FAIL no writable scratch disk\n"); return; }
     uint8_t *w = kmalloc(1100 * 512), *r = kmalloc(1100 * 512), *e = kmalloc(1100 * 512);

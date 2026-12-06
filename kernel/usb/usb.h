@@ -30,6 +30,8 @@ struct usb_ep {
     uint8_t  interval;            /* bInterval as in the descriptor */
     uint8_t  burst;               /* extra transactions per microframe (bits 12:11 of wMaxPacketSize) */
     uint16_t maxpkt;              /* bits 10:0 */
+    uint8_t  maxstreams;          /* SuperSpeed companion bmAttributes[4:0] of a bulk endpoint: it supports 2^n streams (0 = none) */
+    uint8_t  pipe_id;             /* UAS pipe usage descriptor (0x24) that follows the endpoint: 1 command, 2 status, 3 data-in, 4 data-out; 0 = none */
 };
 
 /* One interface (alternate setting 0) of the active configuration; d points into the configuration descriptor copy. */
@@ -52,6 +54,8 @@ struct usb_pipe {
     volatile int sync_done;
     uint8_t  cc;                  /* controller completion code of the last transfer (diagnostics) */
     uint8_t  defer_kick;          /* isochronous: queue without telling the controller (usb_pipe_kick follows once the ring is full) */
+    uint8_t  nstreams;            /* bulk streams enabled by usb_pipe_streams(): stream ids 1 .. nstreams-1 are usable (0 = plain pipe) */
+    uint8_t  last_stream;         /* stream id of the transfer that completed last (set by the controller before done() runs) */
 };
 
 struct usb_hc;
@@ -74,6 +78,10 @@ struct usb_hc_ops {
     void (*kick)(struct usb_pipe *p);
     /* drop the endpoint from the controller and free its ring */
     void (*pipe_close)(struct usb_pipe *p);
+    /* bulk streams (optional): enable n streams (n = 4) on a pipe opened but not yet committed; 0 = ok. NULL / nonzero: no streams (BOT fallback) */
+    int (*pipe_streams)(struct usb_pipe *p, uint32_t n);
+    /* queue one bulk transfer on stream `id` (1 .. nstreams-1) of a pipe with streams */
+    int (*submit_stream)(struct usb_pipe *p, uint32_t id, paddr_t phys, uint32_t len);
 };
 
 struct usb_hc {
@@ -126,6 +134,9 @@ int  usb_find_alt(const struct usb_dev *d, uint8_t num, uint8_t alt, struct usb_
  * -2 device gone, -3 stalled (endpoint reset and halt cleared). */
 int  usb_bulk(struct usb_pipe *p, paddr_t phys, uint32_t len, uint32_t *actual, uint32_t timeout_ms);
 void usb_pipe_reset(struct usb_pipe *p);
+/* Bulk streams: 0 = enabled on the not yet committed pipe (nstreams = n), nonzero = the controller or the endpoint cannot */
+int  usb_pipe_streams(struct usb_pipe *p, uint32_t n);
+int  usb_submit_stream(struct usb_pipe *p, uint32_t id, paddr_t phys, uint32_t len);
 /* nth endpoint of the interface matching direction (1 in, 0 out, -1 any) and type (0 = any); 0 on success */
 int  usb_find_ep(const struct usb_iface *ifc, int dir_in, int type, int n, struct usb_ep *out);
 /* first class/vendor descriptor of the given type inside the interface (e.g. 0x21 = HID), or NULL */
