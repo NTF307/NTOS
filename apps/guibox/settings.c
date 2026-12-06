@@ -1623,6 +1623,31 @@ static void storage_line(struct app *a, char *line, size_t n)    /* where settin
     } else app_cat(line, n, s->ps.state == 3 ? "Saving settings failed: the boot disk reported an error."
                                              : "Settings are kept in RAM only: no boot disk was found.");
 }
+static int store_candidate(struct app *a, char *mount, size_t n)   /* started from a CD: a USB stick that could keep the settings */
+{
+    struct st *s = ST(a);
+    if (!s->ps_ok || s->ps.state != 2 || strncmp(s->ps.dev, "cdb", 3) || !a->env->media_store || !a->env->media_flags) return 0;
+    for (int i = 0; i < s->ndrv; i++) {
+        if (strncmp(s->drv[i].path, "/usb", 4)) continue;
+        int fl = a->env->media_flags(a->env->ctx, s->drv[i].path);
+        if (fl >= 0 && (fl & NTOS_MEDIA_CAN_STORE)) { app_copy(mount, n, s->drv[i].path); return 1; }
+    }
+    return 0;
+}
+
+static void use_stick(struct app *a)
+{
+    char m[16];
+    if (!store_candidate(a, m, sizeof m)) return;
+    int r = a->env->media_store(a->env->ctx, m);
+    if (r == -NTOS_EBUSY) app_msgbox(a, 0, "Use USB stick", "A file on the stick is open. Close it, then try again.", "OK", 0, 0);
+    else if (r == -NTOS_EPERM) app_msgbox(a, 0, "Use USB stick", "The stick is write protected.", "OK", 0, 0);
+    else if (r < 0) app_msgbox(a, 0, "Use USB stick", "Could not use this stick for settings.", "OK", 0, 0);
+    else if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: the USB stick keeps the settings now");
+    persist_load(a);
+    app_invalidate(a);
+}
+
 int settings_storage_line(struct app *a, char *line, size_t n) { if (!ST(a)->ps_ok) return -1; storage_line(a, line, n); return 0; }   /* tests */
 
 static void home_status(struct app *a, char *line, size_t n)       /* the text next to "Save my files" */
@@ -1726,6 +1751,11 @@ static void paint_storage(struct app *a, struct ntos_gc *gc, const struct ntos_t
             else note(gc, th, tx, rr.y + rr.h / 2 - ntos_font_line(f), tw, line);
         }
         if (s->ps.state == 1) { struct ntos_rect sb = ssave_rect(a); app_button(a, gc, th, &sb, "Save now", 0); }
+        char um[16];
+        if (store_candidate(a, um, sizeof um)) {                     /* started from a CD, a stick is in: offer it */
+            struct ntos_rect sb = ssave_rect(a), ub = ntos_rect_make(sb.x + sb.w - 200, sb.y, 200, sb.h);
+            app_button(a, gc, th, &ub, "Use USB stick for settings", NTOS_UI_DEFAULT);
+        }
     }
 }
 
@@ -1987,6 +2017,9 @@ static int event(struct app *a, const struct ntos_event *e)
             if (s->ps_ok && s->ps.state == 1 && ntos_rect_contains(&sb, e->x, e->y) && a->env->sync) {
                 a->env->sync(a->env->ctx); persist_load(a); app_invalidate(a); return 1;
             }
+            char um[16];
+            struct ntos_rect ub = ntos_rect_make(sb.x + sb.w - 200, sb.y, 200, sb.h);
+            if (ntos_rect_contains(&ub, e->x, e->y) && store_candidate(a, um, sizeof um)) { use_stick(a); return 1; }
         }
         if (s->page == P_APPEARANCE)
         {

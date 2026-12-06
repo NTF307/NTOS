@@ -59,7 +59,8 @@ struct hostwm {
     char media_text[80], media_path[24], opened_path[64];    /* fake media toast text; the folder a toast click opened */
     uint32_t media_id;
     char ejected[24];                                 /* last media_eject mount */
-    int eject_rc, boot_removable, boot_busy, eject_cancels;          /* media_eject result to fake; /disk is a removable NTOS disk; its eject runs */
+    int eject_rc, boot_removable, boot_busy, eject_cancels;
+    int cd_boot, store_rc; char stored[24];           /* started from a CD: /usb* sticks can store settings; last media_store mount */          /* media_eject result to fake; /disk is a removable NTOS disk; its eject runs */
     struct ntos_rect shot_area;                       /* last screenshot: 0 x 0 = whole screen */
     struct fakeapp apps[HOSTWM_MAX_APPS];
     int napps;

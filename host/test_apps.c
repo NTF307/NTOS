@@ -2362,6 +2362,29 @@ static void test_home_settings(void)
     H.now_ms += 1500; hostwm_settle(&H);
     CHECK(settings_storage_line(a, sl, sizeof sl) == 0 && strstr(sl, "From a CD") && strstr(sl, "NTOSCFG.TXT"));
     shot("settings_storage_cd");
+    /* started from a CD with a USB stick in: "Use USB stick for settings" (SYS_MEDIA_STORE), then settings are saved there */
+    {
+        H.fs.mkdir(H.fs.ctx, "/usb");
+        CHECK(hostfs_add_disk("usb", "/usb", 8u << 20) == 0);
+        H.cd_boot = 1; H.stored[0] = 0;
+        H.now_ms += 1500; hostwm_settle(&H);
+        int mw = a->content.w - 184 - 40, w = mw > 560 ? 560 : mw;                       /* main_rect / ssave_rect */
+        int bx = m.x + w - 100, by = m.y + m.h - 84 + 16;
+        H.store_rc = -NTOS_EBUSY;
+        hostwm_app_click(&H, a, bx, by, NTOS_BTN_LEFT); hostwm_settle(&H);
+        CHECK(!strcmp(H.stored, "/usb") && a->nov == 1);                                  /* "a file on the stick is open" */
+        shot("settings_storage_stick_busy");
+        hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+        H.store_rc = 0; H.stored[0] = 0;
+        shot("settings_storage_stick");
+        hostwm_app_click(&H, a, bx, by, NTOS_BTN_LEFT); hostwm_settle(&H);
+        CHECK(!strcmp(H.stored, "/usb") && a->nov == 0 && !H.cd_boot);
+        CHECK(settings_storage_line(a, sl, sizeof sl) == 0 && strstr(sl, "on the USB stick usb0"));
+        H.stored[0] = 0;
+        hostwm_app_click(&H, a, bx, by, NTOS_BTN_LEFT); hostwm_settle(&H);                /* no button any more: nothing happens */
+        CHECK(H.stored[0] == 0);
+        hostfs_remove_disk("/usb");
+    }
     H.persist.state = 1; strcpy(H.persist.dev, "fd0");
 }
 

@@ -145,8 +145,9 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   BIOS floppy emulation + UEFI entry sharing one image; booted from it, settings are read-only and the disc cannot be
   ejected) and a toast when the eject button is refused (ntos-51, ntos-f1). **done** hybrid ISO (dd/Rufus DD mode to a USB
   stick boots on BIOS and UEFI) and settings on a USB stick with NTOSCFG.TXT when booted from CD; Settings > Storage says
-  where they go (ntos-51, ntos-f1). **doing** "Use this stick for settings" button (SYS_MEDIA_STORE) and keeping RAM
-  changes in /config/ram-backup when a stick takes over (ntos-51). **idea** GPT hybrid. **done** PANIC.LOG always contiguous (fat_reserve_contig skips FAT12 straddlers; ntos-51).
+  where they go (ntos-51, ntos-f1). **done** "Use USB stick for settings" in Settings > Storage and the shell `usestick MOUNT`
+  (SYS_MEDIA_STORE); changes made before the stick took over are kept in /config/ram-backup (ntos-51, ntos-f1).
+  **idea** several backup generations or "restore from backup" in Settings. **idea** GPT hybrid. **done** PANIC.LOG always contiguous (fat_reserve_contig skips FAT12 straddlers; ntos-51).
   **idea** reserve + first allocation under one lock (a boot-time save cannot take the run). **idea** boot from a USB CD drive; audio/blank
   discs in the media table. **done** Eject for a CD in Files and the shell `eject MOUNT` command
   (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
