@@ -125,6 +125,11 @@ enum ntos_syscall {
     SYS_INPUT_IDLE    = 0x4C,  /* (int keep_awake) -> ms since the last keyboard or mouse event from any device (or since
                                   boot). keep_awake 1 counts as input now: a video player calls it while playing so the
                                   screen does not lock. The desktop locks after the time set in Settings > Lock screen */
+    SYS_KLOG_READ     = 0x4E,  /* (void *buf, size_t len, uint64 offset) -> bytes copied: the kernel log (what the serial port shows;
+                                  dmesg). `offset` counts bytes from the first one printed at boot; the ring keeps the last
+                                  NTOS_KLOG_SIZE, an offset older than that starts at the oldest byte kept. len 0 (buf may be NULL):
+                                  returns the total number of bytes written since boot, so a reader computes where the ring starts
+                                  (total - NTOS_KLOG_SIZE, or 0) and loops until the total it first saw. Anyone may call it */
     SYS_MEDIA_STORE   = 0x4D,  /* (const char *mount, e.g. "/usb") -> 0: NTOS runs from a CD and `mount` is a writable FAT stick without NTOSCFG.TXT: writes NTOSCFG.TXT to it and makes it the NTOS disk (/disk, the settings store: /config is loaded from it and saved to it). -ENOENT: not a listed, mounted medium; -EINVAL: NTOS did not start from a CD, or the medium is the NTOS disk already; -EPERM: write protected; -EBUSY: a file on it is open. The entry then has NTOS_MEDIA_BOOT and mount "/disk"; the INSERTED event is not repeated. */
 
     /* GUI: 0x60 (see gfx.h) */
@@ -209,6 +214,8 @@ struct ntos_audio_status {
 #define NTOS_POWER_RESTART 1
 
 #define NTOS_KBD_LAYOUT_MAX 16   /* SYS_KBD_LAYOUT name buffer, NUL included */
+
+#define NTOS_KLOG_SIZE 262144   /* SYS_KLOG_READ: bytes of log the kernel keeps */
 
 /* SYS_OPEN flags */
 #define NTOS_O_READ    0x1
