@@ -63,6 +63,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 36 | feat/apps11 (ntos-f1) + feat/storage8 + feat/storage-panic (ntos-51) | **Hybrid ISO** (dd to a USB stick boots BIOS + UEFI), **settings on a USB stick** when started from a CD, Settings > Storage wording; contiguous PANIC.LOG on FAT12 (decision 75); headers for SYS_MEDIA_STORE | full run before the PANIC.LOG fix: qemutest 227/5 (the 5 = panic dump, the bug that fix is for), usbtest 38/0, vmware 7/0, host 357/0 (apps 1621), browser 1265/0, js 73/0, http 36/0, ntlz 76/0, iso 16/0; after the fix: fat 45/0, qemutest disk/persist/panic/CD/hybrid subset 72/0 | 794,112 |
 | 37 | feat/css2 (ntos-e1) | **CSS gradients** (linear/radial), **inline SVG** (rect, circle, ellipse, line, polyline, polygon, path), aspect-ratio, download names from Content-Disposition | qemutest 234/0 (panic dump green on the fuller image now), usbtest 38/0, vmware 7/0, host 357/0, browser 1298/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 785,408 |
 | 38 | feat/css3 (ntos-e1) | SVG arcs, S/T curves, rotate/matrix, `<use>`, `<text>`; **repeating and conic gradients**; aspect-ratio on img/svg | qemutest 234/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 782,848 |
+| 39 | feat/apps12 (ntos-f1) + feat/storage9 (ntos-51) | **"Use USB stick for settings"** (Settings > Storage, shell `usestick`) when started from a CD, /config/ram-backup; **Settings > Browser** start page; **mouse side buttons** reach apps (back/forward); `eject` shell command | qemutest 235/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1643), browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 779,776 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -321,6 +322,13 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     boots: PANIC.LOG (64 KiB, made at boot) must be contiguous, and FAT12 skips about 1 cluster in 341 (decision 65),
     so success depended on where free space happened to start. Pre-allocating PANIC.LOG in the image would cost every
     floppy 64 KiB; instead ntos-51 adds a contiguous-create path with a deterministic test.
+76. **I fixed the side-button drop myself (kernel/gfxsrv.c, gui/wm/wm.c), not ntos-51.** Two one-line limits (buttons
+    1-3) stopped buttons 4/5 before any app saw them; e1 found them while writing the side-button test. The change is
+    two comparisons, it rode on my batch 39 (full usbtest ran), and waiting a round-trip would have held browser8.
+77. **Settings > Browser stores the address as typed.** The browser already turns "example.com" into https://example.com/
+    (b_url_from_input), so Settings only rejects spaces, control characters and the four keywords; one parser, not two.
+78. **A .part.url file on a disk is untrusted.** Sticks and floppies can come from elsewhere, so browser8 takes the final
+    download path from the directory entry name, never from the file content (asked of e1 before merging).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -345,8 +353,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/css1 (ntos-e1) | CSS grid, better floats, @media range/height queries | working |
-| feat/storage9 (ntos-51) | "Use this stick for settings" (SYS_MEDIA_STORE), /config/ram-backup | working |
+| feat/storage10 (ntos-51) | PANIC.LOG create under one lock, NVMe 4K blocks | approved, batch 40 |
+| feat/browser7 (ntos-e1) | streaming downloads + resume, start= key, bookmark keys | approved, batch 41 |
+| feat/browser8 (ntos-e1) | Downloads panel, resume across reboots, disk-full + side-button tests | approved, batch 42 |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
