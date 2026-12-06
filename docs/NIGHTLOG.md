@@ -61,6 +61,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 34 | feat/apps10 (ntos-f1) + feat/storage6 (ntos-51) + feat/css1 (ntos-e1) | **Eject a CD** from Files and the shell (`eject MOUNT`), toast when an eject is refused; CD **eject button** + tray lock; **CSS grid**, @media range/height queries | qemutest 223/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1618), browser 1265/0, js 73/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 796,160 |
 | 35 | feat/storage7 (ntos-51) | **Bootable NTOS CD**: `build.py iso` (1,527,808 bytes; BIOS floppy emulation + UEFI entry, one shared image); booted from it settings are read-only and the disc cannot be ejected; eject button refusal posts EJECT_FAILED | qemutest 225/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1265/0, js 73/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 795,648 |
 | 36 | feat/apps11 (ntos-f1) + feat/storage8 + feat/storage-panic (ntos-51) | **Hybrid ISO** (dd to a USB stick boots BIOS + UEFI), **settings on a USB stick** when started from a CD, Settings > Storage wording; contiguous PANIC.LOG on FAT12 (decision 75); headers for SYS_MEDIA_STORE | full run before the PANIC.LOG fix: qemutest 227/5 (the 5 = panic dump, the bug that fix is for), usbtest 38/0, vmware 7/0, host 357/0 (apps 1621), browser 1265/0, js 73/0, http 36/0, ntlz 76/0, iso 16/0; after the fix: fat 45/0, qemutest disk/persist/panic/CD/hybrid subset 72/0 | 794,112 |
+| 37 | feat/css2 (ntos-e1) | **CSS gradients** (linear/radial), **inline SVG** (rect, circle, ellipse, line, polyline, polygon, path), aspect-ratio, download names from Content-Disposition | qemutest 234/0 (panic dump green on the fuller image now), usbtest 38/0, vmware 7/0, host 357/0, browser 1298/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 785,408 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -345,7 +346,6 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 |---|---|---|
 | feat/css1 (ntos-e1) | CSS grid, better floats, @media range/height queries | working |
 | feat/storage9 (ntos-51) | "Use this stick for settings" (SYS_MEDIA_STORE), /config/ram-backup | working |
-| feat/css2 (ntos-e1) | gradients, inline SVG, aspect-ratio, Content-Disposition names | done, waits for the PANIC.LOG fix |
 | feat/css3 (ntos-e1) | SVG arcs/rotate/use/text, repeating gradients, aspect-ratio on img | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
