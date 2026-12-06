@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "host"))
 import toolchain  # noqa: E402
 
 OUT = ROOT / "build" / "host"
@@ -301,7 +302,10 @@ def main():
     check("src and href reflect, relative to the pushState address", "A 3 0 16777217 img src pic.png alt x" in out and logs(out) == ["http://h.test/sub/dir/pic.png x http://h.test/x pic.png"], out)
 
     print(f"js tests: {checks} checks, {fails} failures")
-    return 1 if fails else 0
+    import fuzz_js                                   # the seeded fuzz smoke (host/fuzz_js.py): regression corpus + 120 mutated sessions
+    sys.argv = sys.argv[:1]
+    fz = fuzz_js.main()
+    return 1 if fails or fz else 0
 
 
 if __name__ == "__main__":

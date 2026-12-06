@@ -1,0 +1,29 @@
+e 1 0 html
+e 2 1 head
+e 3 1 body
+e 4 3 div id box class a%20b style color:red
+t 5 4 hello%20world
+e 6 3 ul id list
+e 7 6 li class it
+t 8 7 one
+e 9 6 li class it%20sel
+t 10 9 two
+e 11 3 a id lnk href /x
+t 12 11 go
+e 13 3 form id f action /go
+e 14 13 input id inp type text name q value v
+e 15 13 input id ck type checkbox name c
+e 16 13 select id sel name s
+e 17 16 option value 1
+t 18 17 one
+e 19 3 textarea id ta
+t 20 19 text
+e 21 3 button id btn
+t 22 21 ok
+e 23 3 table id t
+e 24 23 tr
+e 25 24 td
+t 26 25 cell
+e 27 3 img id im src a.png alt x
+x 9 var%20x%20=%201;%20%19%20+%202;
+L
