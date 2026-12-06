@@ -867,6 +867,10 @@ class MockWeb:
                             b"<div style=\"overflow:hidden\"><div class=f></div><div class=c></div><div style=\"clear:both;height:20px;background:rgb(0,160,0)\"></div></div>"
                             b"<div id=m></div></body></html>")
                     return
+                if h.path in ("/tabs1.html", "/tabs2.html"):    # one red page, one blue page (tabs)
+                    col = b"255,0,0" if h.path == "/tabs1.html" else b"0,0,255"
+                    h.reply(b"<html><head><title>" + h.path[1:5].encode() + h.path[5:6].encode() + b"</title></head><body style=\"margin:0\"><div style=\"width:120px;height:60px;background:rgb(" + col + b")\"></div></body></html>")
+                    return
                 if h.path == "/zoom.html":                      # a 100x30 red box and a 60x20 blue box: zoom scales both
                     h.reply(b"<html><body style=\"margin:0\"><div style=\"width:100px;height:30px;background:rgb(255,0,0)\"></div>"
                             b"<div style=\"width:60px;height:20px;background:rgb(0,0,255);overflow:hidden;white-space:nowrap\"><a href=\"/zoomed.html\" style=\"color:rgb(0,0,255)\">WWWWWWWWWWWW</a></div></body></html>")
@@ -1396,7 +1400,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3504,6 +3508,52 @@ def main():
                 finally:
                     tls_state["stop"] = True
                     srv.close()
+
+        if want("browsertabs"):                         # Ctrl+T, typing a second page, Ctrl+Tab back (the first reloads), Ctrl+W
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsertabs.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    names = ("t1", "t2", "t1b", "t2b")
+                    shots = {k: ROOT / "build" / "qemu" / f"browsertabs-{k}-{kind}.ppm" for k in names}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browsertabs-{kind}.log"
+
+                    def drive(m, shots=shots, state=state, mock=mock):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.screendump(shots["t1"])
+                        m.cmd("sendkey ctrl-t", 1.0)
+                        m.type(f"http://10.0.2.2:{mock.port}/tabs2.html")
+                        m.cmd("sendkey ret", 3.0)
+                        m.screendump(shots["t2"])
+                        m.cmd("sendkey ctrl-tab", 3.0)
+                        m.screendump(shots["t1b"])
+                        m.cmd("sendkey ctrl-w", 3.0)
+                        m.screendump(shots["t2b"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browsertabs-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        R = lambda k: find_color(read_ppm(shots[k]), (255, 0, 0), min_run=100)
+                        B = lambda k: find_color(read_ppm(shots[k]), (0, 0, 255), min_run=100)
+                        if not R("t1") or B("t1"): ok, info = False, "the first tab should show only the red page: red %r blue %r" % (R("t1"), B("t1"))
+                        elif not B("t2") or R("t2"): ok, info = False, "Ctrl+T and the typed address should show only the blue page: red %r blue %r" % (R("t2"), B("t2"))
+                        elif not R("t1b") or B("t1b"): ok, info = False, "Ctrl+Tab should bring back the red page: red %r blue %r" % (R("t1b"), B("t1b"))
+                        elif not B("t2b") or R("t2b"): ok, info = False, "Ctrl+W should close the red tab and leave the blue one: red %r blue %r" % (R("t2b"), B("t2b"))
+                        elif mock.hits.count("/tabs1.html") < 2 and kind == "bios-floppy": ok, info = False, "the first tab should be loaded again when switched back to: %r" % mock.hits
+                        elif "NTOS: browser tab new" not in text or "NTOS: browser tab switch" not in text or "NTOS: browser tab closed" not in text: ok, info = False, "tab log markers missing"
+                        else: ok, info = True, "Ctrl+T opened a tab and loaded a second page, Ctrl+Tab went back to the first (reloaded), Ctrl+W closed it"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser tabs {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
 
         if want("browserzoom"):                         # Ctrl+plus / Ctrl+minus / Ctrl+0 scale the page
             mock = MockWeb()

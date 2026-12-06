@@ -22,8 +22,9 @@ static struct ntos_rect r_addr(const struct app *a)
     int x = PAD + 234;
     return ntos_rect_make(x, 6, a->content.w - x - 2 * PAD - 96, BTN_H);          /* leaves room for the Bookmarks button */
 }
-static struct ntos_rect r_find_field(void) { return ntos_rect_make(PAD, TB_H + 5, 240, 28); }
-static struct ntos_rect r_find_btn(int i) { return ntos_rect_make(PAD + 248 + i * 74, TB_H + 5, 68, 28); }
+static int find_y(const struct br *b) { return TB_H + (b->ntabs > 1 ? TAB_H : 0) + 5; }
+static struct ntos_rect r_find_field(const struct br *b) { return ntos_rect_make(PAD, find_y(b), 240, 28); }
+static struct ntos_rect r_find_btn(const struct br *b, int i) { return ntos_rect_make(PAD + 248 + i * 74, find_y(b), 68, 28); }
 static struct ntos_rect r_track(const struct ntos_rect *p) { return ntos_rect_make(p->x + p->w - SB_W, p->y, SB_W, p->h); }
 
 static void thumb(const struct br *b, const struct ntos_rect *tr, int *ty, int *th_h)
@@ -45,7 +46,6 @@ static int zoom_step(int z, int dir)
     for (int i = n - 1; i >= 0; i--) if (zoom_levels[i] < z) return zoom_levels[i];
     return zoom_levels[0];
 }
-static void update_geometry(struct app *a);
 static int zbuf_grow(struct app *a, size_t px)
 {
     struct br *b = B(a);
@@ -79,7 +79,7 @@ static void set_zoom(struct app *a, int z)
     app_invalidate(a);
 }
 
-static void update_geometry(struct app *a)
+void update_geometry(struct app *a)
 {
     struct br *b = B(a);
     struct ntos_rect p = r_vpage(a, b);
@@ -90,7 +90,7 @@ static void update_geometry(struct app *a)
 }
 
 /* ---- history and navigation -------------------------------------------------------------------------------------- */
-static void set_addr_text(struct app *a, const char *s)
+void set_addr_text(struct app *a, const char *s)
 {
     struct br *b = B(a);
     te_set_text(&b->addr, s, strlen(s));
@@ -103,7 +103,7 @@ static void clear_selection(struct br *b)
     memset(&b->find_cur, 0, sizeof b->find_cur);
 }
 
-static void drop_page(struct app *a)
+void drop_page(struct app *a)
 {
     struct br *b = B(a);
     b->in_drag = 0; b->kb_sc = 0;
@@ -632,13 +632,15 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     te_paint(&b->addr, gc, th, b->focus == F_ADDR && !a->nov, a->blink_on);
     ntos_rect_outline(gc, &ra, b->focus == F_ADDR ? th->accent : th->border);
 
+    tab_paint(a, gc, th);
+
     /* find bar */
     if (b->find_open) {
-        struct ntos_rect fr = r_find_field(), fin = ntos_rect_inset(fr, 2);
+        struct ntos_rect fr = r_find_field(b), fin = ntos_rect_inset(fr, 2);
         te_set_view(&b->find, &fin);
         te_paint(&b->find, gc, th, b->focus == F_FIND && !a->nov, a->blink_on);
         ntos_rect_outline(gc, &fr, b->focus == F_FIND ? th->accent : th->border);
-        struct ntos_rect p = r_find_btn(0), n = r_find_btn(1), c = r_find_btn(2);
+        struct ntos_rect p = r_find_btn(b, 0), n = r_find_btn(b, 1), c = r_find_btn(b, 2);
         app_button(a, gc, th, &p, "Prev", 0);
         app_button(a, gc, th, &n, "Next", 0);
         app_button(a, gc, th, &c, "Close", 0);
@@ -903,6 +905,10 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
                 if ((b->js_mask & 1) && br_backend->click && b->down_el) {          /* the page's scripts see the click first */
                     br_backend->click(br_backend->ctx, b->down_el);
                     if (l) { b->pend_link = l; b->pend_at = a->now; }
+                } else if (l && (e->mods & NTOS_MOD_CTRL)) {                        /* Ctrl+click: the link in a new tab */
+                    char lu[URL_MAX];
+                    resolve_link(b, l, lu, sizeof lu);
+                    if (b_url_is_http(lu)) tab_new(a, lu); else follow_link(a, l);
                 } else if (l) follow_link(a, l);
                 if (!l && b->down_sum && br_backend->toggle) { b->sum_id = b->down_sum; br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); }
                 b->down_sum = 0;
@@ -938,7 +944,7 @@ static int event(struct app *a, const struct ntos_event *e)
             return 1;
         }
         if (b->find_open) {
-            struct ntos_rect ff = r_find_field(), p = r_find_btn(0), n = r_find_btn(1), c = r_find_btn(2);
+            struct ntos_rect ff = r_find_field(b), p = r_find_btn(b, 0), n = r_find_btn(b, 1), c = r_find_btn(b, 2);
             if (ntos_rect_contains(&ff, e->x, e->y)) { b->focus = F_FIND; te_event(&b->find, e, a->now); app_invalidate(a); return 1; }
             if (ntos_rect_contains(&p, e->x, e->y)) { find_step(a, 1); return 1; }
             if (ntos_rect_contains(&n, e->x, e->y)) { find_step(a, 0); return 1; }
@@ -962,6 +968,7 @@ static int event(struct app *a, const struct ntos_event *e)
     }
     if (dl_mouse(a, e)) return 1;
     if (bm_mouse(a, e)) return 1;
+    if (tab_mouse(a, e)) return 1;
     if (e->type == NTOS_EV_MOUSE_DOWN && (e->button == NTOS_BTN_BACK || e->button == NTOS_BTN_FORWARD)) {      /* mouse side buttons */
         go_hist(a, e->button == NTOS_BTN_BACK ? -1 : 1);
         return 1;
@@ -995,6 +1002,7 @@ static int event(struct app *a, const struct ntos_event *e)
     /* global shortcuts */
     if (dl_key(a, e)) return 1;
     if (bm_key(a, e)) return 1;
+    if (tab_key(a, e)) return 1;
     if (ctrl && (ch == '+' || ch == '=' || e->key == 0x2E || e->key == 0x57)) { set_zoom(a, zoom_step(zoom_of(b), 1)); return 1; }                                          /* Ctrl+plus */
     if (ctrl && (ch == '-' || ch == '_' || e->key == 0x2D || e->key == 0x56)) { set_zoom(a, zoom_step(zoom_of(b), -1)); return 1; }                                         /* Ctrl+minus */
     if (ctrl && (ch == '0' || e->key == 0x27 || e->key == 0x62)) { set_zoom(a, 100); return 1; }                                                                               /* Ctrl+0 */
@@ -1203,6 +1211,7 @@ static void done(struct app *a)
     if (br_backend) br_backend->cancel(br_backend->ctx);
     drop_page(a);
     if (b->zbuf) { app_free(a, b->zbuf); b->zbuf = 0; b->zcap = 0; }
+    tab_free(a);
     bf_free(a);
     bm_free(a);
     dl_free(a);
