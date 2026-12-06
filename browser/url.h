@@ -22,6 +22,10 @@ int b_url_is_http(const char *url);
 int b_url_is_file(const char *url);
 /* The percent-decoded path of a file: URL (query and fragment dropped). Returns 0, or -1 if it is not a file URL or does not fit. */
 int b_url_file_path(const char *url, char *out, size_t cap);
+/* The file name a download is saved as: filename*= / filename= of the Content-Disposition value `disp` (may be NULL), else the last path segment of
+ * `url`. Sanitised: no path separators (everything up to the last / or \ is dropped), no control bytes, no leading dots, only [A-Za-z0-9._ +()~,@=-]
+ * (anything else becomes '_'), no trailing dots or spaces, at most `max` characters with the extension kept; "download.bin" if nothing is left. */
+void b_download_name(const char *disp, const char *url, char *out, size_t cap);
 /* Host part (without port) copied into out. */
 int b_url_host(const char *url, char *out, size_t cap);
 

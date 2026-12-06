@@ -395,6 +395,11 @@ void test_layout(void)
             CHECK(L->root && sane(L->root, 0));
         }
     }
+    /* ---- aspect-ratio ---- */
+    L = run("<div id=a style='width:160px;aspect-ratio:16/9'></div><div id=b style='width:100px;aspect-ratio:2'></div>"
+            "<div id=c style='height:50px;aspect-ratio:1.5'></div><div id=d style='width:100px;padding:10px;box-sizing:border-box;aspect-ratio:1/1'></div>"
+            "<div id=e style='width:100px;aspect-ratio:1/1;height:20px'></div>", "", 800);
+    CHECK(find(L->root, "a")->h == 90 && find(L->root, "b")->h == 50 && find(L->root, "c")->w == 75 && find(L->root, "d")->h == 100 && find(L->root, "e")->h == 20);
     /* ---- grid: columns from grid-template-columns, gap, spans ---- */
     L = run("<div style='display:grid;grid-template-columns:100px 1fr 1fr;gap:10px;width:430px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
     a = find(L->root, "a"); b = find(L->root, "b");

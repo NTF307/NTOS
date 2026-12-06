@@ -849,6 +849,15 @@ class MockWeb:
                             b"<div style=\"overflow:hidden\"><div class=f></div><div class=c></div><div style=\"clear:both;height:20px;background:rgb(0,160,0)\"></div></div>"
                             b"<div id=m></div></body></html>")
                     return
+                if h.path == "/css2.html":                      # gradients (hard stops = exact colours), inline SVG, aspect-ratio
+                    h.reply(b"<html><head><style>body{margin:0}.r{width:300px;height:30px}</style></head><body>"
+                            b"<div class=r style=\"background:linear-gradient(to right,rgb(255,0,0) 50%,rgb(0,0,255) 50%)\"></div>"
+                            b"<div class=r style=\"background:linear-gradient(90deg,rgb(255,255,0),rgb(0,255,0));height:30px\"></div>"
+                            b"<div style=\"width:100px;height:100px;background:radial-gradient(circle,rgb(0,255,255) 40%,rgb(255,0,255) 40%)\"></div>"
+                            b"<svg width=\"120\" height=\"60\" viewBox=\"0 0 60 30\"><rect x=\"0\" y=\"0\" width=\"30\" height=\"30\" fill=\"rgb(255,128,0)\"/><circle cx=\"45\" cy=\"15\" r=\"12\" fill=\"rgb(0,160,0)\"/></svg>"
+                            b"<div id=ar style=\"width:200px;aspect-ratio:2/1;background:rgb(0,128,255)\"></div>"
+                            b"<div style=\"width:200px;height:10px;background:rgb(128,0,255)\"></div></body></html>")
+                    return
                 if h.path == "/jsnav.html":                     # M4: pushState + history.back() = popstate without a reload (green), then form.submit() leaves for /jsnav2.html
                     h.reply(b"<html><body style=\"margin:0\"><div id=a style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
                             b"<form id=f action=\"/jsnav2.html\" method=get><input name=q value=hi><input type=checkbox name=c checked><select name=s><option value=x><option value=y selected></select></form>"
@@ -1348,7 +1357,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2766,6 +2775,20 @@ def main():
                 if "/sub/dir/pic.png" not in mock.hits: return False, "an image added after pushState should be fetched from /sub/dir/pic.png: %r" % [x for x in mock.hits if "pic" in x]
                 return True, "layout reads (stale first, exact later), document.cookie via the jar with HttpOnly protected, an image after pushState fetched relative to the new URL"
             js_case("browserjsm6", "jsm6.html", None, "NTOS: js m6 done", 60, chk)
+
+        if want("browsercss2"):                        # gradients, inline SVG, aspect-ratio
+            def chk(text, img):
+                F = lambda c, run=40: find_color(img, c, min_run=run)
+                R, B, Cy, Mg, O, Gr, A, P = F((255, 0, 0), 140), F((0, 0, 255), 140), F((0, 255, 255), 40), F((255, 0, 255), 40), F((255, 128, 0), 50), F((0, 160, 0), 12), F((0, 128, 255), 190), F((128, 0, 255), 190)
+                if not (R and B): return False, "linear-gradient(to right, red 50%, blue 50%) should paint a red and a blue half: %r %r" % (R, B)
+                if R[1] != B[1] or B[0] - R[0] < 140 or B[0] - R[0] > 160: return False, "the two halves should sit side by side: red %r blue %r" % (R, B)
+                if not (Cy and Mg): return False, "radial-gradient should paint a cyan centre and a magenta ring: %r %r" % (Cy, Mg)
+                if not O or not Gr: return False, "svg shapes missing: orange rect %r green circle %r" % (O, Gr)
+                if Gr[0] - O[0] < 40: return False, "the svg circle belongs to the right of the rect (viewBox scaled 2x): %r %r" % (O, Gr)
+                if not A or not P: return False, "aspect-ratio boxes missing: %r %r" % (A, P)
+                if P[1] - A[1] != 100: return False, "aspect-ratio: 2/1 with width 200px should be 100px tall: blue at %r, next block at %r" % (A, P)
+                return True, "gradients (linear and radial), inline SVG (rect, circle, viewBox scaling) and aspect-ratio render as expected"
+            js_case("browsercss2", "css2.html", None, "NTOS: browser page ready", 40, chk)
 
         if want("browserjsnav"):                       # M4: FormData/URLSearchParams, pushState and popstate (no reload), form.submit(), location.replace, a script cannot leave the site
             def chk(text, img):
