@@ -64,6 +64,7 @@ struct br {
     int find_open, find_count, find_ver;
     char find_text[128];
     char hover_url[URL_MAX];
+    uint64_t user_ms;                               /* when the user last pressed a key or a mouse button (a script may open a tab only right after) */
     uint64_t last_click_ms; int last_x, last_y;     /* double-click detection on the page */
     int ctx_open, ctx_x, ctx_y, ctx_n, ctx_hover;      /* right-click menu */
     uint8_t ctx_act[4];

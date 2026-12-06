@@ -254,6 +254,9 @@ static void follow_link(struct app *a, const struct b_node *link)
     resolve_link(b, link, u, sizeof u);
     if (!u[0] || (!b_url_is_http(u) && !b_url_is_file(u))) { snprintf(b->status, sizeof b->status, "This link type is not supported"); app_invalidate(a); return; }
     if (b_url_is_file(u) && b->url[0] && !b_url_is_file(b->url)) { snprintf(b->status, sizeof b->status, "Blocked: web pages cannot open local files"); log_msg("NTOS: browser blocked file link"); app_invalidate(a); return; }
+    const char *tg = b_attr(link, "target");
+    if (tg && !b_strneq_ci(tg, "_blank", 7)) tg = 0;
+    if (tg) { tab_new(a, u); return; }                              /* target=_blank: a new tab (the user clicked it) */
     go_url(a, u, 0);
 }
 
@@ -349,6 +352,17 @@ static void js_nav(struct app *a, const struct br_event *ev)
     struct br *b = B(a);
     const char *u = ev->err;
     if (!b->pg || !b->got_first) return;
+    if (ev->kind == BRE_NAV && ev->final == 4) {                        /* window.open(url): a new tab, but only right after a click or key press */
+        if (!b_url_is_http(u) || (b->url[0] && !b_url_is_http(b->url))) { snprintf(b->status, sizeof b->status, "Blocked: a script tried to open a new tab with that address"); log_msg("NTOS: browser popup blocked"); app_invalidate(a); return; }
+        if (!b->user_ms || b->ctx_open || b->ntabs >= BR_MAX_TABS || a->now - b->user_ms > 2000) {
+            snprintf(b->status, sizeof b->status, b->ntabs >= BR_MAX_TABS ? "Blocked: too many tabs" : "Blocked: this page tried to open a new tab without a click");
+            log_msg("NTOS: browser popup blocked");
+            app_invalidate(a);
+            return;
+        }
+        tab_new(a, u);
+        return;
+    }
     if (ev->kind == BRE_NAV && ev->final == 2) { reload(a); return; }
     if (ev->kind == BRE_NAV && ev->final == 3) { int d = atoi(u); if (d) go_hist(a, d); else reload(a); return; }
     if (!b_url_is_http(b->url) || !b_url_is_http(u) || !br_same_origin(u, b->url)) {
@@ -1014,6 +1028,7 @@ static void dialog_done(struct app *a, int id, int result, const char *text) { b
 static int event(struct app *a, const struct ntos_event *e)
 {
     struct br *b = B(a);
+    if (e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_KEY_DOWN) b->user_ms = a->now;
     struct ntos_rect rb = r_back(), rf = r_fwd(), rr = r_reload(), ra = r_addr(a);
 
     if (ctx_mouse(a, e)) return 1;

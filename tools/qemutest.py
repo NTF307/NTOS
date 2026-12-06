@@ -872,7 +872,7 @@ class MockWeb:
                     h.reply(b"<html><head><title>" + h.path[1:5].encode() + h.path[5:6].encode() + b"</title></head><body style=\"margin:0\"><div style=\"width:120px;height:60px;background:rgb(" + col + b")\"></div></body></html>")
                     return
                 if h.path == "/ctx.html":                       # one link for the right-click menu
-                    h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p></body></html>")
+                    h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p><p><a href=\"/tabs1.html\" target=\"_blank\">BLANKLINK</a></p></body></html>")
                     return
                 if h.path == "/sel.html":                       # one word that is an address: double-click, copy, paste it into the address bar
                     h.reply(b"<html><body><p>http://10.0.2.2:" + str(mock.port).encode() + b"/tabs2.html</p></body></html>")
@@ -3563,6 +3563,16 @@ def main():
                         m.click()
                         wait("NTOS: browser page ready", 4)
                         m.screendump(shot.with_name(shot.stem + "-tab.ppm"))
+                        state["tabs"] = count("NTOS: browser tab new")
+                        m.cmd("sendkey ctrl-w", 0.5)                      # back to the first tab (loaded again)
+                        wait("NTOS: browser page ready", 5)
+                        t1 = mock.hits.count("/tabs1.html")
+                        m.move_abs(65, 176)                               # the target=_blank link
+                        time.sleep(0.4)
+                        m.click()
+                        wait("NTOS: browser page ready", 6)
+                        state["blank"] = mock.hits.count("/tabs1.html") - t1
+                        state["tabs2"] = count("NTOS: browser tab new")
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
                                      lambda t: "FAIL" in t or "PANIC" in t or state["done"],
@@ -3573,7 +3583,8 @@ def main():
                         if state.get("menu1", 0) < 1: ok, info = False, "a right-click on the link did not open the menu"
                         elif got < 2: ok, info = False, "Copy link address (pasted) and Open link in new tab should each fetch /tabs2.html: saw %d" % got
                         elif "NTOS: browser tab new" not in text: ok, info = False, "Open link in new tab did not open a tab"
-                        else: ok, info = True, "right-click opened the menu; Copy link address then paste opened /tabs2.html, Open link in new tab opened it in a new tab"
+                        elif state.get("blank", 0) < 1 or state.get("tabs2", 0) <= state.get("tabs", 0): ok, info = False, "a target=_blank link should open its page in a new tab (fetches %r, tabs %r -> %r)" % (state.get("blank"), state.get("tabs"), state.get("tabs2"))
+                        else: ok, info = True, "right-click opened the menu; Copy link address then paste opened /tabs2.html, Open link in new tab opened it in a new tab, a target=_blank link did too"
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser context menu {kind} smp=2", ok, info, text, err)
