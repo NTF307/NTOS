@@ -64,6 +64,11 @@ struct br {
     int find_open, find_count, find_ver;
     char find_text[128];
     char hover_url[URL_MAX];
+    uint64_t last_click_ms; int last_x, last_y;     /* double-click detection on the page */
+    int ctx_open, ctx_x, ctx_y, ctx_n, ctx_hover;      /* right-click menu */
+    uint8_t ctx_act[4];
+    char ctx_url[URL_MAX];
+    struct hs *hs;                          /* history and address suggestions, browser_hist.c */
     struct bm *bm;                          /* bookmarks, browser_bm.c */
     struct dlp *dlp;                        /* the Downloads panel, browser_dl.c */
     struct bf *bf;                          /* live state of the page's form controls */
@@ -111,6 +116,24 @@ static inline void set_scroll(struct br *b, int s)
     int m = max_scroll(b);
     b->scroll = s < 0 ? 0 : s > m ? m : s;
 }
+
+/* history (browser_hist.c) */
+void hs_record(struct app *a, const char *url, const char *title);
+void hs_set_title(struct app *a, const char *url, const char *title);
+void hs_toggle(struct app *a);
+int hs_open(struct app *a);
+void hs_clear(struct app *a);
+int hs_count(struct app *a);
+void hs_free(struct app *a);
+void hs_tick(struct app *a, uint64_t now);
+void hs_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
+int hs_mouse(struct app *a, const struct ntos_event *e);
+int hs_key(struct app *a, const struct ntos_event *e);
+int hs_sug_visible(struct app *a);
+void hs_sug_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
+int hs_sug_mouse(struct app *a, const struct ntos_event *e);
+int hs_sug_key(struct app *a, const struct ntos_event *e);
+int bm_entry(struct app *a, int i, const char **url, const char **title);
 
 /* tabs (browser_tab.c) */
 void tab_new(struct app *a, const char *url);

@@ -137,6 +137,13 @@ int bm_dialog_done(struct app *a, int id, int result, const char *path)
     return 1;
 }
 
+int bm_entry(struct app *a, int i, const char **url, const char **title)
+{
+    struct bm *m = get(a, 1);
+    if (!m || i < 0 || i >= m->n) return 0;
+    *url = m->e[i].url; *title = m->e[i].title;
+    return 1;
+}
 int bm_count(struct app *a) { struct bm *m = get(a, 1); return m ? m->n : 0; }
 int bm_open(struct app *a) { struct bm *m = get(a, 0); return m && m->open; }
 int bm_has(struct app *a) { struct bm *m = get(a, 1); return m && B(a)->url[0] && find(m, B(a)->url) >= 0; }

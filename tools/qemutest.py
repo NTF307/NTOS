@@ -871,6 +871,9 @@ class MockWeb:
                     col = b"255,0,0" if h.path == "/tabs1.html" else b"0,0,255"
                     h.reply(b"<html><head><title>" + h.path[1:5].encode() + h.path[5:6].encode() + b"</title></head><body style=\"margin:0\"><div style=\"width:120px;height:60px;background:rgb(" + col + b")\"></div></body></html>")
                     return
+                if h.path == "/sel.html":                       # one word that is an address: double-click, copy, paste it into the address bar
+                    h.reply(b"<html><body><p>http://10.0.2.2:" + str(mock.port).encode() + b"/tabs2.html</p></body></html>")
+                    return
                 if h.path == "/zoom.html":                      # a 100x30 red box and a 60x20 blue box: zoom scales both
                     h.reply(b"<html><body style=\"margin:0\"><div style=\"width:100px;height:30px;background:rgb(255,0,0)\"></div>"
                             b"<div style=\"width:60px;height:20px;background:rgb(0,0,255);overflow:hidden;white-space:nowrap\"><a href=\"/zoomed.html\" style=\"color:rgb(0,0,255)\">WWWWWWWWWWWW</a></div></body></html>")
@@ -1400,7 +1403,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3508,6 +3511,111 @@ def main():
                 finally:
                     tls_state["stop"] = True
                     srv.close()
+
+        if want("browserhist"):                         # history: suggestions from the saved list, a pick opens it; history=0 reads and keeps nothing
+            mock = MockWeb()
+            try:
+                for variant in ("on", "off"):
+                    hist = f"http://10.0.2.2:{mock.port}/tabs2.html\tZebra page\n".encode()
+                    files = {"CONFIG/history.txt": hist}
+                    if variant == "off": files["CONFIG/browser.conf"] = b"history=0\n"
+                    bimg = Path(tmp) / f"ntos-browserhist-{variant}.img"
+                    with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, files)
+                    for kind in ("bios-floppy", "uefi"):
+                        shot = ROOT / "build" / "qemu" / f"browserhist-{variant}-{kind}.ppm"
+                        state = {"done": False}
+                        logp = Path(tmp) / f"browserhist-{variant}-{kind}.log"
+                        hits0 = mock.hits.count("/tabs2.html")
+
+                        def count(pat):
+                            return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                        def wait(pat, n, secs=45):
+                            end = time.time() + secs
+                            while time.time() < end and count(pat) < n: time.sleep(0.25)
+                            time.sleep(1.0)
+
+                        def drive(m, shot=shot, state=state, variant=variant):
+                            wait("NTOS: browser page ready", 1)
+                            m.cmd("sendkey ctrl-l", 0.3)
+                            m.type("zebra")
+                            time.sleep(0.5)
+                            m.cmd("sendkey down", 0.4)
+                            m.cmd("sendkey ret", 0.5)
+                            if variant == "on":
+                                wait("NTOS: browser page ready", 2)
+                                m.screendump(shot)
+                                m.cmd("sendkey ctrl-h", 1.0)
+                                m.screendump(shot.with_name(shot.stem + "-panel.ppm"))
+                            else:
+                                wait("NTOS: browser navigate", 2)
+                                time.sleep(3.0)
+                            state["done"] = True
+                        text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                         lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserhist-{variant}-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                        ok, info = False, "the test script did not finish"
+                        if state["done"]:
+                            got = mock.hits.count("/tabs2.html") - hits0
+                            rec = len(re.findall("^NTOS: browser history recorded", text, re.M))
+                            if variant == "on":
+                                if got < 1: ok, info = False, "typing 'zebra' and picking the suggestion should open /tabs2.html (the saved entry titled Zebra page)"
+                                elif not find_color(read_ppm(shot), (0, 0, 255), min_run=100): ok, info = False, "the picked page (blue) is not shown"
+                                elif rec < 2: ok, info = False, "visited pages should be recorded (saw %d)" % rec
+                                elif "NTOS: browser history opened" not in text: ok, info = False, "Ctrl+H did not open the history page"
+                                else: ok, info = True, "'zebra' matched the saved entry, Down+Enter opened it, %d pages recorded, Ctrl+H opens the list" % rec
+                            else:
+                                if got: ok, info = False, "history=0: the saved list must not be read for suggestions (/tabs2.html was fetched)"
+                                elif rec: ok, info = False, "history=0: nothing may be recorded (saw %d)" % rec
+                                else: ok, info = True, "history=0: no suggestion from the file, nothing recorded"
+                        if ok and ("FAIL" in text or "PANIC" in text):
+                            ok, info = False, "error line in serial output"
+                        report(f"browser history ({variant}) {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsersel"):                          # double-click selects a word, Ctrl+C copies it: pasted into the address bar it opens the page
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsersel.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/sel.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"browsersel-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browsersel-{kind}.log"
+                    hits0 = mock.hits.count("/tabs2.html")
+
+                    def drive(m, shot=shot, state=state):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.move_abs(110, 135)
+                        time.sleep(0.4)
+                        m.cmd("mouse_button 1", 0.05); m.cmd("mouse_button 0", 0.05)
+                        m.cmd("mouse_button 1", 0.05); m.cmd("mouse_button 0", 0.3)     # a double-click
+                        time.sleep(0.5)
+                        m.screendump(shot)
+                        m.cmd("sendkey ctrl-c", 0.4)
+                        m.cmd("sendkey ctrl-l", 0.4)
+                        m.cmd("sendkey ctrl-v", 0.4)
+                        m.cmd("sendkey ret", 0.5)
+                        end = time.time() + 20
+                        while time.time() < end and len(re.findall("^NTOS: browser page ready", logp.read_text(errors="replace"), re.M)) < 2: time.sleep(0.25)
+                        time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browsersel-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        if "NTOS: browser select word" not in text: ok, info = False, "the double-click did not select a word"
+                        elif mock.hits.count("/tabs2.html") - hits0 < 1: ok, info = False, "the copied word pasted into the address bar should open /tabs2.html"
+                        else: ok, info = True, "double-click selected the address word, Ctrl+C and Ctrl+V into the address bar opened it"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser select word + copy {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
 
         if want("browsertabs"):                         # Ctrl+T, typing a second page, Ctrl+Tab back (the first reloads), Ctrl+W
             mock = MockWeb()
