@@ -288,10 +288,23 @@ static uint32_t fnv(const char *s)
     return h;
 }
 
+/* <link rel="icon"> / "shortcut icon" (not apple-touch or mask icons): the page's favicon, loaded like an image and shown in the tab strip */
+static int link_is_icon(const struct b_node *n)
+{
+    const char *rel = b_attr(n, "rel");
+    char buf[40];
+    size_t k = 0;
+    if (n->tag != B_T_link || !rel || !b_attr(n, "href")) return 0;
+    for (; rel[k] && k + 1 < sizeof buf; k++) buf[k] = (char)b_lower((unsigned char)rel[k]);
+    buf[k] = 0;
+    return strstr(buf, "icon") && !strstr(buf, "apple") && !strstr(buf, "mask");
+}
+
 /* what an element loads: an <img>'s src, or the url of its background-image */
 static const char *img_src(const struct b_node *n)
 {
     if (n->tag == B_T_img) return b_attr(n, "src");
+    if (n->tag == B_T_link) return link_is_icon(n) ? b_attr(n, "href") : 0;
     const struct b_style *s = b_node_style(n);
     return s ? s->bg_image : 0;
 }
@@ -299,10 +312,11 @@ static const char *img_src(const struct b_node *n)
 static void collect_imgs(const struct b_node *root, const struct b_node **out, int *n, int max)
 {
     const struct b_node *c = root;
+    int icons = 0;                                              /* only the first favicon */
     while (c && *n < max) {
         if (c->type == B_NODE_ELEMENT && c->tag != B_T_svg) {
             const char *s = img_src(c);
-            if (s && *s) out[(*n)++] = c;
+            if (s && *s && (c->tag != B_T_link || !icons++)) out[(*n)++] = c;
         }
         if (c->first) { c = c->first; continue; }
         while (c && !c->next) c = c->parent;
@@ -346,12 +360,20 @@ static const struct b_node *find_svg(const struct b_node *n)
     return 0;
 }
 
-static int load_image(struct b_load *ld, struct b_page *pg, const char *url, struct b_pimg *out)
+static int load_image(struct b_load *ld, struct b_page *pg, const char *url, struct b_pimg *out, size_t maxb)
 {
     struct b_resp r;
     char fin[B_URL_MAX], err[96];
-    if (fetch_follow(ld, pg->url, url, MAX_IMG_BYTES, &r, fin, err, sizeof err, 0, 0) < 0) return -1;
+    if (fetch_follow(ld, pg->url, url, maxb, &r, fin, err, sizeof err, 0, 0) < 0) return -1;
     int rc = -1;
+    if (r.status == 200 && r.data && r.len > 22 && !r.data[0] && !r.data[1] && r.data[2] == 1 && !r.data[3]) {      /* an .ico: use its PNG image (the usual favicon) */
+        unsigned cnt = r.data[4] | (unsigned)r.data[5] << 8;
+        for (unsigned i = 0; i < cnt && i < 16 && 6 + 16 * (i + 1) <= r.len; i++) {
+            const uint8_t *e = r.data + 6 + 16 * i;
+            size_t sz = e[8] | (size_t)e[9] << 8 | (size_t)e[10] << 16 | (size_t)e[11] << 24, off = e[12] | (size_t)e[13] << 8 | (size_t)e[14] << 16 | (size_t)e[15] << 24;
+            if (off < r.len && sz <= r.len - off && sz > 8 && r.data[off] == 0x89 && !memcmp(r.data + off + 1, "PNG", 3)) { memmove(r.data, r.data + off, sz); r.len = sz; break; }
+        }
+    }
     struct ntos_image_info info;
     int gw, gh;
     if (r.status == 200 && r.data && looks_svg(r.data, r.len)) {
@@ -447,7 +469,7 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
         int dup = -1;
         for (int k = 0; k < pg->nimg; k++) if (pg->imgs[k].uh == pi.uh && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
         if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
-        else if (load_image(ld, pg, u, &pi) < 0) continue;
+        else if (load_image(ld, pg, u, &pi, imgs[i]->tag == B_T_link ? 65536 : MAX_IMG_BYTES) < 0) continue;
         pg->imgs[pg->nimg] = pi;
         __atomic_store_n(&pg->nimg, pg->nimg + 1, __ATOMIC_RELEASE);
         added = 1;
@@ -560,7 +582,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
         int dup = -1;
         for (int k = 0; k < pg->nimg; k++) if (seen[k] == seen[i] && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
         if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
-        else if (load_image(ld, pg, u, &pi) < 0) continue;
+        else if (load_image(ld, pg, u, &pi, imgs[i]->tag == B_T_link ? 65536 : MAX_IMG_BYTES) < 0) continue;
         pg->imgs[pg->nimg] = pi;
         seen[pg->nimg] = seen[i];
         __atomic_store_n(&pg->nimg, pg->nimg + 1, __ATOMIC_RELEASE);

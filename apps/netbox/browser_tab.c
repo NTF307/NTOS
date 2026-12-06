@@ -20,9 +20,25 @@ struct btab {
     char title[64];
     struct hist *hist;
     int nhist, hpos, scroll, zoom;
+    uint32_t icon[256];                          /* the page's favicon scaled to 16x16 (ARGB), while the tab is in the background */
+    uint8_t has_icon;
 };
 
 static struct btab *T(struct br *b) { return (struct btab *)b->tabs; }
+
+/* the favicon of the page on screen (its <link rel=icon>, already decoded by the loader), scaled to 16x16 */
+static int cur_icon(const struct br *b, uint32_t out[256])
+{
+    if (!b->pg) return 0;
+    int n = __atomic_load_n(&b->pg->nimg, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) {
+        const struct b_pimg *p = &b->pg->imgs[i];
+        if (!p->node || p->node->tag != B_T_link || !p->px || p->w < 1 || p->h < 1) continue;
+        for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) out[y * 16 + x] = p->px[(y * p->h / 16) * p->w + x * p->w / 16];
+        return 1;
+    }
+    return 0;
+}
 
 /* the tab on screen goes into its slot */
 static void tab_save(struct app *a, int i)
@@ -41,6 +57,7 @@ static void tab_save(struct app *a, int i)
     t->hpos = t->nhist ? b->hpos : -1;
     t->scroll = b->scroll;
     t->zoom = b->zoom;
+    t->has_icon = (uint8_t)cur_icon(b, t->icon);
 }
 
 /* a slot goes on screen (the page is fetched again) */
@@ -176,7 +193,11 @@ void tab_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
         ntos_round_rect_top(gc, &r, 6, on ? th->surface : th->surface_alt);
         const char *t = on ? (b->pg && b->pg->title[0] ? b->pg->title : (b->url[0] ? b->url : "New tab"))
                            : (T(b)[i].title[0] ? T(b)[i].title : T(b)[i].url[0] ? T(b)[i].url : "New tab");
-        struct ntos_rect tc = ntos_rect_make(r.x + 8, r.y, r.w - 8 - TAB_X_W, r.h);
+        uint32_t live[256];
+        const uint32_t *ic = on ? (cur_icon(b, live) ? live : 0) : (T(b)[i].has_icon ? T(b)[i].icon : 0);
+        int ix = ic ? 22 : 8;
+        if (ic) { struct ntos_surface is = { (uint32_t *)ic, 16, 16, 16, 0 }; ntos_blit_alpha(gc, r.x + 6, r.y + 5, &is, 0, 255); }
+        struct ntos_rect tc = ntos_rect_make(r.x + ix, r.y, r.w - ix - TAB_X_W, r.h);
         struct ntos_rect old = ntos_gc_push_clip(gc, &tc);
         ntos_font_draw_ellipsis(gc, fsm, tc.x, r.y + 6, t, -1, tc.w, on ? th->text : th->text_dim);
         ntos_gc_restore_clip(gc, old);

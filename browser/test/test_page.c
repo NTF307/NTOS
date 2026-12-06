@@ -27,7 +27,7 @@ static void adds(const char *url, int status, const char *ctype, const char *bod
 
 static int s_get(void *ctx, const char *url, size_t max, struct b_resp *r)
 {
-    (void)ctx; (void)max;
+    (void)ctx;
     calls++;
     if (nfetched < 32) {
         if (r->req_post) snprintf(fetched_req[nfetched], sizeof fetched_req[0], "POST %s %.*s", r->req_ctype ? r->req_ctype : "-", (int)r->req_len, (const char *)r->req_body);
@@ -38,6 +38,7 @@ static int s_get(void *ctx, const char *url, size_t max, struct b_resp *r)
     for (int i = 0; i < nsite; i++) {
         if (strcmp(site[i].url, url)) continue;
         if (!site[i].ctype) { snprintf(r->err, sizeof r->err, "connection refused"); return -1; }
+        if (max && site[i].len > max) { snprintf(r->err, sizeof r->err, "response too large"); return -1; }       /* like the real fetcher */
         r->status = site[i].status;
         snprintf(r->ctype, sizeof r->ctype, "%s", site[i].ctype);
         if (site[i].enc) snprintf(r->encoding, sizeof r->encoding, "%s", site[i].enc);
@@ -207,6 +208,40 @@ void test_page(void)
         const struct b_node *c = pg->imgs[2].node;
         CHECK(c && b_page_image(pg, c) == &pg->imgs[2]);
         b_page_unref(pg);
+    }
+
+    /* favicon: the first <link rel=icon> is loaded as an image (an .ico holding a PNG works); apple-touch icons and later icons are not fetched */
+    reset();
+    ld = mkload();
+    {
+        static uint8_t ico[4096];
+        memset(ico, 0, sizeof ico);
+        ico[2] = 1; ico[4] = 1;                                                    /* ICONDIR: type 1, one image */
+        ico[6 + 8] = (uint8_t)(pn & 255); ico[6 + 9] = (uint8_t)(pn >> 8);         /* bytes in the image */
+        ico[6 + 12] = 22;                                                          /* its offset */
+        CHECK(22 + pn <= sizeof ico);
+        memcpy(ico + 22, png, pn);
+        adds("http://t/f/", 200, "text/html", "<html><head><link rel=\"apple-touch-icon\" href=a.png><link rel=\"shortcut icon\" href=fav.ico><link rel=icon href=second.png></head><body>x</body></html>");
+        add("http://t/f/fav.ico", 200, "image/x-icon", 0, 0, ico, 22 + pn);
+        pg = b_page_load(&ld, "http://t/f/");
+        CHECK(pg != 0);
+        if (pg) {
+            CHECK(pg->nimg == 1 && pg->imgs[0].node && pg->imgs[0].node->tag == B_T_link && pg->imgs[0].px && pg->imgs[0].w > 0);
+            int extra = 0;
+            for (int i = 0; i < nfetched; i++) if (strstr(fetched[i], "a.png") || strstr(fetched[i], "second.png")) extra++;
+            CHECK(extra == 0);
+            b_page_unref(pg);
+        }
+        /* an icon over 64 KB is not loaded */
+        static uint8_t bigico[70000];
+        memset(bigico, 0, sizeof bigico);
+        reset();
+        ld = mkload();
+        adds("http://t/g/", 200, "text/html", "<html><head><link rel=icon href=big.png></head><body>x</body></html>");
+        add("http://t/g/big.png", 200, "image/png", 0, 0, bigico, sizeof bigico);
+        pg = b_page_load(&ld, "http://t/g/");
+        CHECK(pg != 0);
+        if (pg) { CHECK(pg->nimg == 0); b_page_unref(pg); }
     }
 
     /* an SVG used as an image fetches nothing it names: <image>, <use href=file>, url(file) fills, @import, <link>, <script src> */
