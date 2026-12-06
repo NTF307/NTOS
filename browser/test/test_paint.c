@@ -162,6 +162,32 @@ static void test_svg(void)
     L = run("<div style='color:rgb(255,0,0)'><svg viewBox='0 0 20 20' width='20' height='20'><rect width='20' height='20' rx='10' style='fill:currentColor'/></svg></div>", "");
     render(L, &v);
     CHECK(pix[10 * SW + 10] == red && pix[0 * SW + 0] == 0xffffffffu);
+    /* arcs: a circle from two half arcs; relative arc; S/T smooth curves */
+    L = run("<svg width='60' height='60'><path d='M10 30 A20 20 0 0 1 50 30 A20 20 0 0 1 10 30 Z' fill='blue'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[30 * SW + 30] == blue && pix[30 * SW + 12] == blue && pix[30 * SW + 48] == blue && pix[12 * SW + 30] == blue && pix[8 * SW + 8] == 0xffffffffu && pix[52 * SW + 52] == 0xffffffffu);
+    L = run("<svg width='60' height='40'><path d='M10 30 a20 20 0 0 1 40 0 z' fill='red'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 30] == red && pix[35 * SW + 30] == 0xffffffffu);                    /* the upper half only */
+    L = run("<svg width='60' height='60'><path d='M0 30 C 10 0 20 0 30 30 S 50 60 60 30 L 60 60 L 0 60 Z' fill='blue'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[55 * SW + 30] == blue && pix[2 * SW + 30] == 0xffffffffu);
+    /* rotate(90) about the origin, then translate: a 20x10 rect becomes 10 wide and 20 tall */
+    L = run("<svg width='60' height='60'><g transform='translate(30 10) rotate(90)'><rect width='20' height='10' fill='red'/></g></svg>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 25] == red && pix[20 * SW + 35] == 0xffffffffu && pix[35 * SW + 25] == 0xffffffffu);
+    /* use: symbol and shape references with x/y, inherited fill */
+    L = run("<svg width='60' height='30'><defs><rect id='q' width='10' height='10'/></defs><use href='#q' x='5' y='5' fill='red'/><use href='#q' x='30' y='5' fill='blue'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == red && pix[10 * SW + 35] == blue && pix[10 * SW + 20] == 0xffffffffu);
+    /* text puts ink where the string is, anchored at the baseline */
+    L = run("<svg width='80' height='30'><text x='4' y='20' fill='red'>HHHH</text></svg>", "");
+    render(L, &v);
+    {
+        int ink = 0;
+        for (int yy = 0; yy < 30; yy++) for (int xx = 0; xx < 80; xx++) if (pix[yy * SW + xx] != 0xffffffffu) ink++;
+        CHECK(ink > 40);
+    }
     L = run("<p>a</p><svg><rect width='10' height='10'/></svg><p id='z'>b</p>", "");
     CHECK(L->height >= 150);
 }
