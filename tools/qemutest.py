@@ -1389,7 +1389,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2846,6 +2846,62 @@ def main():
                     info = "Clear finished emptied the list (panel 0 after), Delete orphans removed orph.bin.part and kept keep.bin.part + .url; fatcheck clean"
                     if not ok: info = f"stage {state['stage']}, files {sorted(n for n in names if '.' in n and 'part' in n or n == 'note.txt')}, fatcheck {errs[:2]}"
                     report(f"browser downloads clear + orphans {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserbmfile"):                       # bookmarks: Export writes /disk/bookmarks.html (Netscape format); Import merges a file without duplicates and refuses javascript: addresses
+            mock = MockWeb()
+            try:
+                import fatcheck
+                for kind in ("bios-hdd",):
+                    bimg = Path(tmp) / f"ntos-browserbmfile-{kind}.img"
+                    url = f"http://10.0.2.2:{mock.port}/index.html"
+                    imp = ('<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p><DT><A HREF="' + url + '">same page</A>'
+                           '<DT><A HREF="https://new1.example/a?x=1&amp;y=2">New &amp; One</A><DT><A HREF="javascript:alert(1)">evil</A>'
+                           '<DT><A HREF="file:///sys/etc/version">local</A><DT><A HREF="http://new2.example/">Two</A></DL>').encode()
+                    with_cmdline(IMG, f"browsertest={url}", bimg, extra_files={"in.html": imp})
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browserbmfile-{kind}.log"
+
+                    def waitlog(pat, secs=40):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if re.search("^" + re.escape(pat), logp.read_text(errors="replace"), re.M): return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, state=state):
+                        if waitlog("NTOS: browser page ready"):
+                            time.sleep(1.0)
+                            m.cmd("sendkey ctrl-d", 0.6)
+                            if waitlog("NTOS: browser bookmark added", 10):
+                                m.cmd("sendkey ctrl-b", 0.6)
+                                m.cmd("sendkey e", 0.6)
+                                if waitlog("NTOS: browser bookmarks exported 1", 20):
+                                    state["stage"] = 1
+                                    m.cmd("sendkey ctrl-b", 0.6)
+                                    m.cmd("sendkey i", 1.0)
+                                    m.type("/disk/in.html" + chr(10))
+                                    if waitlog("NTOS: browser bookmarks imported 2 dup 1 rejected 2 full 0", 20):
+                                        state["stage"] = 2
+                                        m.cmd("sendkey ctrl-b", 0.6)
+                                        m.cmd("sendkey e", 0.6)
+                                        if waitlog("NTOS: browser bookmarks exported 3", 20):
+                                            state["stage"] = 3
+                                            time.sleep(4)
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        text, err = boot(kind, bimg, 2, a.timeout or 200, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserbmfile-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    finally:
+                        SNAPSHOT = "on"
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                    html = tree.get("bookmarks.html", b"").decode("utf-8", "replace") if isinstance(tree.get("bookmarks.html", b""), bytes) else ""
+                    ok = state["stage"] == 3 and not errs and "NETSCAPE-Bookmark-file-1" in html and "https://new1.example/a?x=1&amp;y=2" in html and "New &amp; One" in html                         and "http://new2.example/" in html and "javascript" not in html and "file:///" not in html and html.count("<DT><A HREF=") == 3
+                    info = "Export wrote a Netscape bookmark file; Import added 2 new links, skipped the one already there and refused javascript: and file: addresses; the second export holds all 3"
+                    if not ok: info = f"stage {state['stage']}, fatcheck {errs[:2]}, bookmarks.html {html[:300]!r}"
+                    report(f"browser bookmarks export/import {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

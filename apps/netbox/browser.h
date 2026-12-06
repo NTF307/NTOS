@@ -59,6 +59,9 @@ struct br_backend {
     void (*event)(void *ctx, int kind, uint32_t node, const char *text);
     /* Delete the .part files in the download folder that have no .part.url (nothing can resume them). Returns how many went, or < 0 while a download runs. May be NULL. */
     int (*clean_parts)(void *ctx);
+    /* Bookmark files: write /disk/bookmarks.html (the export, returns 0 or < 0); read up to cap bytes of a file the user picked (returns the length or < 0). May be NULL. */
+    int (*bm_export)(void *ctx, const char *buf, size_t len);
+    long (*file_read)(void *ctx, const char *path, char *buf, size_t cap);
 };
 
 extern const struct br_backend *br_backend;

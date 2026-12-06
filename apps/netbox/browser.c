@@ -805,6 +805,8 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
     return 0;
 }
 
+static void dialog_done(struct app *a, int id, int result, const char *text) { bm_dialog_done(a, id, result, text); }
+
 static int event(struct app *a, const struct ntos_event *e)
 {
     struct br *b = B(a);
@@ -1082,7 +1084,7 @@ static void done(struct app *a)
 const struct app_def app_browser = {
     .id = "browser", .name = "Browser", .width = 900, .height = 640,
     .state_size = sizeof(struct br), .nmenus = 0,
-    .init = init, .done = done, .paint = paint, .event = event, .tick = tick, .resized = resized,
+    .init = init, .done = done, .paint = paint, .event = event, .tick = tick, .dialog_done = dialog_done, .resized = resized,
 };
 
 void br_info(struct app *a, struct br_info *o)

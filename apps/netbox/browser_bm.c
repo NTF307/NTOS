@@ -6,6 +6,7 @@
 #include <string.h>
 #include "browser.h"
 #include "browser_priv.h"
+#include "../../browser/bmfile.h"
 
 #define BM_MAX   32
 #define BM_URL   256
@@ -13,10 +14,12 @@
 #define BM_ROW   28
 #define BM_W     380
 #define STORE    "bookmarks"
+#define D_BM_IMPORT 7101
+#define BM_ROWS(m) ((m)->n + 3)                                       /* add/remove, the entries, Export, Import */
 
 struct bm {
     int n, open, hover, start_hover, start_sel;                      /* start_sel: the row picked with the arrow keys on the start page, -1 none */
-    struct { char url[BM_URL], title[BM_TITLE]; } e[BM_MAX];
+    struct b_bmf_entry e[BM_MAX];                                    /* url[BM_URL], title[BM_TITLE] */
 };
 
 static struct bm *get(struct app *a, int create)
@@ -72,6 +75,68 @@ static int find(const struct bm *m, const char *url)
     return -1;
 }
 
+/* ---- Netscape bookmark file: export to /disk/bookmarks.html, import from a file the user picks ---------------------------- */
+void bm_export(struct app *a)
+{
+    struct bm *m = get(a, 1);
+    char msg[96];
+    if (!m || !br_backend->bm_export) return;
+    size_t cap = 4096 + (size_t)BM_MAX * (BM_URL + BM_TITLE) * 6;
+    char *buf = app_realloc(a, 0, cap);
+    if (!buf) { br_say(a, "Out of memory"); return; }
+    size_t n = b_bmf_export(m->e, m->n, buf, cap);
+    int rc = n ? br_backend->bm_export(br_backend->ctx, buf, n) : -1;
+    app_free(a, buf);
+    if (rc < 0) { br_say(a, "Cannot write /disk/bookmarks.html"); br_log("NTOS: browser bookmarks export failed"); return; }
+    snprintf(msg, sizeof msg, "NTOS: browser bookmarks exported %d", m->n);
+    br_log(msg);
+    snprintf(msg, sizeof msg, "Exported %d bookmarks to /disk/bookmarks.html", m->n);
+    br_say(a, msg);
+}
+
+void bm_import(struct app *a)
+{
+    app_file_dialog(a, D_BM_IMPORT, 0, "Import bookmarks", "/disk", "bookmarks.html", "html,htm");
+}
+
+struct bm_imp { struct bm *m; int added, dup, full; };
+static int bm_imp_add(void *u, const char *url, const char *title)
+{
+    struct bm_imp *I = u;
+    if (find(I->m, url) >= 0) { I->dup++; return 0; }
+    if (I->m->n >= BM_MAX) { I->full++; return 1; }
+    snprintf(I->m->e[I->m->n].url, BM_URL, "%s", url);
+    snprintf(I->m->e[I->m->n].title, BM_TITLE, "%s", title);
+    I->m->n++;
+    I->added++;
+    return 0;
+}
+
+/* the file dialog of Import answered: read the chosen file (untrusted text), merge its links, save */
+int bm_dialog_done(struct app *a, int id, int result, const char *path)
+{
+    if (id != D_BM_IMPORT) return 0;
+    struct bm *m = get(a, 1);
+    if (!result || !m || !path || !br_backend->file_read) return 1;
+    char *buf = app_realloc(a, 0, B_BMF_MAX_IN + 1);
+    if (!buf) { br_say(a, "Out of memory"); return 1; }
+    long n = br_backend->file_read(br_backend->ctx, path, buf, B_BMF_MAX_IN);
+    if (n < 0) { app_free(a, buf); br_say(a, "Cannot read that file"); br_log("NTOS: browser bookmarks import failed"); return 1; }
+    buf[n] = 0;
+    struct bm_imp I = { m, 0, 0, 0 };
+    int rej = 0;
+    b_bmf_import(buf, (size_t)n, bm_imp_add, &I, &rej);
+    app_free(a, buf);
+    if (I.added) save(a);
+    char msg[128];
+    snprintf(msg, sizeof msg, "NTOS: browser bookmarks imported %d dup %d rejected %d full %d", I.added, I.dup, rej, I.full);
+    br_log(msg);
+    snprintf(msg, sizeof msg, "Imported %d bookmark%s (%d already there, %d refused%s)", I.added, I.added == 1 ? "" : "s", I.dup, rej, I.full ? ", list is full" : "");
+    br_say(a, msg);
+    app_invalidate(a);
+    return 1;
+}
+
 int bm_count(struct app *a) { struct bm *m = get(a, 1); return m ? m->n : 0; }
 int bm_open(struct app *a) { struct bm *m = get(a, 0); return m && m->open; }
 int bm_has(struct app *a) { struct bm *m = get(a, 1); return m && B(a)->url[0] && find(m, B(a)->url) >= 0; }
@@ -114,7 +179,7 @@ void bm_toggle(struct app *a)
 static struct ntos_rect panel(struct app *a, const struct bm *m)
 {
     int w = BM_W < a->content.w - 2 * PAD ? BM_W : a->content.w - 2 * PAD;
-    return ntos_rect_make(a->content.w - PAD - w, TB_H - 2, w, (m->n + 1) * BM_ROW + 2);
+    return ntos_rect_make(a->content.w - PAD - w, TB_H - 2, w, BM_ROWS(m) * BM_ROW + 2);
 }
 
 static struct ntos_rect row(const struct ntos_rect *p, int i) { return ntos_rect_make(p->x + 1, p->y + 1 + i * BM_ROW, p->w - 2, BM_ROW); }
@@ -135,19 +200,22 @@ void bm_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
     struct ntos_rect p = panel(a, m);
     ntos_fill_rect(gc, &p, th->menu_bg);
     ntos_rect_outline(gc, &p, th->menu_border);
-    for (int i = 0; i <= m->n; i++) {
+    for (int i = 0; i < BM_ROWS(m); i++) {
         struct ntos_rect r = row(&p, i);
+        int act = i == 0 || i > m->n;                                  /* the add/remove, Export and Import rows */
         if (i == m->hover) ntos_fill_rect(gc, &r, th->surface_alt);
-        struct ntos_rect clip = ntos_rect_make(r.x, r.y, r.w - (i ? BM_ROW : 0) - 8, r.h);
+        struct ntos_rect clip = ntos_rect_make(r.x, r.y, r.w - (act ? 0 : BM_ROW) - 8, r.h);
         struct ntos_rect old = ntos_gc_push_clip(gc, &clip);
         const char *s;
         ntos_color col = th->text;
         if (i == 0) { s = bm_has(a) ? "Remove this page from bookmarks" : "Add this page to bookmarks"; if (!B(a)->url[0]) col = th->text_disabled; }
+        else if (i == m->n + 1) s = "Export bookmarks to /disk/bookmarks.html (E)";
+        else if (i == m->n + 2) s = "Import bookmarks from a file... (I)";
         else s = m->e[i - 1].title;
         ntos_font_draw(gc, fui, r.x + 10, r.y + (r.h - fui->ascent - fui->descent) / 2, s, -1, col);
         ntos_gc_restore_clip(gc, old);
-        if (i) ntos_font_draw(gc, fui, r.x + r.w - BM_ROW + 9, r.y + (r.h - fui->ascent - fui->descent) / 2, "x", -1, th->text_dim);
-        if (i == 0 && m->n) { struct ntos_rect sep = ntos_rect_make(r.x, r.y + r.h - 1, r.w, 1); ntos_fill_rect(gc, &sep, th->track); }
+        if (!act) ntos_font_draw(gc, fui, r.x + r.w - BM_ROW + 9, r.y + (r.h - fui->ascent - fui->descent) / 2, "x", -1, th->text_dim);
+        if ((i == 0 && m->n) || i == m->n) { struct ntos_rect sep = ntos_rect_make(r.x, r.y + r.h - 1, r.w, 1); ntos_fill_rect(gc, &sep, th->track); }
     }
 }
 
@@ -161,7 +229,7 @@ int bm_mouse(struct app *a, const struct ntos_event *e)
     int in = ntos_rect_contains(&p, e->x, e->y);
     if (e->type == NTOS_EV_MOUSE_MOVE) {
         int h = in ? (e->y - p.y - 1) / BM_ROW : -1;
-        if (h < 0 || h > m->n) h = -1;
+        if (h < 0 || h >= BM_ROWS(m)) h = -1;
         if (h != m->hover) { m->hover = h; app_invalidate(a); }
         return in;
     }
@@ -170,7 +238,9 @@ int bm_mouse(struct app *a, const struct ntos_event *e)
     if (e->type != NTOS_EV_MOUSE_DOWN) return 0;
     if (!in) { m->open = 0; app_invalidate(a); return 0; }              /* click elsewhere: close, and let it act */
     int i = (e->y - p.y - 1) / BM_ROW;
-    if (i < 0 || i > m->n) return 1;
+    if (i < 0 || i >= BM_ROWS(m)) return 1;
+    if (i == m->n + 1) { m->open = 0; bm_export(a); app_invalidate(a); return 1; }
+    if (i == m->n + 2) { m->open = 0; bm_import(a); app_invalidate(a); return 1; }
     if (i == 0) { bm_toggle_page(a); m->open = 0; app_invalidate(a); return 1; }
     struct ntos_rect r = row(&p, i);
     if (e->x >= r.x + r.w - BM_ROW) {                                   /* the x: delete this entry, stay open */
@@ -192,6 +262,10 @@ int bm_key(struct app *a, const struct ntos_event *e)
 {
     struct bm *m = get(a, 0);
     if (m && m->open && e->key == KEY_ESC) { m->open = 0; app_invalidate(a); return 1; }
+    if (m && m->open && !(e->mods & (NTOS_MOD_CTRL | NTOS_MOD_ALT))) {
+        if (e->codepoint == 'e' || e->codepoint == 'E') { m->open = 0; bm_export(a); app_invalidate(a); return 1; }
+        if (e->codepoint == 'i' || e->codepoint == 'I') { m->open = 0; bm_import(a); app_invalidate(a); return 1; }
+    }
     return 0;
 }
 
