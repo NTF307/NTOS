@@ -50,6 +50,7 @@ struct b_resp {
     uint8_t *data; size_t len;              /* body from mem->alloc, NUL after len; free with mem->free */
     int status;
     char ctype[96], encoding[24], location[B_URL_MAX];
+    char disp[200];                         /* Content-Disposition value (the file name for a download) */
     char err[96];                           /* transport failure text */
     char req_cookie[768];                   /* in: the Cookie header value to send ("" = none) */
     int req_post;                           /* in: 1 = POST req_body/req_len with Content-Type req_ctype (the loader follows the redirect rules) */
