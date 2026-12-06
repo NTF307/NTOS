@@ -310,6 +310,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     together with readahead if real hardware shows slow disk reads.
 72. **The lock screen shows the wallpaper picture** behind the theme's own desktop colour at two-thirds opacity: the
     picture is recognisable, the clock and password field stay readable in both themes, and no new colour is needed.
+74. **Booted from a CD, a USB stick can hold the settings** (NTOSCFG.TXT in its root; settings in its /CONFIG and /HOME,
+    not in a /NTOS folder as I first suggested). The stick then *is* the NTOS disk, so all of the persist, eject and
+    "put it back" code is reused unchanged instead of growing a second path. Changes made before the stick arrives are
+    kept in /config/ram-backup rather than silently replaced (ntos-51's design, approved).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -335,7 +339,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/css1 (ntos-e1) | CSS grid, better floats, @media range/height queries | working |
-| feat/storage8 (ntos-51) | hybrid ISO (USB stick boot), settings on a USB stick when booted from CD | working |
+| feat/storage9 (ntos-51) | "Use this stick for settings" (SYS_MEDIA_STORE), /config/ram-backup | working |
 | feat/css2 (ntos-e1) | gradients, inline SVG, aspect-ratio, Content-Disposition names | working |
 | (ntos-f1) | next IDEAS items | choosing |
 

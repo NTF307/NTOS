@@ -143,8 +143,10 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   **done** the drive's eject button (GET EVENT STATUS) with the tray locked while a disc is in:
   pressing it ejects like Files does, or refuses while a file is open (ntos-51). **done** bootable NTOS CD (`build.py iso`, ~1.5 MB:
   BIOS floppy emulation + UEFI entry sharing one image; booted from it, settings are read-only and the disc cannot be
-  ejected) and a toast when the eject button is refused (ntos-51, ntos-f1). **doing** hybrid ISO (dd to a USB stick
-  boots) and settings on a USB stick when booted from CD (ntos-51). **idea** boot from a USB CD drive; audio/blank
+  ejected) and a toast when the eject button is refused (ntos-51, ntos-f1). **done** hybrid ISO (dd/Rufus DD mode to a USB
+  stick boots on BIOS and UEFI) and settings on a USB stick with NTOSCFG.TXT when booted from CD; Settings > Storage says
+  where they go (ntos-51, ntos-f1). **doing** "Use this stick for settings" button (SYS_MEDIA_STORE) and keeping RAM
+  changes in /config/ram-backup when a stick takes over (ntos-51). **idea** GPT hybrid. **idea** boot from a USB CD drive; audio/blank
   discs in the media table. **done** Eject for a CD in Files and the shell `eject MOUNT` command
   (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
   tested with a simulated unplug only: QEMU cannot hot-plug AHCI, the interrupt path is untested on real hardware).
