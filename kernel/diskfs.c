@@ -153,8 +153,60 @@ static int mount_pass(int match_only, int from)
     return 0;
 }
 
+/* ---- booting from a CD: the El Torito image (ntos.img as an emulated floppy, or the UEFI image) is a block device of its own ("cdb0"), read-only,
+ * a window into the disc; the boot volume search below then finds NTOS.SYS on it like on any floppy. /config and /home cannot be saved. ---- */
+struct cdboot { struct blkdev blk; struct blkdev *cd; uint64_t base; };
+static struct cdboot cdboots[2];
+static int ncdboot;
+
+static int cb_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)      /* blk.c's mutex is held: call the drive's own read */
+{
+    struct cdboot *c = b->drv;
+    if (c->cd->nomedia || c->base + lba + n > c->cd->nsect) return -1;
+    return c->cd->read(c->cd, c->base + lba, n, buf);
+}
+
+static void cdboot_probe(void)
+{
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *cd = blk_get(i);
+        if (!cd || !cd->optical || cd->nomedia || !cd->nsect || ncdboot >= 2) continue;
+        struct iso_vol v;
+        struct iso_io io = { cd, io_read, io_alloc, io_free };
+        struct iso_boot ib;
+        if (iso_mount(&v, &io, 0, cd->nsect) || iso_boot_info(&v, &ib)) continue;
+        for (int k = 0; k < ib.count && ncdboot < 2; k++) {
+            const struct iso_boot_entry *e = &ib.e[k];
+            uint32_t sectors = e->media == ISO_BOOT_FD12 ? 2400 : e->media == ISO_BOOT_FD144 ? 2880 : e->media == ISO_BOOT_FD288 ? 5760
+                             : (e->media == ISO_BOOT_NOEMU && e->platform == 0xEF && e->sectors >= 64) ? e->sectors : 0;      /* floppy emulation, or a UEFI system image */
+            uint64_t base = (uint64_t)e->image_block * 4;
+            int dup = 0;
+            for (int j = 0; j < ncdboot; j++) dup |= cdboots[j].base == base;                      /* the BIOS and UEFI entries may share one image */
+            if (!sectors || dup || base + sectors > cd->nsect) continue;
+            struct cdboot *c = &cdboots[ncdboot];
+            memset(c, 0, sizeof *c);
+            c->cd = cd; c->base = base;
+            c->blk.drv = c;
+            c->blk.nsect = sectors;
+            c->blk.ro = 1;
+            c->blk.read = cb_read;
+            strcpy(c->blk.name, "cdb0"); c->blk.name[3] = (char)('0' + ncdboot);
+            if (blk_register(&c->blk) == 0) ncdboot++;
+        }
+    }
+}
+
+/* the boot volume lives on this CD (its image): the disc cannot be ejected */
+int diskfs_cd_is_boot(struct blkdev *cd)
+{
+    for (int i = 0; i < ncdboot; i++)
+        if (cdboots[i].cd == cd && boot_vol && boot_vol->dev == &cdboots[i].blk) return 1;
+    return 0;
+}
+
 void diskfs_mount_boot(void)
 {
+    cdboot_probe();
     t_base = rtc_unix_time();
     t_ms0 = time_ms();
     int known = g_bi.vol_serial != 0;                  /* loader identified the volume: look for exactly that one first */
@@ -345,6 +397,7 @@ static int floppy_writable(void)
 /* Mounts the first FAT volume of `dev` (no NTOS.SYS needed). 0 = mounted (mnt, label filled), -1 none, 1 = the boot volume on a hard disk (not
  * listed), 2 = the boot volume on removable media, 3 = the boot volume, plugged in again (label filled). */
 static int cd_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);
+static int cd_store(struct blkdev *dev, struct diskvol *dv);
 
 int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
 {
@@ -359,6 +412,7 @@ int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, s
     }
     if (!dv) { blk_unpin(dev); return -1; }
     if (boot_away && boot_return(dev, dv)) return 3;                      /* the boot stick, plugged in again */
+    if (cd_store(dev, dv)) return 3;                                      /* booted from a CD: a stick with NTOSCFG.TXT is the settings store */
     if (floppy && !floppy_writable()) dv->fat.ro = 1;                    /* floppyrw=1 on the command line: add-on disks can be written */
     mutex_lock(&rv_mx);
     int slot = -1;
@@ -381,6 +435,62 @@ int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, s
     *ro = dev->ro || dv->fat.ro;
     return 0;
 }
+
+/* ---- booted from a CD: /disk is the read-only image, settings are RAM only. A FAT stick with NTOSCFG.TXT in its root takes over as /disk
+ * (the NTOS disk: /config and /home are saved to it, as to a boot floppy that was taken out and put back). ---- */
+static int marker_cb(void *arg, const struct fat_dirent *e)
+{
+    if (!(e->attr & FAT_ATTR_DIR) && fat_name_eq(e->name, "NTOSCFG.TXT")) { *(int *)arg = 1; return 1; }
+    return 0;
+}
+
+static int cd_store(struct blkdev *dev, struct diskvol *dv)
+{
+    if (!boot_vol || !boot_vol->dev || boot_vol->dev->name[0] != 'c' || boot_vol->dev->name[1] != 'd' || boot_vol->dev->name[2] != 'b') return 0;   /* not booted from a CD */
+    if (dev->optical || dev->ro || dv->fat.ro) return 0;
+    int found = 0;
+    fat_list(&dv->fat, 0, marker_cb, &found);
+    if (!found) return 0;
+    struct diskvol *old = boot_vol;
+    boot_vol = 0;
+    old->gone = 1;
+    void *fs = 0;
+    if (vfs_disk_unmount("disk", &fs) == 1) diskfs_release(fs);
+    if (!vfs_disk_mount("disk", dv, 0)) { kprintf("NTOS: disk: the settings stick %s could not be mounted as /disk\n", dev->name); return 0; }
+    boot_vol = dv;
+    boot_dev = dev;
+    boot_serial = dv->fat.serial;
+    strncpy(boot_label, dv->fat.label, sizeof boot_label - 1);
+    boot_away = 0;
+    dv->dev = dev;
+    kprintf("NTOS: disk: /disk = %s FAT%u label='%s' (NTOSCFG.TXT: the settings store; the CD no longer is /disk)\n", dev->name, dv->fat.type, dv->fat.label);
+    persist_attach();
+    return 1;
+}
+
+/* disktest=cdstore (booted from the NTOS CD with a settings stick attached): the stick's /CONFIG must show up in /config, and a new file must reach the stick */
+static void cdstore_thread(void *arg)
+{
+    (void)arg;
+    int ok = 0;
+    for (int i = 0; i < 600 && !ok; i++) {
+        size_t n = 0;
+        uint8_t *b = vfs_read_all(0, "/config/ptest.txt", &n);
+        if (b) { kprintf("NTOS: cdstore restored %.*s\n", (int)(n < 40 ? n : 40), (const char *)b); kfree(b); ok = 1; }
+        else sleep_ms(100);
+    }
+    if (!ok) { kprintf("NTOS: cdstore FAIL no settings arrived\n"); return; }
+    struct file *f;
+    static const char msg[] = "saved from the CD session";
+    if (vfs_open(0, "/config/saved.txt", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f) == 0) { file_write(f, msg, sizeof msg - 1, 0); file_unref(f); }
+    vfs_sync();
+    struct ntos_persist_status ps;
+    for (int i = 0; i < 300; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(100); }
+    persist_status(&ps);
+    kprintf("NTOS: cdstore %s pending=%u dev=%s\n", ps.pending ? "FAIL" : "ok", ps.pending, ps.dev_name);
+}
+
+void diskfs_cdstore_test(void) { thread_create("cdstore", cdstore_thread, 0); }
 
 /* Unmounts the removable volume of `dev` (if any): flush=1 for an orderly eject, 0 when the medium is already gone. */
 void diskfs_media_unmount(struct blkdev *dev, int flush)

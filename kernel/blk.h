@@ -77,12 +77,15 @@ void media_inserted(struct blkdev *b);       /* a removable blk was registered: 
 void media_start(void);                     /* VFS + boot volume are up: pick up sticks found during enumeration */
 void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
 int  media_list(struct ntos_media_info *out, int max);
+int  diskfs_cd_is_boot(struct blkdev *cd);   /* the boot volume is the El Torito image of this disc */
 int  media_eject_dev(struct blkdev *b);    /* the drive's eject button: unmount and open the tray; 0 = done, <0 = refused (files open) */
 int  media_eject(const char *mount, uint32_t flags);   /* flags: NTOS_MEDIA_EJECT_CANCEL */
 void diskfs_bootback_start(void);           /* disktest=bootback */
 void diskfs_home_test(int full);              /* disktest=home / homefull */
 void diskfs_floppytest_start(void);          /* disktest=floppy */
 void diskfs_floppy_start(void);              /* the disk-change poller, if there is a floppy drive */
+void persist_attach(void);                   /* a writable settings store (a USB stick with NTOSCFG.TXT) became /disk while booted from a CD: load /config from it, save to it from now on */
+void diskfs_cdstore_test(void);              /* disktest=cdstore */
 void persist_kick(void);                     /* the boot disk is back: queued /config saves go on */
 void diskfs_usbmedia_start(void);
 void diskfs_cdpoll_start(void);         /* the optical drive poller: discs inserted / removed while the system runs (/cdrom, media events) */

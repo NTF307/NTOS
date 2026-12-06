@@ -4,6 +4,7 @@
 """NTOS build driver (run from the repo root, native Windows, no make).
 
     python build.py image          build everything -> build/ntos.img (1,474,560 bytes)
+    python build.py iso            build the image, then a bootable CD -> build/ntos.iso (BIOS: floppy emulation, UEFI: the same image)
     python build.py run            boot build/ntos.img in QEMU (legacy BIOS, floppy)
     python build.py run --uefi     same, UEFI via OVMF
     python build.py addons         the add-on packages + add-on floppy -> build/addons/
@@ -264,6 +265,27 @@ def cmd_image(_a=None):
     return 0
 
 
+def cmd_iso(_a=None):
+    """build/ntos.iso: ISO 9660 with an El Torito catalog. Entry 1 (BIOS) boots ntos.img as an emulated 1.44 MB floppy, entry 2 (UEFI, no
+    emulation) is the same image, whose FAT12 volume holds EFI/BOOT/BOOTX64.EFI. The image is stored once; both entries point at it."""
+    rc = cmd_image()
+    if rc:
+        return rc
+    import mkiso
+    img = IMG.read_bytes()
+    readme = (b"NTOS boot CD\r\n\r\nBoots on BIOS (as a 1.44 MB floppy) and on UEFI. NTOS runs from RAM; this disc is read-only,\r\n"
+              b"so settings are not saved (use the floppy or a USB stick for that).\r\n")
+    mbr = BUILD / "isombr.bin"
+    run([toolchain.tool("nasm"), "-f", "bin", ROOT / "tools/isombr.asm", "-o", mbr])
+    iso = mkiso.make({"boot/ntos.img": img, "readme.txt": readme}, label="NTOS", joliet=True, rock=False, hybrid={"file": "boot/ntos.img", "mbr": mbr.read_bytes()},
+                     boot=[{"file": "boot/ntos.img", "platform": 0, "media": 2, "sectors": 1},
+                           {"file": "boot/ntos.img", "platform": 0xEF, "media": 0, "sectors": 2880}])
+    out = BUILD / "ntos.iso"
+    out.write_bytes(iso)
+    print(f"iso: {out} {len(iso)} bytes")
+    return 0
+
+
 def qemu_args(uefi, display=("-display", "gtk")):
     q = [toolchain.tool("qemu-system-x86_64"), "-m", "256", *display, "-serial", "stdio"]
     if uefi:
@@ -293,6 +315,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("image").set_defaults(fn=cmd_image)
+    sub.add_parser("iso", help="the image as a bootable CD (build/ntos.iso)").set_defaults(fn=cmd_iso)
     r = sub.add_parser("run")
     r.add_argument("--uefi", action="store_true")
     r.set_defaults(fn=cmd_run)

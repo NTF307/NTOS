@@ -202,11 +202,16 @@ static int refuse_open(const char *mount, int skip)
 int media_eject_dev(struct blkdev *b)
 {
     char mount[sizeof tab[0].i.mount] = "";
+    uint32_t id = 0;
     mutex_lock(&mx);
     for (int i = 0; i < NTOS_MEDIA_MAX; i++)
-        if (tab[i].used && tab[i].b == b && (tab[i].i.flags & NTOS_MEDIA_MOUNTED)) { strncpy(mount, tab[i].i.mount, sizeof mount - 1); break; }
+        if (tab[i].used && tab[i].b == b && (tab[i].i.flags & NTOS_MEDIA_MOUNTED)) { strncpy(mount, tab[i].i.mount, sizeof mount - 1); id = tab[i].i.id; break; }
     mutex_unlock(&mx);
-    if (mount[0]) return media_eject(mount, 0);
+    if (mount[0]) {
+        int r = media_eject(mount, 0);
+        if (r) post(NTOS_MEDIA_EJECT_FAILED, id);                           /* the button was pressed but a file is open: the desktop says so */
+        return r;
+    }
     gone(b, NTOS_MEDIA_EJECTED, 0);
     if (b->eject) b->eject(b);
     return 0;
@@ -236,6 +241,7 @@ int media_eject(const char *mount, uint32_t flags)
     if (!b) return -NTOS_ENOENT;
     int r = refuse_open(mount, boot);
     if (r) return r;
+    if (diskfs_cd_is_boot(b)) { kprintf("NTOS: media: eject %s refused: NTOS was started from this disc\n", mount); return -NTOS_EBUSY; }
     if (!boot) {
         gone(b, NTOS_MEDIA_EJECTED, 1);
         if (b->eject) b->eject(b);                                          /* the driver keeps the medium quiet until re-plug */
