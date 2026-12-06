@@ -87,12 +87,13 @@ static volatile unsigned long dl_got, dl_total;         /* progress of the downl
 static volatile int dl_active;
 
 /* A download is streamed to /disk/NAME.part while it arrives (no RAM buffer, so any size that fits on the disk) and renamed to NAME at the end.
- * A failed or cancelled one leaves the .part file and is remembered (lastdl): fetching the same URL again resumes it with a Range request
+ * A failed or cancelled one leaves the .part file and is remembered (<part>.url): fetching the same URL again resumes it with a Range request
  * (If-Range: the ETag seen the first time, so a changed file starts over). */
 struct dlstate {
     int on, fd, discard, werr, resumed;
     unsigned long offset;                               /* bytes already in the .part file (the Range start asked for) */
     char url[B_URL_MAX];                                /* the request in flight (after redirects) */
+    char orig[B_URL_MAX];                               /* what the user asked for (the key of the .part.url file) */
     char dir[8], fin[96], part[104], etag[96];
 };
 static struct dlstate dls;
@@ -110,7 +111,66 @@ static int dl_flush(void)
     dlfill = 0;
     return 0;
 }
-static struct { char url[B_URL_MAX]; char fin[96], part[104], etag[96]; } lastdl;       /* a download to resume */
+/* Next to NAME.part sits NAME.part.url: the URL, the final path and the ETag (3 lines). It is what makes a half file resumable, also after a reboot:
+ * a download of the same URL finds it by scanning /disk. Both files go away when the download is saved or dropped. */
+static void dl_state_write(void)
+{
+    static char buf[B_URL_MAX + 256];
+    char p[120];
+    snprintf(p, sizeof p, "%s.url", dls.part);
+    int fd = sys_open(p, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+    if (fd < 0) return;
+    int n = snprintf(buf, sizeof buf, "%s\n%s\n%s\n", dls.orig, dls.fin, dls.etag);
+    if (n > 0 && (size_t)n < sizeof buf) sys_write(fd, buf, (size_t)n);
+    sys_close(fd);
+}
+
+static void dl_drop(const char *part)                   /* the half file and its state */
+{
+    char p[120];
+    snprintf(p, sizeof p, "%s.url", part);
+    sys_unlink(part);
+    sys_unlink(p);
+}
+
+/* the half file of this URL left by an earlier try (this boot or an earlier one): fills dls.fin / etag / offset */
+static int dl_state_find(const char *url)
+{
+    static char buf[B_URL_MAX + 256];
+    struct ntos_stat st;
+    int dfd = sys_open(dls.dir, NTOS_O_READ);
+    if (dfd < 0) return 0;
+    struct ntos_dirent de[8];
+    int found = 0, k;
+    while (!found && (k = sys_readdir(dfd, de, 8)) > 0) {
+        for (int i = 0; i < k && !found; i++) {
+            size_t nl = strlen(de[i].name);
+            if (nl < 10 || strcmp(de[i].name + nl - 9, ".part.url")) continue;
+            char sp[120], pp[120];
+            snprintf(sp, sizeof sp, "%s/%s", dls.dir, de[i].name);
+            int fd = sys_open(sp, NTOS_O_READ);
+            if (fd < 0) continue;
+            long n = sys_read(fd, buf, sizeof buf - 1);
+            sys_close(fd);
+            if (n <= 0) continue;
+            buf[n] = 0;
+            char *l2 = strchr(buf, 10), *l3 = l2 ? strchr(l2 + 1, 10) : 0;
+            if (!l2 || !l3) continue;
+            *l2 = 0; *l3 = 0;
+            if (strcmp(buf, url)) continue;
+            snprintf(pp, sizeof pp, "%s", sp);
+            pp[strlen(pp) - 4] = 0;                                         /* NAME.part */
+            if (sys_stat(pp, &st) != 0 || st.size == 0) continue;
+            snprintf(dls.fin, sizeof dls.fin, "%s", l2 + 1);
+            snprintf(dls.etag, sizeof dls.etag, "%s", l3 + 1);
+            for (char *e = dls.etag; *e; e++) if (*e == 10) *e = 0;
+            dls.offset = (unsigned long)st.size;
+            found = 1;
+        }
+    }
+    sys_close(dfd);
+    return found;
+}
 
 static int dl_open(struct b_resp *r, const struct http_hdrs *h)
 {
@@ -146,6 +206,7 @@ static int dl_open(struct b_resp *r, const struct http_hdrs *h)
     dls.resumed = partial;
     dl_got = dls.offset;
     dl_total = total;
+    dl_state_write();
     return 0;
 }
 
@@ -348,12 +409,8 @@ static void do_download2(const char *url)
     memset(&dls, 0, sizeof dls);
     dls.fd = -1;
     snprintf(dls.dir, sizeof dls.dir, "%s", dir);
-    if (lastdl.url[0] && !strcmp(lastdl.url, url) && sys_stat(lastdl.part, &st) == 0 && st.size > 0) {      /* the same download again: resume it */
-        snprintf(dls.fin, sizeof dls.fin, "%s", lastdl.fin);
-        snprintf(dls.etag, sizeof dls.etag, "%s", lastdl.etag);
-        dls.offset = (unsigned long)st.size;
-    } else if (lastdl.url[0]) { sys_unlink(lastdl.part); }          /* another file: the old half is dropped */
-    lastdl.url[0] = 0;
+    snprintf(dls.orig, sizeof dls.orig, "%s", url);
+    dl_state_find(url);                                                 /* a half file of this URL: resume it */
     char cur[B_URL_MAX];
     snprintf(cur, sizeof cur, "%s", url);
     struct b_resp r;
@@ -375,7 +432,7 @@ static void do_download2(const char *url)
             continue;
         }
         if (rc == 0 && r.status == 416 && dls.offset && !restarted) {                         /* the half file does not fit the server's file: start over */
-            sys_unlink(dls.part[0] ? dls.part : lastdl.part);
+            if (dls.part[0]) dl_drop(dls.part); else if (dls.fin[0]) { char pp[120]; snprintf(pp, sizeof pp, "%s.part", dls.fin); dl_drop(pp); }
             dls.offset = 0; dls.fin[0] = 0; dls.etag[0] = 0; restarted = 1;
             continue;
         }
@@ -413,17 +470,13 @@ static void do_download2(const char *url)
             dl_report("%s", m, 0);
             remember = 1;
         } else {
+            { char u[sizeof dls.part + 8]; snprintf(u, sizeof u, "%s.url", dls.part); sys_unlink(u); }
             snprintf(m, sizeof m, "Saved %s (%lu bytes)", dls.fin, got);
             dl_report("%s", m, 0);
             remember = 0;
         }
     }
-    if (remember) {
-        snprintf(lastdl.url, sizeof lastdl.url, "%s", url);
-        snprintf(lastdl.fin, sizeof lastdl.fin, "%s", dls.fin);
-        snprintf(lastdl.part, sizeof lastdl.part, "%s", dls.part);
-        snprintf(lastdl.etag, sizeof lastdl.etag, "%s", dls.etag);
-    } else if (have_part && dls.part[0] && sys_stat(dls.part, &st) == 0 && (rc < 0 || dls.werr || r.status < 200 || r.status >= 300)) sys_unlink(dls.part);
+    if (!remember && have_part && dls.part[0] && sys_stat(dls.part, &st) == 0 && (rc < 0 || dls.werr || r.status < 200 || r.status >= 300)) dl_drop(dls.part);
 }
 
 extern int js_active(void);

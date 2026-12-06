@@ -1379,7 +1379,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2660,6 +2660,84 @@ def main():
                     if ok: info = "Ctrl+J lists the saved and the cancelled download: Retry resumed it with Range, Open launched the editor"
                     if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
                     report(f"browser downloads panel {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdlfull"):                       # disk full: the .part and .part.url are kept; after the space is freed a second boot resumes with Range
+            mock = MockWeb()
+            try:
+                for kind in ("bios-floppy", "bios-hdd"):                      # the image is read back, so BIOS boots only
+                    del mock.hits[:]
+                    del mock.ranges[:]
+                    bimg = Path(tmp) / f"ntos-browserdlfull-{kind}.img"
+                    base = Path(tmp) / f"ntos-browserdlfull-base-{kind}.img"
+                    with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/slow.bin", base)
+                    raw = base.read_bytes()
+                    free = mkfloppy.read_fat12(raw)["\0free_bytes"]
+                    fill = max(4096, free - 150000)                                         # leaves ~150 KB: a 400000-byte download cannot fit
+                    with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/slow.bin", bimg, extra_files={"FILL.BIN": bytes(fill)})
+                    state = {"done": False, "stage": 0}
+                    logp = [None]
+
+                    def waitlog(pat, secs=60):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if re.search("^" + re.escape(pat), logp[0].read_text(errors="replace"), re.M):
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive1(m, state=state):
+                        logp[0] = Path(tmp) / f"browserdlfull1-{kind}.log"
+                        if waitlog("NTOS: browser error", 40):
+                            time.sleep(0.5)
+                            m.cmd("sendkey ctrl-s", 0.5)
+                            if waitlog("NTOS: browser download Not saved: the disk is full", 120):
+                                time.sleep(6)                                                       # let the pending floppy writes land
+                                state["stage"] = 1
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        t1, e1 = boot(kind, bimg, 2, a.timeout or 300, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                      a.verbose, f"browserdlfull1-{kind}", script=(r"NTOS: browser navigate", drive1), cpu="max")
+                        import fatcheck
+                        raw1 = bimg.read_bytes()
+                        errs1, tree, _ = fatcheck.check(raw1, strict=False)
+                        names = {k: len(v) for k, v in tree.items() if v is not None}
+                        part = [k for k in names if k.endswith(".part")]
+                        keep = not errs1 and len(part) == 1 and (part[0] + ".url") in names and names[part[0]] > 0
+                        if state["stage"] == 1 and keep:
+                            b = mkfloppy.Builder()
+                            for k, v in tree.items():
+                                if v is not None and k.upper() != "FILL.BIN":
+                                    b.add_file(k, v)
+                            bimg.write_bytes(b.build(raw1[:512], raw1[512:64 * 512]))
+                            del mock.ranges[:]
+                            state2 = {"done": False, "stage": 0}
+
+                            def drive2(m, state=state2):
+                                logp[0] = Path(tmp) / f"browserdlfull2-{kind}.log"
+                                if waitlog("NTOS: browser error", 40):
+                                    time.sleep(0.5)
+                                    m.cmd("sendkey ctrl-s", 0.5)
+                                    if waitlog("NTOS: browser download Saved /disk/slow.bin (400000 bytes)", 240):
+                                        state["stage"] = 1
+                                state["done"] = True
+                            t2, e2 = boot(kind, bimg, 2, a.timeout or 300, tmp, lambda t: "FAIL" in t or "PANIC" in t or state2["done"],
+                                          a.verbose, f"browserdlfull2-{kind}", script=(r"NTOS: browser navigate", drive2), cpu="max")
+                        else:
+                            t2, e2, state2 = "", "", {"stage": 0}
+                    finally:
+                        SNAPSHOT = "on"
+                    ok = state["stage"] == 1 and keep and state2["stage"] == 1
+                    info = "boot 1: the disk filled up, .part + .part.url kept; boot 2 (space freed) resumed with Range and saved all 400000 bytes"
+                    if state["stage"] != 1: info = "no 'the disk is full' message in boot 1"
+                    elif not keep: info = "boot 1 did not leave exactly one .part with its .part.url: %r" % sorted(names)
+                    elif state2["stage"] != 1: info = "boot 2 did not finish the download"
+                    elif not any(re.match(r"bytes=[1-9]\d*-$", r[1]) for r in mock.ranges if r[0] == "/slow.bin"):
+                        ok, info = False, "boot 2 should resume with a Range request; saw %r" % mock.ranges
+                    if ok and ("PANIC" in t1 + t2): ok, info = False, "panic in serial output"
+                    report(f"browser download disk full + resume across reboot {kind} smp=2", ok, info, t1 + t2, e1 + e2)
             finally:
                 mock.close()
 
