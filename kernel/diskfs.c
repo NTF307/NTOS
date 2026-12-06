@@ -536,6 +536,31 @@ static void cdstore_thread(void *arg)
     kprintf("NTOS: cdstore %s pending=%u dev=%s\n", ps.pending ? "FAIL" : "ok", ps.pending, ps.dev_name);
 }
 
+/* disktest=cdstick (booted from the CD, console=1): a setting changed in RAM; the test types `usestick /usb`; the change must be in /config/ram-backup afterwards */
+static void cdstick_thread(void *arg)
+{
+    (void)arg;
+    struct file *f;
+    static const char msg[] = "changed before the stick";
+    if (vfs_open(0, "/config/early.txt", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f) == 0) { file_write(f, msg, sizeof msg - 1, 0); file_unref(f); }
+    kprintf("NTOS: cdstick early written\n");
+    for (int i = 0; i < 1200; i++) {
+        size_t n = 0;
+        uint8_t *b = vfs_read_all(0, "/config/ram-backup/early.txt", &n);
+        if (b) { int same = n == sizeof msg - 1 && !memcmp(b, msg, n); kfree(b); kprintf("NTOS: cdstick backup %s\n", same ? "ok" : "differs"); sleep_ms(1500); break; }
+        sleep_ms(100);
+    }
+    vfs_sync();
+    struct ntos_persist_status ps;
+    for (int i = 0; i < 300; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(100); }
+    sleep_ms(1500);
+    vfs_sync();
+    persist_status(&ps);
+    kprintf("NTOS: cdstick done pending=%u dev=%s\n", ps.pending, ps.dev_name);
+}
+
+void diskfs_cdstick_test(void) { thread_create("cdstick", cdstick_thread, 0); }
+
 void diskfs_cdstore_test(void) { thread_create("cdstore", cdstore_thread, 0); }
 
 /* Unmounts the removable volume of `dev` (if any): flush=1 for an orderly eject, 0 when the medium is already gone. */

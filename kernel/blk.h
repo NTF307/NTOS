@@ -89,6 +89,7 @@ void diskfs_home_test(int full);              /* disktest=home / homefull */
 void diskfs_floppytest_start(void);          /* disktest=floppy */
 void diskfs_floppy_start(void);              /* the disk-change poller, if there is a floppy drive */
 int  persist_attach(void);                   /* a writable settings store (a USB stick with NTOSCFG.TXT) became /disk while booted from a CD: load /config from it, save to it from now on */
+void diskfs_cdstick_test(void);              /* disktest=cdstick: a change in RAM before `usestick` must survive in /config/ram-backup */
 void diskfs_cdstore_test(void);              /* disktest=cdstore */
 void persist_kick(void);                     /* the boot disk is back: queued /config saves go on */
 void diskfs_usbmedia_start(void);

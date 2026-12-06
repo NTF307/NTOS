@@ -370,7 +370,8 @@ static void run_op(struct qop *o)
     else if (o->kind == Q_CTREE) {                       /* a settings stick took over: what only exists in RAM (and the backup) goes to it too */
         if (enabled && !diskfs_boot_away()) {
             mutex_lock(&pmx);
-            result(R_CFG, mirror_dir("/config", "", R_CFG, 0, 1), "tree", "/config");
+            int r = mirror_dir("/config", "", R_CFG, 0, 1);
+            result(R_CFG, r, "tree", "/config");
             mutex_unlock(&pmx);
         }
     }
