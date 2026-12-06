@@ -64,21 +64,10 @@ static struct hs *get(struct app *a, int create)
             long len = br_backend->load(br_backend->ctx, HS_STORE, buf, sizeof buf - 1);
             if (len > 0) h->n = b_hf_parse(buf, (size_t)len, h->e, HS_MAX);          /* untrusted text: histfile.c checks every line */
             long zl = br_backend->load(br_backend->ctx, HS_ZSTORE, buf, sizeof buf - 1);   /* "host<TAB>percent" lines, also untrusted */
-            for (long i = 0; zl > 0 && i < zl && h->nz < HS_ZMAX;) {
-                long s0 = i;
-                while (i < zl && buf[i] != 10) i++;
-                long e1 = i++;
-                long tab = s0;
-                while (tab < e1 && buf[tab] != 9) tab++;
-                if (tab == e1 || tab - s0 < 1 || tab - s0 >= (long)sizeof h->zs[0].host || e1 - tab > 5) continue;
-                int ok = 1, v = 0;
-                for (long k = s0; k < tab; k++) if ((unsigned char)buf[k] <= 32 || (unsigned char)buf[k] >= 127 || buf[k] == '/') ok = 0;
-                for (long k = tab + 1; k < e1; k++) { if (buf[k] < '0' || buf[k] > '9') { ok = 0; break; } v = v * 10 + (buf[k] - '0'); }
-                if (!ok || v < ZOOM_MIN || v > ZOOM_MAX || v == 100) continue;
-                memcpy(h->zs[h->nz].host, buf + s0, (size_t)(tab - s0));
-                h->zs[h->nz].host[tab - s0] = 0;
-                h->zs[h->nz].z = (uint16_t)v;
-                h->nz++;
+            if (zl > 0) {
+                struct b_hf_zoom zz[HS_ZMAX];
+                h->nz = b_hf_zoom_parse(buf, (size_t)zl, zz, HS_ZMAX, ZOOM_MIN, ZOOM_MAX);
+                for (int k = 0; k < h->nz; k++) { memcpy(h->zs[k].host, zz[k].host, sizeof h->zs[k].host); h->zs[k].z = zz[k].z; }
             }
         }
     }

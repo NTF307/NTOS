@@ -5,6 +5,7 @@
 
     python host/build_browser.py             build + run (ASan/UBSan when available)
     python host/build_browser.py --no-run    build only
+    python host/build_browser.py --fuzz [N [target]]   mutation fuzzing, N inputs per target (default 20000), fixed seeds
 """
 import gzip
 import random
@@ -67,7 +68,9 @@ def main():
     env = bn.asan_env() if san and "address" in " ".join(san) else None
     fix = bn.OUT / "bfix"
     make_fixtures(fix)
-    return subprocess.run([str(exe), str(bdir / "test"), str(fix), *[a for a in sys.argv[1:] if a == "-v"]], env=env).returncode
+    # --fuzz [N [target]] runs only the fuzzer (default 20000 inputs per target); -v is passed through, as are --fuzz-from / --fuzz-one
+    args = [a for a in sys.argv[1:] if a != "--no-run"]
+    return subprocess.run([str(exe), str(bdir / "test"), str(fix), *args], env=env).returncode
 
 
 if __name__ == "__main__":
