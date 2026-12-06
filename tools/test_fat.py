@@ -127,6 +127,22 @@ def main():
         cb.write_bytes(mkfat.make({"KEEP.TXT": b"x" * 3000}, fat=12, sectors=2880, spc=1, seed=3))
         res = runw("contig", cb)
         check(res.returncode == 0 and res.stdout.startswith("OK"), "contiguous file skips a straddling FAT12 cluster", res.stdout + res.stderr)
+        # ---- fat_create_contig: EEXIST, and one failing device write at every position leaves the volume as it was (free count, entries, fatcheck) ----
+        for fat in (12, 16, 32):
+            cimg, cout = td / f"contig2-{fat}.img", td / f"contig2-{fat}.out"
+            data = bytearray(mkfat.make({"KEEP.TXT": b"x" * 3000}, fat=fat, seed=5))
+            if fat == 32:                                              # mkfat leaves FSInfo empty: give it the real signatures, so the kernel keeps its count
+                fi = int.from_bytes(data[48:50], "little") * 512
+                data[fi:fi + 4] = b"RRaA"; data[fi + 484:fi + 488] = b"rrAa"; data[fi + 488:fi + 496] = bytes([255]) * 8; data[fi + 508:fi + 512] = bytes([0, 0, 0x55, 0xAA])
+            cimg.write_bytes(bytes(data))
+            res = runw("contig2", cimg, cout)
+            ok = res.returncode == 0 and res.stdout.startswith("OK")
+            detail = res.stdout + res.stderr
+            if ok:
+                errs, _tree, _info = fatcheck.check(cout.read_bytes(), strict=True)
+                if errs:
+                    ok, detail = False, "fatcheck: " + "; ".join(errs[:5])
+            check(ok, f"fat_create_contig FAT{fat}: EEXIST, failure injection, free count, fatcheck", detail)
 
         # ---- power loss at every Nth sector write: structural invariants + untouched files intact ----
         base_files = {"KEEP1.TXT": b"keep me" * 100, "dir/keep two.bin": bytes(range(256)) * 12, "Another Long Name.dat": b"z" * 5000}
