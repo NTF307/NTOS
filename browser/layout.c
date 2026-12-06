@@ -1497,10 +1497,10 @@ struct gtr { int fr, w, min, a; };                       /* fr > 0: flexible (x1
 static const char *gt_skip(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ',') p++; return p; }
 
 /* one number with optional fraction (x1000) and a unit; returns the end or 0 */
-static const char *gt_num(const char *p, long *num, char *unit)
+static const char *gt_num(const char *p, long long *num, char *unit)
 {
     int neg = 0;
-    long v = 0, frac = 0, div = 1;
+    long long v = 0, frac = 0, div = 1;
     if (*p == '-') { neg = 1; p++; }
     if (!(*p >= '0' && *p <= '9') && *p != '.') return 0;
     while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
@@ -1512,7 +1512,7 @@ static const char *gt_num(const char *p, long *num, char *unit)
     return p;
 }
 
-static int gt_len(long num, const char *unit, const struct b_style *s, int cw)
+static int gt_len(long long num, const char *unit, const struct b_style *s, int cw)
 {
     if (!strcmp(unit, "%")) return (int)((int64_t)cw * num / 100000);
     if (!strcmp(unit, "em") || !strcmp(unit, "rem")) return (int)((int64_t)px(s->font_px) * num / 1000);
@@ -1531,7 +1531,7 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
     while (n < MAXTRACKS) {
         p = gt_skip(p);
         if (p >= end || !*p) break;
-        long num; char unit[8];
+        long long num; char unit[8];
         struct gtr g = { 0, 0, 0, 0 };
         if (!strncmp(p, "repeat(", 7) && depth < 2) {
             const char *a = p + 7, *e = gt_close(a);
@@ -1554,7 +1554,7 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
         }
         if (!strncmp(p, "minmax(", 7)) {
             const char *a = p + 7, *e = gt_close(a);
-            long n1, n2; char u1[8], u2[8];
+            long long n1, n2; char u1[8], u2[8];
             const char *q = gt_num(gt_skip(a), &n1, u1);
             if (q) g.min = gt_len(n1, u1, s, cw);
             while (*a && *a != ',' && a < e) a++;
@@ -1616,7 +1616,7 @@ static int cg_area(const char *a, const char *nm, size_t nl, int *r0, int *c0, i
 /* one grid line: "3", "-1", "span 2", an area name (its start line, or its end line when isend), "" / "auto" */
 static void cg_line(const char *p, int col, int isend, const char *areas, int *line, int *span)
 {
-    long n; char u[8];
+    long long n; char u[8];
     *line = *span = 0;
     if (!p) return;
     while (*p == ' ') p++;

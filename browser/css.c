@@ -66,14 +66,14 @@ static uint32_t argb(int a, int r, int g, int b)
 }
 
 /* number with optional fraction -> x1000 */
-static int num_x1000(const char **pp, const char *end, long *out, int *had_pct)
+static int num_x1000(const char **pp, const char *end, long long *out, int *had_pct)
 {
     const char *p = *pp;
     int neg = 0;
     if (p < end && (*p == '+' || *p == '-')) { neg = *p == '-'; p++; }
-    long v = 0, frac = 0, scale = 1;
+    long long v = 0, frac = 0, scale = 1;
     int digits = 0;
-    while (p < end && b_isdigit(*p)) { if (v < 100000000) v = v * 10 + (*p - '0'); p++; digits++; }
+    while (p < end && b_isdigit(*p)) { if (v < 200000) v = v * 10 + (*p - '0');          /* x1000 must fit a 32-bit long (Windows) */ p++; digits++; }
     if (p < end && *p == '.') {
         p++;
         while (p < end && b_isdigit(*p)) { if (scale < 1000) { frac = frac * 10 + (*p - '0'); scale *= 10; } p++; digits++; }
@@ -86,28 +86,28 @@ static int num_x1000(const char **pp, const char *end, long *out, int *had_pct)
     return 1;
 }
 
-static int color_arg(const char **pp, const char *end, int pct_max, long *out)
+static int color_arg(const char **pp, const char *end, int pct_max, long long *out)
 {
     const char *p = *pp;
     while (p < end && (b_isspace(*p) || *p == ',' || *p == '/')) p++;
     int pct = 0;
-    long v;
+    long long v;
     if (!num_x1000(&p, end, &v, &pct)) return 0;
-    if (pct) { p++; v = v * pct_max / 100; }
+    if (pct) { p++; v = (long long)((long long)v * pct_max / 100); }
     *pp = p;
     *out = v;
     return 1;
 }
 
-static int hsl_to_rgb(long h1000, long s1000, long l1000, int *r, int *g, int *b)
+static int hsl_to_rgb(long long h1000, long long s1000, long long l1000, int *r, int *g, int *b)
 {
-    long h = h1000 / 1000 % 360;
+    long long h = h1000 / 1000 % 360;
     if (h < 0) h += 360;
-    long s = s1000 > 100000 ? 100000 : s1000 < 0 ? 0 : s1000, l = l1000 > 100000 ? 100000 : l1000 < 0 ? 0 : l1000;     /* x1000 percent */
-    long c = (long)((long long)(100000 - (2 * l > 100000 ? 2 * l - 100000 : 100000 - 2 * l)) * s / 100000);                                 /* chroma x1000/100 */
-    long hp = h * 1000 / 60, hm = hp % 2000;
-    long x = c * (1000 - (hm > 1000 ? hm - 1000 : 1000 - hm)) / 1000;
-    long r1 = 0, g1 = 0, b1 = 0;
+    long long s = s1000 > 100000 ? 100000 : s1000 < 0 ? 0 : s1000, l = l1000 > 100000 ? 100000 : l1000 < 0 ? 0 : l1000;     /* x1000 percent */
+    long long c = (long long)((long long)(100000 - (2 * l > 100000 ? 2 * l - 100000 : 100000 - 2 * l)) * s / 100000);                                 /* chroma x1000/100 */
+    long long hp = h * 1000 / 60, hm = hp % 2000;
+    long long x = c * (1000 - (hm > 1000 ? hm - 1000 : 1000 - hm)) / 1000;
+    long long r1 = 0, g1 = 0, b1 = 0;
     switch ((int)(hp / 1000)) {
     case 0: r1 = c; g1 = x; break;
     case 1: r1 = x; g1 = c; break;
@@ -116,7 +116,7 @@ static int hsl_to_rgb(long h1000, long s1000, long l1000, int *r, int *g, int *b
     case 4: r1 = x; b1 = c; break;
     default: r1 = c; b1 = x; break;
     }
-    long m = l - c / 2;
+    long long m = l - c / 2;
     *r = (int)((r1 + m) * 255 / 100000);
     *g = (int)((g1 + m) * 255 / 100000);
     *b = (int)((b1 + m) * 255 / 100000);
@@ -144,7 +144,7 @@ int b_parse_color(const char *s, size_t n, uint32_t *out)
     if (n == 11 && b_strneq_ci(s, "transparent", 11)) { *out = 0; return 1; }
     if ((n > 4 && b_strneq_ci(s, "rgb(", 4)) || (n > 5 && b_strneq_ci(s, "rgba(", 5))) {
         const char *p = s + (b_lower((unsigned char)s[3]) == 'a' ? 5 : 4), *e = s + n;
-        long r, g, b, a = 1000;
+        long long r, g, b, a = 1000;
         if (!color_arg(&p, e, 255, &r) || !color_arg(&p, e, 255, &g) || !color_arg(&p, e, 255, &b)) return 0;
         if (color_arg(&p, e, 1, &a)) { /* alpha: 0..1 or percent */ }
         *out = argb((int)(a * 255 / 1000), (int)(r / 1000), (int)(g / 1000), (int)(b / 1000));
@@ -152,7 +152,7 @@ int b_parse_color(const char *s, size_t n, uint32_t *out)
     }
     if ((n > 4 && b_strneq_ci(s, "hsl(", 4)) || (n > 5 && b_strneq_ci(s, "hsla(", 5))) {
         const char *p = s + (b_lower((unsigned char)s[3]) == 'a' ? 5 : 4), *e = s + n;
-        long h, sa, l, a = 1000;
+        long long h, sa, l, a = 1000;
         if (!color_arg(&p, e, 100, &h)) return 0;
         if (p + 3 <= e && b_strneq_ci(p, "deg", 3)) p += 3;
         if (!color_arg(&p, e, 100, &sa) || !color_arg(&p, e, 100, &l)) return 0;
@@ -211,7 +211,7 @@ static int prop_lookup(const char *s, size_t n)
 
 /* ---- value tokens ------------------------------------------------------------------------------------------ */
 enum { T_END, T_IDENT, T_NUM, T_HASH, T_STR, T_FUNC, T_COMMA, T_SLASH, T_OTHER };
-struct tok { int kind; const char *s; size_t n; long num; uint8_t unit; int has_unit; const char *arg; size_t argn; };
+struct tok { int kind; const char *s; size_t n; long long num; uint8_t unit; int has_unit; const char *arg; size_t argn; };
 
 enum { U_NONE, U_PX, U_EM, U_REM, U_PCT, U_PT, U_VW, U_VH, U_EX, U_CM, U_MM, U_IN, U_PC, U_Q, U_OTHER };
 
@@ -240,7 +240,7 @@ static void tok_next(const char **pp, const char *end, struct tok *t)
         t->kind = T_HASH;
     } else if (b_isdigit((unsigned char)c) || ((c == '.' || c == '-' || c == '+') && p + 1 < end && (b_isdigit((unsigned char)p[1]) || (p[1] == '.' && p + 2 < end && b_isdigit((unsigned char)p[2]))))) {
         const char *q = p;
-        long v;
+        long long v;
         if (!num_x1000(&q, end, &v, 0)) { t->kind = T_OTHER; p++; }
         else {
             t->kind = T_NUM; t->num = v;
@@ -321,7 +321,7 @@ static int tok_len(const struct tok *t, struct b_val *v, int allow_bare_number)
 {
     memset(v, 0, sizeof *v);
     if (t->kind != T_NUM) return 0;
-    long n = t->num;                                                   /* x1000 */
+    long long n = t->num;                                                   /* x1000 */
     int fx = (int)(n * V_FP / 1000);
     switch (t->unit) {
     case U_NONE:
@@ -347,11 +347,11 @@ static int tok_len(const struct tok *t, struct b_val *v, int allow_bare_number)
 /* calc(): sums/differences/products of lengths; one percentage part and one absolute part (px, pt, em, rem) are kept: calc(100% - 40px) */
 static int calc_eval(const char *s, size_t n, struct b_val *out)
 {
-    long sum = 0;               /* x64 px, em counted as 16px */
+    long long sum = 0;               /* x64 px, em counted as 16px */
     int sign = 1;
     int have_em = 0;
     const char *p = s, *e = s + n;
-    long cur = 0, curp = 0, sump = 0;
+    long long cur = 0, curp = 0, sump = 0;
     int have = 0;
     char pend = 0;
     while (p < e) {
@@ -369,7 +369,7 @@ static int calc_eval(const char *s, size_t n, struct b_val *out)
         struct b_val v;
         if (!tok_len(&t, &v, 1)) return 0;
         if (v.kind == V_VW || v.kind == V_VH) return 0;
-        long x = v.n, xp = 0;
+        long long x = v.n, xp = 0;
         if (v.kind == V_PCT) { xp = v.n; x = 0; }
         if (v.kind == V_EM || v.kind == V_REM) { x = x * 16; have_em = 1; }
         if (v.kind == V_NUM) {                                           /* multiplier / divisor */
@@ -680,7 +680,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         return;
     }
     case P_ASPECT_RATIO: {                                  /* "16 / 9", "1.5", "auto 4/3", "auto" */
-        long num = 0, den = 1000;
+        long long num = 0, den = 1000;
         int got = 0;
         tok_next(&p, ve, &t);
         if (t.kind == T_IDENT && b_strneq_ci(t.s, "auto", 4)) tok_next(&p, ve, &t);
@@ -890,7 +890,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         return;
     }
     case SH_FLEX: {
-        long nums[3];
+        long long nums[3];
         int n = 0, got_basis = 0;
         struct b_val basis = { V_AUTO, 0, 0, 0, 0, 0 };
         for (;;) {
@@ -905,7 +905,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
                 else if (kw == K_initial) { nums[0] = 0; nums[1] = 1000; n = 2; }
             }
         }
-        long grow = n >= 1 ? nums[0] : 1000, shrink = n >= 2 ? nums[1] : 1000;
+        long long grow = n >= 1 ? nums[0] : 1000, shrink = n >= 2 ? nums[1] : 1000;
         memset(&v, 0, sizeof v); v.kind = V_NUM; v.n = (int32_t)(grow * V_FP / 1000); emit(c, P_FLEX_GROW, v);
         v.n = (int32_t)(shrink * V_FP / 1000); emit(c, P_FLEX_SHRINK, v);
         if (!got_basis && n >= 1) { basis.kind = V_PX; basis.n = 0; }                /* "flex: 1" means basis 0 */
@@ -1164,7 +1164,7 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
                     else if (ql == 4 && b_strneq_ci(q, "even", 4)) { a = 2; b = 0; }
                     else {
                         const char *r = q;
-                        long v1 = 0;
+                        long long v1 = 0;
                         int neg = 0, got = 0;
                         if (r < qe && (*r == '+' || *r == '-')) { neg = *r == '-'; r++; }
                         while (r < qe && b_isdigit((unsigned char)*r)) { v1 = v1 * 10 + (*r - '0'); r++; got = 1; }
@@ -1175,7 +1175,7 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
                             if (r < qe && (*r == '+' || *r == '-')) {
                                 int n2 = *r == '-'; r++;
                                 while (r < qe && b_isspace((unsigned char)*r)) r++;
-                                long v2 = 0;
+                                long long v2 = 0;
                                 while (r < qe && b_isdigit((unsigned char)*r)) { v2 = v2 * 10 + (*r - '0'); r++; }
                                 b = (int)(n2 ? -v2 : v2);
                             }
@@ -1369,7 +1369,7 @@ static size_t skip_block(const char *s, size_t i, size_t n)                 /* i
 }
 
 /* a length in px (em/rem = 16) at q; *ok = 0 when there is none */
-static long mq_len(const char *q, const char *e, int *ok)
+static long long mq_len(const char *q, const char *e, int *ok)
 {
     struct tok t;
     struct b_val bv;
@@ -1380,7 +1380,7 @@ static long mq_len(const char *q, const char *e, int *ok)
 }
 
 /* viewport width (h = 0) or height (h = 1) <op> v; op bits 1 '<', 2 '=', 4 '>'. Notes where the answer flips so a resize can tell. */
-static int mq_dim(struct b_sheet *sh, int h, int op, long v)
+static int mq_dim(struct b_sheet *sh, int h, int op, long long v)
 {
     int *bp = h ? sh->bph : sh->bp, *nbp = h ? &sh->nbph : &sh->nbp, d = h ? sh->viewport_h : sh->viewport_w;
     int lo = op == 1 || op == 6 || op == 2, hi = op == 3 || op == 4 || op == 2;      /* flips at v ('<', '>=') and / or v + 1 ('<=', '>') */
@@ -1422,13 +1422,13 @@ static int media_feature(struct b_sheet *sh, const char *f, size_t n)
         if (dimh < 0) return 0;
         int k = dimh / 2, h = dimh & 1;
         if (k > 0) {                                                    /* value op name */
-            long v = mq_len(pc[k - 1], pe[k - 1], &ok);
+            long long v = mq_len(pc[k - 1], pe[k - 1], &ok);
             int op = ops[k - 1], fl = ((op & 1) ? 4 : 0) | (op & 2) | ((op & 4) ? 1 : 0);
             if (!ok) return 0;
             res = mq_dim(sh, h, fl, v);
         }
         if (k < np) {                                                   /* name op value */
-            long v = mq_len(pc[k + 1], pe[k + 1], &ok);
+            long long v = mq_len(pc[k + 1], pe[k + 1], &ok);
             if (!ok) return 0;
             res = res && mq_dim(sh, h, ops[k], v);
         }
@@ -1436,7 +1436,7 @@ static int media_feature(struct b_sheet *sh, const char *f, size_t n)
     }
     size_t nl = colon ? (size_t)(colon - f) : n;
     while (nl && b_isspace((unsigned char)f[nl - 1])) nl--;
-    long v = 0;
+    long long v = 0;
     int have = 0;
     if (colon) v = mq_len(colon + 1, e, &have);
     if (nl == 9 && b_strneq_ci(f, "max-width", 9)) return mq_dim(sh, 0, 3, v);

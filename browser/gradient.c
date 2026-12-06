@@ -121,7 +121,7 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
                     dx = rt ? 1 : lf ? -1 : 0; dy = bot ? 1 : top ? -1 : 0;
                     if (dx && dy) { dx *= h; dy *= w; } else { dx *= 1024; dy *= 1024; }
                     ang = -1;
-                } else if (num(&r, ae, &v, &u)) ang = u == 3 ? v * 360 / 100 : u == 4 ? (int)((long)v * 180 / 314) : u == 5 ? v * 9 / 1000 : v / 100;
+                } else if (num(&r, ae, &v, &u)) ang = u == 3 ? v * 360 / 100 : u == 4 ? (int)((long long)v * 180 / 314) : u == 5 ? v * 9 / 1000 : v / 100;
             } else {
                 if (conic) {
                     const char *fr = strstr(q, "from ");
@@ -150,7 +150,7 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
                         else if (!strncmp(r, "top", 3)) { cy = 0; r += 3; }
                         else if (!strncmp(r, "bottom", 6)) { cy = h; r += 6; }
                         else if (!strncmp(r, "center", 6)) r += 6;
-                        else if (num(&r, ae, &v, &u)) *axis = u == 1 ? (int)((long)v * span / 10000) : v / 100;
+                        else if (num(&r, ae, &v, &u)) *axis = u == 1 ? (int)((long long)v * span / 10000) : v / 100;
                         else break;
                     }
                 }

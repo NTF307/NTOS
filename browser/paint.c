@@ -365,12 +365,12 @@ static void scroll_geom(const struct b_scroller *s, int ax, int ay, int axis, st
         view = s->view_w; content = s->content_w; pos = s->scroll_x;
     }
     int tl = axis == 0 ? track->h : track->w;
-    int h = (int)((long)tl * view / content);
+    int h = (int)((long long)tl * view / content);
     if (h < 16) h = 16;
     if (h > tl) h = tl;
     int mx = content - view;
     *tlen = h;
-    *t0 = (axis == 0 ? track->y : track->x) + (mx > 0 ? (int)((long)(tl - h) * pos / mx) : 0);
+    *t0 = (axis == 0 ? track->y : track->x) + (mx > 0 ? (int)((long long)(tl - h) * pos / mx) : 0);
 }
 
 static void paint_scrollbar(struct pctx *p, const struct b_scroller *s, int ax, int ay)
@@ -807,7 +807,7 @@ static void box_origin(const struct b_box *b, int *x, int *y)
 static struct b_scroller *scroller_at(struct b_layout *L, int px, int py, int which, int dx, int dy)
 {
     struct b_scroller *best = 0;
-    long best_area = 0;
+    long long best_area = 0;
     for (struct b_scroller *s = L->scrollers; s; s = s->next) {
         int ax, ay;
         box_origin(s->box, &ax, &ay);
@@ -823,7 +823,7 @@ static struct b_scroller *scroller_at(struct b_layout *L, int px, int py, int wh
             int onh = can_x(s) && py >= ay + b->h - b->bor[2] - SCR_W && py < ay + b->h - b->bor[2];
             if (!onv && !onh) continue;
         }
-        long area = (long)b->w * b->h;
+        long long area = (long long)b->w * b->h;
         if (!best || area < best_area) { best = s; best_area = area; }
     }
     return best;
@@ -867,6 +867,6 @@ void b_scroll_drag(const struct b_sdrag *d, int px, int py)
     int c = d->axis == 0 ? py : px, track = d->axis == 0 ? tr.h : tr.w, start = d->axis == 0 ? tr.y : tr.x;
     int range = track - tl, mx = d->axis == 0 ? s->content_h - s->view_h : s->content_w - s->view_w;
     if (range <= 0) return;
-    int v = (int)((long)(c - d->grab - start) * mx / range);
+    int v = (int)((long long)(c - d->grab - start) * mx / range);
     if (d->axis == 0) b_scroller_set(s, v); else b_scroller_setx(s, v);
 }
