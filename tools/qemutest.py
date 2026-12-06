@@ -887,6 +887,11 @@ class MockWeb:
                     h.reply(b"<html><head><title>../x/Report Q1</title></head><body><div style=\"height:40px;background:rgb(200,0,0)\"></div><img src=\"/pic.png\">"
                             + b"".join(b"<p>Line %d of the report, with enough words in it to look like a paragraph.</p>" % i for i in range(60)) + b"</body></html>")
                     return
+                if h.path == "/stack.html":                     # z-order across contexts (a dropdown in a plain relative wrapper over a later z-index:1 sibling) and a sticky bar
+                    h.reply(b"<html><body style=\"margin:0\"><div style=\"position:sticky;top:0;height:30px;background:rgb(0,200,0)\">sticky</div>"
+                            b"<div style=\"position:relative;height:30px;background:rgb(240,240,240)\">menu<div style=\"position:absolute;z-index:100;top:30px;left:0;width:200px;height:80px;background:rgb(255,0,0)\"></div></div>"
+                            b"<div style=\"position:relative;z-index:1;height:120px;background:rgb(0,0,255)\"></div><div style=\"height:3000px\"></div></body></html>")
+                    return
                 if h.path == "/ctx.html":                       # one link for the right-click menu
                     h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p><p><a href=\"/tabs1.html\" target=\"_blank\">BLANKLINK</a></p></body></html>")
                     return
@@ -1422,7 +1427,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3824,6 +3829,42 @@ def main():
                     else: ok, info = True, "Ctrl+P saved %s (%s pages), then %s without overwriting; after %d files the full disk was refused cleanly" % (names[0][0], names[0][1], names[1][0], len(names))
                 if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
                 report(f"browser print to pdf {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserstack"):                       # a dropdown goes over a later sibling with a smaller z-index; a position:sticky bar stays at the top while scrolling
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserstack.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/stack.html", bimg)
+                kind = "bios-floppy"
+                shots = {k: ROOT / "build" / "qemu" / f"browserstack-{k}.ppm" for k in ("top", "scrolled")}
+                state = {"done": False}
+                logp = Path(tmp) / f"browserstack-{kind}.log"
+
+                def drive(m, state=state):
+                    end = time.time() + 45
+                    while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                    time.sleep(1.5)
+                    m.screendump(shots["top"])
+                    for _ in range(3): m.cmd("sendkey pgdn", 0.4)
+                    time.sleep(1.0)
+                    m.screendump(shots["scrolled"])
+                    state["done"] = True
+                text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                 a.verbose, f"browserstack-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    top, sc = read_ppm(shots["top"]), read_ppm(shots["scrolled"])
+                    red_top, red_sc = find_color(top, (255, 0, 0), min_run=100), find_color(sc, (255, 0, 0), min_run=100)
+                    green_sc = find_color(sc, (0, 200, 0), min_run=100)
+                    if red_top is None: ok, info = False, "the dropdown (z-index 100 in a plain relative wrapper) is hidden under the later z-index:1 sibling"
+                    elif red_sc is not None: ok, info = False, "the dropdown did not scroll away"
+                    elif green_sc is None or not 113 <= green_sc[1] <= 145: ok, info = False, "the sticky bar is not at the top of the page after scrolling: %r" % (green_sc,)
+                    else: ok, info = True, "the dropdown is over the later z-index:1 sibling; the sticky bar stays at the top while scrolling"
+                if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                report(f"browser stacking and sticky {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
