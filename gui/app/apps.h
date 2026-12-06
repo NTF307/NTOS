@@ -32,6 +32,7 @@ void paint_info(struct app *a, int *w, int *h, int *tool, int *undos, int *dirty
 void paint_view_origin(struct app *a, int *x, int *y);
 int  paint_typing(struct app *a);                                     /* the text tool is taking keys */
 int  paint_zoom(struct app *a);                                       /* 1, 2, 4 or 8 */
+int  settings_storage_line(struct app *a, char *line, size_t n);      /* the "Settings are saved on ..." text; -1 = no status yet */
 void mines_seed(struct app *a, uint32_t seed);
 void mines_info(struct app *a, int *state, int *opened, int *flags, int *cells_left);   /* state: 0 ready, 1 playing, 2 won, 3 lost */
 int  mines_cell(struct app *a, int x, int y);                         /* -1 mine, else the neighbour count */

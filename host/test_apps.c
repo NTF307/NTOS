@@ -2352,6 +2352,17 @@ static void test_home_settings(void)
     H.now_ms += 1500; hostwm_settle(&H);
     hostwm_app_click(&H, a, m.x + 20, hy, NTOS_BTN_LEFT); hostwm_settle(&H);
     CHECK(H.env.pref_get(H.env.ctx, "storage", "home", v, sizeof v) == 0 && !strcmp(v, "0"));
+    /* where settings go: RAM only, a USB stick (booted from a CD with NTOSCFG.TXT on it), the CD itself (read-only) */
+    char sl[128];
+    CHECK(settings_storage_line(a, sl, sizeof sl) == 0 && strstr(sl, "RAM only"));
+    H.persist.state = 1; strcpy(H.persist.dev, "usb0");
+    H.now_ms += 1500; hostwm_settle(&H);
+    CHECK(settings_storage_line(a, sl, sizeof sl) == 0 && strstr(sl, "on the USB stick usb0"));
+    H.persist.state = 2; strcpy(H.persist.dev, "cdb0");
+    H.now_ms += 1500; hostwm_settle(&H);
+    CHECK(settings_storage_line(a, sl, sizeof sl) == 0 && strstr(sl, "From a CD") && strstr(sl, "NTOSCFG.TXT"));
+    shot("settings_storage_cd");
+    H.persist.state = 1; strcpy(H.persist.dev, "fd0");
 }
 
 /* Settings > Sound > Test microphone: 3 s recorded (mono 48 kHz), then played back whole; no microphone: a message */

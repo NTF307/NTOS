@@ -1604,6 +1604,27 @@ static void persist_load(struct app *a)
                : s->ps_ok && s->ps.home_state != NTOS_HOME_OFF;
 }
 
+static void storage_line(struct app *a, char *line, size_t n)    /* where settings and /config files go */
+{
+    struct st *s = ST(a);
+    line[0] = 0;
+    if (s->ps.state == 2 && !strncmp(s->ps.dev, "cdb", 3)) {         /* started from a CD: nothing can be written there */
+        app_cat(line, n, "From a CD: kept until restart. NTOSCFG.TXT on a USB stick saves them.");
+    } else if (s->ps.state == 1 || s->ps.state == 2) {
+        app_cat(line, n, "Settings are saved on ");
+        if (!strncmp(s->ps.dev, "usb", 3)) app_cat(line, n, "the USB stick ");
+        app_cat(line, n, s->ps.dev);
+        app_cat(line, n, s->ps.state == 2 ? " (read-only)" : s->ps.pending ? "  \xC2\xB7  saving..." : "  \xC2\xB7  all saved");
+    } else if (s->ps.state == 3 && s->ps.pending > 0) {             /* the NTOS disk was taken out (an add-on disk is in) */
+        app_cat(line, n, "The NTOS disk is out: ");
+        app_cat_u(line, n, (unsigned)s->ps.pending);
+        app_cat(line, n, s->ps.pending == 1 ? " change waits" : " changes wait");
+        app_cat(line, n, " until it is back.");
+    } else app_cat(line, n, s->ps.state == 3 ? "Saving settings failed: the boot disk reported an error."
+                                             : "Settings are kept in RAM only: no boot disk was found.");
+}
+int settings_storage_line(struct app *a, char *line, size_t n) { if (!ST(a)->ps_ok) return -1; storage_line(a, line, n); return 0; }   /* tests */
+
 static void home_status(struct app *a, char *line, size_t n)       /* the text next to "Save my files" */
 {
     struct st *s = ST(a);
@@ -1697,19 +1718,13 @@ static void paint_storage(struct app *a, struct ntos_gc *gc, const struct ntos_t
     struct ntos_rect rr = sreserve_rect(a);
     ntos_ui_checkbox(gc, th, rr.x, rr.y, "Reserve RAM now", s->reserve ? NTOS_UI_CHECKED : 0);
     if (s->ps_ok) {                                       /* where settings and /config files go */
-        line[0] = 0;
-        if (s->ps.state == 1 || s->ps.state == 2) {
-            app_cat(line, sizeof line, "Settings are saved on ");
-            app_cat(line, sizeof line, s->ps.dev);
-            app_cat(line, sizeof line, s->ps.state == 2 ? " (read-only)" : s->ps.pending ? "  \xC2\xB7  saving..." : "  \xC2\xB7  all saved");
-        } else if (s->ps.state == 3 && s->ps.pending > 0) {         /* the NTOS disk was taken out (an add-on disk is in) */
-            app_cat(line, sizeof line, "The NTOS disk is out: ");
-            app_cat_u(line, sizeof line, (unsigned)s->ps.pending);
-            app_cat(line, sizeof line, s->ps.pending == 1 ? " change waits" : " changes wait");
-            app_cat(line, sizeof line, " until it is back.");
-        } else app_cat(line, sizeof line, s->ps.state == 3 ? "Saving settings failed: the boot disk reported an error."
-                                                            : "Settings are kept in RAM only: no boot disk was found.");
-        ntos_font_draw(gc, f, rr.x + 230, rr.y + (rr.h - ntos_font_height(f)) / 2, line, -1, th->text_dim);
+        storage_line(a, line, sizeof line);
+        {   /* one line beside "Reserve RAM now", or two when the window is narrow (no text cut at the edge) */
+            struct ntos_rect mm = main_rect(a);
+            int tx = rr.x + 230, tw = mm.x + mm.w - tx - 8;
+            if (ntos_font_width(f, line, -1) <= tw) ntos_font_draw(gc, f, tx, rr.y + (rr.h - ntos_font_height(f)) / 2, line, -1, th->text_dim);
+            else note(gc, th, tx, rr.y + rr.h / 2 - ntos_font_line(f), tw, line);
+        }
         if (s->ps.state == 1) { struct ntos_rect sb = ssave_rect(a); app_button(a, gc, th, &sb, "Save now", 0); }
     }
 }
