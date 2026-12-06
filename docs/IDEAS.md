@@ -36,7 +36,9 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   requestSubmit/reset, select options, location + history with popstate (same-origin, decision 69), "JavaScript is
   off" hint (ntos-e1). **done** M5: script-submitted forms same-origin too, 64 KB script values (and the 8 KB line limit that dropped big
   fetch bodies fixed), radio groups, hashchange, relative URLs after pushState, keyCode/code (ntos-e1).
-  **idea** keypress/beforeinput; images and stylesheets resolving against the pushState URL.
+  **done** M6: layout reads (snapshots), document.cookie (HttpOnly protected), cancelable keys with keypress/beforeinput,
+  resources after pushState, script-added images loaded (ntos-e1). **planned** ResizeObserver/IntersectionObserver.
+  **idea** scrollTo/scrollIntoView; scrollTop of overflow boxes; cookieStore; exact first layout read.
   **idea** cross-origin fetch with CORS and cross-site navigation by scripts; Request object, multipart FormData and
   files; keyCode and cancelable key events (stop the browser's own shortcut); hashchange; relative links after
   pushState; document.cookie; layout reads via a round trip; synchronous innerHTML (JS-side parser); id->node index;

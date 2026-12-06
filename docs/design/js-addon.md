@@ -132,9 +132,32 @@ Script-set values up to 64 KB (lines from qjs up to 256 KB; longer values travel
 radio unchecks its group; hashchange (oldURL/newURL); relative links and form actions resolve against the URL pushState
 set; keyCode/code/which on key events (US layout).
 
-Not yet: layout reads (offsetWidth etc. are 0), cross-origin fetch and navigation, multipart FormData and files,
-Request, keypress/beforeinput and cancelable key events, document.cookie; images and stylesheets still resolve against
-the original URL after pushState; innerHTML children are not readable in the same run.
+M6 adds layout reads, document.cookie, cancelable keys and resources after pushState.
+
+Layout reads use snapshots, not a synchronous round trip: the boxes live on the UI thread, and a synchronous request
+would make qjs, the worker and the UI wait on each other. A script's first read of an element sends `Y <id>` (watch);
+after every layout the UI sends `b <id> <x> <y> <w> <h>` (page coordinates) for watched elements whose box changed, and
+`v <w> <h> <sx> <sy> <dw> <dh>` when the view changes (sent before the first script, so innerWidth/innerHeight are right
+from the start). Reads answer from the latest snapshot, so they can be one layout old; the very first read of an element
+is 0. At most 64 watched elements; the newest snapshot of an element replaces a queued one. Supported:
+offset*/client*/scroll* sizes, getBoundingClientRect/getClientRects, scrollTop/Left on the root, window inner/outer
+sizes, scrollX/Y, devicePixelRatio, screen, scroll and resize events.
+
+document.cookie: `O <set-cookie string>` from qjs, `o <cookies>` from the browser (also at load and after each fetch).
+The browser's jar is used for the page's URL; HttpOnly cookies are never shown to scripts and a script cannot set,
+replace or delete one; Secure and SameSite follow Set-Cookie rules. qjs keeps a local mirror until the answer comes.
+
+Cancelable keys: `h` bit 128 = keydown/keypress/beforeinput listeners. The UI then holds each key for the focused page
+element until `Z 0|1` (1 = cancelled) and replays it otherwise; at most 8 held keys, let through after 800 ms without an
+answer. Browser shortcuts (Ctrl+L/S/D/B/F/R/Q, F3/F5, Alt+arrows, Alt+Home) are handled first and never reach the page.
+keypress and beforeinput (insertText, deleteContent*, insertLineBreak) are new.
+
+After pushState, images, stylesheets, script src and fetch resolve against the new URL (b_page_set_base, same origin).
+Images and stylesheets a script adds are now fetched (once each).
+
+Not yet: cross-origin fetch and navigation, multipart FormData and files, Request, script scrolling
+(scrollTo/scrollIntoView), scrollTop of inner boxes, ResizeObserver/IntersectionObserver, CSS url() and iframe images
+added by scripts; innerHTML children are not readable in the same run.
 
 ## Settings switch (M2)
 `/config/browser.conf`: plain text, one `key=value` per line; `js=1` or `js=0` (hidden test key: `js_budget_ms=N`, passed
