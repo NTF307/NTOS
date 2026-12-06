@@ -300,6 +300,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     asked: otherwise taking out a mounted disc would never be noticed. One TEST UNIT READY every 4 s costs nothing a
     person would see. A read that hits "medium changed" marks the old disc lost, so files of disc A are never read
     from disc B.
+73. **No block request queue yet** (several requests in flight per disk; ntos-51's design). NTOS runs from RAM: disks
+    see /config and /home saves, /cdrom and USB copies, one reader at a time. ntos-51's own estimate was almost no gain
+    without readahead, for ~512 KiB of RAM and lost-wakeup/ordering risk in core code. Kept as an idea, to be done
+    together with readahead if real hardware shows slow disk reads.
 72. **The lock screen shows the wallpaper picture** behind the theme's own desktop colour at two-thirds opacity: the
     picture is recognisable, the clock and password field stay readable in both themes, and no new colour is needed.
 

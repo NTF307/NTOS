@@ -105,7 +105,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **idea** Panic dump without log=disk; USB panic path for EHCI/UHCI/OHCI (xHCI only so far); lock-free xHCI event
   poll for the panic path.
 - **done** virtio-blk: completion interrupts (MSI-X/MSI/INTx, polling fallback; legacy I/O-port
-  devices too), 4K logical blocks. **idea** virtio-blk: multiqueue, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
+  devices too), 4K logical blocks. **idea** virtio-blk: multiqueue, discard. **idea (deferred, decision 73)** block request queue (several
+  requests in flight) together with readahead in the ISO/FAT readers; AHCI NCQ. SD: ADMA, 4-bit bus, high speed, hot insertion,
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
 - **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
