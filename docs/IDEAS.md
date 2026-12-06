@@ -134,8 +134,9 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   (information only); multi-extent files, contiguous or scattered (up to 8 extents after merging; ntos-51).
   **done** CD media change on IDE, AHCI and USB CD drives (a disc put in mounts at /cdrom and the desktop says
   "CD is ready"; taken out or swapped: unmounted), AHCI error recovery (engine restart, COMRESET) (ntos-51).
-  **idea** booting from a CD; audio/blank discs in the media table; GET EVENT STATUS for the tray button; tray lock
-  while files on /cdrom are open. **done** Eject for a CD in Files and the shell `eject MOUNT` command
+  **done** the drive's eject button (GET EVENT STATUS) with the tray locked while a disc is in:
+  pressing it ejects like Files does, or refuses while a file is open (ntos-51). **doing** bootable NTOS CD (`build.py iso`,
+  BIOS + UEFI El Torito; ntos-51). **idea** audio/blank discs in the media table; a toast when the button is refused. **done** Eject for a CD in Files and the shell `eject MOUNT` command
   (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
   tested with a simulated unplug only: QEMU cannot hot-plug AHCI, the interrupt path is untested on real hardware).
   **no** hot-plug for ATAPI drives and port multipliers. **done** "Saving N" counts save operations exactly (a /home
