@@ -44,7 +44,11 @@ static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, 
         if (mi[i].id != id) continue;
         int cd = !strncmp(mi[i].dev, "cd", 2) || !strncmp(mi[i].mount, "/cdrom", 6);         /* read only: nothing to lose when it goes */
         const char *name = mi[i].label[0] ? mi[i].label : cd ? "CD" : !strncmp(mi[i].dev, "sata", 4) ? "Disk" : "USB stick";
-        if (mi[i].flags & NTOS_MEDIA_BOOT) {                     /* the NTOS disk itself: settings and /home saves wait for it */
+        if (event == NTOS_MEDIA_SETTINGS_LOADED || event == NTOS_MEDIA_SETTINGS_KEPT) {   /* started from a CD: a USB stick keeps the settings now */
+            snprintf(text, tn, "Settings loaded from the USB stick");
+            snprintf(sub, sn, event == NTOS_MEDIA_SETTINGS_KEPT ? "Changes made before it was plugged in were kept in /config/ram-backup"
+                                                                : "Changes are saved to it from now on");
+        } else if (mi[i].flags & NTOS_MEDIA_BOOT) {              /* the NTOS disk itself: settings and /home saves wait for it */
             struct ntos_persist_status ps;
             int waiting = sys_call6(SYS_PERSIST_STATUS, (long)&ps, 0, 0, 0, 0, 0) == 0 ? (int)ps.pending : 0;
             if (event == NTOS_MEDIA_EJECT_FAILED) {
