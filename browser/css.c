@@ -279,6 +279,7 @@ static void tok_next(const char **pp, const char *end, struct tok *t)
                 else if (*q == '"' || *q == '\'') { char qc = *q++; while (q < end && *q != qc) q++; }
                 q++;
             }
+            if (q > end) q = end;                                              /* a string cut off by the end skipped one byte too many */
             t->kind = T_FUNC;
             t->arg = a;
             t->argn = (size_t)(q - a);
