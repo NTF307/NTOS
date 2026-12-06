@@ -69,7 +69,7 @@ struct st {
     struct addon_info ad[ADD_MAX], ai[ADD_MAX]; char adp[ADD_MAX][FS_PATH_MAX]; int nad, nai, a_keep, a_pending, aerr, a_js;   /* a_js: -1 = the JavaScript add-on is not installed */
     uint64_t a_scan_at; char amsg[128];
     /* browser: start= in /config/browser.conf ("" = automatic, bookmarks, duckduckgo, blank or an address) */
-    char br_start[200]; const char *br_msg; int br_err;
+    char br_start[200]; const char *br_msg; int br_err, br_hist;   /* br_hist: history= in browser.conf (absent = 1) */
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -855,6 +855,7 @@ static const char *const br_lbl[BR_N] = { "Automatic: your bookmarks if you have
 
 static struct ntos_rect br_row(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 104 + i * 34, m.w > 500 ? 500 : m.w, 30); }
 static struct ntos_rect br_change(struct app *a) { struct ntos_rect r = br_row(a, BR_N - 1); return ntos_rect_make(r.x + 40, r.y + 38, 120, 30); }
+static struct ntos_rect br_hist_chk(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 362, m.w > 500 ? 500 : m.w, 24); }
 
 static int br_choice(const struct st *s)
 {
@@ -867,6 +868,8 @@ static void br_load(struct app *a)
     struct st *s = ST(a);
     s->br_start[0] = 0; s->br_msg = 0; s->br_err = 0;
     if (a->env->pref_get && a->env->pref_get(a->env->ctx, "browser", "start", s->br_start, sizeof s->br_start)) s->br_start[0] = 0;
+    char v[8];
+    s->br_hist = !(a->env->pref_get && !a->env->pref_get(a->env->ctx, "browser", "history", v, sizeof v) && v[0] == '0');
 }
 
 static void br_set(struct app *a, const char *v)
@@ -941,6 +944,8 @@ static void paint_browser(struct app *a, struct ntos_gc *gc, const struct ntos_t
     struct ntos_rect cb = br_change(a);
     app_button(a, gc, th, &cb, ch == BR_N - 1 ? "Change..." : "Choose...", 0);
     if (s->br_msg) ntos_font_draw(gc, f, m->x, cb.y + cb.h + 16, s->br_msg, -1, s->br_err ? th->danger : th->text_dim);
+    struct ntos_rect hc = br_hist_chk(a);
+    ntos_ui_checkbox(gc, th, hc.x, hc.y, "Keep a history of visited pages (on this computer only)", s->br_hist ? NTOS_UI_CHECKED : 0);
     note(gc, th, m->x, m->y + 400, m->w > 500 ? 500 : m->w,
          "Alt+Home in the browser goes to the address chosen here. With Bookmarks or an empty page, Alt+Home opens DuckDuckGo.");
 }
@@ -955,6 +960,17 @@ static int browser_click(struct app *a, int x, int y)
     }
     struct ntos_rect cb = br_change(a);
     if (ntos_rect_contains(&cb, x, y)) { br_ask_url(a); return 1; }
+    struct ntos_rect hc = br_hist_chk(a);
+    if (ntos_rect_contains(&hc, x, y)) {
+        struct st *s = ST(a);
+        if (!a->env->pref_set || a->env->pref_set(a->env->ctx, "browser", "history", s->br_hist ? "0" : "1")) { s->br_msg = "Could not save the setting."; s->br_err = 1; }
+        else {
+            s->br_hist = !s->br_hist; s->br_msg = 0;
+            if (a->env->log) a->env->log(a->env->ctx, s->br_hist ? "NTOS: settings: browser history on" : "NTOS: settings: browser history off");
+        }
+        app_invalidate(a);
+        return 1;
+    }
     return 0;
 }
 
@@ -1625,8 +1641,10 @@ static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_t
                             HEX[d->device >> 12], HEX[(d->device >> 8) & 15], HEX[(d->device >> 4) & 15], HEX[d->device & 15], 0 };
             app_cat(line, sizeof line, id);
             if (d->kind == NTOS_DEV_USB && d->func) { app_cat(line, sizeof line, "  \xC2\xB7  "); app_cat(line, sizeof line, ntos_usb_speed_name(d->func)); }
+            if (d->flags & NTOS_DEVF_RAIDMODE) app_cat(line, sizeof line, "  \xC2\xB7  RAID mode hides the disks: set AHCI in the firmware");
         }
-        ntos_font_draw(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, th->text_dim);
+        ntos_font_draw_ellipsis(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, r.w - 130,
+                                (d->kind != NTOS_DEV_DISK && (d->flags & NTOS_DEVF_RAIDMODE)) ? th->danger : th->text_dim);
         const char *badge = d->kind == NTOS_DEV_DISK ? "storage" : d->driver[0] ? d->driver : "No driver";
         int bw = ntos_font_width(cap, badge, -1) + 16, ok = d->kind == NTOS_DEV_DISK || d->driver[0];
         struct ntos_rect bg = ntos_rect_make(r.x + r.w - bw - 10, r.y + (r.h - 22) / 2, bw, 22);

@@ -6,6 +6,9 @@
 #include <ntos/sysconf.h>
 
 #define MAX_PCI 512
+#ifndef NTOS_DEVF_RAIDMODE
+#define NTOS_DEVF_RAIDMODE 0x4              /* ntos_dev_info.flags: a storage controller in RAID mode hides its disks (proposed for sysconf.h) */
+#endif
 struct pci_node {
     struct ntos_pci_dev dev;
     const struct ntos_driver *drv;           /* the driver that bound it (SYS_DEV_LIST) */
@@ -163,6 +166,10 @@ static int id_matches(const struct ntos_pci_id *id, const struct ntos_pci_dev *d
     return (id->vendor == NTOS_PCI_ANY || id->vendor == d->vendor) && (id->device == NTOS_PCI_ANY || id->device == d->device);
 }
 
+/* A storage controller in RAID mode (PCI class 01:04: Intel RST / VMD, AMD RAID, ...) hides the disks behind it, and no driver of ours takes it.
+ * The usual fix is the firmware setting SATA/NVMe mode = AHCI. */
+static int raid_hidden(const struct pci_node *n) { return !n->drv && n->dev.class_code == 0x01 && n->dev.subclass == 0x04; }
+
 static void bind_drivers(void)
 {
     for (uint32_t i = 0; i < g_pci_count; i++) {
@@ -173,7 +180,10 @@ static void bind_drivers(void)
                 if (drv->probe(&nodes[i]->dev) == 0) { nodes[i]->drv = drv; goto next_dev; }
             }
         }
-next_dev:;
+next_dev:
+        if (raid_hidden(nodes[i]))
+            kprintf("NTOS: pci: %02x:%02x.%x %04x:%04x is a storage controller in RAID mode (Intel RST/VMD, AMD RAID): the disks behind it are not visible; set SATA/NVMe mode to AHCI in the firmware\n",
+                    nodes[i]->dev.bus, nodes[i]->dev.slot, nodes[i]->dev.func, nodes[i]->dev.vendor, nodes[i]->dev.device);
     }
 }
 
@@ -189,6 +199,7 @@ int pci_dev_list(struct ntos_dev_info *out, int max)
         o->vendor = d->vendor; o->device = d->device;
         o->bus = d->bus; o->slot = d->slot; o->func = d->func;
         if (nodes[i]->drv && nodes[i]->drv->name) strncpy(o->driver, nodes[i]->drv->name, sizeof o->driver - 1);
+        if (raid_hidden(nodes[i])) o->flags |= NTOS_DEVF_RAIDMODE;
     }
     return n;
 }

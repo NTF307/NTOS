@@ -86,6 +86,14 @@ static void parse_fadt(const struct sdt *t)
     struct acpi_gas xa = f_gas(t, 172), xb = f_gas(t, 184);
     if (xa.addr && (xa.space == 0 || xa.space == 1)) g_fadt.pm1a = xa;
     if (xb.addr && (xb.space == 0 || xb.space == 1)) g_fadt.pm1b = xb;
+    g_fadt.sci_int = (uint16_t)f32(t, 46);
+    g_fadt.pm1a_evt = (struct acpi_gas){ 1, 16, f32(t, 56) };
+    g_fadt.pm1b_evt = (struct acpi_gas){ 1, 16, f32(t, 60) };
+    struct acpi_gas ea = f_gas(t, 148), eb = f_gas(t, 160);
+    if (ea.addr && (ea.space == 0 || ea.space == 1)) g_fadt.pm1a_evt = ea;
+    if (eb.addr && (eb.space == 0 || eb.space == 1)) g_fadt.pm1b_evt = eb;
+    g_fadt.gpe0 = f32(t, 80); g_fadt.gpe1 = f32(t, 84);
+    g_fadt.pm1_evt_len = f8(t, 88); g_fadt.gpe0_len = f8(t, 92); g_fadt.gpe1_len = f8(t, 93);
     g_fadt.flags = f32(t, 112);
     g_fadt.reset = f_gas(t, 116);
     g_fadt.reset_value = f8(t, 128);

@@ -91,6 +91,7 @@ static const uint8_t set2_e0[0x80] = {
     [0x7A] = 0x4E, [0x7D] = 0x4B, [0x7C] = 0x46,   /* 0x7C: Print Screen (its E0 12 fake shift is ignored) */
     /* multimedia keys (laptops, media keyboards): mute, volume, transport (NTOS_KEY_* in include/ntos/gfx.h) */
     [0x23] = 0x7F, [0x32] = 0x80, [0x21] = 0x81, [0x34] = 0xE8, [0x3B] = 0xE9, [0x15] = 0xEA, [0x4D] = 0xEB,
+    [0x5E] = 0x66, [0x5F] = 0xEC,                 /* power and sleep (NTOS_KEY_POWER / NTOS_KEY_SLEEP) */
 };
 
 static uint16_t kmods;

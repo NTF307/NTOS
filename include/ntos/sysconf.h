@@ -106,6 +106,7 @@ struct ntos_dev_info {
 };
 #define NTOS_DEVF_RO        0x1    /* disk: read-only */
 #define NTOS_DEVF_REMOVABLE 0x2
+#define NTOS_DEVF_RAIDMODE  0x4    /* storage controller in RAID mode (Intel RST/VMD, AMD RAID) with no driver: it hides its disks */
 #define NTOS_DEV_MAX 64
 
 /* SYS_MEDIA_LIST / NTOS_EV_MEDIA: removable media. A volume with a FAT file system is mounted at /usb, /usb2, ... (lowest free)

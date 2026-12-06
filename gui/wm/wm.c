@@ -521,8 +521,9 @@ void wm_input(struct wm *wm, const struct wm_raw *in)
             return;
         }
         struct wm_win *to = wm->focus;                         /* PrtSc (screenshot) and Win+L (lock) go to the desktop */
-        if (wm->lock) to = wm->lock;                           /* locked: every key goes to the lock screen */
-        else if (in->key == NTOS_KEY_PRINTSCREEN || (in->key == 0x0F && (in->mods & NTOS_MOD_SUPER)))   /* PrtSc and Win+L */
+        int power = in->key == NTOS_KEY_POWER || in->key == NTOS_KEY_SLEEP;   /* power / sleep buttons: the desktop, locked or not */
+        if (wm->lock && !power) to = wm->lock;                 /* locked: every other key goes to the lock screen */
+        else if (power || in->key == NTOS_KEY_PRINTSCREEN || (in->key == 0x0F && (in->mods & NTOS_MOD_SUPER)))   /* PrtSc and Win+L */
             for (int i = 0; i < wm->n; i++) if (wm->order[i]->flags & NTOS_WIN_DESKTOP) { to = wm->order[i]; break; }
         if (!to) return;
         struct ntos_event e;

@@ -1400,7 +1400,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1722,6 +1722,31 @@ def main():
                 if files.get("config/saved.txt") != b"saved from the CD session":
                     missing.append("CONFIG/saved.txt not on the stick")
                 report(f"cdstore {kind}{' hot-plugged' if hot else ''}", not missing and "PANIC" not in text, "NTOS booted from the CD: a stick with NTOSCFG.TXT became /disk, its settings were loaded and a new one was written to it" if not missing else "missing: " + ", ".join(missing), text, err)
+        if want("pwrbtn"):                       # the ACPI fixed power button (QMP system_powerdown): desktop = key event, text shell = clean shutdown
+            for mode, kind in (("shell", "bios-hdd"), ("shell", "uefi"), ("desktop", "bios-hdd")):
+                pimg = Path(tmp) / f"ntos-pwrbtn-{mode}.img"
+                with_cmdline(IMG, "console=1" if mode == "shell" else "pwrbtn=1", pimg)
+                gone = mode == "shell"
+                ready = r"NTOS: power: ACPI power" if mode == "shell" else r"NTOS: desktop ok"
+                text, err = boot(kind, pimg, 2, a.timeout or 120, tmp,
+                                 (lambda t: "PANIC" in t or "S5 SLP_TYP" in t) if gone else (lambda t: "PANIC" in t or "power button pressed" in t),
+                                 a.verbose, f"pwrbtn-{mode}-{kind}", script=(ready, lambda m: m.qmp("system_powerdown")))
+                need = [("NTOS: power: ACPI power", "the button was enabled"), ("NTOS: power: power button pressed", "the press was seen")]
+                if gone:
+                    need += [("NTOS: power: no desktop, shutting down", "text shell: shutdown by the kernel"), ("S5 SLP_TYP", "ACPI S5 sequence")]
+                missing = [w for s, w in need if s not in text]
+                if gone and LAST_EXIT != 0:
+                    missing.append("QEMU did not exit by itself (status %s)" % LAST_EXIT)
+                if not gone and "shutting down" in text:
+                    missing.append("a desktop was running but the kernel shut down by itself")
+                report(f"power button {mode} {kind}", not missing and "PANIC" not in text,
+                       ("system_powerdown: " + ("clean shutdown, QEMU exited" if gone else "NTOS_KEY_POWER sent to the desktop, system kept running")) if not missing else "missing: " + ", ".join(missing), text, err)
+        if want("raidmode"):                     # a RAID-class storage controller (megasas, class 01:04) hides its disks: the log says so
+            text, err = boot("bios-hdd", IMG, 1, a.timeout or 90, tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "raidmode",
+                             extra=["-device", "megasas"])
+            want_line = "is a storage controller in RAID mode"
+            ok = want_line in text and "PANIC" not in text
+            report("raid mode controller", ok, "megasas (class 01:04) is reported as a RAID-mode controller with the AHCI hint" if ok else "no RAID-mode line in the log", text, err)
         if want("hybrid"):                       # the ISO written to a USB stick / disk (dd): BIOS (MBR code) and UEFI (ESP in the MBR)
             sys.path.insert(0, str(ROOT / "tools"))
             import mkiso
