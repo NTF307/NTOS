@@ -133,6 +133,8 @@ struct app_env {
     /* optional: NTOS started from a CD: make the stick at mount the place settings are saved (SYS_MEDIA_STORE; its entry has
      * NTOS_MEDIA_CAN_STORE). 0, -NTOS_ENOENT, -NTOS_EINVAL, -NTOS_EPERM (write protected) or -NTOS_EBUSY (a file on it is open) */
     int  (*media_store)(void *ctx, const char *mount);
+    /* optional: the kernel log (SYS_KLOG_READ): len 0 = total bytes written since boot, else bytes copied from offset */
+    long (*klog_read)(void *ctx, void *buf, size_t len, uint64_t offset);
     /* optional: count as user input now, so the screen does not lock while something is being watched (SYS_INPUT_IDLE) */
     void (*keep_awake)(void *ctx);
 };
