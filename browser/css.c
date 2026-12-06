@@ -188,7 +188,10 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "letter-spacing", P_LETTER_SPACING }, { "list-style-type", P_LIST_STYLE_TYPE }, { "list-style-position", P_LIST_STYLE_POSITION },
     { "flex-direction", P_FLEX_DIRECTION }, { "flex-wrap", P_FLEX_WRAP }, { "justify-content", P_JUSTIFY_CONTENT }, { "align-items", P_ALIGN_ITEMS },
     { "align-self", P_ALIGN_SELF }, { "flex-grow", P_FLEX_GROW }, { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
-    { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN },
+    { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN }, { "grid-row", P_GRID_ROW },
+    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-area", P_GRID_AREA },
+    { "grid-column-start", P_GRID_COL_START }, { "grid-column-end", P_GRID_COL_END }, { "grid-row-start", P_GRID_ROW_START }, { "grid-row-end", P_GRID_ROW_END },
+    { "justify-items", P_JUSTIFY_ITEMS }, { "justify-self", P_JUSTIFY_SELF },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
     { "caption-side", P_CAPTION_SIDE }, { "cursor", P_CURSOR }, { "opacity", P_OPACITY }, { "top", P_TOP }, { "right", P_RIGHT },
     { "bottom", P_BOTTOM }, { "left", P_LEFT }, { "z-index", P_Z_INDEX }, { "text-overflow", P_TEXT_OVERFLOW }, { "direction", P_DIRECTION },
@@ -598,7 +601,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     switch (prop) {
     case P_DISPLAY: case P_POSITION: case P_FLOAT: case P_CLEAR: case P_VISIBILITY: case P_OVERFLOW_X: case P_OVERFLOW_Y: case P_BOX_SIZING:
     case P_FONT_STYLE: case P_TEXT_ALIGN: case P_TEXT_TRANSFORM: case P_WHITE_SPACE: case P_LIST_STYLE_TYPE: case P_LIST_STYLE_POSITION:
-    case P_FLEX_DIRECTION: case P_FLEX_WRAP: case P_JUSTIFY_CONTENT: case P_ALIGN_ITEMS: case P_ALIGN_SELF: case P_BORDER_COLLAPSE:
+    case P_FLEX_DIRECTION: case P_FLEX_WRAP: case P_JUSTIFY_CONTENT: case P_ALIGN_ITEMS: case P_ALIGN_SELF: case P_JUSTIFY_ITEMS: case P_JUSTIFY_SELF: case P_BORDER_COLLAPSE:
     case P_TABLE_LAYOUT: case P_CAPTION_SIDE: case P_CURSOR: case P_DIRECTION: case P_TEXT_OVERFLOW:
     case P_BORDER_TOP_STYLE: case P_BORDER_RIGHT_STYLE: case P_BORDER_BOTTOM_STYLE: case P_BORDER_LEFT_STYLE: {
         tok_next(&p, ve, &t);
@@ -665,30 +668,22 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     case P_BORDER_SPACING:
         if (parse_length_value(&p, ve, &v, 0, 0)) emit(c, prop, v);
         return;
-    case P_GRID_COLS:
+    case P_GRID_COLS: case P_GRID_ROWS: case P_GRID_AREAS: case P_GRID_AUTO_ROWS: case P_GRID_AREA:
+    case P_GRID_COL_START: case P_GRID_COL_END: case P_GRID_ROW_START: case P_GRID_ROW_END:
         memset(&v, 0, sizeof v);
         v.kind = V_STR;
         v.str = b_strndup(c->a, vs, (size_t)(ve - vs));
         emit(c, prop, v);
         return;
-    case P_GRID_COLUMN: {                                                  /* "span N", "a / span N", "a / b" (b < 0: to the end): the span only */
-        long span = 1, first = 0, nums = 0;
-        int seen_span = 0, slash = 0;
-        for (;;) {
-            tok_next(&p, ve, &t);
-            if (t.kind == T_END) break;
-            if (t.kind == T_IDENT && t.n == 4 && b_strneq_ci(t.s, "span", 4)) { seen_span = 1; continue; }
-            if (t.kind == T_SLASH) { slash = 1; continue; }
-            if (t.kind == T_NUM && !t.has_unit) {
-                long n = t.num / 1000;
-                if (seen_span) { span = n; seen_span = 0; }
-                else if (!slash) { first = n; nums = 1; }
-                else if (nums) span = n < 0 ? 1000 : n - first;
-            }
-        }
-        if (span < 1) span = 1;
-        memset(&v, 0, sizeof v); v.kind = V_NUM; v.n = (int32_t)(span * V_FP);
-        emit(c, prop, v);
+    case P_GRID_COLUMN: case P_GRID_ROW: {                                 /* "a / b": the start and the end line, as text */
+        const char *sl = memchr(vs, '/', (size_t)(ve - vs));
+        int col = prop == P_GRID_COLUMN;
+        memset(&v, 0, sizeof v);
+        v.kind = V_STR;
+        v.str = b_strndup(c->a, vs, (size_t)((sl ? sl : ve) - vs));
+        emit(c, col ? P_GRID_COL_START : P_GRID_ROW_START, v);
+        v.str = sl ? b_strndup(c->a, sl + 1, (size_t)(ve - sl - 1)) : "";
+        emit(c, col ? P_GRID_COL_END : P_GRID_ROW_END, v);
         return;
     }
     case P_BACKGROUND_IMAGE: {
@@ -1291,32 +1286,90 @@ static size_t skip_block(const char *s, size_t i, size_t n)                 /* i
     return n;
 }
 
+/* a length in px (em/rem = 16) at q; *ok = 0 when there is none */
+static long mq_len(const char *q, const char *e, int *ok)
+{
+    struct tok t;
+    struct b_val bv;
+    while (q < e && b_isspace((unsigned char)*q)) q++;
+    tok_next(&q, e, &t);
+    *ok = t.kind == T_NUM && tok_len(&t, &bv, 1);
+    return *ok ? (bv.kind == V_EM || bv.kind == V_REM ? bv.n * 16 / V_FP : bv.n / V_FP) : 0;
+}
+
+/* viewport width (h = 0) or height (h = 1) <op> v; op bits 1 '<', 2 '=', 4 '>'. Notes where the answer flips so a resize can tell. */
+static int mq_dim(struct b_sheet *sh, int h, int op, long v)
+{
+    int *bp = h ? sh->bph : sh->bp, *nbp = h ? &sh->nbph : &sh->nbp, d = h ? sh->viewport_h : sh->viewport_w;
+    int lo = op == 1 || op == 6 || op == 2, hi = op == 3 || op == 4 || op == 2;      /* flips at v ('<', '>=') and / or v + 1 ('<=', '>') */
+    if (lo && *nbp < 16) bp[(*nbp)++] = (int)v;
+    if (hi && *nbp < 16) bp[(*nbp)++] = (int)v + 1;
+    return ((op & 1) && d < v) || ((op & 2) && d == v) || ((op & 4) && d > v);
+}
+
 static int media_feature(struct b_sheet *sh, const char *f, size_t n)
 {
+    const char *e = f + n;
+    while (f < e && b_isspace((unsigned char)*f)) f++;
+    while (e > f && b_isspace((unsigned char)e[-1])) e--;
+    n = (size_t)(e - f);
     const char *colon = memchr(f, ':', n);
+    int ok;
+    /* range syntax: (width >= 600px), (400px < width), (400px <= width < 900px) */
+    const char *pc[3], *pe[3];
+    int ops[2], np = 0, no = 0;
+    pc[0] = f;
+    for (const char *q = f; q < e && !colon; ) {
+        if (*q != '<' && *q != '>' && *q != '=') { q++; continue; }
+        const char *q0 = q;
+        int op = 0;
+        while (q < e && (*q == '<' || *q == '>' || *q == '=')) { op |= *q == '<' ? 1 : *q == '>' ? 4 : 2; q++; }
+        if (no == 2) return 0;
+        pe[np] = q0; ops[no++] = op; np++; pc[np] = q;
+    }
+    if (no) {
+        pe[np] = e;
+        int dimh = -1, res = 1;
+        for (int k = 0; k <= np; k++) {
+            const char *a = pc[k], *b = pe[k];
+            while (a < b && b_isspace((unsigned char)*a)) a++;
+            while (b > a && b_isspace((unsigned char)b[-1])) b--;
+            if (b - a == 5 && b_strneq_ci(a, "width", 5)) dimh = k * 2 + 0;
+            else if (b - a == 6 && b_strneq_ci(a, "height", 6)) dimh = k * 2 + 1;
+        }
+        if (dimh < 0) return 0;
+        int k = dimh / 2, h = dimh & 1;
+        if (k > 0) {                                                    /* value op name */
+            long v = mq_len(pc[k - 1], pe[k - 1], &ok);
+            int op = ops[k - 1], fl = ((op & 1) ? 4 : 0) | (op & 2) | ((op & 4) ? 1 : 0);
+            if (!ok) return 0;
+            res = mq_dim(sh, h, fl, v);
+        }
+        if (k < np) {                                                   /* name op value */
+            long v = mq_len(pc[k + 1], pe[k + 1], &ok);
+            if (!ok) return 0;
+            res = res && mq_dim(sh, h, ops[k], v);
+        }
+        return res;
+    }
     size_t nl = colon ? (size_t)(colon - f) : n;
     while (nl && b_isspace((unsigned char)f[nl - 1])) nl--;
     long v = 0;
-    if (colon) {
-        const char *q = colon + 1, *e = f + n;
-        while (q < e && b_isspace((unsigned char)*q)) q++;
-        struct tok t;
-        tok_next(&q, e, &t);
-        struct b_val bv;
-        if (t.kind == T_NUM && tok_len(&t, &bv, 1)) v = bv.kind == V_EM || bv.kind == V_REM ? bv.n * 16 / V_FP : bv.n / V_FP;
-    }
-    if (nl == 9 && (b_strneq_ci(f, "max-width", 9) || b_strneq_ci(f, "min-width", 9))) {
-        int mx = b_strneq_ci(f, "max-width", 9), bp = (int)v + (mx ? 1 : 0);        /* max-width: v matches while width < v + 1 */
-        if (sh->nbp < 16) sh->bp[sh->nbp++] = bp;
-        return mx ? sh->viewport_w <= v : sh->viewport_w >= v;
-    }
-    if (nl == 10 && b_strneq_ci(f, "max-height", 10)) return 1;
-    if (nl == 10 && b_strneq_ci(f, "min-height", 10)) return 1;
+    int have = 0;
+    if (colon) v = mq_len(colon + 1, e, &have);
+    if (nl == 9 && b_strneq_ci(f, "max-width", 9)) return mq_dim(sh, 0, 3, v);
+    if (nl == 9 && b_strneq_ci(f, "min-width", 9)) return mq_dim(sh, 0, 6, v);
+    if (nl == 10 && b_strneq_ci(f, "max-height", 10)) return mq_dim(sh, 1, 3, v);
+    if (nl == 10 && b_strneq_ci(f, "min-height", 10)) return mq_dim(sh, 1, 6, v);
+    if (nl == 5 && b_strneq_ci(f, "width", 5) && have) return mq_dim(sh, 0, 2, v);
+    if (nl == 6 && b_strneq_ci(f, "height", 6) && have) return mq_dim(sh, 1, 2, v);
     if (nl == 5 && b_strneq_ci(f, "hover", 5)) return 1;
     if (nl == 9 && b_strneq_ci(f, "any-hover", 9)) return 1;
     if (nl == 7 && b_strneq_ci(f, "pointer", 7)) return 1;
-    if (nl == 11 && b_strneq_ci(f, "orientation", 11)) return colon && strstr(colon, "landscape") != 0;
+    if (nl == 11 && b_strneq_ci(f, "orientation", 11)) return colon && strstr(colon, sh->viewport_h > sh->viewport_w ? "portrait" : "landscape") != 0;
     if (nl == 5 && b_strneq_ci(f, "color", 5)) return 1;
+    if (nl == 19 && b_strneq_ci(f, "prefers-color-scheme", 19)) return colon && strstr(colon, "light") != 0;
+    if (nl == 21 && b_strneq_ci(f, "prefers-reduced-motion", 21)) return colon && strstr(colon, "no-preference") != 0;
     return 0;
 }
 
@@ -1330,7 +1383,7 @@ static int media_matches(struct b_sheet *sh, const char *q, size_t n)
         while (e < n && !(q[e] == ',' && depth == 0)) { if (q[e] == '(') depth++; else if (q[e] == ')') depth--; e++; }
         const char *s = q + i;
         size_t l = e - i;
-        int neg = 0, ok = 1, saw_type = 0;
+        int neg = 0, ok = 1, saw_type = 0, has_or = 0, any = 0;
         size_t k = 0;
         while (k < l) {
             while (k < l && b_isspace((unsigned char)s[k])) k++;
@@ -1340,7 +1393,7 @@ static int media_matches(struct b_sheet *sh, const char *q, size_t n)
                 int d = 1;
                 k++;
                 while (k < l && d) { if (s[k] == '(') d++; else if (s[k] == ')') d--; k++; }
-                if (!media_feature(sh, s + st, k - 1 - st)) ok = 0;
+                if (media_feature(sh, s + st, k - 1 - st)) any = 1; else ok = 0;
                 continue;
             }
             size_t ws = k;
@@ -1349,11 +1402,13 @@ static int media_matches(struct b_sheet *sh, const char *q, size_t n)
             if (wl == 3 && b_strneq_ci(s + ws, "not", 3)) neg = 1;
             else if (wl == 4 && b_strneq_ci(s + ws, "only", 4)) { }
             else if (wl == 3 && b_strneq_ci(s + ws, "and", 3)) { }
+            else if (wl == 2 && b_strneq_ci(s + ws, "or", 2)) has_or = 1;
             else if (wl == 6 && b_strneq_ci(s + ws, "screen", 6)) saw_type = 1;
             else if (wl == 3 && b_strneq_ci(s + ws, "all", 3)) saw_type = 1;
             else if (wl) { ok = 0; saw_type = 1; }                          /* print, speech, tv ... */
         }
         (void)saw_type;
+        if (has_or) ok = any;                                              /* (a) or (b): any group will do */
         if (l && (neg ? !ok : ok)) return 1;
         if (!l) return 1;                                                   /* @media {} */
         i = e + 1;

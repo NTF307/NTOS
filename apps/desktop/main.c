@@ -66,6 +66,9 @@ static int media_text(void *ctx, uint32_t id, int event, char *text, size_t tn, 
             if (sys_stat(ad, &st) == 0) snprintf(sub, sn, "It has add-ons: see Settings > Add-ons");
         } else if (event == NTOS_MEDIA_INSERTED) {
             snprintf(text, tn, cd ? "%s: no readable files on this disc" : "%s: no FAT volume, not opened", name);
+        } else if (event == NTOS_MEDIA_EJECT_FAILED) {
+            snprintf(text, tn, "%s is in use", name);
+            snprintf(sub, sn, "Close the files you opened on it, then eject it again");
         } else if (event == NTOS_MEDIA_EJECTED) {
             snprintf(text, tn, "%s can be taken out now", name);
         } else {

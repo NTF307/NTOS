@@ -147,6 +147,19 @@ void test_css(void)
     CHECK(s && s->color == 0xFF000000u && px(s->margin[0].v) == 16 && px(s->padding[0].v) == 3);
     s = setup("<p id=a>t</p>", "@media (max-width: 500px){p{color:red}} @media (min-width: 500px){p{background-color:blue}}", "a");
     CHECK(s && s->color == 0xFF000000u && s->bg == 0xFF0000FFu);
+    /* range syntax and height queries (the test viewport is 800 x 600) */
+    s = setup("<p id=a>t</p>", "@media (width >= 800px){p{color:red}} @media (width > 800px){p{background-color:blue}} @media (width <= 800px){p{margin-top:5px}}", "a");
+    CHECK(s && s->color == 0xFFFF0000u && s->bg == 0 && px(s->margin[0].v) == 5);
+    s = setup("<p id=a>t</p>", "@media (600px <= width < 900px){p{color:red}} @media (900px < width){p{margin-top:5px}} @media (400px < width <= 700px){p{margin-left:7px}}", "a");
+    CHECK(s && s->color == 0xFFFF0000u && px(s->margin[0].v) == 16 && px(s->margin[3].v) == 0);
+    s = setup("<p id=a>t</p>", "@media (height >= 600px) and (height < 601px){p{color:red}} @media (min-height: 601px){p{margin-top:5px}} @media (max-height: 600px){p{margin-left:9px}} @media (height < 100px){p{margin-right:9px}}", "a");
+    CHECK(s && s->color == 0xFFFF0000u && px(s->margin[0].v) == 16 && px(s->margin[3].v) == 9 && px(s->margin[1].v) == 0);
+    s = setup("<p id=a>t</p>", "@media (width < 700px) or (min-height: 500px){p{color:red}} @media (width < 700px) or (height < 500px){p{margin-top:5px}} @media (width: 800px){p{margin-left:3px}} @media (prefers-color-scheme: dark){p{margin-right:4px}}", "a");
+    CHECK(s && s->color == 0xFFFF0000u && px(s->margin[0].v) == 16 && px(s->margin[3].v) == 3 && px(s->margin[1].v) == 0);
+    s = setup("<p id=a>t</p>", "@media (width >= 800px) and (height >= 600px){p{color:red}}", "a");
+    CHECK(s && s->color == 0xFFFF0000u);
+    CHECK(st.sheet.nbp >= 1 && st.sheet.nbph >= 1);
+    CHECK(b_style_needs_restyle(&st, 799, 600) && !b_style_needs_restyle(&st, 900, 700) && b_style_needs_restyle(&st, 800, 599));       /* the width or height crossing a breakpoint */
     s = setup("<p id=a>t</p>", "@media print{p{color:red}} @media screen and (min-width:1px){p{margin-top:9px}}", "a");
     CHECK(s && s->color == 0xFF000000u && px(s->margin[0].v) == 9);
     s = setup("<p id=a>t</p>", "@font-face{font-family:x;src:url(a)} @keyframes k{from{color:red}to{color:blue}} p{color:green}", "a");

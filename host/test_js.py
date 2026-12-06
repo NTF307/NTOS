@@ -177,7 +177,7 @@ def main():
     check("checkbox change", logs(out) == ["ticked true", "ticked false"], out)
     out, _ = run("document.addEventListener('keydown', function(e){ console.log('down', e.key, e.target.id || e.target.localName); }); window.onkeyup = function(e){ console.log('up', e.key); };",
                  events=["K 0 a", "K 21 Enter", "k 21 Enter"], doc=FORM)
-    check("keyboard events", "h 4" in out and logs(out) == ["down a body", "down Enter q", "up Enter"], out)
+    check("keyboard events", "h 132" in out and logs(out) == ["down a body", "down Enter q", "up Enter"], out)
     out, _ = run("document.getElementById('f').addEventListener('submit', function(e){ console.log('submit'); e.preventDefault(); });", events=["s 20"], doc=FORM)
     check("submit prevented", "h 8" in out and logs(out) == ["submit"] and out[-1] == ". 1", out)
     out, _ = run("document.getElementById('f').addEventListener('submit', function(e){ console.log('submit'); });", events=["s 20"], doc=FORM)
@@ -268,6 +268,34 @@ def main():
     check("pushState does not fire hashchange", logs(out) == [], out)
     out, _ = run("document.addEventListener('keydown', function(e){ console.log(e.key, e.code, e.keyCode, e.which); });", events=["K 0 a 0", "K 0 A 1", "K 0 Enter 0", "K 0 7 0", "K 0 ! 1", "K 0 %20 0", "K 0 ArrowLeft 0", "K 0 ; 0", "K 0 : 1"], doc=FORM)
     check("key code and keyCode", logs(out) == ["a KeyA 65 65", "A KeyA 65 65", "Enter Enter 13 13", "7 Digit7 55 55", "! Digit1 49 49", "  Space 32 32", "ArrowLeft ArrowLeft 37 37", "; Semicolon 186 186", ": Semicolon 186 186"], logs(out))
+
+    # M6: layout reads, cookies, cancelable keys
+    BX = DOC + ["e 20 3 input id inp type text"]
+    out, _ = run("var d=document.getElementById('box'); var a=[d.offsetWidth, d.offsetHeight, d.getBoundingClientRect().width, window.innerWidth, window.scrollY]; console.log(a.join(','));"
+                 "setTimeout(function(){ var r=d.getBoundingClientRect(); console.log([d.offsetWidth, d.offsetHeight, d.offsetTop, d.offsetLeft, d.clientWidth, d.clientHeight, r.top, r.left, r.right, r.bottom].join(',')); console.log(window.innerWidth, window.innerHeight, window.scrollY, document.documentElement.scrollTop, document.body.scrollTop, document.documentElement.clientWidth, document.documentElement.scrollHeight); }, 50);",
+                 events=["v 800 600 0 0 800 2000", "b 4 10 300 200 40", "v 800 600 0 120 800 2000"], doc=DOC)
+    check("layout read asks the browser (Y) once and h 64", [l for l in out if l.startswith("Y ")] == ["Y 4"] and any(l.startswith("h ") and int(l[2:]) & 64 for l in out), out)
+    check("layout reads answer from the latest snapshot", logs(out) == ["0,0,0,0,0", "200,40,300,10,200,40,180,10,210,220", "800 600 120 120 120 800 2000"], logs(out))
+    out, _ = run("var s=0; window.addEventListener('scroll', function(){ s++; console.log('scroll', window.scrollY); }); window.addEventListener('resize', function(){ console.log('resize', innerWidth, innerHeight); });",
+                 events=["v 800 600 0 0 800 2000", "v 800 600 0 50 800 2000", "v 700 500 0 50 800 2000", "v 700 500 0 50 800 2000"], doc=DOC)
+    check("scroll and resize events", logs(out) == ["scroll 50", "resize 700 500"] and any(l.startswith("h ") and int(l[2:]) & 64 for l in out), logs(out))
+    out, _ = run("console.log(JSON.stringify(document.cookie)); document.cookie = 'a=1; Path=/'; document.cookie = 'b=2'; console.log(document.cookie); document.cookie = 'a=; Max-Age=0'; console.log(document.cookie);"
+                 "document.cookie = 'h=1; HttpOnly'; console.log(document.cookie);", events=["o x=1;%20y=2"], doc=["o k=v"] + DOC)
+    check("document.cookie", logs(out) == ['"k=v"', "k=v; a=1; b=2", "k=v; b=2", "k=v; b=2"] and [l for l in out if l.startswith("O ")] == ["O a=1;%20Path=/", "O b=2", "O a=;%20Max-Age=0", "O h=1;%20HttpOnly"], out)
+    out, _ = run("setTimeout(function(){ console.log(document.cookie); }, 10);", events=["o x=1;%20y=2"], doc=DOC)
+    check("the browser's cookie list replaces the script's", logs(out) == ["x=1; y=2"], out)
+    KD = DOC + ["e 20 3 input id inp type text", "e 21 3 textarea id ta"]
+    out, _ = run("var i=document.getElementById('inp'); i.addEventListener('keydown', function(e){ if (e.key==='x') e.preventDefault(); console.log('d', e.key); });"
+                 "i.addEventListener('keypress', function(e){ console.log('p', e.key, e.charCode); if (e.key==='y') e.preventDefault(); });"
+                 "i.addEventListener('beforeinput', function(e){ console.log('b', e.inputType, e.data); if (e.data==='z') e.preventDefault(); });",
+                 events=["K 20 a 0", "K 20 x 0", "K 20 y 0", "K 20 z 0", "K 20 Backspace 0", "K 20 Enter 0", "K 20 a 2", "K 20 ArrowLeft 0", "k 20 a 0"], doc=KD)
+    Z = [l for l in out if l.startswith("Z ")]
+    check("keys cancelable", Z == ["Z 0", "Z 1", "Z 1", "Z 1", "Z 0", "Z 0", "Z 0", "Z 0"], Z)
+    check("keypress and beforeinput", logs(out) == ["d a", "p a 97", "b insertText a", "d x", "d y", "p y 121", "d z", "p z 122", "b insertText z", "d Backspace", "b deleteContentBackward undefined".replace("undefined", "null"), "d Enter", "p Enter 13", "d a", "d ArrowLeft"], logs(out))
+    check("key hints ask for held keys (h 132)", any(l.startswith("h ") and int(l[2:]) & 128 for l in out), out)
+
+    out, _ = run("history.pushState(null,'','/sub/dir/p');var i=document.createElement('img');i.src='pic.png';i.alt='x';document.body.appendChild(i);console.log(i.src, i.alt, document.getElementById('lnk').href, i.getAttribute('src'));", doc=["u http://h.test/a/b"] + DOC)
+    check("src and href reflect, relative to the pushState address", "A 3 0 16777217 img src pic.png alt x" in out and logs(out) == ["http://h.test/sub/dir/pic.png x http://h.test/x pic.png"], out)
 
     print(f"js tests: {checks} checks, {fails} failures")
     return 1 if fails else 0

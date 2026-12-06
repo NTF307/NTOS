@@ -181,6 +181,22 @@ static int cmd_kill(int argc, char **argv)
     return r < 0;
 }
 
+/* eject MOUNT: safely remove a USB stick, a CD (opens the tray) or the NTOS disk (saves first); eject -c /disk cancels that */
+static int cmd_eject(int argc, char **argv)
+{
+    int cancel = argc > 2 && !strcmp(argv[1], "-c");
+    if (argc < 2 || (cancel && argc < 3)) { puts("usage: eject MOUNT (e.g. /usb, /cdrom, /disk) | eject -c /disk"); return 1; }
+    const char *m = argv[cancel ? 2 : 1];
+    long r = sys_call6(SYS_MEDIA_EJECT, (long)m, cancel ? NTOS_MEDIA_EJECT_CANCEL : 0, 0, 0, 0, 0);
+    if (r == -NTOS_EBUSY) printf("eject %s: busy (a file on it is open, or it is too late to cancel)\n", m);
+    else if (r == -NTOS_ENOENT) printf("eject %s: nothing to eject there\n", m);
+    else if (r < 0) printf("eject %s: error %ld\n", m, r);
+    else if (cancel) printf("eject %s: cancelled\n", m);
+    else if (!strcmp(m, "/disk")) printf("eject %s: saving first; a message says when it can be taken out\n", m);
+    else printf("eject %s: done, it can be taken out\n", m);
+    return r < 0;
+}
+
 static int cmd_devices(void)
 {
     static struct ntos_dev_info d[NTOS_DEV_MAX];
@@ -270,7 +286,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse devices ps kill");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse devices eject ps kill");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -347,6 +363,7 @@ static int exec_line(char *line)
     else if (!strcmp(c, "timesync")) rc = cmd_timesync(argc, argv);
     else if (!strcmp(c, "mouse")) rc = cmd_mouse(argc, argv);
     else if (!strcmp(c, "devices") || !strcmp(c, "lspci")) rc = cmd_devices();
+    else if (!strcmp(c, "eject")) rc = cmd_eject(argc, argv);
     else if (!strcmp(c, "ps")) rc = cmd_ps();
     else if (!strcmp(c, "kill")) rc = cmd_kill(argc, argv);
     else if (!strcmp(c, "clear")) out("\f");

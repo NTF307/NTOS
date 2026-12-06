@@ -21,8 +21,8 @@ class Event {
   stopPropagation() { this._stop = true; }
   stopImmediatePropagation() { this._stop = true; this._stopNow = true; }
 }
-const HBIT = { click: 1, input: 2, change: 2, keydown: 4, keyup: 4, submit: 8, popstate: 16, hashchange: 32 };   // what the browser has to forward: bits of "h <mask>"
-const need = type => { const b = HBIT[type]; if (b && !(hsent & b)) { hsent |= b; emit('h', b); } };
+const HBIT = { click: 1, input: 2, change: 2, keydown: 4 | 128, keypress: 4 | 128, beforeinput: 4 | 128, keyup: 4, submit: 8, popstate: 16, hashchange: 32, scroll: 64, resize: 64 };   // what the browser has to forward: bits of "h <mask>" (64 = view and layout, 128 = it may wait for keys to be cancelled)
+const need = type => { const b = HBIT[type]; if (b && (hsent & b) !== b) { hsent |= b; emit('h', hsent); } };
 class EventTarget {
   addEventListener(type, fn, opt) {
     if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
@@ -214,6 +214,14 @@ class Element extends Node {
     else this.setAttribute('value', v);
   }
   get name() { return this._attrs.get('name') || ''; } set name(v) { this.setAttribute('name', v); }
+  // reflected attributes: src and href read back as absolute addresses (against the document's), the rest as the attribute text
+  get src() { const v = this._attrs.get('src'); return v == null ? '' : (resolveURL(v, baseURL) || v); } set src(v) { this.setAttribute('src', v); }
+  get href() { const v = this._attrs.get('href'); return v == null ? '' : (resolveURL(v, baseURL) || v); } set href(v) { this.setAttribute('href', v); }
+  get alt() { return this._attrs.get('alt') || ''; } set alt(v) { this.setAttribute('alt', v); }
+  get rel() { return this._attrs.get('rel') || ''; } set rel(v) { this.setAttribute('rel', v); }
+  get target() { return this._attrs.get('target') || ''; } set target(v) { this.setAttribute('target', v); }
+  get width() { const v = parseInt(this._attrs.get('width'), 10); return v === v ? v : 0; } set width(v) { this.setAttribute('width', v); }
+  get height() { const v = parseInt(this._attrs.get('height'), 10); return v === v ? v : 0; } set height(v) { this.setAttribute('height', v); }
   get type() { const t = this.localName, a = (this._attrs.get('type') || '').toLowerCase(); return t === 'input' ? (a || 'text') : t === 'select' ? 'select-one' : t === 'textarea' ? 'textarea' : t === 'button' ? (a || 'submit') : a; }
   set type(v) { this.setAttribute('type', v); }
   get form() { for (let p = this.parentElement; p; p = p.parentElement) if (p.localName === 'form') return p; return null; }
@@ -289,8 +297,16 @@ class Element extends Node {
   querySelectorAll(s) { return queryAll(this, s, false); }
   getElementsByClassName(c) { return queryAll(this, '.' + c); } getElementsByTagName(t) { return queryAll(this, t); }
   click() { this.dispatchEvent(new Event('click', { bubbles: true })); }
-  focus() {} blur() {} scrollIntoView() {} getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
-  get offsetWidth() { return 0; } get offsetHeight() { return 0; } get clientWidth() { return 0; } get clientHeight() { return 0; }
+  focus() {} blur() {} scrollIntoView() {}
+  // layout reads answer from the latest box the browser sent (see the layout section below)
+  getBoundingClientRect() { const b = boxOf(this); return mkRect(b[0] - sx, b[1] - sy, b[2], b[3]); }
+  getClientRects() { const b = boxOf(this); return b[2] || b[3] ? [mkRect(b[0] - sx, b[1] - sy, b[2], b[3])] : []; }
+  get offsetWidth() { return boxOf(this)[2]; } get offsetHeight() { return boxOf(this)[3]; }
+  get offsetLeft() { return boxOf(this)[0]; } get offsetTop() { return boxOf(this)[1]; } get offsetParent() { return this === document.body || this === document.documentElement ? null : document.body; }
+  get clientWidth() { return isRoot(this) ? (hl(), vw) : boxOf(this)[2]; } get clientHeight() { return isRoot(this) ? (hl(), vh) : boxOf(this)[3]; }
+  get clientLeft() { return 0; } get clientTop() { return 0; }
+  get scrollWidth() { return isRoot(this) ? (hl(), Math.max(vw, dw)) : boxOf(this)[2]; } get scrollHeight() { return isRoot(this) ? (hl(), Math.max(vh, dh)) : boxOf(this)[3]; }
+  get scrollTop() { return isRoot(this) ? (hl(), sy) : 0; } set scrollTop(v) {} get scrollLeft() { return isRoot(this) ? (hl(), sx) : 0; } set scrollLeft(v) {}
   get ownerDocument() { return document; }
 }
 
@@ -310,9 +326,42 @@ class Document extends EventTarget {
   createDocumentFragment() { return new DocumentFragment(); }
   get URL() { return g.location.href; } get documentURI() { return g.location.href; } get baseURI() { return g.location.href; }
   get location() { return g.location; } set location(v) { g.location.href = v; }
-  get cookie() { return ''; } set cookie(v) {}
+  get cookie() { return ckStr(); } set cookie(v) { v = String(v); if (v.length > 4096) return; ckSet(v); emit('O', v); }
 }
 const document = new Document();
+// ---- layout reads: the browser keeps the boxes of the elements the script asked about ("Y id" watches one) and sends them after each
+// layout ("b id x y w h", page coordinates) with the view ("v w h scrollX scrollY docWidth docHeight"). Reads answer from the latest one: nothing
+// stalls, but a value can be one layout old, and the very first read of an element gives 0 until its box has arrived.
+const boxes = new Map(); let vw = 0, vh = 0, sx = 0, sy = 0, dw = 0, dh = 0;
+const hl = () => { if (!(hsent & 64)) { hsent |= 64; emit('h', hsent); } };
+const NOBOX = [0, 0, 0, 0];
+const boxOf = el => { hl(); const b = boxes.get(el._id); if (b) return b; boxes.set(el._id, NOBOX); emit('Y', el._id); return NOBOX; };
+const isRoot = el => el === document.documentElement || el === document.body;
+const mkRect = (x, y, w, h) => ({ x, y, width: w, height: h, top: y, left: x, right: x + w, bottom: y + h, toJSON() { return this; } });
+for (const [k, f] of Object.entries({ innerWidth: () => vw, innerHeight: () => vh, outerWidth: () => vw, outerHeight: () => vh, scrollX: () => sx, scrollY: () => sy, pageXOffset: () => sx, pageYOffset: () => sy }))
+  Object.defineProperty(g, k, { get() { hl(); return f(); }, configurable: true, enumerable: true });
+g.devicePixelRatio = 1;
+g.screen = { get width() { hl(); return vw; }, get height() { hl(); return vh; }, get availWidth() { return vw; }, get availHeight() { return vh; }, colorDepth: 24, pixelDepth: 24 };
+g.scrollTo = g.scroll = g.scrollBy = () => unsupported('window.scrollTo / scrollBy (the page cannot be scrolled by scripts yet)');
+// ---- cookies: the browser sends the ones this page may see ("o a=b; c=d", HttpOnly ones left out); a write goes to the jar ("O set-cookie string")
+// and is mirrored here at once, then the browser's answer replaces the mirror
+let ckList = [];
+const ckStr = () => ckList.map(c => c[0] + '=' + c[1]).join('; ');
+const ckSet = v => {
+  const parts = String(v).split(';'), kv = parts[0], i = kv.indexOf('=');
+  if (i < 0) return;
+  const name = kv.slice(0, i).trim(), val = kv.slice(i + 1).trim();
+  if (!name) return;
+  let gone = false;
+  for (const a of parts.slice(1)) {
+    const j = a.indexOf('='), k = (j < 0 ? a : a.slice(0, j)).trim().toLowerCase(), x = j < 0 ? '' : a.slice(j + 1).trim();
+    if (k === 'httponly') return;
+    if (k === 'max-age' && Number(x) <= 0) gone = true;
+    if (k === 'expires') { const t = Date.parse(x); if (t === t && t <= Date.now()) gone = true; }
+  }
+  ckList = ckList.filter(c => c[0] !== name);
+  if (!gone) ckList.push([name, val]);
+};
 const timers = []; let tseq = 0, vnow = 0;
 function addTimer(fn, ms, args, repeat) {
   if (typeof fn !== 'function') return 0;
@@ -571,6 +620,15 @@ g.__recv = t => {
       }
       return true;
     }
+    case 'o': ckList = []; for (const p of (t[1] || '').split('; ')) { const i = p.indexOf('='); if (i > 0) ckList.push([p.slice(0, i), p.slice(i + 1)]); } break;   // o cookies: what the jar says document.cookie is
+    case 'b': boxes.set(+t[1], [+t[2] || 0, +t[3] || 0, +t[4] || 0, +t[5] || 0]); break;                                              // b id x y w h: a watched element's box
+    case 'v': {                                     // v w h scrollX scrollY docW docH: the view
+      const ow = vw, oh = vh, ox = sx, oy = sy;
+      vw = +t[1] || 0; vh = +t[2] || 0; sx = +t[3] || 0; sy = +t[4] || 0; dw = +t[5] || 0; dh = +t[6] || 0;
+      if (ow && (vw !== ow || vh !== oh)) g._fire(new Event('resize'));
+      if (ow && (sx !== ox || sy !== oy)) g._fire(new Event('scroll'));
+      return true;
+    }
     case 'u': curURL = baseURL = t[1] || ''; break;          // u url: the page's address
     case 'p': {                                    // p seq url: back/forward to an entry of this document
       const old = baseURL, nu = t[2] || curURL;
@@ -581,10 +639,23 @@ g.__recv = t => {
     }
     case 'K': case 'k': {                         // K/k id key mods: key down / up (id 0 = nothing focused; mods: 1 shift, 2 ctrl, 4 alt, 8 meta)
       const el = (+t[1] && byId.get(+t[1])) || document.body || document.documentElement;
-      const ev = new Event(t[0] === 'K' ? 'keydown' : 'keyup', { bubbles: true });
-      const md = +t[3] || 0;
-      ev.key = t[2] || ''; Object.assign(ev, keyInfo(ev.key)); ev.shiftKey = !!(md & 1); ev.ctrlKey = !!(md & 2); ev.altKey = !!(md & 4); ev.metaKey = !!(md & 8); ev.repeat = false;
-      if (el) el.dispatchEvent(ev);
+      const down = t[0] === 'K', md = +t[3] || 0, key = t[2] || '';
+      const mk = type => { const ev = new Event(type, { bubbles: true }); ev.key = key; Object.assign(ev, keyInfo(key)); ev.shiftKey = !!(md & 1); ev.ctrlKey = !!(md & 2); ev.altKey = !!(md & 4); ev.metaKey = !!(md & 8); ev.repeat = false; return ev; };
+      let stop = false;
+      if (el) {
+        const ev = mk(down ? 'keydown' : 'keyup'); el.dispatchEvent(ev);
+        stop = ev.defaultPrevented;
+        if (down && !stop && !(md & 14)) {                   // keypress (typing keys) and beforeinput (into a field), both cancelable: they stop the key's own effect
+          const typing = key.length === 1 || [...key].length === 1, enter = key === 'Enter', ed = /^(input|textarea)$/.test(el.localName);
+          if (typing || enter) { const kp = mk('keypress'); kp.charCode = enter ? 13 : key.codePointAt(0); kp.keyCode = kp.which = kp.charCode; el.dispatchEvent(kp); stop = kp.defaultPrevented; }
+          if (!stop && ed && (typing || key === 'Backspace' || key === 'Delete' || (enter && el.localName === 'textarea'))) {
+            const bi = new Event('beforeinput', { bubbles: true });
+            bi.inputType = typing ? 'insertText' : enter ? 'insertLineBreak' : key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward'; bi.data = typing ? key : null;
+            el.dispatchEvent(bi); stop = bi.defaultPrevented;
+          }
+        }
+      }
+      if (down) emit('Z', stop ? 1 : 0);                    // Z 1: the browser must not do what the key does
       return true;
     }
     case 's': {                                   // s id: a form is about to be submitted; preventDefault vetoes it

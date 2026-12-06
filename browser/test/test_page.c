@@ -3,6 +3,7 @@
 #include "btest.h"
 #include "../page.h"
 #include "../encoding.h"
+#include "../jsbridge.h"
 
 extern const char *bt_fixdir;
 
@@ -476,6 +477,49 @@ void test_page(void)
             CHECK(b_page_fetch(&ld, pg, "GET", "/api/go", 0, 0, 0, 4096, &r, err, sizeof err) < 0 && strstr(err, "another origin") && !strstr(fetched[nfetched - 1], "evil"));   /* redirect off site: not even requested */
             CHECK(b_page_fetch(&ld, pg, "PUT", "/api/data", 0, 0, 0, 4096, &r, err, sizeof err) < 0);
             CHECK(b_page_fetch(&ld, pg, "GET", "file:///etc/x", 0, 0, 0, 4096, &r, err, sizeof err) < 0);
+            /* after history.pushState: relative URLs resolve against the document's new address (same origin only) */
+            adds("http://app.test/other/rel", 200, "text/plain", "moved!!!!");
+            CHECK(b_page_set_base(pg, "http://app.test/other/x?q#f") == 0);
+            CHECK(b_page_fetch(&ld, pg, "GET", "rel", 0, 0, 0, 4096, &r, err, sizeof err) == 0 && r.len == 9);
+            b_page_resp_free(&ld, &r);
+            CHECK(b_page_set_base(pg, "http://evil.test/x") < 0 && b_page_set_base(pg, "https://app.test/x") < 0);
+            CHECK(b_page_fetch(&ld, pg, "GET", "rel", 0, 0, 0, 4096, &r, err, sizeof err) == 0 && r.len == 9);        /* the refused address changed nothing */
+            b_page_resp_free(&ld, &r);
+            CHECK(b_page_set_base(pg, "") == 0 && b_page_fetch(&ld, pg, "GET", "rel", 0, 0, 0, 4096, &r, err, sizeof err) == 0 && r.len == 8);
+            b_page_resp_free(&ld, &r);
+            b_page_unref(pg);
+        }
+    }
+
+    /* a script adds an <img> and a <link rel=stylesheet> after pushState: both are fetched against the document's new address, once */
+    {
+        reset();
+        ld = mkload();
+        adds("http://app.test/dir/page", 200, "text/html", "<html><head></head><body><p id=p>x</p></body></html>");
+        add("http://app.test/new/pic.png", 200, "image/png", 0, 0, png, pn);
+        adds("http://app.test/new/s.css", 200, "text/css", "p { color: red }");
+        add("http://app.test/dir/pic.png", 200, "image/png", 0, 0, png, pn);
+        pg = b_page_load(&ld, "http://app.test/dir/page");
+        CHECK(pg != 0 && pg->nimg == 0 && pg->nlinks == 0);
+        if (pg) {
+            struct b_js_msg m;
+            memset(&m, 0, sizeof m);
+            struct b_node *head = pg->doc->head;
+            CHECK(head != 0);
+            char l2b[64];
+            snprintf(l2b, sizeof l2b, "A %u 0 16777218 link rel stylesheet href s.css", head ? head->id : 0);
+            char l1b[64];
+            snprintf(l1b, sizeof l1b, "A %u 0 16777217 img src pic.png", pg->doc->body->id);
+            CHECK(b_js_line(pg->doc, l1b, &m) == B_JS_CHANGED && b_js_line(pg->doc, l2b, &m) == B_JS_CHANGED);
+            CHECK(b_page_set_base(pg, "http://app.test/new/p") == 0);
+            nfetched = 0;
+            CHECK(b_page_restyle(&ld, pg) == 0);
+            int pic = 0, css = 0, old = 0;
+            for (int i = 0; i < nfetched; i++) { pic += !strcmp(fetched[i], "http://app.test/new/pic.png"); css += !strcmp(fetched[i], "http://app.test/new/s.css"); old += !strcmp(fetched[i], "http://app.test/dir/pic.png"); }
+            CHECK(pic == 1 && css == 1 && old == 0);
+            CHECK(pg->nimg == 1 && pg->nlinks == 1 && pg->sheets[0] != 0);
+            nfetched = 0;
+            CHECK(b_page_restyle(&ld, pg) == 0 && nfetched == 0 && pg->nimg == 1);          /* nothing new: nothing fetched again */
             b_page_unref(pg);
         }
     }

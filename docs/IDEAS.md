@@ -36,7 +36,9 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   requestSubmit/reset, select options, location + history with popstate (same-origin, decision 69), "JavaScript is
   off" hint (ntos-e1). **done** M5: script-submitted forms same-origin too, 64 KB script values (and the 8 KB line limit that dropped big
   fetch bodies fixed), radio groups, hashchange, relative URLs after pushState, keyCode/code (ntos-e1).
-  **idea** keypress/beforeinput; images and stylesheets resolving against the pushState URL.
+  **done** M6: layout reads (snapshots), document.cookie (HttpOnly protected), cancelable keys with keypress/beforeinput,
+  resources after pushState, script-added images loaded (ntos-e1). **planned** ResizeObserver/IntersectionObserver.
+  **idea** scrollTo/scrollIntoView; scrollTop of overflow boxes; cookieStore; exact first layout read.
   **idea** cross-origin fetch with CORS and cross-site navigation by scripts; Request object, multipart FormData and
   files; keyCode and cancelable key events (stop the browser's own shortcut); hashchange; relative links after
   pushState; document.cookie; layout reads via a round trip; synchronous innerHTML (JS-side parser); id->node index;
@@ -44,7 +46,11 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   LZMA. Decision: if built, it ships on an add-on disk, trimmed (no BigInt/Proxy/Intl/normalisation tables), with
   lib/ shims (setjmp, malloc, math, strtod, formatting) and SSE state saved for user threads. Big sites will still
   not work. Alternative idea: a tiny custom JS subset interpreter.
-- **idea** More CSS: grid, better floats, @media range syntax and height queries.
+- **done** CSS grid (templates with px/%/em/fr/auto/minmax/repeat incl. auto-fill/fit, gaps, line numbers and span,
+  grid-template-areas, row-by-row auto-placement, justify/align items and self), @media range syntax and real
+  min/max-height queries (relayout on height-only resize when used), float wrap/clear regression tests (ntos-e1).
+  **idea** grid auto-flow column/dense, named lines, implicit columns, align-content; a float met mid-line placed at
+  that line's top (as browsers do); list markers beside floats; aspect-ratio; container queries. **no** subgrid.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **done** Select popup with more than 8 rows: scroll thumb, wheel, PgUp/PgDn/Home/End, type-to-find (browser6).
 - **idea** File inputs in forms; type-select on a closed <select>.
@@ -134,8 +140,10 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   (information only); multi-extent files, contiguous or scattered (up to 8 extents after merging; ntos-51).
   **done** CD media change on IDE, AHCI and USB CD drives (a disc put in mounts at /cdrom and the desktop says
   "CD is ready"; taken out or swapped: unmounted), AHCI error recovery (engine restart, COMRESET) (ntos-51).
-  **idea** booting from a CD; audio/blank discs in the media table; GET EVENT STATUS for the tray button; tray lock
-  while files on /cdrom are open; Eject for a CD in Files (opens the tray). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
+  **done** the drive's eject button (GET EVENT STATUS) with the tray locked while a disc is in:
+  pressing it ejects like Files does, or refuses while a file is open (ntos-51). **doing** bootable NTOS CD (`build.py iso`,
+  BIOS + UEFI El Torito; ntos-51). **idea** audio/blank discs in the media table; a toast when the button is refused. **done** Eject for a CD in Files and the shell `eject MOUNT` command
+  (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
   tested with a simulated unplug only: QEMU cannot hot-plug AHCI, the interrupt path is untested on real hardware).
   **no** hot-plug for ATAPI drives and port multipliers. **done** "Saving N" counts save operations exactly (a /home
   mirror counts as 1). **idea** count files in "Saving N" (per-tree file count for the /home op).

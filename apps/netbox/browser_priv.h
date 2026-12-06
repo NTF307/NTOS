@@ -65,6 +65,12 @@ struct br {
     char warn[160];                         /* a form-submission warning kept in the status line until the next navigation */
     int dl_on, dl_logged; unsigned long dl_got, dl_total;   /* a download is running (status line shows a bar and Cancel) */
     int post_note;                          /* the next page is a GET reload of a POST result: say so */
+    uint32_t watch[B_RECT_MAX]; int nwatch, wdirty;     /* elements whose layout a script read: their boxes go to the script process after each layout */
+    int wr[B_RECT_MAX][4]; uint8_t wknown[B_RECT_MAX];  /* what was sent last */
+    const struct b_layout *wlay;                         /* the layout wr belongs to */
+    int vsent[6], vknown;                                /* the view last sent */
+    struct ntos_event kq[8]; int nkq, kskip;             /* key downs waiting for the script process to say whether it cancelled them (js_mask bit 128) */
+    uint64_t kq_at;
 };
 #define B(a) ((struct br *)(a)->state)
 
