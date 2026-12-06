@@ -59,6 +59,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 32 | feat/storage5 (ntos-51) + feat/apps9 (ntos-f1) | **CD media change** on IDE/AHCI/USB (insert, eject, swap: /cdrom follows), legacy virtio-blk interrupts, AHCI error recovery; **lock screen shows your wallpaper picture**; desktop toasts name CDs and SATA disks | qemutest 216/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1614), browser 1201/0, js 64/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 803,840 |
 | 33 | feat/js6 (ntos-e1) | **JavaScript M6**: layout reads (snapshot design), document.cookie (HttpOnly protected), cancelable keys + keypress/beforeinput, resources after pushState, script-added images load | qemutest 220/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1237/0, js 73/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 801,280 |
 | 34 | feat/apps10 (ntos-f1) + feat/storage6 (ntos-51) + feat/css1 (ntos-e1) | **Eject a CD** from Files and the shell (`eject MOUNT`), toast when an eject is refused; CD **eject button** + tray lock; **CSS grid**, @media range/height queries | qemutest 223/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1618), browser 1265/0, js 73/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 796,160 |
+| 35 | feat/storage7 (ntos-51) | **Bootable NTOS CD**: `build.py iso` (1,527,808 bytes; BIOS floppy emulation + UEFI entry, one shared image); booted from it settings are read-only and the disc cannot be ejected; eject button refusal posts EJECT_FAILED | qemutest 225/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1265/0, js 73/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 795,648 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -334,7 +335,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/css1 (ntos-e1) | CSS grid, better floats, @media range/height queries | working |
-| feat/storage6 (ntos-51) | GET EVENT STATUS (CD tray button), then tray lock | working |
+| feat/storage8 (ntos-51) | hybrid ISO (USB stick boot), settings on a USB stick when booted from CD | working |
+| feat/css2 (ntos-e1) | gradients, inline SVG, aspect-ratio, Content-Disposition names | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
