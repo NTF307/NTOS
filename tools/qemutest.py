@@ -691,6 +691,8 @@ class MockWeb:
                           b"<img src=\"/pic.png\" width=96 height=64><p>End of page.</p></body></html>", None),
             "/pic.png": ("image/png", self.png(96, 64, self.MAGENTA), None),
             "/ic.svg": ("image/svg+xml", b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="rgb(255,0,0)"/></svg>', None),
+            "/css/bgx.css": ("text/css", b".c{width:60px;height:20px;background:url(img/bg2.svg) no-repeat}", None),
+            "/css/img/bg2.svg": ("image/svg+xml", b'<svg width="60" height="20"><rect width="60" height="20" fill="rgb(255,0,255)"/></svg>', None),
             "/bg.svg": ("image/svg+xml", b'<svg width="30" height="20"><rect width="30" height="20" fill="rgb(0,0,255)"/></svg>', None),
             "/style.css": ("text/css", b".box{width:120px;height:60px;float:left;margin:8px}#a{background:#ff8800}#b{background:#00aa44}"
                            b"#c{background:#2255dd;border:4px solid #222}.row{display:flex;gap:10px;padding:10px;background:#eeeeaa}"
@@ -866,9 +868,9 @@ class MockWeb:
                             b"<div id=m></div></body></html>")
                     return
                 if h.path == "/svgimg.html":                    # SVG files as <img> and CSS background, SVG gradient fills
-                    h.reply(b"<html><head><style>body{margin:0}.b{width:200px;height:30px;background:url(/bg.svg) no-repeat}</style></head><body>"
+                    h.reply(b"<html><head><style>body{margin:0}.b{width:200px;height:30px;background:url(/bg.svg) no-repeat}</style><link rel=stylesheet href=\"/css/bgx.css\"></head><body>"
                             b"<img src=\"/ic.svg\" width=160 height=80 style=\"display:block\">"
-                            b"<div class=b></div>"
+                            b"<div class=b></div><div class=c></div>"
                             b"<svg width=\"120\" height=\"20\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"rgb(0,255,0)\"/><stop offset=\"0.5\" stop-color=\"rgb(0,255,0)\"/>"
                             b"<stop offset=\"0.5\" stop-color=\"rgb(255,255,0)\"/><stop offset=\"1\" stop-color=\"rgb(255,255,0)\"/></linearGradient></defs><rect width=\"120\" height=\"20\" fill=\"url(#g)\"/></svg>"
                             b"</body></html>")
@@ -3269,10 +3271,11 @@ def main():
         if want("browsersvgimg"):                      # <img src=x.svg>, background-image: url(x.svg), SVG gradient fills
             def chk(text, img):
                 F = lambda c, run=20: find_color(img, c, min_run=run)
-                R, B, G, Y = F((255, 0, 0), 150), F((0, 0, 255), 25), F((0, 255, 0), 50), F((255, 255, 0), 50)
+                R, B, G, Y, M = F((255, 0, 0), 150), F((0, 0, 255), 25), F((0, 255, 0), 50), F((255, 255, 0), 50), F((255, 0, 255), 50)
                 if not R: return False, "the SVG <img> (160x80, red) is missing"
                 if not B: return False, "the SVG background-image (blue 30x20) is missing"
                 if B[1] - R[1] < 70: return False, "the background div sits below the image: red at %r, blue at %r" % (R, B)
+                if not M: return False, "url(img/bg2.svg) in /css/bgx.css should resolve against /css/ (/css/img/bg2.svg): the magenta 60x20 background is missing"
                 if not (G and Y): return False, "the gradient halves (green, yellow) are missing: %r %r" % (G, Y)
                 if Y[0] - G[0] < 55 or Y[0] - G[0] > 65 or G[1] != Y[1]: return False, "green then yellow side by side, 60px apart: %r %r" % (G, Y)
                 return True, "an SVG <img> and a background SVG render, and a linearGradient fill gives its two hard-stop halves"

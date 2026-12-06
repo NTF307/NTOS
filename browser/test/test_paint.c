@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "btest.h"
+#include <time.h>
 #include "../paint.h"
 #include "../form.h"
 
@@ -46,7 +47,7 @@ static struct b_layout *run(const char *body, const char *css)
 {
     if (have) b_layout_free(&lay);
     if (doc) b_doc_free(doc);
-    static char buf[8192];
+    static char buf[600000];
     snprintf(buf, sizeof buf, "<html><head><style>body{margin:0}%s</style></head><body>%s</body></html>", css, body);
     doc = b_html_parse(&bt_mem, (const uint8_t *)buf, strlen(buf), 0, 0);
     b_style_document(&st, doc, SW, SH, 0, 0, 0);
@@ -159,6 +160,28 @@ static void test_gradient(void)
     L = run("<div style='width:40px;height:40px;background:linear-gradient(to bottom, rgb(0,0,255), rgb(0,255,0))'></div>", "");
     render(L, &v);
     CHECK((pix[1 * SW + 5] & 255) > 240);
+}
+
+/* a hostile SVG draws what its budget allows and returns: huge element counts, <use> chains that fan out, screen-sized gradient rects */
+static void test_svg_hostile(void)
+{
+    struct b_view v = view();
+    static char big[500000];
+    size_t k = (size_t)snprintf(big, sizeof big, "<svg width='200' height='100'><defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient>"
+                                "<g id='a'><rect width='1' height='1'/><rect width='1' height='1'/><rect width='1' height='1'/><rect width='1' height='1'/></g>"
+                                "<g id='b'><use href='#a'/><use href='#a'/><use href='#a'/><use href='#a'/></g><g id='c'><use href='#b'/><use href='#b'/><use href='#b'/><use href='#b'/></g>"
+                                "<g id='d'><use href='#c'/><use href='#c'/><use href='#c'/><use href='#c'/></g></defs>");
+    for (int i = 0; i < 4000 && k + 200 < sizeof big; i++) k += (size_t)snprintf(big + k, sizeof big - k, "<rect width='200' height='100' fill='url(#g)'/><use href='#d'/><path d='M0 0 L200 100 L0 100 Z M10 10 L190 90 L10 90 Z' stroke='red' stroke-width='3'/>");
+    snprintf(big + k, sizeof big - k, "</svg>");
+    clock_t t0 = clock();
+    struct b_layout *L = run(big, "");
+    render(L, &v);
+    double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    CHECK(secs < 5.0);                                                        /* under the sanitizer builds this is the loose bound; plain builds take well under a second */
+    /* a use that refers to itself or to its ancestor terminates */
+    L = run("<svg width='40' height='40'><g id='x'><use href='#x'/><rect width='10' height='10' fill='red'/></g><use href='#x'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 5] == 0xffff0000u);
 }
 
 static void test_bg_image(void)
@@ -513,6 +536,7 @@ void test_paint(void)
     test_svg();
     test_svg_grad();
     test_bg_image();
+    test_svg_hostile();
     test_stack();
     if (have) { b_layout_free(&lay); have = 0; }
     if (doc) { b_doc_free(doc); doc = 0; }

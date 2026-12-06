@@ -42,6 +42,9 @@ struct b_page {
     const struct b_node *img_tried[B_MAX_IMG];   /* <img> elements already fetched (or given up on): a restyle loads the ones not in here */
     int ntried;
     int nlinks;                             /* stylesheet <link>s (slots of sheets[]), for restyling */
+    char doc_base[B_URL_MAX];               /* what url() in <style> and style="" resolves against: the document address after <base> */
+    char sheet_base[B_MAX_SHEETS][B_URL_MAX];   /* the final address of each loaded sheet ("" = unknown): its url()s resolve against it */
+    const char *sheet_bp[B_MAX_SHEETS];     /* pointers into sheet_base for b_style_document_base (NULL = unknown) */
     char base_url[B_URL_MAX];               /* the document's address after history.pushState / replaceState ("" = url): relative URLs resolve against it */
     int posted;                             /* the document is the response to a POST (history must not resend it) */
 };

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "css.h"
+#include "url.h"
 #include <string.h>
 
 /* ---- keyword table ----------------------------------------------------------------------------------------- */
@@ -288,7 +289,19 @@ static void tok_next(const char **pp, const char *end, struct tok *t)
 }
 
 /* ---- declarations ------------------------------------------------------------------------------------------ */
-struct dctx { struct b_arena *a; struct b_decl *head, **tail; int important; };
+struct dctx { struct b_arena *a; struct b_decl *head, **tail; int important; const char *base; };
+
+/* the text of a url(...) value: resolved against the address the declaration came from when there is one */
+static const char *url_text(struct dctx *c, const char *a, size_t n)
+{
+    char in[1024], out[1024];
+    if (c->base && c->base[0] && n > 0 && n < sizeof in) {
+        memcpy(in, a, n);
+        in[n] = 0;
+        if (b_url_resolve(c->base, in, out, sizeof out) == 0) return b_strndup(c->a, out, strlen(out));
+    }
+    return b_strndup(c->a, a, n);
+}
 
 static void emit(struct dctx *c, int prop, struct b_val v)
 {
@@ -730,7 +743,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
             while (e > a && (b_isspace((unsigned char)e[-1]) || e[-1] == '"' || e[-1] == '\'')) e--;
             memset(&v, 0, sizeof v);
-            v.kind = V_STR; v.str = b_strndup(c->a, a, (size_t)(e - a));
+            v.kind = V_STR; v.str = url_text(c, a, (size_t)(e - a));
             emit(c, prop, v);
         } else { memset(&v, 0, sizeof v); v.kind = V_STR; emit(c, prop, v); }
         return;
@@ -814,7 +827,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
                 while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
                 while (e > a && (b_isspace((unsigned char)e[-1]) || e[-1] == '"' || e[-1] == '\'')) e--;
                 memset(&v, 0, sizeof v);
-                v.kind = V_STR; v.str = b_strndup(c->a, a, (size_t)(e - a));
+                v.kind = V_STR; v.str = url_text(c, a, (size_t)(e - a));
                 emit(c, P_BACKGROUND_IMAGE, v);
             }
             p = q;
@@ -992,13 +1005,15 @@ static size_t parse_decl_block(struct dctx *c, const char *s, size_t len, int st
     return i;
 }
 
-struct b_decl *b_css_parse_decls(struct b_arena *a, const char *css, size_t len)
+struct b_decl *b_css_parse_decls_base(struct b_arena *a, const char *css, size_t len, const char *base)
 {
-    struct dctx c = { a, 0, 0, 0 };
+    struct dctx c = { a, 0, 0, 0, base };
     c.tail = &c.head;
     parse_decl_block(&c, css, len, 0);
     return c.head;
 }
+
+struct b_decl *b_css_parse_decls(struct b_arena *a, const char *css, size_t len) { return b_css_parse_decls_base(a, css, len, 0); }
 
 /* ---- selectors --------------------------------------------------------------------------------------------- */
 struct sp { const char *s; size_t i, n; struct b_arena *a; int bad; uint32_t spec; };
@@ -1541,7 +1556,7 @@ static void parse_rules(struct b_sheet *sh, const char *s, size_t i, size_t n, i
             break;
         }
         if (!bad && nsel) {
-            struct dctx c = { sh->arena, 0, 0, 0 };
+            struct dctx c = { sh->arena, 0, 0, 0, sh->base };
             c.tail = &c.head;
             parse_decl_block(&c, s + se + 1, be - se - 2 > 0 && be - se >= 2 ? be - se - 2 : 0, 0);
             for (int k = 0; k < nsel; k++) add_rule(sh, &sels[k], c.head, origin);

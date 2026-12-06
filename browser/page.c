@@ -12,6 +12,8 @@
 #define MAX_HTML (4u << 20)
 #define MAX_CSS (512u << 10)
 #define MAX_IMG_BYTES (4u << 20)
+#define MAX_SVG_BYTES (512u << 10)               /* an SVG used as an image: larger files are not drawn */
+#define MAX_SVG_ELEMS 20000
 #define MAX_IMG_PIXELS (3u << 20)
 #define MAX_IMG_TOTAL (40u << 20)
 #define MAX_HOPS 8
@@ -152,6 +154,13 @@ static int has_ci(const char *s, const char *needle)
     return 0;
 }
 
+/* style the document, telling the CSS parser where each piece of CSS came from (so url() in /css/x.css resolves against /css/) */
+static void style_doc(struct b_load *ld, struct b_page *pg, const char *const *ext, const size_t *extn)
+{
+    for (int i = 0; i < B_MAX_SHEETS; i++) pg->sheet_bp[i] = pg->sheet_base[i][0] ? pg->sheet_base[i] : 0;
+    b_style_document_base(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks, pg->doc_base[0] ? pg->doc_base : 0, pg->sheet_bp);
+}
+
 static struct b_layout *make_layout(struct b_load *ld, struct b_page *pg, int *err)
 {
     struct b_layout *L = ld->mem->alloc(ld->mem->ctx, sizeof *L);
@@ -171,7 +180,7 @@ int b_page_relayout(struct b_load *ld, struct b_page *pg)
         const char *ext[B_MAX_SHEETS];
         size_t extn[B_MAX_SHEETS];
         for (int i = 0; i < B_MAX_SHEETS; i++) { ext[i] = pg->sheets[i]; extn[i] = pg->sheet_len[i]; }
-        b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
+        style_doc(ld, pg, ext, extn);
     }
     struct b_layout *L = make_layout(ld, pg, &err);
     if (!L) return -1;
@@ -313,6 +322,19 @@ static int looks_svg(const uint8_t *d, size_t n)
     }
     return 0;
 }
+static int count_elems(const struct b_node *n, int limit)
+{
+    int k = 0;
+    const struct b_node *c = n;
+    while (c && k < limit) {                                    /* iterative: no recursion on hostile nesting */
+        if (c->type == B_NODE_ELEMENT) k++;
+        if (c->first) { c = c->first; continue; }
+        while (c && c != n && !c->next) c = c->parent;
+        if (!c || c == n) break;
+        c = c->next;
+    }
+    return k;
+}
 static const struct b_node *find_svg(const struct b_node *n)
 {
     for (const struct b_node *c = n->first; c; c = c->next) {
@@ -333,8 +355,11 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
     struct ntos_image_info info;
     int gw, gh;
     if (r.status == 200 && r.data && looks_svg(r.data, r.len)) {
-        struct b_doc *sd = b_html_parse(ld->mem, r.data, r.len, "utf-8", 2u << 20);
+        /* An SVG used as an image is a picture only: it is never styled or scripted, and nothing it names is fetched (no <image>, <use href=file>,
+         * url(file), @import). Size and element count are capped, and b_svg_paint has a work budget for what is left. */
+        struct b_doc *sd = r.len <= MAX_SVG_BYTES ? b_html_parse(ld->mem, r.data, r.len, "utf-8", 2u << 20) : 0;
         const struct b_node *sv = sd ? find_svg(sd->root) : 0;
+        if (sv && count_elems(sd->root, MAX_SVG_ELEMS + 1) > MAX_SVG_ELEMS) sv = 0;
         if (sv) { b_svg_size(sv, &out->w, &out->h); out->sdoc = sd; out->svg = sv; rc = 0; }
         else if (sd) b_doc_free(sd);
     } else if (r.status == 200 && r.data && b_gif_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
@@ -373,6 +398,8 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
     size_t nsl[B_MAX_SHEETS];
     uint32_t nh[B_MAX_SHEETS];
     uint8_t used[B_MAX_SHEETS];
+    char nb[B_MAX_SHEETS][B_URL_MAX];                                    /* the final address of each sheet, in the new order */
+    memset(nb, 0, sizeof nb);
     memset(ns, 0, sizeof ns); memset(nsl, 0, sizeof nsl); memset(nh, 0, sizeof nh); memset(used, 0, sizeof used);
     for (int i = 0; i < nl; i++) {
         char u[B_URL_MAX], f2[B_URL_MAX], e[96];
@@ -381,11 +408,11 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
         nh[i] = h;
         int j = 0;
         while (j < pg->nlinks && j < B_MAX_SHEETS && !(pg->sheet_h[j] == h && !used[j])) j++;
-        if (j < pg->nlinks && j < B_MAX_SHEETS) { used[j] = 1; ns[i] = pg->sheets[j]; nsl[i] = pg->sheet_len[j]; continue; }       /* already have it */
+        if (j < pg->nlinks && j < B_MAX_SHEETS) { used[j] = 1; ns[i] = pg->sheets[j]; nsl[i] = pg->sheet_len[j]; snprintf(nb[i], sizeof nb[i], "%s", pg->sheet_base[j]); continue; }       /* already have it */
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) continue;
         struct b_resp cr;
         if (fetch_follow(ld, pg->url, u, MAX_CSS, &cr, f2, e, sizeof e, 0, 0) < 0) continue;
-        if (cr.status == 200 && cr.data) { ns[i] = (char *)cr.data; nsl[i] = cr.len; }
+        if (cr.status == 200 && cr.data) { ns[i] = (char *)cr.data; nsl[i] = cr.len; snprintf(nb[i], sizeof nb[i], "%s", f2); }
         else resp_free(m, &cr);
     }
     char *drop[B_MAX_SHEETS];
@@ -395,7 +422,9 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
     size_t extn[B_MAX_SHEETS];
     for (int i = 0; i < B_MAX_SHEETS; i++) { pg->sheets[i] = ns[i]; pg->sheet_len[i] = nsl[i]; pg->sheet_h[i] = nh[i]; ext[i] = ns[i]; extn[i] = nsl[i]; }
     pg->nlinks = nl;
-    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
+    memcpy(pg->sheet_base, nb, sizeof nb);
+    snprintf(pg->doc_base, sizeof pg->doc_base, "%s", base);
+    style_doc(ld, pg, ext, extn);
     for (int i = 0; i < nd; i++) m->free(m->ctx, drop[i]);
     int rc = b_page_relayout(ld, pg);
     const struct b_node *imgs[B_MAX_IMG];
@@ -493,11 +522,12 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
         if (b_url_resolve(base, hrefs[i], u, sizeof u) != 0) continue;
         pg->sheet_h[i] = fnv(u);
         if (fetch_follow(ld, pg->url, u, MAX_CSS, &cr, f2, e, sizeof e, 0, 0) < 0) continue;
-        if (cr.status == 200 && cr.data) { pg->sheets[i] = (char *)cr.data; pg->sheet_len[i] = cr.len; ext[i] = pg->sheets[i]; extn[i] = cr.len; }
+        if (cr.status == 200 && cr.data) { pg->sheets[i] = (char *)cr.data; pg->sheet_len[i] = cr.len; ext[i] = pg->sheets[i]; extn[i] = cr.len; snprintf(pg->sheet_base[i], sizeof pg->sheet_base[i], "%s", f2); }
         else resp_free(m, &cr);
     }
-    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, nl);
     pg->nlinks = nl;
+    snprintf(pg->doc_base, sizeof pg->doc_base, "%s", base);
+    style_doc(ld, pg, ext, extn);
 
     /* images wanted */
     const struct b_node *imgs[B_MAX_IMG];

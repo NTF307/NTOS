@@ -209,6 +209,64 @@ void test_page(void)
         b_page_unref(pg);
     }
 
+    /* an SVG used as an image fetches nothing it names: <image>, <use href=file>, url(file) fills, @import, <link>, <script src> */
+    reset();
+    ld = mkload();
+    adds("http://t/s/", 200, "text/html", "<html><body><img id=a src=evil.svg width=20 height=20></body></html>");
+    adds("http://t/s/evil.svg", 200, "image/svg+xml",
+         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><style>@import url(http://t/s/imp.css); rect{fill:url(http://t/s/g.svg#g)}</style>"
+         "<link rel=stylesheet href=\"http://t/s/l.css\"><script src=\"http://t/s/x.js\"></script>"
+         "<image href=\"http://t/s/ext.png\" width=\"10\" height=\"10\"/><use href=\"http://t/s/other.svg#a\"/><use href=\"other.svg#a\"/>"
+         "<rect width=\"10\" height=\"10\" fill=\"url(http://t/s/g.svg#g)\"/><rect width=\"5\" height=\"5\" style=\"fill:url(other.svg#q)\"/>"
+         "<svg><image href=\"nested.svg\"/></svg></svg>");
+    pg = b_page_load(&ld, "http://t/s/");
+    CHECK(pg && pg->nimg == 1 && pg->imgs[0].svg);
+    int extra = 0;
+    for (int i = 0; i < nfetched; i++) if (strcmp(fetched[i], "http://t/s/") && strcmp(fetched[i], "http://t/s/evil.svg")) extra++;
+    CHECK(extra == 0);                                                          /* only the page and the image itself */
+    if (pg) b_page_unref(pg);
+    /* an SVG that is too big or has too many elements is not drawn (and nothing breaks) */
+    reset();
+    ld = mkload();
+    adds("http://t/s/", 200, "text/html", "<html><body><img src=huge.svg></body></html>");
+    static char many[200000];
+    size_t mk = (size_t)snprintf(many, sizeof many, "<svg viewBox=\"0 0 10 10\">");
+    for (int i = 0; i < 25000 && mk + 20 < sizeof many; i++) mk += (size_t)snprintf(many + mk, sizeof many - mk, "<g/>");
+    snprintf(many + mk, sizeof many - mk, "</svg>");
+    adds("http://t/s/many.svg", 200, "image/svg+xml", many);
+    static char huge[600 * 1024];
+    memset(huge, ' ', sizeof huge - 1);
+    { const char *h0 = "<svg viewBox=\"0 0 10 10\"><rect width=\"5\" height=\"5\"/></svg>"; memcpy(huge, h0, strlen(h0)); }
+    huge[sizeof huge - 1] = 0;
+    adds("http://t/s/huge.svg", 200, "image/svg+xml", huge);
+    pg = b_page_load(&ld, "http://t/s/");
+    CHECK(pg && pg->nimg == 0);                                                 /* 600 KB: over the 512 KB cap */
+    if (pg) b_page_unref(pg);
+    reset();
+    ld = mkload();
+    adds("http://t/s/", 200, "text/html", "<html><body><img src=many.svg></body></html>");
+    adds("http://t/s/many.svg", 200, "image/svg+xml", many);
+    pg = b_page_load(&ld, "http://t/s/");
+    CHECK(pg != 0);                                                             /* 25000 elements: capped by the parser or refused, never a hang */
+    if (pg) b_page_unref(pg);
+
+    /* url() in CSS resolves against the CSS's own address: a <link>ed sheet in /css/, <style> and style="" against the document (after <base>) */
+    reset();
+    ld = mkload();
+    adds("http://t/doc/p.html", 200, "text/html", "<html><head><link rel=stylesheet href=/css/x.css><style>.i{background:url(i.png)}</style></head>"
+         "<body><div class=a id=a>a</div><div class=i id=i>i</div><div id=s style=\"background-image:url(s.png)\">s</div></body></html>");
+    adds("http://t/css/x.css", 200, "text/css", ".a{background:url(\"../img/y.png\") no-repeat} .b{background:url(/abs/z.png)}");
+    pg = b_page_load(&ld, "http://t/doc/p.html");
+    int hy = 0, hi = 0, hs = 0, hwrong = 0;
+    for (int i = 0; i < nfetched; i++) {
+        if (!strcmp(fetched[i], "http://t/img/y.png")) hy = 1;
+        else if (!strcmp(fetched[i], "http://t/doc/i.png")) hi = 1;
+        else if (!strcmp(fetched[i], "http://t/doc/s.png")) hs = 1;
+        else if (strstr(fetched[i], ".png")) hwrong = 1;
+    }
+    CHECK(hy && hi && hs && !hwrong);
+    if (pg) b_page_unref(pg);
+
     /* 404 still displays; transport failure, unsupported type and bad URL fail with a message */
     reset();
     ld = mkload();
