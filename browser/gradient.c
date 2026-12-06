@@ -69,7 +69,7 @@ static int num(const char **pp, const char *e, int *out, int *unit)
     int neg = 0, v = 0, f = 0, fd = 0;
     if (p < e && (*p == '-' || *p == '+')) neg = *p++ == '-';
     if (!(p < e && ((*p >= '0' && *p <= '9') || *p == '.'))) return 0;
-    while (p < e && *p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+    while (p < e && *p >= '0' && *p <= '9') { if (v < 1000) v = v * 10 + (*p - '0'); p++; }          /* <= 9999, so v * 100 * 360 fits an int */
     if (p < e && *p == '.') { p++; for (; p < e && *p >= '0' && *p <= '9'; p++) if (fd < 2) { f = f * 10 + (*p - '0'); fd++; } }
     while (fd++ < 2) f *= 10;
     v = v * 100 + f;
