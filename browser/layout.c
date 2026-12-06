@@ -1503,7 +1503,7 @@ static const char *gt_num(const char *p, long long *num, char *unit)
     long long v = 0, frac = 0, div = 1;
     if (*p == '-') { neg = 1; p++; }
     if (!(*p >= '0' && *p <= '9') && *p != '.') return 0;
-    while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+    while (*p >= '0' && *p <= '9') { if (v < 100000000) v = v * 10 + (*p - '0'); p++; }
     if (*p == '.') { p++; while (*p >= '0' && *p <= '9') { if (div < 1000) { frac = frac * 10 + (*p - '0'); div *= 10; } p++; } }
     *num = (v * 1000 + (frac * 1000) / div) * (neg ? -1 : 1);
     int k = 0;
@@ -1512,11 +1512,12 @@ static const char *gt_num(const char *p, long long *num, char *unit)
     return p;
 }
 
+static int gt_clamp(long long v) { return v > 4000000 ? 4000000 : v < -4000000 ? -4000000 : (int)v; }      /* a track never needs more; sums of tracks stay in an int */
 static int gt_len(long long num, const char *unit, const struct b_style *s, int cw)
 {
-    if (!strcmp(unit, "%")) return (int)((int64_t)cw * num / 100000);
-    if (!strcmp(unit, "em") || !strcmp(unit, "rem")) return (int)((int64_t)px(s->font_px) * num / 1000);
-    return (int)(num / 1000);
+    if (!strcmp(unit, "%")) return gt_clamp((int64_t)cw * num / 100000);
+    if (!strcmp(unit, "em") || !strcmp(unit, "rem")) return gt_clamp((int64_t)px(s->font_px) * num / 1000);
+    return gt_clamp(num / 1000);
 }
 
 static const char *gt_close(const char *p)               /* p just after '(' : the matching ')' */
@@ -1560,7 +1561,7 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
             while (*a && *a != ',' && a < e) a++;
             if (*a == ',') a++;
             q = gt_num(gt_skip(a), &n2, u2);
-            if (q && !strcmp(u2, "fr")) g.fr = (int)n2;
+            if (q && !strcmp(u2, "fr")) g.fr = gt_clamp(n2);
             else if (q) g.w = imax(g.min, gt_len(n2, u2, s, cw));
             else g.a = 1;                                  /* auto, max-content, ... */
             t[n++] = g;
@@ -1569,7 +1570,7 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
         }
         const char *q = gt_num(p, &num, unit);
         if (q) {
-            if (!strcmp(unit, "fr")) g.fr = (int)num; else g.w = gt_len(num, unit, s, cw);
+            if (!strcmp(unit, "fr")) g.fr = gt_clamp(num); else g.w = gt_len(num, unit, s, cw);
             p = q;
         } else {                                           /* auto, min-content, fit-content(...), a line name */
             if (*p == '[') { while (*p && *p != ']') p++; if (*p) p++; continue; }
