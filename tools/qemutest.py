@@ -871,6 +871,9 @@ class MockWeb:
                     col = b"255,0,0" if h.path == "/tabs1.html" else b"0,0,255"
                     h.reply(b"<html><head><title>" + h.path[1:5].encode() + h.path[5:6].encode() + b"</title></head><body style=\"margin:0\"><div style=\"width:120px;height:60px;background:rgb(" + col + b")\"></div></body></html>")
                     return
+                if h.path == "/icon.html":                      # a page with a favicon (the magenta png)
+                    h.reply(b"<html><head><title>Icon</title><link rel=\"icon\" href=\"/pic.png\"></head><body>no icon in here</body></html>")
+                    return
                 if h.path == "/ctx.html":                       # one link for the right-click menu
                     h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p><p><a href=\"/tabs1.html\" target=\"_blank\">BLANKLINK</a></p></body></html>")
                     return
@@ -1406,7 +1409,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3588,6 +3591,53 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser context menu {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserfavicon"):                      # <link rel=icon> shows in the tab strip, for the tab on screen and for one in the background
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserfavicon.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/icon.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shots = {k: ROOT / "build" / "qemu" / f"browserfavicon-{k}-{kind}.ppm" for k in ("bg", "live", "single")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserfavicon-{kind}.log"
+                    hits0 = mock.hits.count("/pic.png")
+
+                    def count(pat):
+                        return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                    def wait(pat, n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end and count(pat) < n: time.sleep(0.25)
+                        time.sleep(1.5)
+
+                    def drive(m, shots=shots, state=state):
+                        wait("NTOS: browser page ready", 1)
+                        m.screendump(shots["single"])                    # one tab: no strip yet
+                        m.cmd("sendkey ctrl-t", 1.0)                     # the icon page goes to the background
+                        m.screendump(shots["bg"])
+                        m.cmd("sendkey ctrl-tab", 0.5)                   # back: loaded again, the icon is the live page's
+                        wait("NTOS: browser page ready", 2)
+                        m.screendump(shots["live"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserfavicon-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        def icon_in_strip(path):
+                            f = find_color(read_ppm(path), (255, 0, 255), min_run=10)
+                            return f is not None and 113 <= f[1] <= 141
+                        if mock.hits.count("/pic.png") - hits0 < 1: ok, info = False, "the icon was never fetched"
+                        elif icon_in_strip(shots["single"]): ok, info = False, "with one tab there is no strip"
+                        elif not icon_in_strip(shots["bg"]): ok, info = False, "the background tab's favicon (magenta, 16 px) is missing in the strip"
+                        elif not icon_in_strip(shots["live"]): ok, info = False, "the favicon of the tab on screen is missing in the strip"
+                        else: ok, info = True, "<link rel=icon> was fetched; its 16x16 icon shows in the strip for a background tab and for the tab on screen"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser favicon {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
