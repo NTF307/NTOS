@@ -94,17 +94,17 @@ def main():
             return subprocess.run([str(wexe), *map(str, a)], capture_output=True, text=True, timeout=900, env=env)
 
         nops = int(os.environ.get("FAT_OPS", "150"))
-        for fat in (12, 16, 32):
-            for frag in (False, True):
-                for seed in (1, 2):
+        for fat, frag, seed, mode in [(f, g, s, m) for m in ("ops", "injops") for f in (12, 16, 32) for g in (False, True) for s in (1, 2)]:
+            if True:
+                if True:
                     base = td / f"w{fat}{frag}{seed}.img"
                     base.write_bytes(mkfat.make({}, fat=fat, fragment=frag, seed=seed))
                     out, man = td / "wout.img", td / "wout.txt"
-                    res = runw("ops", base, seed * 7919 + fat, nops, out, man)
+                    res = runw(mode, base, seed * 7919 + fat, nops, out, man)
                     ok = res.returncode == 0 and res.stdout.startswith("OK")
                     detail = res.stdout + res.stderr
                     if ok:
-                        errs, tree, info = fatcheck.check(out.read_bytes(), strict=True)
+                        errs, tree, info = fatcheck.check(out.read_bytes(), strict=(mode == "ops"))      # injops: a failed shrink may leak its tail
                         want = {}
                         for line in man.read_text(encoding="utf-8").splitlines():
                             p, sz, crc = line.rsplit(" ", 2)
@@ -118,9 +118,9 @@ def main():
                             ok, detail = False, "tree differs from model: " + ", ".join(diff[:5])
                         else:
                             detail = f"{info}"
-                    check(ok, f"write ops FAT{fat}{' frag' if frag else ''} seed {seed}", detail)
+                    check(ok, f"write {mode} FAT{fat}{' frag' if frag else ''} seed {seed}", detail)
                     if ok:
-                        print(f"write ops FAT{fat}{' frag' if frag else ''} seed {seed}: {nops} ops OK, fatcheck clean ({info['owned']} clusters, lost {info['lost']})")
+                        print(f"write {mode} FAT{fat}{' frag' if frag else ''} seed {seed}: {nops} ops OK, fatcheck clean ({info['owned']} clusters, lost {info['lost']})")
 
         # ---- PANIC.LOG: a contiguous file must skip the FAT12 cluster whose entry straddles two FAT sectors ----
         cb = td / "contig.img"
@@ -130,11 +130,7 @@ def main():
         # ---- fat_create_contig: EEXIST, and one failing device write at every position leaves the volume as it was (free count, entries, fatcheck) ----
         for fat in (12, 16, 32):
             cimg, cout = td / f"contig2-{fat}.img", td / f"contig2-{fat}.out"
-            data = bytearray(mkfat.make({"KEEP.TXT": b"x" * 3000}, fat=fat, seed=5))
-            if fat == 32:                                              # mkfat leaves FSInfo empty: give it the real signatures, so the kernel keeps its count
-                fi = int.from_bytes(data[48:50], "little") * 512
-                data[fi:fi + 4] = b"RRaA"; data[fi + 484:fi + 488] = b"rrAa"; data[fi + 488:fi + 496] = bytes([255]) * 8; data[fi + 508:fi + 512] = bytes([0, 0, 0x55, 0xAA])
-            cimg.write_bytes(bytes(data))
+            cimg.write_bytes(mkfat.make({"KEEP.TXT": b"x" * 3000}, fat=fat, seed=5))     # FAT32 images carry a valid FSInfo
             res = runw("contig2", cimg, cout)
             ok = res.returncode == 0 and res.stdout.startswith("OK")
             detail = res.stdout + res.stderr

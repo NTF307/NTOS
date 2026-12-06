@@ -76,6 +76,7 @@ struct fat_vol {
     uint64_t ctag[FAT_CACHE_SECTORS];
     uint8_t  cdirty[FAT_CACHE_SECTORS];   /* 0 clean, else 1 + FAT_K_* */
     uint32_t next_free;               /* allocation hint */
+    int      evict_err;               /* a write failed while a dirty sector was evicted; reported by the next commit */
     uint32_t fsinfo;                  /* FAT32 FSInfo sector (volume-relative), 0 = none */
     uint8_t  marked_dirty;            /* "volume not cleanly unmounted" bit set on disk */
     uint8_t *cdata;                   /* FAT_CACHE_SECTORS * 512 */

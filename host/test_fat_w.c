@@ -15,6 +15,7 @@
 
 static uint8_t *g_img; static size_t g_len;
 static long g_writes, g_fail_at = -1, g_fail_once = -1;
+static int g_hit, g_inject;           /* g_hit: the one-shot failure was used; g_inject: injops mode arms it before fat calls */
 static int mio_read(void *c, uint64_t lba, uint32_t n, void *buf)
 { (void)c; if ((lba + n) * 512 > g_len) return -1; memcpy(buf, g_img + lba * 512, (size_t)n * 512); return 0; }
 static int mio_write(void *c, uint64_t lba, uint32_t n, const void *buf)
@@ -23,7 +24,7 @@ static int mio_write(void *c, uint64_t lba, uint32_t n, const void *buf)
     if ((lba + n) * 512 > g_len) return -1;
     for (uint32_t i = 0; i < n; i++) {
         if (g_fail_at >= 0 && g_writes >= g_fail_at) return -1;
-        if (g_fail_once >= 0 && g_writes >= g_fail_once) { g_fail_once = -1; return -1; }       /* exactly one write fails, later ones work */
+        if (g_fail_once >= 0 && g_writes >= g_fail_once) { g_fail_once = -1; g_hit = 1; return -1; }       /* exactly one write fails, later ones work */
         memcpy(g_img + (lba + i) * 512, (const uint8_t *)buf + (size_t)i * 512, 512);
         g_writes++;
     }
@@ -147,6 +148,33 @@ static int remount(void)
     return fat_mount(&V, &IO, 0, g_len / 512);
 }
 
+/* ---- one-shot write failure around a fat call (injops mode) ---- */
+static uint32_t count_free(void);
+static int arm(void)
+{
+    if (!g_inject || rnd() % 3) return 0;
+    g_fail_once = g_writes + (long)(rnd() % 5);
+    g_hit = 0;
+    return 1;
+}
+static int disarm(void) { g_fail_once = -1; int h = g_hit; g_hit = 0; return h; }
+/* after a failed call: finish the commit, the live free count must equal a recount of the FAT, and the volume must remount; 1 = problem */
+static int settle(const char *what, int step)
+{
+    fat_sync(&V);
+    uint32_t live = V.free_clusters, img = count_free();
+    if (live != img) { printf("op%d %s: free count %u (live) vs %u (FAT)%s", step, what, live, img, "\n"); return 1; }
+    if (remount()) { printf("op%d %s: remount failed\n", step, what); return 1; }
+    return 0;
+}
+static int find_in(uint32_t dir, const char *name, struct fat_ref *out)
+{
+    struct find f = { name, {0}, 0 };
+    if (fat_list(&V, dir, find_cb, &f) < 0 || !f.found) return 0;
+    *out = f.ref;
+    return 1;
+}
+
 /* ---- operations ---- */
 static int pick(int want_dir, int allow_root)
 {
@@ -172,7 +200,14 @@ static int do_op(int crash, int step)
         struct fat_ref pr = {0}, nr;
         if (p && vol_ref(p, &pr)) { printf("op%d: parent lost\n", step); return 1; }
         snprintf(desc, sizeof desc, "mkdir %d/%s", p, nm);
+        int inj = exists ? 0 : arm();
         int r = fat_create(&V, p ? pr.first : 0, nm, 1, &nr);
+        if (inj && disarm() && r < 0) {                 /* failed: the entry may or may not exist; either way remove it and check the books */
+            struct fat_ref fr;
+            if (find_in(p ? pr.first : 0, nm, &fr)) fat_remove(&V, &fr);
+            return settle("mkdir", step);
+        }
+        if (inj) disarm();
         if (crash && r) return -1;
         if (exists ? r != FAT_EEXIST : r != 0) { printf("op%d %s: rc %d exists=%d\n", step, desc, r, exists); return 1; }
         if (!exists) { M[s] = (struct node){ 1, 1, p, "", 0, 0 }; strcpy(M[s].name, nm); }
@@ -186,14 +221,29 @@ static int do_op(int crash, int step)
         struct fat_ref pr = {0}, nr;
         if (p && vol_ref(p, &pr)) { printf("op%d: parent lost\n", step); return 1; }
         snprintf(desc, sizeof desc, "create %d/%s %zu", p, nm, sz);
+        int inj = exists ? 0 : arm();
         int r = fat_create(&V, p ? pr.first : 0, nm, 0, &nr);
+        if (inj && disarm() && r < 0) {
+            struct fat_ref fr;
+            if (find_in(p ? pr.first : 0, nm, &fr)) fat_remove(&V, &fr);
+            return settle("create", step);
+        }
         if (crash && r) return -1;
         if (exists ? r != FAT_EEXIST : r != 0) { printf("op%d %s: rc %d exists=%d\n", step, desc, r, exists); return 1; }
         if (exists) return 0;
         uint8_t *d = malloc(sz + 1);
         gen(d, sz);
         if (sz) {
+            int inw = inj ? 0 : arm();
             r = fat_write(&V, &nr, 0, d, sz);
+            if (inw && disarm() && r != (int)sz) {      /* short or failed write: remove the new file, check the books */
+                struct fat_ref fr;
+                free(d);
+                if (find_in(p ? pr.first : 0, nm, &fr)) fat_remove(&V, &fr);
+                return settle("create+write", step);
+            }
+            if (inw) disarm();
+            if (inj) disarm();
             if (crash && r != (int)sz) return -1;
             if (r == FAT_ENOSPC) { fat_remove(&V, &nr); free(d); return 0; }
             if (r != (int)sz) { printf("op%d %s: write rc %d\n", step, desc, r); return 1; }
@@ -212,7 +262,31 @@ static int do_op(int crash, int step)
         uint8_t *d = malloc(n);
         gen(d, n);
         snprintf(desc, sizeof desc, "write %d off %zu n %zu", f, off, n);
+        int inj = arm();
         int r = fat_write(&V, &r0, off, d, n);
+        if (inj && disarm() && r != (int)n) {           /* short write or an error: whatever the volume holds must be old bytes, new bytes (in the written range) or the zero gap */
+            if (settle("write", step)) { free(d); return 1; }
+            struct fat_ref nr;
+            if (vol_ref(f, &nr)) { printf("op%d %s: file lost\n", step, desc); free(d); return 1; }
+            size_t S0 = M[f].size, S1 = nr.size, hi = off + n > S0 ? off + n : S0;
+            uint8_t *c1 = malloc(S1 + 1);
+            size_t got = 0;
+            while (got < S1) { int rr = fat_read(&V, nr.first, nr.size, got, c1 + got, 777); if (rr <= 0) break; got += (size_t)rr; }
+            int badw = got != S1 || S1 < S0 || S1 > hi;
+            for (size_t x = 0; !badw && x < S1; x++) {
+                int inr = x >= off && x < off + n;
+                uint8_t o = x < S0 ? M[f].data[x] : 0;
+                if (c1[x] != o && !(inr && c1[x] == d[x - off])) badw = 1;
+            }
+            if (badw) { printf("op%d %s: rc %d leaves size %zu (was %zu), content not old/new\n", step, desc, r, S1, S0); free(c1); free(d); return 1; }
+            M[f].data = realloc(M[f].data, S1 ? S1 : 1);
+            memcpy(M[f].data, c1, S1);
+            M[f].size = S1;
+            free(c1);
+            free(d);
+            return 0;
+        }
+        if (inj) disarm();
         if (crash && r != (int)n) { free(d); return -1; }
         if (r == FAT_ENOSPC) { free(d); return crash ? -1 : 2; }
         if (r != (int)n) { printf("op%d %s: rc %d\n", step, desc, r); free(d); return 1; }
@@ -226,7 +300,19 @@ static int do_op(int crash, int step)
         struct fat_ref r0;
         if (vol_ref(f, &r0)) { printf("op%d: file lost\n", step); return 1; }
         snprintf(desc, sizeof desc, "truncate %d to %zu", f, ns);
+        int inj = arm();
         int r = fat_truncate(&V, &r0, ns);
+        if (inj && disarm() && r < 0) {                 /* the size is the old or the new one, or (growing) something zero-filled in between; a shrink may leak its tail */
+            if (settle("truncate", step)) return 1;
+            struct fat_ref nr;
+            if (vol_ref(f, &nr)) { printf("op%d %s: file lost" "\n", step, desc); return 1; }
+            size_t lo = ns < M[f].size ? ns : M[f].size, hi = ns < M[f].size ? M[f].size : ns;
+            if (nr.size < lo || nr.size > hi) { printf("op%d %s: error rc %d but size %u" "\n", step, desc, r, nr.size); return 1; }
+            if (nr.size > M[f].size) { M[f].data = realloc(M[f].data, nr.size); memset(M[f].data + M[f].size, 0, nr.size - M[f].size); }
+            M[f].size = nr.size;
+            return 0;
+        }
+        if (inj) disarm();
         if (crash && r) return -1;
         if (r == FAT_ENOSPC) return crash ? -1 : 2;
         if (r) { printf("op%d %s: rc %d\n", step, desc, r); return 1; }
@@ -243,7 +329,17 @@ static int do_op(int crash, int step)
         struct fat_ref r0, pr = {0};
         if (vol_ref(i, &r0) || (p && vol_ref(p, &pr))) { printf("op%d: lookup lost\n", step); return 1; }
         snprintf(desc, sizeof desc, "rename %d -> %d/%s", i, p, nm);
+        int inj = ex >= 0 ? 0 : arm();
         int r = fat_rename(&V, &r0, p ? pr.first : 0, nm);
+        if (inj && disarm() && r < 0) {                 /* it is in the old place or the new one, never both, never neither */
+            if (settle("rename", step)) return 1;
+            struct fat_ref a, b;
+            int old = vol_ref(i, &a) == 0, nw = find_in(p ? pr.first : 0, nm, &b);
+            if (old == nw) { printf("op%d %s: error rc %d, old place %d new place %d" "\n", step, desc, r, old, nw); return 1; }
+            if (nw) { M[i].parent = p; strcpy(M[i].name, nm); }
+            return 0;
+        }
+        if (inj) disarm();
         if (crash && r) return -1;
         if (ex >= 0 ? r != FAT_EEXIST : r != 0) { printf("op%d %s: rc %d ex=%d\n", step, desc, r, ex); return 1; }
         if (ex < 0) { M[i].parent = p; strcpy(M[i].name, nm); }
@@ -260,6 +356,15 @@ static int do_op(int crash, int step)
         if (!nonempty) { free(M[i].data); M[i].used = 0; M[i].data = 0; }
     }
     return 0;
+}
+
+static uint32_t count_free(void)
+{
+    struct fat_vol t;
+    if (fat_mount(&t, &IO, 0, g_len / 512)) return 0xFFFFFFFFu;
+    uint32_t n = t.free_clusters;
+    fat_unmount(&t);
+    return n;
 }
 
 static int run(const char *img, unsigned seed, int nops, int crash, const char *out_img, const char *out_man)
@@ -344,16 +449,6 @@ static int contig_test(const char *path)
 /* contig2 <image> <out_image>: fat_create_contig on any FAT type. A name that exists is refused (FAT_EEXIST, any case) and no second entry appears; a single failing
  * device write (zero_cluster, or whatever write comes first) at every position in and around the call must leave the volume as it was: the free count is back, the
  * file is not there, a retry works and is contiguous, a remount counts the same free clusters (FSInfo on FAT32), and the dumped image passes fatcheck. */
-static uint32_t count_free(void)
-{
-    uint32_t n = 0;
-    struct fat_vol t;
-    if (fat_mount(&t, &IO, 0, g_len / 512)) return 0xFFFFFFFFu;
-    n = t.free_clusters;
-    fat_unmount(&t);
-    return n;
-}
-
 static int contig2_test(const char *path, const char *outp)
 {
     FILE *f = fopen(path, "rb");
@@ -412,6 +507,7 @@ int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "contig")) return contig_test(argv[2]);
     if (argc >= 4 && !strcmp(argv[1], "contig2")) return contig2_test(argv[2], argv[3]);
+    if (argc >= 7 && !strcmp(argv[1], "injops")) { g_inject = 1; return run(argv[2], (unsigned)atoi(argv[3]), atoi(argv[4]), 0, argv[5], argv[6]); }
     if (argc >= 7 && !strcmp(argv[1], "ops")) return run(argv[2], (unsigned)atoi(argv[3]), atoi(argv[4]), 0, argv[5], argv[6]);
     if (argc >= 7 && !strcmp(argv[1], "crash")) { g_fail_at = atol(argv[5]); return run(argv[2], (unsigned)atoi(argv[3]), atoi(argv[4]), 1, argv[6], 0); }
     fprintf(stderr, "usage: test_fat_w ops|crash ...\n");

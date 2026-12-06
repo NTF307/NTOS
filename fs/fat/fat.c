@@ -97,6 +97,7 @@ static int fat_flush_slot(struct fat_vol *v, unsigned i, uint32_t *seen, int cop
     unsigned nd = fat_deps(v, i, dep);
     for (unsigned k = 0; k < nd; k++)
         if (!(*seen & (1u << dep[k]))) { e = fat_flush_slot(v, dep[k], seen, copy2); if (e) r = e; }
+    if (r) return r;                                               /* a sector this one links to is not on the disk: writing the link would make a chain run into a free cluster */
     uint32_t rel = (uint32_t)(v->ctag[i] - 1 - v->base);
     if (copy2) e = v->io.write(v->io.ctx, v->base + rel + v->fat_sectors, 1, v->cdata + (size_t)i * 512) ? FAT_EIO : 0;
     else e = write_sector(v, rel, v->cdata + (size_t)i * 512, 0);
@@ -135,27 +136,36 @@ static int flush_kind(struct fat_vol *v, int kind)
     return r;
 }
 
+static void recount_free(struct fat_vol *v);
+
 static int commit(struct fat_vol *v)
 {
     int r = flush_kind(v, K_DATA), e;
+    if (v->evict_err) { if (!r) r = v->evict_err; v->evict_err = 0; }   /* a write that failed when its sector was evicted */
     e = flush_kind(v, K_FAT); if (e) r = e;
     barrier(v);
-    e = flush_kind(v, K_DIR); if (e) r = e;
-    barrier(v);
+    if (e) {                                     /* the table could not be written: directory entries must not point at clusters it does not show as taken; forget them */
+        for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) if (v->cdirty[i] == K_DIR + 1) { v->cdirty[i] = 0; v->ctag[i] = 0; }
+    } else {
+        e = flush_kind(v, K_DIR); if (e) r = e;
+        barrier(v);
+    }
+    if (r) recount_free(v);          /* a failed flush drops the sectors it could not write: the running free count no longer matches the table on the disk */
     return r;
 }
 
 static void evict(struct fat_vol *v, unsigned i)
 {
-    int k = v->cdirty[i] - 1;
+    int k = v->cdirty[i] - 1, e = 0, x;
     if (k < 0) return;
-    if (k >= K_FAT) flush_kind(v, K_DATA);
-    if (k >= K_DIR) flush_kind(v, K_FAT);
-    if (k == K_FAT) flush_fat(v);                                 /* ordered, together with everything it depends on */
+    if (k >= K_FAT && (x = flush_kind(v, K_DATA))) e = x;
+    if (k >= K_DIR && (x = flush_kind(v, K_FAT))) e = x;
+    if (k == K_FAT && (x = flush_fat(v))) e = x;                  /* ordered, together with everything it depends on */
     if (v->cdirty[i]) {
-        write_sector(v, (uint32_t)(v->ctag[i] - 1 - v->base), v->cdata + (size_t)i * 512, 0);
+        if ((x = write_sector(v, (uint32_t)(v->ctag[i] - 1 - v->base), v->cdata + (size_t)i * 512, 0))) e = x;
         v->cdirty[i] = 0;
     }
+    if (e && !v->evict_err) v->evict_err = e;                     /* the sector is gone from the cache: the next commit must say so */
 }
 
 static uint8_t *sec_get(struct fat_vol *v, uint32_t rel)        /* volume-relative sector -> cached copy */
@@ -217,6 +227,7 @@ static void mark_dirty(struct fat_vol *v);
 static int fat_put(struct fat_vol *v, uint32_t c, uint32_t val)
 {
     if (v->ro) return FAT_ERO;
+    if (v->evict_err) return FAT_EIO;                      /* a table sector was lost when it was evicted: the cache is behind what we did, stop before two files get one cluster */
     mark_dirty(v);
     uint32_t off = v->type == 12 ? c + c / 2 : v->type == 16 ? c * 2 : c * 4;
     uint32_t sec = v->reserved + off / 512, in = off % 512;
@@ -564,16 +575,7 @@ int fat_mount(struct fat_vol *v, const struct fat_io *io, uint64_t base, uint64_
     v->ro = io->write ? 0 : 1;
     v->cdata = io->alloc(FAT_CACHE_SECTORS * 512);
     if (!v->cdata) return FAT_ENOMEM;
-    /* free-space count: one pass over the FAT (cheap for FAT12/16 and typical FAT32 sizes) */
-    if (ncl <= (1u << 20)) {
-        uint32_t fr = 0;
-        for (uint32_t c = 2; c < ncl + 2; c++) {
-            uint32_t e = fat_raw(v, c);
-            if (e == RAW_ERR) { fr = 0xFFFFFFFFu; break; }
-            if (e == 0) fr++;
-        }
-        v->free_clusters = fr;
-    }
+    recount_free(v);
     return 0;
 }
 
@@ -673,6 +675,7 @@ static uint64_t now_unix(struct fat_vol *v) { return v->io.now ? v->io.now() : 0
 static int alloc_cluster(struct fat_vol *v, uint32_t after, uint32_t *out)
 {
     if (v->ro) return FAT_ERO;
+    if (v->evict_err) return FAT_EIO;                      /* see fat_put */
     uint32_t n = v->nclusters, start = after >= 2 && after + 1 < n + 2 ? after + 1 : v->next_free;
     if (start < 2 || start >= n + 2) start = 2;
     for (uint32_t i = 0, c = start; i < n; i++, c++) {
@@ -716,6 +719,19 @@ static int zero_cluster(struct fat_vol *v, uint32_t c)
         if (r) return r;
     }
     return 0;
+}
+
+/* free-space count: one pass over the FAT (cheap for FAT12/16 and typical FAT32 sizes); 0xFFFFFFFF = unknown */
+static void recount_free(struct fat_vol *v)
+{
+    if (v->nclusters > (1u << 20)) return;
+    uint32_t fr = 0;
+    for (uint32_t c = 2; c < v->nclusters + 2; c++) {
+        uint32_t e = fat_raw(v, c);
+        if (e == RAW_ERR) { fr = 0xFFFFFFFFu; break; }
+        if (e == 0) fr++;
+    }
+    v->free_clusters = fr;
 }
 
 /* ---- names ---------------------------------------------------------------------------------- */
@@ -1094,6 +1110,7 @@ int fat_write(struct fat_vol *v, struct fat_ref *f, uint64_t off, const void *bu
         if (off + wr > w.size) w.size = (uint32_t)(off + wr);
     }
     int r1 = commit(v);                                  /* data + FAT first ... */
+    if (r1) return r1;                                   /* a failed flush dropped sectors: the entry must not claim data or clusters that are not on the disk, and *f stays as it was */
     int r2 = update_entry(v, &w);                        /* ... then size / first cluster in the directory */
     int r3 = commit(v);
     *f = w;
@@ -1166,29 +1183,54 @@ int fat_remove(struct fat_vol *v, const struct fat_ref *f)
     return r;
 }
 
+/* ".." of a moved directory */
+static void set_dotdot(struct fat_vol *v, uint32_t dircl, uint32_t parent)
+{
+    uint8_t *pe;
+    uint32_t sec;
+    struct dwalk w;
+    dw_init(v, &w, dircl);
+    if (dw_get(v, &w, 1, 0, &pe, &sec) == 0) {
+        if (v->type == 32) st16(pe + 20, parent >> 16);
+        st16(pe + 26, parent & 0xFFFF);
+        sec_dirty(v, sec, K_DIR);
+    }
+}
+
+/* is the short entry idx of dir live on the disk? (a failed flush drops the cached sector, so this reads the truth) 1 yes, 0 no, -1 unreadable */
+static int entry_alive(struct fat_vol *v, uint32_t dir, uint32_t idx)
+{
+    uint8_t *pe;
+    uint32_t sec;
+    struct dwalk w;
+    dw_init(v, &w, dir);
+    if (dw_get(v, &w, idx, 0, &pe, &sec)) return -1;
+    return pe[0] != 0 && pe[0] != 0xE5;
+}
+
 int fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const char *newname)
 {
     if (v->ro) return FAT_ERO;
     wr_begin(v);
     struct fat_ref nw;
+    int moved_dir = (f->attr & FAT_ATTR_DIR) && newdir != f->dir && f->first;
     int r = put_entry(v, newdir, newname, f->attr, f->first, (f->attr & FAT_ATTR_DIR) ? 0 : f->size, &nw);
     if (r) { commit(v); return r; }
-    if ((f->attr & FAT_ATTR_DIR) && newdir != f->dir && f->first) {   /* ".." of a moved directory */
-        uint8_t *pe;
-        uint32_t sec;
-        struct dwalk w;
-        dw_init(v, &w, f->first);
-        if (dw_get(v, &w, 1, 0, &pe, &sec) == 0) {
-            if (v->type == 32) st16(pe + 20, newdir >> 16);
-            st16(pe + 26, newdir & 0xFFFF);
-            sec_dirty(v, sec, K_DIR);
-        }
-    }
+    if (moved_dir) set_dotdot(v, f->first, newdir);
     r = commit(v);                                         /* the new name exists ... */
-    if (r) return r;
-    r = kill_entries(v, f->dir, f->eidx, f->nlfn);        /* ... before the old one goes (a crash can leave both) */
-    int e = commit(v);
-    if (r || e) return r ? r : e;
+    int e = 0;
+    if (!r) {
+        r = kill_entries(v, f->dir, f->eidx, f->nlfn);    /* ... before the old one goes (a crash can leave both) */
+        e = commit(v);
+    }
+    if (r || e) {                                          /* an I/O error, not a crash: never leave both names (they would share one chain) */
+        if (entry_alive(v, f->dir, f->eidx) == 1) {        /* the old name survived: the move did not happen, take the new one back */
+            if (moved_dir) set_dotdot(v, f->first, f->dir);
+            kill_entries(v, nw.dir, nw.eidx, nw.nlfn);
+            commit(v);
+        }
+        return r ? r : e;
+    }
     *f = nw;
     return 0;
 }
