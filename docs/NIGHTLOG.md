@@ -398,8 +398,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/browser13 (ntos-e1) | drag-select + copy, history page + address suggestions | working |
-| feat/storage14 (ntos-51) | Intel I217/I218/I219 Ethernet (e1000e PCH family) | working |
+| feat/browser14 (ntos-e1) | target=_blank tabs, per-site zoom, tab icons, history hardening + tests | working |
+| feat/storage15 (ntos-51) | RTL8125 2.5 GbE, FAT lost-cluster sweep | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight

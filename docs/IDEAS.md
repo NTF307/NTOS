@@ -44,8 +44,11 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** (browser12, ntos-e1) zoom (Ctrl +/-/0, Ctrl+wheel, 50-300%); HTTPS error page ("Your connection is not
   private": cause, host, Go back / Try again, no bypass) and "Secure (HTTPS)" / "Not secure" in the status line; tabs
   (up to 8, Ctrl+T/W/Tab/1-8, Ctrl+click, middle-click; a background tab reloads with GET, never re-sends a form).
-  **done** Settings > Browser "Keep a history of visited pages" (history=, ntos-f1). **doing** (browser13) drag-select
-  text + copy; history page (Ctrl+H) and address-bar suggestions. **idea** per-site zoom; live background tabs; tab
+  **done** Settings > Browser "Keep a history of visited pages" (history=, ntos-f1). **done** (browser13) double-click
+  selects a word, Shift+click extends, right-click menu (Copy, Select all, open link in new tab, copy link address);
+  history page (Ctrl+H, last 200 in /config/history.txt, Clear); address-bar suggestions from bookmarks and history.
+  **doing** (browser14) target=_blank as a tab, per-site zoom (not saved with history=0), tab icons, history file hardening.
+  **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
   reorder/pin/session restore.
   **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **idea** print to PDF;
   favicon in the bar; target=_blank as a new tab/window; reader mode; forced dark pages; page-info panel.
@@ -271,7 +274,9 @@ Candidates discussed (sizes are compressed estimates):
 - **done** ACPI fixed-feature power and sleep buttons, no AML (ntos-51): power opens Shut down, a second press or a
   press on the lock screen shuts down cleanly; in the text shell the kernel syncs and powers off; sleep says it is not
   available (ntos-f1 desktop side). `noacpibtn` turns it off. **done** RAID-mode storage controller hint (log, Devices
-  page in red, saved list). **doing** (storage14) Intel I217/I218/I219 Ethernet. **idea** ACPI interpreter (AML) for
+  page in red, saved list). **done** Intel I217/I218/I219 Ethernet (e1000e PCH family, 45 device IDs, every init step logged; written fresh, not yet
+  run on real hardware; ntos-51). **doing** (storage15) RTL8125 2.5 GbE; FAT lost-cluster sweep at mount. **idea** igc
+  (I225/I226); newest I219 IDs (0x550x); I219 Tx-hang workaround, per-speed K1, ASPM. **idea** ACPI interpreter (AML) for
   laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
 - **idea** CPU frequency and temperatures.
 
