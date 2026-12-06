@@ -41,3 +41,4 @@ browser/jsbridge.c
 browser/gradient.c
 browser/svg.c
 browser/bmfile.c
+browser/histfile.c

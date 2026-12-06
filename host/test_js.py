@@ -234,6 +234,9 @@ def main():
                  "location.href='javascript:alert(1)'; console.log(location.hash)", doc=U + DOC)
     check("location navigation lines", [l for l in out if l.startswith("N ")] == ["N 0 http://h.test:8080/a/c", "N 0 http://h.test:8080/d?q=1", "N 1 http://h.test:8080/e#h", "N 2 ", "N 0 http://o.test/z",
                                                                                      "N 0 http://h.test:8080/a/b?y", "N 0 http://h.test:8080/a/b?x=1#top"] and logs(out)[-1] == "#top", out)
+    out, _ = run("var w = window.open('/n?p=1'); window.open('https://other.test/'); window.open('javascript:alert(1)'); window.open('data:text/html,x'); console.log(w === null)", doc=U + DOC)
+    check("window.open: mode 4 for http(s) only, returns null", [l for l in out if l.startswith("N ")] == ["N 4 http://h.test:8080/n?p=1", "N 4 https://other.test/"]
+          and logs(out)[-1] == "true" and sum("window.open%20to%20a%20bad%20address" in l for l in out) == 2, out)
     out, _ = run("window.addEventListener('popstate', function(e){ console.log('pop', JSON.stringify(e.state), location.pathname, history.state && history.state.n); });"
                  "history.pushState({n:1}, '', '/a/next?z'); console.log(location.pathname, location.search, history.length, history.state.n);"
                  "history.replaceState({n:2}, '', '#frag'); console.log(location.href, history.length); history.pushState(null, '', '/other');"

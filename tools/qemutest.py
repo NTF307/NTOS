@@ -871,6 +871,12 @@ class MockWeb:
                     col = b"255,0,0" if h.path == "/tabs1.html" else b"0,0,255"
                     h.reply(b"<html><head><title>" + h.path[1:5].encode() + h.path[5:6].encode() + b"</title></head><body style=\"margin:0\"><div style=\"width:120px;height:60px;background:rgb(" + col + b")\"></div></body></html>")
                     return
+                if h.path == "/icon.html":                      # a page with a favicon (the magenta png)
+                    h.reply(b"<html><head><title>Icon</title><link rel=\"icon\" href=\"/pic.png\"></head><body>no icon in here</body></html>")
+                    return
+                if h.path == "/ctx.html":                       # one link for the right-click menu
+                    h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p><p><a href=\"/tabs1.html\" target=\"_blank\">BLANKLINK</a></p></body></html>")
+                    return
                 if h.path == "/sel.html":                       # one word that is an address: double-click, copy, paste it into the address bar
                     h.reply(b"<html><body><p>http://10.0.2.2:" + str(mock.port).encode() + b"/tabs2.html</p></body></html>")
                     return
@@ -1403,7 +1409,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3537,12 +3543,257 @@ def main():
                     tls_state["stop"] = True
                     srv.close()
 
+        if want("browserctx"):                          # right-click on a link: "Copy link address" (pasted into the address bar), "Open link in new tab"
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserctx.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/ctx.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"browserctx-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserctx-{kind}.log"
+                    hits0 = mock.hits.count("/tabs2.html")
+
+                    def count(pat):
+                        return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                    def wait(pat, n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end and count(pat) < n: time.sleep(0.25)
+                        time.sleep(1.0)
+
+                    def rclick(m, x, y):
+                        m.move_abs(x, y)
+                        time.sleep(0.4)
+                        for down in (True, False):
+                            m.qmp("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "right"}}]})
+                            time.sleep(0.2)
+                        time.sleep(0.3)
+
+                    def drive(m, shot=shot, state=state):
+                        wait("NTOS: browser page ready", 1)
+                        rclick(m, 65, 140)
+                        state["menu1"] = count("NTOS: browser context menu")
+                        m.screendump(shot)
+                        m.move_abs(85, 140 + 92)                      # Copy link address
+                        time.sleep(0.4)
+                        m.click()
+                        time.sleep(0.5)
+                        m.cmd("sendkey ctrl-l", 0.4)
+                        m.cmd("sendkey ctrl-v", 0.4)
+                        m.cmd("sendkey ret", 0.5)
+                        wait("NTOS: browser page ready", 2)
+                        m.cmd("sendkey alt-left", 0.5)
+                        wait("NTOS: browser page ready", 3)
+                        rclick(m, 65, 140)
+                        m.move_abs(85, 140 + 66)                      # Open link in new tab
+                        time.sleep(0.4)
+                        m.click()
+                        wait("NTOS: browser page ready", 4)
+                        m.screendump(shot.with_name(shot.stem + "-tab.ppm"))
+                        state["tabs"] = count("NTOS: browser tab new")
+                        m.cmd("sendkey ctrl-w", 0.5)                      # back to the first tab (loaded again)
+                        wait("NTOS: browser page ready", 5)
+                        t1 = mock.hits.count("/tabs1.html")
+                        m.move_abs(65, 176)                               # the target=_blank link
+                        time.sleep(0.4)
+                        m.click()
+                        wait("NTOS: browser page ready", 6)
+                        state["blank"] = mock.hits.count("/tabs1.html") - t1
+                        state["tabs2"] = count("NTOS: browser tab new")
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserctx-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        got = mock.hits.count("/tabs2.html") - hits0
+                        if state.get("menu1", 0) < 1: ok, info = False, "a right-click on the link did not open the menu"
+                        elif got < 2: ok, info = False, "Copy link address (pasted) and Open link in new tab should each fetch /tabs2.html: saw %d" % got
+                        elif "NTOS: browser tab new" not in text: ok, info = False, "Open link in new tab did not open a tab"
+                        elif state.get("blank", 0) < 1 or state.get("tabs2", 0) <= state.get("tabs", 0): ok, info = False, "a target=_blank link should open its page in a new tab (fetches %r, tabs %r -> %r)" % (state.get("blank"), state.get("tabs"), state.get("tabs2"))
+                        else: ok, info = True, "right-click opened the menu; Copy link address then paste opened /tabs2.html, Open link in new tab opened it in a new tab, a target=_blank link did too"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser context menu {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserfavicon"):                      # <link rel=icon> shows in the tab strip, for the tab on screen and for one in the background
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserfavicon.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/icon.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shots = {k: ROOT / "build" / "qemu" / f"browserfavicon-{k}-{kind}.ppm" for k in ("bg", "live", "single")}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserfavicon-{kind}.log"
+                    hits0 = mock.hits.count("/pic.png")
+
+                    def count(pat):
+                        return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                    def wait(pat, n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end and count(pat) < n: time.sleep(0.25)
+                        time.sleep(1.5)
+
+                    def drive(m, shots=shots, state=state):
+                        wait("NTOS: browser page ready", 1)
+                        m.screendump(shots["single"])                    # one tab: no strip yet
+                        m.cmd("sendkey ctrl-t", 1.0)                     # the icon page goes to the background
+                        m.screendump(shots["bg"])
+                        m.cmd("sendkey ctrl-tab", 0.5)                   # back: loaded again, the icon is the live page's
+                        wait("NTOS: browser page ready", 2)
+                        m.screendump(shots["live"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserfavicon-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        def icon_in_strip(path):
+                            f = find_color(read_ppm(path), (255, 0, 255), min_run=10)
+                            return f is not None and 113 <= f[1] <= 141
+                        if mock.hits.count("/pic.png") - hits0 < 1: ok, info = False, "the icon was never fetched"
+                        elif icon_in_strip(shots["single"]): ok, info = False, "with one tab there is no strip"
+                        elif not icon_in_strip(shots["bg"]): ok, info = False, "the background tab's favicon (magenta, 16 px) is missing in the strip"
+                        elif not icon_in_strip(shots["live"]): ok, info = False, "the favicon of the tab on screen is missing in the strip"
+                        else: ok, info = True, "<link rel=icon> was fetched; its 16x16 icon shows in the strip for a background tab and for the tab on screen"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser favicon {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserzoomsite"):                     # zoom is per site (host:port), remembered in /config/zoom.txt
+            mockA, mockB = MockWeb(), MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserzoomsite.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mockA.port}/zoom.html", bimg)
+                kind = "bios-floppy"
+                names = ("a100", "a150", "b", "aback")
+                shots = {k: ROOT / "build" / "qemu" / f"browserzoomsite-{k}.ppm" for k in names}
+                state = {"done": False}
+                logp = Path(tmp) / f"browserzoomsite-{kind}.log"
+
+                def count(pat):
+                    return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                def wait(pat, n, secs=45):
+                    end = time.time() + secs
+                    while time.time() < end and count(pat) < n: time.sleep(0.25)
+                    time.sleep(1.0)
+
+                def drive(m, state=state):
+                    wait("NTOS: browser page ready", 1)
+                    m.screendump(shots["a100"])
+                    for _ in range(3): m.cmd("sendkey ctrl-equal", 0.5)                # 110 125 150
+                    time.sleep(1.5)
+                    m.screendump(shots["a150"])
+                    m.cmd("sendkey ctrl-l", 0.4)
+                    m.type(f"http://10.0.2.2:{mockB.port}/zoom.html")
+                    m.cmd("sendkey ret", 0.5)
+                    wait("NTOS: browser page ready", 2)
+                    time.sleep(1.5)
+                    m.screendump(shots["b"])
+                    m.cmd("sendkey alt-left", 0.5)
+                    wait("NTOS: browser page ready", 3)
+                    time.sleep(1.5)
+                    m.screendump(shots["aback"])
+                    time.sleep(17)                                                      # the list is written within 15 s
+                    state["done"] = True
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserzoomsite-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    import fatcheck
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+
+                def width(path, rgb=(255, 0, 0)):
+                    w, h, px = read_ppm(path)
+                    best = 0
+                    for y in range(h - 60):
+                        run = 0
+                        for x in range(w):
+                            o = (y * w + x) * 3
+                            if abs(px[o] - rgb[0]) <= 24 and abs(px[o + 1] - rgb[1]) <= 24 and abs(px[o + 2] - rgb[2]) <= 24:
+                                run += 1
+                                best = max(best, run)
+                            else:
+                                run = 0
+                    return best
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    wa, wb, wc, wd = (width(shots[k]) for k in names)
+                    zf = [k for k in tree if k.lower().endswith("zoom.txt") and tree[k] is not None]
+                    ztxt = tree[zf[0]].decode("latin-1") if zf else ""
+                    if abs(wa - 100) > 2: ok, info = False, "unzoomed box should be 100 px, got %d" % wa
+                    elif abs(wb - 150) > 3: ok, info = False, "three Ctrl+plus (150%%) should give ~150 px, got %d" % wb
+                    elif abs(wc - 100) > 2: ok, info = False, "another site should start at 100%% (got %d px)" % wc
+                    elif abs(wd - 150) > 3: ok, info = False, "back on the first site its 150%% should return (got %d px)" % wd
+                    elif errs: ok, info = False, "fatcheck: %r" % errs[:3]
+                    elif ("10.0.2.2:%d	150" % mockA.port) not in ztxt: ok, info = False, "zoom.txt should list the site with 150: %r" % ztxt
+                    else: ok, info = True, "100 -> 150 on one site, 100 on another, 150 again when back, saved in /config/zoom.txt"
+                if ok and ("FAIL" in text or "PANIC" in text):
+                    ok, info = False, "error line in serial output"
+                report(f"browser zoom per site {kind} smp=2", ok, info, text, err)
+            finally:
+                mockA.close(); mockB.close()
+
+        if want("browserhistclear"):                    # Ctrl+H, Clear history: the file is empty afterwards and the FAT is clean
+            mock = MockWeb()
+            try:
+                hist = (f"http://10.0.2.2:{mock.port}/tabs2.html\tZebra page\nhttp://10.0.2.2:{mock.port}/ctx.html\tCtx page\n").encode()
+                bimg = Path(tmp) / "ntos-browserhistclear.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, {"CONFIG/history.txt": hist, "CONFIG/zoom.txt": b"example.test\t150\n"})
+                kind = "bios-floppy"
+                state = {"done": False}
+                logp = Path(tmp) / f"browserhistclear-{kind}.log"
+
+                def drive(m, state=state):
+                    end = time.time() + 45
+                    while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                    time.sleep(1.0)
+                    m.cmd("sendkey ctrl-h", 1.0)
+                    m.move_abs(780, 131)                                # the Clear history button
+                    time.sleep(0.4)
+                    m.click()
+                    end = time.time() + 20
+                    while time.time() < end and "NTOS: browser history cleared" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                    time.sleep(6)                                       # let the floppy write land
+                    state["done"] = True
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserhistclear-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    import fatcheck
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+                names = {k: len(v) for k, v in tree.items() if v is not None} if state["done"] else {}
+                hf = [k for k in names if k.lower().endswith("history.txt")]
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    if "NTOS: browser history cleared" not in text: ok, info = False, "Clear history was not pressed (no log line)"
+                    elif errs: ok, info = False, "fatcheck: %r" % errs[:3]
+                    elif hf and names[hf[0]] != 0: ok, info = False, "history.txt still has %d bytes after Clear" % names[hf[0]]
+                    elif [k for k in names if k.lower().endswith("zoom.txt") and names[k] != 0]: ok, info = False, "zoom.txt (sites visited) should be emptied by Clear history too"
+                    else: ok, info = True, "Clear history emptied /config/history.txt (%s) and the FAT is clean" % ("removed" if not hf else "0 bytes")
+                if ok and ("FAIL" in text or "PANIC" in text):
+                    ok, info = False, "error line in serial output"
+                report(f"browser history clear {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
         if want("browserhist"):                         # history: suggestions from the saved list, a pick opens it; history=0 reads and keeps nothing
             mock = MockWeb()
             try:
                 for variant in ("on", "off"):
                     hist = f"http://10.0.2.2:{mock.port}/tabs2.html\tZebra page\n".encode()
-                    files = {"CONFIG/history.txt": hist}
+                    files = {"CONFIG/history.txt": hist, "CONFIG/zoom.txt": f"10.0.2.2:{mock.port}\t150\n".encode()}
                     if variant == "off": files["CONFIG/browser.conf"] = b"history=0\n"
                     bimg = Path(tmp) / f"ntos-browserhist-{variant}.img"
                     with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, files)
@@ -3562,6 +3813,7 @@ def main():
 
                         def drive(m, shot=shot, state=state, variant=variant):
                             wait("NTOS: browser page ready", 1)
+                            m.screendump(shot.with_name(shot.stem + "-first.ppm"))
                             m.cmd("sendkey ctrl-l", 0.3)
                             m.type("zebra")
                             time.sleep(0.5)
@@ -3583,7 +3835,20 @@ def main():
                         if state["done"]:
                             got = mock.hits.count("/tabs2.html") - hits0
                             rec = len(re.findall("^NTOS: browser history recorded", text, re.M))
-                            if variant == "on":
+                            w = 0
+                            wi, hi, pxi = read_ppm(shot.with_name(shot.stem + "-first.ppm"))
+                            for yy in range(hi - 60):
+                                run = 0
+                                for xx in range(wi):
+                                    oo = (yy * wi + xx) * 3
+                                    if pxi[oo] > 200 and pxi[oo + 1] < 40 and pxi[oo + 2] < 40:
+                                        run += 1
+                                        w = max(w, run)
+                                    else:
+                                        run = 0
+                            if variant == "on" and abs(w - 180) > 4: ok, info = False, "zoom.txt (150%% for this site) should make the 120 px box ~180 px: %d" % w
+                            elif variant == "off" and abs(w - 120) > 3: ok, info = False, "history=0: zoom.txt must not be read (box should stay 120 px): %d" % w
+                            elif variant == "on":
                                 if got < 1: ok, info = False, "typing 'zebra' and picking the suggestion should open /tabs2.html (the saved entry titled Zebra page)"
                                 elif not find_color(read_ppm(shot), (0, 0, 255), min_run=100): ok, info = False, "the picked page (blue) is not shown"
                                 elif rec < 2: ok, info = False, "visited pages should be recorded (saw %d)" % rec
