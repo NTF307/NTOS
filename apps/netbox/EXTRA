@@ -42,3 +42,5 @@ browser/gradient.c
 browser/svg.c
 browser/bmfile.c
 browser/histfile.c
+browser/pdf.c
+gui/image/pngenc.c

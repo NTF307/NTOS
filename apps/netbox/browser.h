@@ -62,6 +62,10 @@ struct br_backend {
     /* Bookmark files: write /disk/bookmarks.html (the export, returns 0 or < 0); read up to cap bytes of a file the user picked (returns the length or < 0). May be NULL. */
     int (*bm_export)(void *ctx, const char *buf, size_t len);
     long (*file_read)(void *ctx, const char *path, char *buf, size_t cap);
+    /* Print to PDF: store buf as a new file in /disk named after the title (untrusted: cleaned, never overwrites, "-1", "-2" ... added), its name
+     * (without the folder) in name; 0 or < 0 (-NTOS_ENOSPC: the disk is full, the half file is removed). With buf NULL it only checks that there is
+     * room (len 0) and a folder. May be NULL. */
+    int (*save_pdf)(void *ctx, const char *title, const char *url, const void *buf, size_t len, char *name, size_t cap);
 };
 
 extern const struct br_backend *br_backend;
