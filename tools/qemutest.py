@@ -1910,6 +1910,23 @@ def main():
             need = [("on UAS (bulk streams)", "the disk runs on UAS"), ("usbmedia ok 1 'hello-from-stick'", "FAT16 volume mounted at /usb, HELLO.TXT read over UAS")]
             missing = [w for s, w in need if s not in text]
             report("uas mount + read", not missing and "PANIC" not in text, "FAT16 stick on UAS (bulk streams): mounted at /usb, HELLO.TXT read" if not missing else "missing: " + ", ".join(missing), text, err)
+            import fatcheck
+            wimg = Path(tmp) / "uas-fat-rw.img"
+            wimg.write_bytes(fimg.read_bytes())
+            uimg = Path(tmp) / "ntos-uasfs.img"
+            with_cmdline(IMG, "console=1 disktest=usbmedia usbfs", uimg)
+            text, err = boot("bios-hdd", uimg, 2, a.timeout or 120, tmp, lambda t: "usbfs done" in t or "usbfs FAIL" in t or "PANIC" in t, a.verbose, "uas-fs",
+                             extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={wimg},snapshot=off",
+                                    "-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])
+            time.sleep(0.5)
+            errs, tree, _ = fatcheck.check(wimg.read_bytes(), strict=True)
+            def tget(name): return next((v for k, v in tree.items() if k.upper().replace("\\", "/").strip("/") == name), None)
+            pat = bytes(ord("A") + (i * 7 + i // 251) % 26 for i in range(6000))
+            a_ok, m_ok = tget("SUB/A.TXT") == pat[:5000], tget("SUB/MOVED.TXT") == pat[:100] + pat * 5
+            gone = tget("GONE.TXT") is None and tget("B.TXT") is None
+            ok = "usbfs done" in text and "on UAS (bulk streams)" in text and a_ok and m_ok and gone and tget("HELLO.TXT") == b"hello-from-stick" and not errs
+            report("uas fat write + fatcheck", ok, "mkdir, create, a file grown to 30100 bytes over several appends, rename, delete through the UAS stick; fatcheck strict clean, contents byte for byte" if ok else
+                   f"A={a_ok} moved={m_ok} gone={gone} fatcheck={errs[:3]} tree={sorted(tree)[:8]} | {[l for l in text.splitlines() if 'usbfs' in l]}", text, err)
             scratch = Path(tmp) / "uas-bench.img"
             with scratch.open("wb") as fh:
                 fh.truncate(256 << 20)
