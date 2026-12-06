@@ -296,6 +296,12 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     it, a thread woken by an interrupt on an idle CPU waited for the next timer tick, so interrupt-driven disks were
     *slower* than polling (34 MiB/s). Kept because schedule() already treats the idle thread specially and saves its own
     interrupt state; the cost is one run-queue check per interrupt on an idle CPU. Every boot test passed with it.
+71. **A CD drive is polled while a disc is mounted too** (every 4 s; every 1 s while empty), not only while empty as I first
+    asked: otherwise taking out a mounted disc would never be noticed. One TEST UNIT READY every 4 s costs nothing a
+    person would see. A read that hits "medium changed" marks the old disc lost, so files of disc A are never read
+    from disc B.
+72. **The lock screen shows the wallpaper picture** behind the theme's own desktop colour at two-thirds opacity: the
+    picture is recognisable, the clock and password field stay readable in both themes, and no new colour is needed.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -320,7 +326,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage5 (ntos-51) | CD hot insertion (ATAPI + USB CD), legacy virtio-blk interrupts | starting |
+
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight

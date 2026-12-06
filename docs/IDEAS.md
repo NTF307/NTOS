@@ -104,8 +104,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
 - **idea** Panic dump without log=disk; USB panic path for EHCI/UHCI/OHCI (xHCI only so far); lock-free xHCI event
   poll for the panic path.
-- **done** virtio-blk: completion interrupts (MSI-X/MSI/INTx, polling fallback), 4K logical blocks. **idea** virtio-blk:
-  legacy-device interrupts, multiqueue, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
+- **done** virtio-blk: completion interrupts (MSI-X/MSI/INTx, polling fallback; legacy I/O-port
+  devices too), 4K logical blocks. **idea** virtio-blk: multiqueue, discard. SD: ADMA, 4-bit bus, high speed, hot insertion,
   Intel/Realtek card-reader specifics. ATAPI/SD/virtio hot insertion. A generic `blkio` self-test for new drivers.
 - **limit** A pulled boot stick leaves a pinned (dead) blk entry in memory (8 USB storage slots).
 - **doing** USB storage (ntos-51): multi-LUN card readers, 1K/2K/4K blocks, READ CAPACITY(16).
@@ -131,7 +131,10 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   requests in flight. **idea** a request queue in blk.c so a device can have several requests outstanding.
 - **done** CD Joliet names (UCS-2 to UTF-8; Rock Ridge preferred when both); El Torito boot catalogue read and logged
   (information only); multi-extent files, contiguous or scattered (up to 8 extents after merging; ntos-51).
-  **idea** booting from a CD; CD hot insertion. **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
+  **done** CD media change on IDE, AHCI and USB CD drives (a disc put in mounts at /cdrom and the desktop says
+  "CD is ready"; taken out or swapped: unmounted), AHCI error recovery (engine restart, COMRESET) (ntos-51).
+  **idea** booting from a CD; audio/blank discs in the media table; GET EVENT STATUS for the tray button; tray lock
+  while files on /cdrom are open; Eject for a CD in Files (opens the tray). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
   tested with a simulated unplug only: QEMU cannot hot-plug AHCI, the interrupt path is untested on real hardware).
   **no** hot-plug for ATAPI drives and port multipliers. **done** "Saving N" counts save operations exactly (a /home
   mirror counts as 1). **idea** count files in "Saving N" (per-tree file count for the /home op).
