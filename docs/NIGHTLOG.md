@@ -365,6 +365,14 @@ move to an add-on disk.
     Drag-select with copy and a history page come next.
 80. **No "proceed anyway" on certificate errors, and no password saving, until you decide.** Both trade security for
     convenience, and both are your decision. The error page shows the reason, the host and a Back button; the rest is in IDEAS.
+81. **The power button asks once, then acts.** The first press opens Shut down, so a bumped button does not end your
+    work. A second press, or a press while the screen is locked, shuts down cleanly with files saved. Anyone at the
+    machine could hold the button for a hard cut anyway, so a clean shutdown is the safer result. The kernel has no
+    hold-to-kill of its own, because the firmware already does that after 4 s.
+82. **ACPI buttons are polled; the SCI interrupt is left masked.** Unmasking it with GPEs we cannot service risks an
+    interrupt storm on real firmware. A 100 ms poll costs nothing, and `noacpibtn` turns it off if a machine misbehaves.
+83. **browser12 and apps13 (with storage13) were merged as one batch.** Both were reviewed and touch separate
+    areas, and merging them together saves a two-hour suite run.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -389,9 +397,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/browser12 (ntos-e1) | zoom, HTTPS error page + Secure/Not secure, tabs | done, POST-on-tab-reload check asked, batch 46 |
-| feat/storage13 (ntos-51) | ACPI power/sleep button (fixed events), Intel RST/VMD detection | working |
-| feat/apps13 (ntos-f1) | power button in the desktop: Shut down sheet, second press / locked = clean shutdown | done, waits for storage13 |
+| feat/browser13 (ntos-e1) | drag-select + copy, history page + address suggestions | working |
+| feat/storage14 (ntos-51) | Intel I217/I218/I219 Ethernet (e1000e PCH family) | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
