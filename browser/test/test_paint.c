@@ -237,6 +237,19 @@ static void test_svg_grad2(void)
     L = run("<svg width='20' height='20'><rect width='20' height='20' fill='#f00' clip-path='url(#nope)'/></svg>", "");
     render(L, &v);
     CHECK(pix[10 * SW + 10] == 0xffff0000u);
+    /* huge boxes: the scratch surfaces are two fixed 256 KB buffers worked in row chunks, bounded by the visible clip,
+     * so a 1900x1900 clipped group with a gradient and nested clips costs time, never memory */
+    clock_t t0 = clock();
+    L = run("<svg width='1900' height='1900' style='display:block'><defs><clipPath id='c'><rect width='1900' height='1900'/></clipPath>"
+            "<linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+            "<g clip-path='url(#c)'><g clip-path='url(#c)'><rect width='1900' height='1900' fill='url(#g)' clip-path='url(#c)'/></g></g></svg>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 5] != 0xffffffffu);                                    /* drawn at the visible corner */
+    L = run("<svg width='10000' height='10000' style='display:block'><defs><clipPath id='c'><rect width='10000' height='10000'/></clipPath></defs>"
+            "<rect width='10000' height='10000' fill='#f00' clip-path='url(#c)'/></svg>", "");
+    render(L, &v);                                                            /* over the 2000 px limit: not drawn at all */
+    CHECK(pix[5 * SW + 5] == 0xffffffffu);
+    CHECK(clock() - t0 < 5 * CLOCKS_PER_SEC);
     #undef RED
     #undef BLU
 }
