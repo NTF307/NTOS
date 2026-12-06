@@ -26,7 +26,8 @@ struct blkdev {
     int  (*changed)(struct blkdev *d);                                            /* floppy: 1 = the disk was swapped or removed since the last call; I/O fails until ack_change */
     void (*ack_change)(struct blkdev *d);                                         /* the new disk has been looked at: I/O may go on */
     int  (*poll_media)(struct blkdev *d);                                         /* optical: look at the drive (blk_poll_media): 0 = nothing new, 1 = a disc appeared (nsect set, nomedia 0),
-                                                                                     2 = the disc is gone or was swapped (nomedia 1, nsect 0: poll again for the new one) */
+                                                                                     2 = the disc is gone or was swapped (nomedia 1, nsect 0: poll again for the new one),
+                                                                                     3 = the eject button was pressed (the system should unmount and call eject) */
     void (*eject)(struct blkdev *d);                                              /* removable media: release after an orderly eject (may be NULL) */
 };
 
@@ -76,6 +77,7 @@ void media_inserted(struct blkdev *b);       /* a removable blk was registered: 
 void media_start(void);                     /* VFS + boot volume are up: pick up sticks found during enumeration */
 void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
 int  media_list(struct ntos_media_info *out, int max);
+int  media_eject_dev(struct blkdev *b);    /* the drive's eject button: unmount and open the tray; 0 = done, <0 = refused (files open) */
 int  media_eject(const char *mount, uint32_t flags);   /* flags: NTOS_MEDIA_EJECT_CANCEL */
 void diskfs_bootback_start(void);           /* disktest=bootback */
 void diskfs_home_test(int full);              /* disktest=home / homefull */

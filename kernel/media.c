@@ -198,6 +198,20 @@ static int refuse_open(const char *mount, int skip)
     return -NTOS_EBUSY;
 }
 
+/* A drive's eject button (optical drives): the same as the desktop's eject of its volume; a disc without a mounted volume is just released */
+int media_eject_dev(struct blkdev *b)
+{
+    char mount[sizeof tab[0].i.mount] = "";
+    mutex_lock(&mx);
+    for (int i = 0; i < NTOS_MEDIA_MAX; i++)
+        if (tab[i].used && tab[i].b == b && (tab[i].i.flags & NTOS_MEDIA_MOUNTED)) { strncpy(mount, tab[i].i.mount, sizeof mount - 1); break; }
+    mutex_unlock(&mx);
+    if (mount[0]) return media_eject(mount, 0);
+    gone(b, NTOS_MEDIA_EJECTED, 0);
+    if (b->eject) b->eject(b);
+    return 0;
+}
+
 /* Only a mount point of a listed, present medium: never /config or anything else; /disk only as the listed NTOS disk */
 int media_eject(const char *mount, uint32_t flags)
 {
