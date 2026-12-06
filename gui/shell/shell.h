@@ -76,6 +76,7 @@ struct shell {
     char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
     int lock_idle_s;                       /* lock after this many seconds without input (0 = never) */
     int locked_idle;                       /* the last lock came from the idle timer */
+    int lock_pic;                          /* the lock screen shows the wallpaper picture (tests) */
     int cal_win, cal_year, cal_mon, cal_hover;       /* the calendar (click the clock): month shown */
     struct ntos_rect clock_r;                        /* the clock in the taskbar */
     int toast_win; uint64_t toast_until;             /* the media toast (bottom right, 6 s) */

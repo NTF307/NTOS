@@ -2226,6 +2226,21 @@ static void test_wallpaper(void)
     for (int i = 0; i < 5; i++) hostwm_step(&H);
     CHECK(H.wall_reads == reads);                                     /* unchanged serial: no reload, no redraw */
     shot("desktop_picture");
+    /* the lock screen shows the picture too, veiled: still red on the left and blue on the right, but paler */
+    {
+        char savepw[sizeof H.lock_pw]; memcpy(savepw, H.lock_pw, sizeof savepw);
+        H.lock_pw[0] = 0;
+        shell_lock(&H.sh); hostwm_settle(&H);
+        CHECK(shell_locked(&H.sh) && H.sh.lock_pic == 1);
+        struct ntos_surface ls; wm_surface(H.wm, H.sh.lock_win, &ls);
+        uint32_t l = ls.pixels[10 * ls.stride + 10], r = ls.pixels[10 * ls.stride + 1010];
+        int lr = (int)(l >> 16 & 255), lg = (int)(l >> 8 & 255), rr = (int)(r >> 16 & 255), rb = (int)(r & 255);
+        CHECK(lr > lg + 40 && rb > rr + 40 && l != 0xFFFF0000u && r != 0xFF0000FFu);
+        shot("lock_picture");
+        hostwm_type(&H, "\n"); hostwm_settle(&H);
+        CHECK(!shell_locked(&H.sh));
+        memcpy(H.lock_pw, savepw, sizeof savepw);
+    }
     /* Settings' Picture tile shows the picture: 1536 x 768 cropped to the tile's shape, red left, blue right */
     app_invalidate(a); hostwm_settle(&H);
     {

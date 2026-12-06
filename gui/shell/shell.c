@@ -862,7 +862,14 @@ static void draw_lock(struct shell *s)
     const struct ntos_theme *th = s->th;
     const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY), *h1 = ntos_font_get(NTOS_FONT_HEADING);
     struct ntos_rect all = ntos_rect_make(0, 0, surf.width, surf.height);
-    ntos_gradient_v(&gc, &all, th->desktop_top, th->desktop_bottom);
+    int pic = 0;
+    if (s->wall_style == NTOS_WALL_PICTURE && s->env.wall_image) {      /* your picture behind the lock, veiled so the text reads */
+        int pw = 0, ph = 0; uint32_t serial = 0;
+        const uint32_t *px = s->env.wall_image(s->env.ctx, &pw, &ph, &serial);
+        if (px && pw > 0 && ph > 0) { cover(px, pw, ph, &surf); ntos_fill_rect(&gc, &all, ntos_scale_alpha(th->desktop_bottom, 170)); pic = 1; }
+    }
+    if (!pic) ntos_gradient_v(&gc, &all, th->desktop_top, th->desktop_bottom);
+    s->lock_pic = pic;
     int cx = surf.width / 2, lh = 72, lw = ntos_logo_width(lh);
     struct ntos_rect glow = ntos_rect_make(cx - lh, surf.height / 2 - 150 - lh / 2, lh * 2, lh * 2);
     ntos_round_rect(&gc, &glow, glow.w / 2, ntos_scale_alpha(th->accent_soft, 110), 0);
