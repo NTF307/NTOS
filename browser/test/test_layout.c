@@ -526,6 +526,62 @@ void test_layout(void)
         b_layout_scroll(L, 0, 0);
         CHECK(sb->y == y0);
     }
+    /* position:sticky with bottom: held at the bottom of the viewport until its natural place comes into view; never above its container */
+    L = run("<div id=w><div style='height:1000px'></div><div id=s style='position:sticky;bottom:10px;height:20px'></div></div><div style='height:800px'></div>", "", 800);
+    {
+        struct b_box *sb = (struct b_box *)find(L->root, "s");
+        CHECK(sb->y == 1000 - (1000 - (600 - 10 - 20)));                  /* at scroll 0 it sits at the viewport bottom: 600 - 10 - 20 */
+        b_layout_scroll(L, 0, 200);
+        CHECK(sb->y == 200 + 570);
+        b_layout_scroll(L, 0, 600);
+        CHECK(sb->y == 1000);                                            /* its own place is in view: it stays there */
+        b_layout_scroll(L, 0, 0);
+        CHECK(sb->y == 570);
+    }
+    /* left and right: follow the horizontal scroll inside the container */
+    L = run("<div id=w style='width:2000px'><div id=s style='position:sticky;left:5px;width:50px;height:10px'></div></div>", "", 800);
+    {
+        struct b_box *sb = (struct b_box *)find(L->root, "s");
+        b_layout_scroll(L, 100, 0);
+        CHECK(sb->x == 105);
+        b_layout_scroll(L, 5000, 0);
+        CHECK(sb->x == 1950);                                            /* stops at the right end of its container */
+        b_layout_scroll(L, 0, 0);
+        CHECK(sb->x == 5);                                               /* left:5px holds it 5 px from the window edge even unscrolled */
+    }
+    L = run("<div id=w style='width:2000px'><div id=s style='position:sticky;right:5px;width:50px;height:10px;margin-left:1000px'></div></div>", "", 800);
+    {
+        struct b_box *sb = (struct b_box *)find(L->root, "s");
+        CHECK(sb->x == 800 - 5 - 50);                                    /* natural place 1000 is right of the window: held at its right edge */
+        b_layout_scroll(L, 400, 0);
+        CHECK(sb->x == 1000 + 0);                                        /* 1000 is now at window x 600: it lies in view, so it stays */
+    }
+    /* inside an overflow:auto box: sticks to that box's top while its content scrolls; a nested one stops at its container's end */
+    L = run("<div id=o style='height:100px;overflow:auto'><div style='height:20px'></div><div id=s style='position:sticky;top:0;height:10px'></div><div style='height:400px'></div></div>", "", 800);
+    {
+        struct b_box *sb = (struct b_box *)find(L->root, "s");
+        struct b_scroller *sc = L->scrollers;
+        CHECK(sc && sb->y == 20);
+        b_scroller_set(sc, 10);
+        CHECK(sb->y == 10);                                              /* still moving with the content */
+        b_scroller_set(sc, 60);
+        CHECK(sb->y == 0);                                               /* held at the top of the box */
+        b_scroller_set(sc, 330);
+        CHECK(sb->y == 0);
+        b_scroller_set(sc, 0);
+        CHECK(sb->y == 20);
+    }
+    L = run("<div id=o style='height:100px;overflow:auto'><div style='height:20px'></div><div id=w><div id=s style='position:sticky;top:0;height:10px'></div><div style='height:100px'></div></div><div style='height:300px'></div></div>", "", 800);
+    {
+        struct b_box *sb = (struct b_box *)find(L->root, "s");
+        struct b_scroller *sc = L->scrollers;
+        b_scroller_set(sc, 60);
+        CHECK(sb->y == 40);                                              /* 60 - 20 down inside its container */
+        b_scroller_set(sc, 200);
+        CHECK(sb->y == 100);                                             /* the container (110 high) ends: it stops at its bottom */
+        b_scroller_set(sc, 0);
+        CHECK(sb->y == 0);
+    }
 
     b_layout_free(&lay); have_lay = 0;
     if (doc) { b_doc_free(doc); doc = 0; }
