@@ -59,9 +59,17 @@ static void report(const char *what)                            /* the pending e
     JSValue ex = JS_GetException(ctx);
     const char *s = JS_ToCString(ctx, ex);
     char line[400];
-    snprintf(line, sizeof line, "E %s%s\n", what, s ? s : "?");
-    for (char *p = line + 2; *p && *p != '\n'; p++) if (*p == ' ') *p = '_';
-    out_write(line, strlen(line));
+    size_t k = (size_t)snprintf(line, sizeof line, "E %s", what);
+    /* The message is script-controlled text (an Error message, the character a syntax error stops at): one token of the protocol, so a space
+     * becomes '_' and a control byte, 0x7f and '%' are %xx escaped. Raw they could end the line and forge the lines after it (N, F, Z, ". 0"). */
+    for (const char *p = s ? s : "?"; *p && k + 4 < sizeof line - 1; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (ch == ' ') line[k++] = '_';
+        else if (ch < 0x20 || ch == 0x7f || ch == '%') k += (size_t)snprintf(line + k, 4, "%%%02x", ch);
+        else line[k++] = (char)ch;
+    }
+    line[k++] = '\n';
+    out_write(line, k);
     if (s && strstr(s, "interrupted") && ++timeouts >= MAX_TIMEOUTS) { out_write(". 0\n", 4); exit(3); }
     JS_FreeCString(ctx, s);
     JS_FreeValue(ctx, ex);

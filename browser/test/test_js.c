@@ -72,6 +72,7 @@ void test_js(void)
     CHECK(line(d, "a 99999 class z", &m) == B_JS_NONE);                          /* unknown node */
     CHECK(line(d, "l hello%20world", &m) == B_JS_LOG && !strcmp(m.text, "hello world"));
     CHECK(line(d, "E boom", &m) == B_JS_ERROR && !strcmp(m.text, "boom"));
+    CHECK(line(d, "E Error:_a%0aN_0%25%19", &m) == B_JS_ERROR && !strcmp(m.text, "Error:_a\nN_0%\x19"));       /* what qjs now prints for a message with a newline, a % and a control byte */
     CHECK(line(d, "h", &m) == B_JS_HANDLER && line(d, "R", &m) == B_JS_READY);
     CHECK(line(d, ". 1", &m) == B_JS_FLUSH && m.flags == 1 && line(d, ". 0", &m) == B_JS_FLUSH && m.flags == 0);
     CHECK(line(d, "zzz", &m) == B_JS_NONE && line(d, "", &m) == B_JS_NONE);
