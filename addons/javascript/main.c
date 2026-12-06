@@ -204,7 +204,7 @@ int main(int argc, char **argv)
         long k = in_read(buf + have, LINE_MAX_LEN - have, w);
         if (k == 0) {
 #ifdef JS_HOST
-            if (wait >= 0) { vclock += (uint64_t)wait; call_global("__run", 0, 0); continue; }   /* host: let the timers run to the end */
+            if (wait >= 0 && vclock < 10000) { vclock += (uint64_t)wait; call_global("__run", 0, 0); continue; }   /* host: let the timers run to the end (or 10 virtual s: an interval that is never cleared) */
 #endif
             return 0;
         }
