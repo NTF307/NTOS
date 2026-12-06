@@ -75,11 +75,13 @@ static struct quirk quirk_for(uint16_t vid, uint16_t pid)
 
 struct msc;
 static void msc_eject(struct blkdev *b);
+static void msc_lock(struct msc *m, int lun, int on);
 struct msc_lun {
     struct blkdev blk;
     struct msc  *m;
     uint8_t      state;                 /* 0 free, 1 registered, 2 dead (medium gone while a volume still points at it: never reused) */
     volatile uint8_t absent;            /* medium removed: I/O fails at once */
+    uint8_t      noevent;               /* GET EVENT STATUS NOTIFICATION failed once: not supported */
     uint8_t      optical;               /* INQUIRY device type 5: CD/DVD, read-only, mounted as ISO 9660 at /cdrom */
     uint8_t      rmb;                   /* INQUIRY: removable medium (card reader slot, CD): polled every second; fixed media every 5 s */
     uint64_t     next_poll;             /* time_ms() of the next media check */
@@ -378,6 +380,7 @@ static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
             d->tier ? " (behind a hub)" : "", lun, bsz, bsz != 512 ? " (shown as 512-byte sectors)" : "");
     if (blk_register(&lu->blk)) return 0;
     lu->state = 1;
+    if (optical) { mutex_lock(&m->mx); msc_lock(m, lun, 1); mutex_unlock(&m->mx); }
     media_inserted(&lu->blk);
     return 1;
 }
@@ -398,6 +401,27 @@ static int msc_media_state(struct msc *m, int lun)
     return -1;
 }
 
+/* optical: PREVENT/ALLOW MEDIUM REMOVAL (m->mx held) */
+static void msc_lock(struct msc *m, int lun, int on)
+{
+    uint8_t cdb[6] = { 0x1E, 0, 0, 0, (uint8_t)(on ? 1 : 0), 0 };
+    msc_cmd(m, lun, cdb, 6, 0, 0, 0);
+}
+
+/* optical: GET EVENT STATUS NOTIFICATION (media class, polled): 1 = the eject button was pressed. Called with m->mx NOT held. */
+static int msc_eject_event(struct msc *m, struct msc_lun *lu)
+{
+    uint8_t cdb[10] = { 0x4A, 1, 0, 0, 0x10, 0, 0, 0, 8, 0 };
+    uint32_t got = 0;
+    int ev = 0;
+    if (lu->noevent) return 0;
+    mutex_lock(&m->mx);
+    if (!m->gone && msc_cmd(m, lu->lun, cdb, 10, 1, 8, &got) == 0 && got >= 4 + 4 && (m->buf[MSC_DATA_OFF + 2] & 7) == 4) ev = m->buf[MSC_DATA_OFF + 4] & 15;
+    else lu->noevent = 1;
+    mutex_unlock(&m->mx);
+    return ev == 1;
+}
+
 /* blkdev.eject: after an orderly eject from the desktop. The medium disappears like a pulled card but is not mounted again. */
 static void msc_eject(struct blkdev *b)
 {
@@ -408,10 +432,11 @@ static void msc_eject(struct blkdev *b)
         if (lu->optical && !m->gone) {                                           /* open the tray */
             static const uint8_t ss[6] = { 0x1B, 0, 0, 0, 0x02, 0 };
             mutex_lock(&m->mx);
+            msc_lock(m, lu->lun, 0);
             msc_cmd(m, lu->lun, ss, 6, 0, 0, 0);
             mutex_unlock(&m->mx);
         }
-        m->ejected |= (uint8_t)(1u << lu->lun);
+        if (!lu->optical) m->ejected |= (uint8_t)(1u << lu->lun);                /* a card stays in its slot; a disc really leaves the drive */
         lu->absent = 1;
         blk_unregister(&lu->blk);
         kprintf("NTOS: usb storage: %s ejected\n", lu->blk.name);
@@ -447,6 +472,13 @@ static void msc_poller(void *arg)
                 if (!lu && st == 1) m->ejected &= (uint8_t)~(1u << lun);          /* the card was pulled: a new one may be mounted */
                 if (!lu && (m->ejected >> lun & 1)) continue;                    /* ejected: quiet until re-plug */
                 if (lu) lu->next_poll = time_ms() + (lu->rmb ? 1000 : 5000);
+                if (lu && lu->optical && !lu->absent && st == 0 && msc_eject_event(m, lu)) {   /* the eject button */
+                    mutex_unlock(&pool_mx);
+                    int e = media_eject_dev(&lu->blk);
+                    kprintf("NTOS: media: %s eject button: %s\n", lu->blk.name, e ? "refused (a file is open)" : "ejected");
+                    mutex_lock(&pool_mx);
+                    break;
+                }
                 if (lu && lu->optical && lu->absent) st = 2;                      /* a read found the disc gone / swapped */
                 if (st == -2 || st == -1) continue;
                 if (lu && st != 0) {                                             /* removed, or swapped for another card */

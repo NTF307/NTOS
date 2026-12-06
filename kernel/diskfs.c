@@ -1336,7 +1336,7 @@ static int cd_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size
     return 0;
 }
 
-/* Once a second while a drive has no disc, every fourth second while one is in: poll_media of each optical drive. A disc that appears is
+/* Once a second while a drive has no disc, every other second while one is in: poll_media of each optical drive. A disc that appears is
  * mounted (media_inserted: /cdrom, NTOS_MEDIA_INSERTED), one that goes is unmounted first (media_removed: REMOVED). A swap is both. */
 static void cd_poller(void *arg)
 {
@@ -1346,8 +1346,13 @@ static void cd_poller(void *arg)
         for (int i = 0; i < blk_count(); i++) {
             struct blkdev *b = blk_get(i);
             if (!b || !b->optical || !b->poll_media) continue;
-            if (!b->nomedia && (tick & 3)) continue;
+            if (!b->nomedia && (tick & 1)) continue;
             int r = blk_poll_media(b);
+            if (r == 3) {                                                       /* the drive's eject button */
+                int e = media_eject_dev(b);
+                kprintf("NTOS: media: %s eject button: %s\n", b->name, e ? "refused (a file is open)" : "ejected");
+                continue;
+            }
             if (r == 2) { media_removed(b); r = blk_poll_media(b); }
             if (r == 1) media_inserted(b);
         }

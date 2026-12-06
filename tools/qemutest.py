@@ -1582,21 +1582,21 @@ def main():
                     ok = waitfor(r"NTOS: cdchange start")                 # the drive starts empty
                     m.qmp("blockdev-change-medium", {"id": qid, "filename": str(discs["A"]), "format": "raw"})
                     ok = ok and waitfor(r"cdchange disc DISC-A")
-                    m.qmp("eject", {"id": qid, "force": True})
+                    m.qmp("blockdev-open-tray", {"id": qid})                      # the drive's eject button: the tray is locked, so the guest gets an event and ejects
                     ok = ok and waitfor(r"disc DISC-A.*cdchange gone")
                     m.qmp("blockdev-change-medium", {"id": qid, "filename": str(discs["B"]), "format": "raw"})
                     ok = ok and waitfor(r"cdchange gone.*disc DISC-B")
-                    m.qmp("blockdev-change-medium", {"id": qid, "filename": str(discs["A"]), "format": "raw"})      # swapped without ejecting first
+                    m.qmp("blockdev-change-medium", {"id": qid, "filename": str(discs["A"]), "format": "raw", "force": True})      # swapped without ejecting first (the tray is locked: forced)
                     ok = ok and waitfor(r"disc DISC-B.*disc DISC-A")
                     m.qmp("eject", {"id": qid, "force": True})
                     waitfor(r"disc DISC-B.*disc DISC-A.*cdchange gone")
 
                 seq = r"disc DISC-A.*cdchange gone.*disc DISC-B.*disc DISC-A.*cdchange gone"
-                text, err = boot(kind, chimg, 2, a.timeout or 120, tmp, lambda t: (re.search(seq, t, re.S) is not None and t.count(f"NTOS: media: {dev} removed, unmounted") >= 3) or "PANIC" in t, a.verbose, label,
+                text, err = boot(kind, chimg, 2, a.timeout or 120, tmp, lambda t: (re.search(seq, t, re.S) is not None and len(re.findall(rf"NTOS: media: {dev} (removed|ejected), unmounted", t)) >= 3) or "PANIC" in t, a.verbose, label,
                                  script=(r"NTOS: cdchange start", drive), extra=extra)
                 ins = text.count(f"NTOS: media: {dev} inserted, mounted at /cdrom")
-                rem = text.count(f"NTOS: media: {dev} removed, unmounted")
-                ok = re.search(seq, text, re.S) is not None and ins >= 3 and rem >= 3 and "PANIC" not in text
+                rem = len(re.findall(rf"NTOS: media: {dev} (removed|ejected), unmounted", text))
+                ok = re.search(seq, text, re.S) is not None and f"NTOS: media: {dev} eject button: ejected" in text and ins >= 3 and rem >= 3 and "PANIC" not in text
                 report(f"cdchange {what}", ok, f"empty {what} CD drive: disc A inserted, ejected, B inserted, swapped for A, ejected: mounted at /cdrom each time ({ins}), unmounted ({rem})" if ok
                        else f"sequence not seen (inserted={ins} removed={rem})", text, err)
         if want("ahcihot"):                      # AHCI hot plug: a second SATA disk "unplugged"/"plugged in" through the driver's port-change path

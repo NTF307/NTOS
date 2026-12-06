@@ -24,6 +24,7 @@ struct ata_dev {
     struct blkdev blk;
     uint16_t io, ctl;
     uint8_t slave, lba48, atapi;
+    uint8_t noevent;                    /* ATAPI: GET EVENT STATUS NOTIFICATION is not supported */
     uint8_t known, lost;                /* ATAPI: poll_media has reported the disc / a read found it gone */
     uint32_t sectors28;
     uint32_t cd_blocks;                 /* ATAPI: 2048-byte blocks on the medium */
@@ -240,6 +241,25 @@ static int atapi_state(struct ata_dev *d)
     return -1;
 }
 
+/* PREVENT/ALLOW MEDIUM REMOVAL: while a disc is in use the drive's eject button only raises an event (GET EVENT STATUS), see poll_media */
+static void atapi_lock(struct ata_dev *d, int on)
+{
+    uint8_t cdb[12] = { 0x1E, 0, 0, 0, (uint8_t)(on ? 1 : 0), 0 };
+    atapi_cmd(d, cdb, 0, 0, 0);
+}
+
+/* GET EVENT STATUS NOTIFICATION, media class, polled: the event code (1 = eject requested, 2 = new media, 3 = removal, 4 = changed), 0 = none, -1 = not supported */
+static int atapi_event(struct ata_dev *d)
+{
+    uint8_t cdb[12] = { 0x4A, 1, 0, 0, 0x10, 0, 0, 0, 8, 0 };
+    uint32_t got = 0;
+    if (d->noevent) return -1;
+    uint8_t ev[8] = { 0 };
+    if (atapi_cmd(d, cdb, ev, 8, &got)) { d->noevent = 1; return -1; }
+    if (got < 8 || (ev[2] & 7) != 4) { d->noevent = 1; return -1; }
+    return ev[4] & 15;
+}
+
 /* READ CAPACITY of the disc in the drive: 0 = a disc with 2048-byte blocks, now described by blk.nsect */
 static int atapi_load(struct ata_dev *d)
 {
@@ -252,6 +272,7 @@ static int atapi_load(struct ata_dev *d)
     d->cd_blocks = last + 1;
     d->blk.nsect = (uint64_t)d->cd_blocks * 4;
     d->blk.nomedia = 0;
+    atapi_lock(d, 1);
     return 0;
 }
 
@@ -272,6 +293,7 @@ static int atapi_poll(struct blkdev *b)
 {
     struct ata_dev *d = b->drv;
     if (d->known && d->lost) { d->known = d->lost = 0; return 2; }       /* a read ran into the change first */
+    if (d->known && atapi_event(d) == 1) return 3;                         /* the eject button was pressed */
     int s = atapi_state(d);
     if (s == 1 || (s == 2 && d->known)) {
         b->nomedia = 1; b->nsect = 0; d->lost = 0;
@@ -291,6 +313,7 @@ static void atapi_eject(struct blkdev *b)
     struct ata_dev *d = b->drv;
     static const uint8_t ss[12] = { 0x1B, 0, 0, 0, 0x02, 0 };        /* START STOP UNIT: LoEj, no start */
     blk_lock();
+    atapi_lock(d, 0);
     atapi_cmd(d, ss, 0, 0, 0);
     b->nomedia = 1; b->nsect = 0; d->known = d->lost = 0;
     blk_unlock();
