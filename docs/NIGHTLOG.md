@@ -65,6 +65,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 38 | feat/css3 (ntos-e1) | SVG arcs, S/T curves, rotate/matrix, `<use>`, `<text>`; **repeating and conic gradients**; aspect-ratio on img/svg | qemutest 234/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 782,848 |
 | 39 | feat/apps12 (ntos-f1) + feat/storage9 (ntos-51) | **"Use USB stick for settings"** (Settings > Storage, shell `usestick`) when started from a CD, /config/ram-backup; **Settings > Browser** start page; **mouse side buttons** reach apps (back/forward); `eject` shell command | qemutest 235/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1643), browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 779,776 |
 | 40 | feat/storage10 (ntos-51) | PANIC.LOG created on a contiguous run **under one volume lock** (fat_create_contig); **NVMe 4K logical blocks** (data disks); TRIM decided no for now | qemutest 236/0, blkbench 9/0 (nvme-4k 172 MiB/s), usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 779,264 |
+| 41 | feat/browser9 (ntos-e1; holds browser7 + browser8) | **streaming downloads** with .part, Range resume and Retry, also **across reboots**; redirects followed; **Downloads panel** (Ctrl+J: Open, Show, Retry, Cancel, Clear finished, Delete orphans); start= key; bookmark list keys; mouse side-button test | qemutest 250/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 774,144 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -354,7 +355,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/browser9 (ntos-e1) | browser7 + browser8 + Downloads panel Clear finished / Delete orphans | approved, batch 41 |
+| feat/storage11 (ntos-51) | fat_create_contig EEXIST + exact rollback, failure-injection test | approved, batch 42 |
+| feat/browser10 (ntos-e1) | SVG as images/backgrounds, SVG gradients, background-*, bookmark export/import | review questions out, batch 43 |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
