@@ -314,6 +314,10 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     not in a /NTOS folder as I first suggested). The stick then *is* the NTOS disk, so all of the persist, eject and
     "put it back" code is reused unchanged instead of growing a second path. Changes made before the stick arrives are
     kept in /config/ram-backup rather than silently replaced (ntos-51's design, approved).
+75. **css2 waits for a kernel fix instead of a workaround.** Its 8.7 KB made the panic-dump test fail on hard-disk
+    boots: PANIC.LOG (64 KiB, made at boot) must be contiguous, and FAT12 skips about 1 cluster in 341 (decision 65),
+    so success depended on where free space happened to start. Pre-allocating PANIC.LOG in the image would cost every
+    floppy 64 KiB; instead ntos-51 adds a contiguous-create path with a deterministic test.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -340,7 +344,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 |---|---|---|
 | feat/css1 (ntos-e1) | CSS grid, better floats, @media range/height queries | working |
 | feat/storage9 (ntos-51) | "Use this stick for settings" (SYS_MEDIA_STORE), /config/ram-backup | working |
-| feat/css2 (ntos-e1) | gradients, inline SVG, aspect-ratio, Content-Disposition names | working |
+| feat/css2 (ntos-e1) | gradients, inline SVG, aspect-ratio, Content-Disposition names | done, waits for the PANIC.LOG fix |
+| feat/storage-panic (ntos-51) | contiguous PANIC.LOG on FAT12 (blocks css2) | working |
+| feat/css3 (ntos-e1) | SVG arcs/rotate/use/text, repeating gradients, aspect-ratio on img | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
