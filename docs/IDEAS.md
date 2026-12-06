@@ -288,7 +288,11 @@ Candidates discussed (sizes are compressed estimates):
   page in red, saved list). **done** Intel I217/I218/I219 Ethernet (e1000e PCH family, 45 device IDs, every init step logged; written fresh, not yet
   run on real hardware; ntos-51). **done** RTL8125 2.5 GbE (10EC:8125/3000; logged init, not yet run on hardware) and a FAT lost-cluster sweep +
   FAT2 resync once at mount on a writable /disk (walks raw entries; any doubt abandons it; ntos-51). **no** sweeping
-  other USB sticks at mount. **doing** (storage16) USB UAS; igc (I225/I226). **idea** RTL8126 5 GbE; manual full
+  other USB sticks at mount. **done** USB UAS over xHCI streams (QEMU usb-uas: mount, raw verify, FAT write + strict fatcheck; BOT fallback;
+  `nouas`); igc I225/I226 2.5 GbE (14 IDs, logged init, not yet run on hardware); kernel log readable: SYS_KLOG_READ
+  (256 KiB ring), shell `dmesg`, Settings > Devices "Save system report" (device list + kernel log, for checking
+  the untested drivers on a real machine) (ntos-51, ntos-f1). **no** booting from UAS (QEMU firmware cannot).
+  **doing** (storage18) keep console echo out of the log; loader lines at the top of the log. **idea** RTL8126 5 GbE; manual full
   disk check in Settings. **idea** igc
   (I225/I226); newest I219 IDs (0x550x); I219 Tx-hang workaround, per-speed K1, ASPM. **idea** ACPI interpreter (AML) for
   laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
