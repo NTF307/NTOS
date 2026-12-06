@@ -10,13 +10,15 @@
 #include "../../browser/page.h"
 #include "../../browser/paint.h"
 
-enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD, BRE_JS, BRE_CLICK, BRE_SUBMIT, BRE_VALUE, BRE_NAV, BRE_PUSH, BRE_FORM, BRE_NOJS };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked.
+enum { BRE_PAGE = 1, BRE_ERROR, BRE_DOWNLOAD, BRE_JS, BRE_CLICK, BRE_SUBMIT, BRE_VALUE, BRE_NAV, BRE_PUSH, BRE_FORM, BRE_NOJS, BRE_WATCH, BRE_KEYA };      /* BRE_DOWNLOAD: err holds the outcome ("Saved ..." or the failure); gen is not checked.
                                                      BRE_JS: the page's script process is running and wants clicks (final = 1) or is gone (0).
                                                      BRE_CLICK: the script process answered a click (final = 1: it called preventDefault).
                                                      BRE_SUBMIT: the same for a form submission. BRE_VALUE: a script set a control: final = its node id, gen = 'V' (value, in err) or 'C' (checked, "1"/"0").
                                                      BRE_NAV: a script navigates: final = 0 assign, 1 replace, 2 reload, 3 history (err = the delta); err = the absolute URL.
                                                      BRE_PUSH: history.pushState (final 0) / replaceState (1): gen = the state number, err = the URL. BRE_FORM: form.submit(): final = the form's node id.
-                                                     BRE_NOJS: the page has scripts that do not run: final = 1 JavaScript is switched off, 2 the add-on is missing. */
+                                                     BRE_NOJS: the page has scripts that do not run: final = 1 JavaScript is switched off, 2 the add-on is missing.
+                                                     BRE_WATCH: a script read the layout of element final (the UI then sends its box). BRE_KEYA: the answer to a key down sent to the scripts (final = 1: cancelled).
+                                                     Backend event kinds 'b' (node = element id, text = "x y w h") and 'v' (text = "w h sx sy dw dh") carry the page's boxes and view to the scripts. */
 
 struct br_event {
     int kind;

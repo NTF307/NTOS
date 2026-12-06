@@ -115,4 +115,23 @@ void test_cookie(void)
     CHECK(eqs == B_JAR_MAX && !strstr(all, "c0=0;") && !strncmp(all, "c5=5;", 5) && strstr(all, "c68=68"));
     b_jar_clear(&J);
     CHECK_STR(hdr("http://f.example/", now), "");
+    /* scripts (document.cookie): no HttpOnly cookies visible, none settable, none replaceable or deletable */
+    b_jar_init(&J);
+    char sv[256];
+    CHECK(b_jar_set(&J, "https://h.example/", "sid=secret; Path=/; HttpOnly; Secure", now, 0));
+    CHECK(b_jar_set(&J, "https://h.example/", "pref=dark; Path=/", now, 0));
+    CHECK(b_jar_script_header(&J, "https://h.example/", now, sv, sizeof sv) == 9 && !strcmp(sv, "pref=dark"));
+    CHECK_STR(hdr("https://h.example/", now), "sid=secret; pref=dark");   /* the requests still carry both */
+    CHECK(!b_jar_script_set(&J, "https://h.example/", "sid=evil; Path=/", now));
+    CHECK(!b_jar_script_set(&J, "https://h.example/", "sid=; Path=/; Max-Age=0", now));
+    CHECK(!b_jar_script_set(&J, "https://h.example/", "x=1; Path=/; HttpOnly", now));
+    CHECK(b_jar_script_set(&J, "https://h.example/", "n=2; Path=/", now));
+    CHECK_STR(hdr("https://h.example/", now), "sid=secret; pref=dark; n=2");
+    CHECK(b_jar_script_set(&J, "https://h.example/", "pref=light; Path=/", now));
+    CHECK(b_jar_script_header(&J, "https://h.example/", now, sv, sizeof sv) > 0 && !strcmp(sv, "n=2; pref=light"));
+    CHECK(b_jar_script_set(&J, "https://h.example/", "n=; Path=/; Max-Age=0", now));
+    CHECK(b_jar_script_header(&J, "https://h.example/", now, sv, sizeof sv) > 0 && !strcmp(sv, "pref=light"));
+    CHECK(!b_jar_script_set(&J, "http://h.example/", "s=1; Secure", now));
+    CHECK(b_jar_script_header(&J, "http://h.example/", now, sv, sizeof sv) == 0 || !strstr(sv, "sid"));
+    CHECK(b_jar_script_header(&J, "http://other.example/", now, sv, sizeof sv) == 0);
 }

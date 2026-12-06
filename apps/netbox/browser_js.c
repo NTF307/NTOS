@@ -10,6 +10,7 @@
 #include <string.h>
 #include "browser.h"
 #include "../../browser/jsbridge.h"
+#include "../../browser/cookie.h"
 
 #define QJS        "/addons/javascript/bin/qjs"
 #define MAX_SCRIPT 24
@@ -41,6 +42,12 @@ static struct jfetch fq[MAX_FQ];
 static int nfq;
 
 static ntos_mutex cmx;
+#define MAX_WATCH 64
+static struct { uint32_t id; char t[48]; } sn[MAX_WATCH];    /* boxes of watched elements the UI has for the script process (latest per element), guarded by cmx */
+static int nsn;
+static char vt[64];                                           /* the view, "w h sx sy dw dh" (latest), guarded by cmx */
+static int vset;
+static int cookies_dirty;                                     /* the jar changed (a script wrote a cookie, a fetch got Set-Cookie): tell the script process */
 #define MAX_EQ 16
 struct jev { int kind; uint32_t id; char *text; };           /* UI thread to script process: c click, i input, g change, K/k key, s submit */
 static struct jev cq[MAX_EQ];
@@ -65,13 +72,14 @@ void js_stop(void)
     if (fdw >= 0) sys_close(fdw);
     if (fdr >= 0) sys_close(fdr);
     pid = fdw = fdr = -1; rn = 0; waiting = dirty = nrep = 0;
+    cookies_dirty = 0;
     for (int i = 0; i < nfq; i++) free(fq[i].body);
     nfq = 0;
     if (answering) { int k = answering == 's' ? BRE_SUBMIT : BRE_CLICK; answering = 0; event(k, 0); }
     hmask = 0;
     ntos_mutex_lock(&cmx);
     for (int i = 0; i < ncq; i++) free(cq[i].text);
-    ncq = 0;
+    ncq = 0; nsn = 0; vset = 0;
     ntos_mutex_unlock(&cmx);
     event(BRE_JS, 0);
     br_log("NTOS: js stopped");
@@ -122,6 +130,7 @@ static void apply(char *line)
         break;
     }
     case B_JS_NAV: case B_JS_PUSH: {
+        if (r == B_JS_PUSH && cpg) b_page_set_base(cpg, m.fetch[0]);          /* images, styles and fetches added from now on resolve against it */
         struct br_event ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = r == B_JS_NAV ? BRE_NAV : BRE_PUSH; ev.final = m.flags;
@@ -130,6 +139,24 @@ static void apply(char *line)
         br_qpush(&ev);
         break;
     }
+    case B_JS_WATCH: {
+        struct br_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = BRE_WATCH; ev.final = atoi(m.fetch[0]);
+        br_qpush(&ev);
+        break;
+    }
+    case B_JS_KEYA: {
+        struct br_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = BRE_KEYA; ev.final = m.flags & 1;
+        br_qpush(&ev);
+        break;
+    }
+    case B_JS_COOKIE:
+        if (cld && cld->jar && cpg) b_jar_script_set(cld->jar, cpg->url, m.fetch[0], cld->fetch->now_s ? cld->fetch->now_s(cld->fetch->ctx) : 0);
+        cookies_dirty = 1;                                   /* the answer replaces the script's own copy, also when the jar refused the cookie */
+        break;
     case B_JS_FORM: {
         struct br_event ev;
         memset(&ev, 0, sizeof ev);
@@ -221,6 +248,15 @@ static int conf_lists_js(void)
     return strstr(b, "javascript=") != 0;
 }
 
+/* "o ...": what document.cookie reads on this page (the jar without HttpOnly cookies) */
+static void send_cookies(void)
+{
+    static char ck[3072];
+    ck[0] = 0;
+    if (cld && cld->jar && cpg) b_jar_script_header(cld->jar, cpg->url, cld->fetch->now_s ? cld->fetch->now_s(cld->fetch->ctx) : 0, ck, sizeof ck);
+    b_js_send_cookies(ck, jwrite, 0);
+}
+
 void js_page_loaded(struct b_load *ld, struct b_page *pg)
 {
     js_stop();
@@ -265,6 +301,11 @@ void js_page_loaded(struct b_load *ld, struct b_page *pg)
     b_js_hide_noscript(pg->doc);                         /* scripts run: what is inside <noscript> is not shown */
     dirty = 1;
     b_js_send_url(pg->url, jwrite, 0);
+    send_cookies();
+    if (ld->viewport_w > 0 && pid > 0) {                 /* innerWidth and friends are right from the first script on; the UI sends the scroll and document size */
+        b_js_send_view(ld->viewport_w, ld->viewport_h, 0, 0, 0, 0, jwrite, 0);
+        waiting++;
+    }
     b_js_send_dom(pg->doc, jwrite, 0);
     for (int i = 0; i < n && pid > 0; i++) {
         size_t len = 0;
@@ -297,12 +338,36 @@ void js_service(struct b_load *ld, struct b_page *pg)
         int rc = q.refuse ? (snprintf(err, sizeof err, q.refuse == 2 ? "bad content type" : "request too large"), -1)
                           : b_page_fetch(ld, pg, q.method, q.url, q.body, q.blen, q.ctype, MAX_FBODY, &r, err, sizeof err);
         free(q.body);
+        cookies_dirty = 1;                               /* the response may have set cookies */
         sent_at = sys_time_ms(); waiting++;
         if (rc < 0) b_js_send_fetch(q.id, 0, "", err, strlen(err), jwrite, 0);
         else {
             size_t n = r.len > MAX_FBODY ? MAX_FBODY : r.len;
             b_js_send_fetch(q.id, r.status, r.ctype, r.data ? (const char *)r.data : "", n, jwrite, 0);
             b_page_resp_free(ld, &r);
+        }
+    }
+    if (cookies_dirty && pid > 0) { cookies_dirty = 0; send_cookies(); }
+    {
+        static struct { uint32_t id; char t[48]; } bx[MAX_WATCH];
+        char v[sizeof vt];
+        int nb, hv;
+        ntos_mutex_lock(&cmx);
+        nb = nsn; memcpy(bx, sn, (size_t)nsn * sizeof sn[0]); nsn = 0;
+        hv = vset; memcpy(v, vt, sizeof v); vset = 0;
+        ntos_mutex_unlock(&cmx);
+        for (int i = 0; i < nb && pid > 0; i++) {
+            int r[4] = { 0, 0, 0, 0 };
+            char *p = bx[i].t;
+            for (int j = 0; j < 4; j++) r[j] = (int)strtol(p, &p, 10);
+            b_js_send_box(bx[i].id, r[0], r[1], r[2], r[3], jwrite, 0);
+        }
+        if (hv && pid > 0) {
+            int w[6] = { 0, 0, 0, 0, 0, 0 };
+            char *p = v;
+            for (int j = 0; j < 6; j++) w[j] = (int)strtol(p, &p, 10);
+            sent_at = sys_time_ms(); waiting++;
+            b_js_send_view(w[0], w[1], w[2], w[3], w[4], w[5], jwrite, 0);
         }
     }
     struct jev c[MAX_EQ];
@@ -313,6 +378,7 @@ void js_service(struct b_load *ld, struct b_page *pg)
     for (int i = 0; i < k; i++) {
         if (pid > 0) {
             sent_at = sys_time_ms(); waiting++;
+            if (c[i].kind == 'p' && cpg) b_page_set_base(cpg, c[i].text);        /* back/forward within the document: its address changed */
             if (c[i].kind == 'c' || c[i].kind == 's') answering = c[i].kind;
             if (c[i].kind == 'c') {
                 char line[24];
@@ -330,6 +396,17 @@ void js_service(struct b_load *ld, struct b_page *pg)
 
 void js_event(int kind, uint32_t id, const char *text)      /* UI thread */
 {
+    if (kind == 'b' || kind == 'v') {                    /* layout snapshots: the latest per element / view is kept, none is queued behind the others */
+        ntos_mutex_lock(&cmx);
+        if (kind == 'v') { snprintf(vt, sizeof vt, "%s", text ? text : ""); vset = 1; }
+        else {
+            int i;
+            for (i = 0; i < nsn && sn[i].id != id; i++) {}
+            if (i < MAX_WATCH) { sn[i].id = id; snprintf(sn[i].t, sizeof sn[i].t, "%s", text ? text : ""); if (i == nsn) nsn++; }
+        }
+        ntos_mutex_unlock(&cmx);
+        return;
+    }
     char *t = 0;
     if (text) { size_t n = strlen(text); t = malloc(n + 1); if (t) memcpy(t, text, n + 1); }
     ntos_mutex_lock(&cmx);
