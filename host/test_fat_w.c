@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static uint8_t *g_img; static size_t g_len;
 static long g_writes, g_fail_at = -1, g_fail_once = -1;
@@ -503,8 +504,128 @@ static int contig2_test(const char *path, const char *outp)
     return bad;
 }
 
+
+/* sweep <image> <out_prefix>: the mount-time lost-cluster sweep.
+ *  A. a file whose entry is deleted behind the driver's back (its chain stays allocated, as after an interrupted remove) is freed by the next mount: count, free
+ *     space back to what it was, a second mount frees nothing, and a read-only mount leaves the image byte for byte alone.
+ *  B. a failed truncate (one device write fails, at every position in the call): after a remount the volume has no lost clusters (the dumped images go to fatcheck --strict
+ *     in tools/test_fat.py), the file is intact up to its size, and a second mount frees nothing more.
+ *  C. the cost: mounts per second on this image. */
+static const struct fat_io IO_RO = { 0, mio_read, 0, mio_alloc, mio_free, 0, mio_now };
+
+static int mount_sweep(struct fat_vol *v, const struct fat_io *io)     /* what the kernel does for the volume it keeps */
+{
+    int r = fat_mount(v, io, 0, g_len / 512);
+    if (!r) fat_sweep(v);
+    return r;
+}
+
+static int sweep_test(const char *path, const char *outp)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 2;
+    fseek(f, 0, SEEK_END); g_len = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *orig = malloc(g_len);
+    g_img = malloc(g_len);
+    if (fread(orig, 1, g_len, f) < 512) { fclose(f); return 2; }
+    fclose(f);
+    int bad = 0;
+    memcpy(g_img, orig, g_len);
+    if (mount_sweep(&V, &IO)) { printf("mount failed\n"); return 1; }
+    if (V.lost_freed || V.sweep_err) { printf("FAIL: a clean image was swept (%u freed, err %d)\n", V.lost_freed, V.sweep_err); bad = 1; }
+    uint32_t free0 = V.free_clusters, cs = V.spc * 512u;
+    static uint8_t buf[64 * 4096];
+    for (size_t i = 0; i < sizeof buf; i++) buf[i] = (uint8_t)(i * 7 + 3);
+    /* A */
+    struct fat_ref a;
+    if (fat_create(&V, 0, "LEAK.BIN", 0, &a) || fat_write(&V, &a, 0, buf, 5 * cs) != (int)(5 * cs)) { printf("setup failed\n"); return 1; }
+    /* chains the sweep must NOT free: a hidden+system file, an empty subdirectory (its own cluster), a size-0 file that still has a chain, an entry with the volume-label bit and a chain,
+     * and a file inside a subdirectory */
+    struct fat_ref x;
+    if (fat_create(&V, 0, "HID.DAT", 0, &x) || fat_write(&V, &x, 0, buf, 3 * cs) != (int)(3 * cs)) { printf("setup hid failed\n"); return 1; }
+    if (fat_create(&V, 0, "EMPTYD", 1, &x)) { printf("setup dir failed\n"); return 1; }
+    if (fat_create(&V, 0, "ZERO.BIN", 0, &x) || fat_write(&V, &x, 0, buf, 2 * cs) != (int)(2 * cs)) { printf("setup zero failed\n"); return 1; }
+    if (fat_create(&V, 0, "LBL.BIN", 0, &x) || fat_write(&V, &x, 0, buf, 2 * cs) != (int)(2 * cs)) { printf("setup lbl failed\n"); return 1; }
+    if (fat_create(&V, 0, "DEEP", 1, &x) || fat_create(&V, x.first, "IN.BIN", 0, &x) || fat_write(&V, &x, 0, buf, 2 * cs) != (int)(2 * cs)) { printf("setup deep failed\n"); return 1; }
+    uint32_t kept = 3 + 1 + 2 + 2 + 1 + 2;                    /* clusters of the files above (the two directories take one each) */
+    fat_sync(&V);
+    fat_unmount(&V);
+    int hit = 0, p1 = 0, p2 = 0, p3 = 0, p4 = 0;
+    for (size_t o = 0; o + 32 <= g_len; o += 32) {
+        if (g_img[o + 11] & 0x08) continue;
+        if (!memcmp(g_img + o, "LEAK    BIN", 11) && (g_img[o + 11] & 0x18) == 0) { g_img[o] = 0xE5; hit++; }
+        if (!memcmp(g_img + o, "HID     DAT", 11)) { g_img[o + 11] |= 0x06; p1++; }
+        if (!memcmp(g_img + o, "ZERO    BIN", 11)) { g_img[o + 28] = g_img[o + 29] = g_img[o + 30] = g_img[o + 31] = 0; p2++; }
+        if (!memcmp(g_img + o, "LBL     BIN", 11)) { g_img[o + 11] = 0x08; p3++; }
+        if (!memcmp(g_img + o, "EMPTYD     ", 11)) p4++;
+    }
+    if (hit != 1 || p1 != 1 || p2 != 1 || p3 != 1 || p4 != 1) { printf("FAIL: patch targets found %d %d %d %d %d\n", hit, p1, p2, p3, p4); return 1; }
+    uint8_t *snap = malloc(g_len);
+    memcpy(snap, g_img, g_len);
+    if (mount_sweep(&V, &IO_RO)) { printf("read-only mount failed\n"); return 1; }
+    if (V.lost_freed || memcmp(snap, g_img, g_len)) { printf("FAIL: a read-only mount swept or wrote\n"); bad = 1; }
+    fat_unmount(&V);
+    if (mount_sweep(&V, &IO)) { printf("mount failed\n"); return 1; }
+    if (V.lost_freed != 5 || V.free_clusters != free0 - kept) { printf("FAIL: A: freed %u (want 5), free %u (want %u: hidden/system, empty dir, size-0 file, label-bit entry and nested file keep their chains)\n", V.lost_freed, V.free_clusters, free0 - kept); bad = 1; }
+    if (V.sweep_zero != 1 || V.sweep_err) { printf("FAIL: A: size-0 files with a chain counted %u (want 1), err %d\n", V.sweep_zero, V.sweep_err); bad = 1; }
+    fat_unmount(&V);
+    if (mount_sweep(&V, &IO)) return 1;
+    if (V.lost_freed || V.free_clusters != free0 - kept) { printf("FAIL: A: the second mount freed %u / free %u\n", V.lost_freed, V.free_clusters); bad = 1; }
+    fat_unmount(&V);
+    free(snap);
+    /* B */
+    int runs = 0, leaked = 0;
+    for (long k = 0; k < 40; k++) {
+        memcpy(g_img, orig, g_len);
+        if (mount_sweep(&V, &IO)) return 1;
+        struct fat_ref b, d;
+        if (fat_create(&V, 0, "SUB", 1, &d) || fat_create(&V, d.first, "BIG.BIN", 0, &b) || fat_write(&V, &b, 0, buf, 12 * cs) != (int)(12 * cs)) { printf("setup B failed\n"); return 1; }
+        fat_sync(&V);
+        long base = g_writes;
+        g_fail_once = base + k;
+        int r = fat_truncate(&V, &b, cs + 5);
+        int fired = g_fail_once < 0;
+        g_fail_once = -1;
+        fat_sync(&V);
+        fat_unmount(&V);
+        if (mount_sweep(&V, &IO)) { printf("remount B failed (k=%ld)\n", k); bad = 1; continue; }
+        runs++;
+        if (V.lost_freed) leaked++;
+        struct find fd = { "SUB", {0}, 0 };
+        fat_list(&V, 0, find_cb, &fd);
+        struct find fb = { "BIG.BIN", {0}, 0 };
+        if (fd.found) fat_list(&V, fd.ref.first, find_cb, &fb);
+        if (!fd.found || !fb.found) { printf("FAIL: B k=%ld: the file vanished\n", k); bad = 1; }
+        else if (fb.ref.size == cs + 5 || fb.ref.size == 12 * cs) {
+            uint8_t *got = malloc(fb.ref.size);
+            int rd = fat_read(&V, fb.ref.first, fb.ref.size, 0, got, fb.ref.size);
+            if (rd != (int)fb.ref.size || memcmp(got, buf, fb.ref.size)) { printf("FAIL: B k=%ld: content differs\n", k); bad = 1; }
+            free(got);
+        } else { printf("FAIL: B k=%ld: odd size %u\n", k, fb.ref.size); bad = 1; }
+        fat_unmount(&V);
+        if (mount_sweep(&V, &IO)) return 1;
+        if (V.lost_freed) { printf("FAIL: B k=%ld: second mount freed %u\n", k, V.lost_freed); bad = 1; }
+        fat_unmount(&V);
+        char name[600];
+        snprintf(name, sizeof name, "%s.%ld.img", outp, k);
+        FILE *o = fopen(name, "wb");
+        if (o) { fwrite(g_img, 1, g_len, o); fclose(o); }
+        (void)r; (void)fired;
+        if (!fired && k > 12) break;                                /* past the last write of the call */
+    }
+    /* C */
+    memcpy(g_img, orig, g_len);
+    clock_t t0 = clock();
+    int N = 50;
+    for (int i = 0; i < N; i++) { if (mount_sweep(&V, &IO)) return 1; fat_unmount(&V); }
+    double ms = (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC / N;
+    printf("%s sweep: freed 5 lost clusters of a removed file; %d truncate-failure runs (%d needed the sweep); mount+sweep %.3f ms (%u clusters)\n", bad ? "FAIL" : "OK", runs, leaked, ms, V.nclusters);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 4 && !strcmp(argv[1], "sweep")) return sweep_test(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "contig")) return contig_test(argv[2]);
     if (argc >= 4 && !strcmp(argv[1], "contig2")) return contig2_test(argv[2], argv[3]);
     if (argc >= 7 && !strcmp(argv[1], "injops")) { g_inject = 1; return run(argv[2], (unsigned)atoi(argv[3]), atoi(argv[4]), 0, argv[5], argv[6]); }

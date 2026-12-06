@@ -1409,7 +1409,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1756,6 +1756,23 @@ def main():
             want_line = "is a storage controller in RAID mode"
             ok = want_line in text and "PANIC" not in text
             report("raid mode controller", ok, "megasas (class 01:04) is reported as a RAID-mode controller with the AHCI hint" if ok else "no RAID-mode line in the log", text, err)
+        if want("fatsweep"):                     # lost clusters in a FAT12 volume (as an interrupted remove leaves them) are freed at mount; FAT copy 2 is made equal to copy 1
+            raw = bytearray(Path(IMG).read_bytes())
+            rsv, fsz = int.from_bytes(raw[14:16], "little"), int.from_bytes(raw[22:24], "little")
+            def ent(fatno, c):
+                o = (rsv + fatno * fsz) * 512 + c + c // 2
+                return o
+            lost = [c for c in range(2500, 2600) if c % 2 == 0 and not (raw[ent(0, c)] | (raw[ent(0, c) + 1] & 0x0F) << 8)][:3]
+            for c in lost:                                          # a one-cluster chain nobody owns, in both FAT copies
+                for fno in (0, 1):
+                    raw[ent(fno, c)] = 0xFF; raw[ent(fno, c) + 1] = (raw[ent(fno, c) + 1] & 0xF0) | 0x0F
+            c2 = [c for c in range(2790, 2840) if c % 2 == 0 and not (raw[ent(0, c)] | (raw[ent(0, c) + 1] & 0x0F) << 8)][0]   # a FAT-2-only difference in another FAT sector (a free cluster marked used in copy 2 only): copy 2 is rewritten
+            raw[ent(1, c2)] = 0xFF; raw[ent(1, c2) + 1] = (raw[ent(1, c2) + 1] & 0xF0) | 0x0F
+            simg = Path(tmp) / "ntos-fatsweep.img"
+            simg.write_bytes(bytes(raw))
+            text, err = boot("bios-hdd", simg, 1, a.timeout or 90, tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "fatsweep")
+            ok = f"freed {len(lost)} lost cluster(s)" in text and "second FAT copy differed in" in text and "PANIC" not in text
+            report("fat lost-cluster sweep", ok, f"{len(lost)} lost clusters freed at mount, FAT copy 2 resynced" if ok else "log lacks the sweep lines", text, err)
         if want("hybrid"):                       # the ISO written to a USB stick / disk (dd): BIOS (MBR code) and UEFI (ESP in the MBR)
             sys.path.insert(0, str(ROOT / "tools"))
             import mkiso

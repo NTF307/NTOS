@@ -527,6 +527,125 @@ out:
     return r;
 }
 
+/* ---- lost-cluster sweep (fsck-lite) ------------------------------------------------------------
+ * A failed truncate/remove/rename, or a power cut, can leave clusters marked in use that no directory entry reaches. They
+ * waste space until a full fsck. On a writable mount of a small volume (<= 64K clusters) the tree is walked once from the
+ * root, every reachable cluster is marked in a bitmap, and allocated clusters nobody reaches are freed (bad-cluster marks are kept).
+ * Afterwards the second FAT copy is made equal to the first (a write that failed between the two copies leaves them different).
+ * Any inconsistency met on the way (I/O error, loop, chain into a free or out-of-range cluster) abandons the sweep before
+ * anything is freed from that point on: a sweep must never free a cluster that might still be in use. */
+#define SWEEP_MAX_CLUSTERS 262144u       /* FAT12/16 (< 65525 clusters) always, FAT32 up to ~1 MiB of FAT to read */
+#define SWEEP_MAX_DEPTH 40
+struct sweep { struct fat_vol *v; uint8_t *bits; int bad; uint32_t depth, zero_files; };
+
+static int sw_test(const struct sweep *s, uint32_t c) { uint32_t i = c - 2; return (s->bits[i >> 3] >> (i & 7)) & 1; }
+
+/* Marks the chain starting at first. Returns 1 when first was already marked (a directory reached twice). */
+static int sw_mark(struct sweep *s, uint32_t first)
+{
+    uint32_t c = first, n = 0;
+    while (c) {
+        if (c < 2 || c >= s->v->nclusters + 2) { s->bad = 1; return 0; }
+        if (sw_test(s, c)) return n == 0;
+        s->bits[(c - 2) >> 3] |= (uint8_t)(1u << ((c - 2) & 7));
+        int32_t nx = fat_next(s->v, c);
+        if (nx < 0) { s->bad = 1; return 0; }
+        c = (uint32_t)nx;
+        if (++n > s->v->nclusters) { s->bad = 1; return 0; }
+    }
+    return 0;
+}
+
+/* Marks everything the directory `dir` (0 = root) reaches, from its raw entries (not through fat_list, which hides some): long-name fragments and
+ * deleted entries are skipped, "." and ".." too; every other entry with a first cluster owns its chain, whatever its attribute bits (hidden, system,
+ * read-only, even a volume-label bit). A directory whose cluster is invalid can't be walked, so its contents are unknown: the sweep is abandoned. */
+static void sw_dir(struct sweep *s, uint32_t dir)
+{
+    struct fat_vol *v = s->v;
+    struct dwalk w;
+    dw_init(v, &w, dir);
+    for (uint32_t idx = 0; !s->bad; idx++) {
+        uint8_t *pe, e[32];
+        int r = dw_get(v, &w, idx, 0, &pe, 0);
+        if (r == FAT_EEND) return;
+        if (r) { s->bad = 1; return; }
+        memcpy(e, pe, 32);
+        if (e[0] == 0x00) return;                                        /* end of directory */
+        if (e[0] == 0xE5 || (e[11] & 0x3F) == 0x0F) continue;             /* deleted, long-name fragment */
+        if (e[0] == '.' && (e[1] == ' ' || (e[1] == '.' && e[2] == ' '))) continue;
+        uint8_t attr = e[11];
+        int isdir = (attr & FAT_ATTR_DIR) && !(attr & 0x08);
+        uint32_t cl = ((uint32_t)le16(e + 26) | (v->type == 32 ? (uint32_t)le16(e + 20) << 16 : 0)) & 0x0FFFFFFFu;
+        if (!cl) continue;                                               /* empty file, volume label */
+        if (cl < 2 || cl >= v->nclusters + 2) { if (isdir) s->bad = 1; continue; }   /* a file with a garbage cluster owns nothing we could free */
+        if (!isdir && !(attr & 0x08) && le32(e + 28) == 0) s->zero_files++;          /* size 0 yet a chain: kept, counted for the log */
+        int seen = sw_mark(s, cl);
+        if (s->bad) return;
+        if (isdir && !seen) {
+            if (s->depth >= SWEEP_MAX_DEPTH) { s->bad = 1; return; }
+            s->depth++;
+            sw_dir(s, cl);
+            s->depth--;
+        }
+    }
+}
+
+/* Copy 1 is the authority (it is written first, and mounted from): sectors of copy 2 that differ get copy 1's contents. Returns sectors repaired. */
+static uint32_t fat_resync(struct fat_vol *v)
+{
+    uint8_t a[512], b[512];
+    uint32_t fixed = 0;
+    if (v->nfats != 2 || !v->io.write) return 0;
+    for (uint32_t i = 0; i < v->fat_sectors; i++) {
+        uint64_t l1 = v->base + v->reserved + i, l2 = l1 + v->fat_sectors;
+        if (v->io.read(v->io.ctx, l1, 1, a) || v->io.read(v->io.ctx, l2, 1, b)) break;
+        if (!memcmp(a, b, 512)) continue;
+        if (v->io.write(v->io.ctx, l2, 1, a)) break;
+        fixed++;
+    }
+    if (fixed) barrier(v);
+    return fixed;
+}
+
+/* Frees allocated clusters that no entry reaches. Call it once, on a volume the system keeps (never on a probing mount: it writes), before
+ * anything else uses it. Sets v->lost_freed / fat2_fixed / sweep_err. Returns how many were freed (>= 0), or a negative FAT_E* when the sweep was
+ * skipped or abandoned (nothing is freed after the problem). 0 and untouched on a read-only or large volume. */
+int fat_sweep(struct fat_vol *v)
+{
+    if (v->ro || v->nclusters > SWEEP_MAX_CLUSTERS) return 0;
+    struct sweep s = { v, 0, 0, 0, 0 };
+    size_t nb = (v->nclusters + 7) / 8;
+    s.bits = v->io.alloc(nb);
+    if (!s.bits) return FAT_ENOMEM;
+    memset(s.bits, 0, nb);
+    int r = 0;
+    if (v->type == 32) sw_mark(&s, v->root_cluster);
+    if (!s.bad) sw_dir(&s, 0);
+    v->sweep_zero = s.zero_files;
+    if (s.bad) { r = FAT_ECORRUPT; goto out; }
+    uint32_t bad_mark = v->type == 12 ? 0xFF7 : v->type == 16 ? 0xFFF7 : 0x0FFFFFF7, freed = 0;
+    for (uint32_t c = 2; c < v->nclusters + 2; c++) {
+        uint32_t e = fat_raw(v, c);
+        if (e == RAW_ERR) { r = FAT_EIO; break; }
+        if (!e || e == bad_mark || sw_test(&s, c)) continue;
+        int pr = fat_put(v, c, 0);
+        if (pr) { r = pr; break; }
+        freed++;
+    }
+    if (freed) {
+        if (v->free_clusters != 0xFFFFFFFFu) v->free_clusters += freed;
+        int sr = fat_sync(v);
+        if (sr && !r) r = sr;
+    }
+    if (!r) r = (int)freed;
+    if (freed) v->lost_freed = freed;
+    if (r < 0) v->sweep_err = (int8_t)r;
+out:
+    if (r != FAT_EIO) v->fat2_fixed = fat_resync(v);
+    v->io.release(s.bits);
+    return r;
+}
+
 /* ---- mount --------------------------------------------------------------------------------- */
 int fat_mount(struct fat_vol *v, const struct fat_io *io, uint64_t base, uint64_t nsect)
 {
