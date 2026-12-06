@@ -444,13 +444,28 @@ static int marker_cb(void *arg, const struct fat_dirent *e)
     return 0;
 }
 
+static int store_event;
+
+int diskfs_booted_from_cd(void)
+{
+    return boot_vol && boot_vol->dev && boot_vol->dev->name[0] == 'c' && boot_vol->dev->name[1] == 'd' && boot_vol->dev->name[2] == 'b';
+}
+
+/* dv (a mounted-nowhere FAT volume of the removable dev) replaces the CD image as /disk */
+static int cd_store_take(struct blkdev *dev, struct diskvol *dv);
+
 static int cd_store(struct blkdev *dev, struct diskvol *dv)
 {
-    if (!boot_vol || !boot_vol->dev || boot_vol->dev->name[0] != 'c' || boot_vol->dev->name[1] != 'd' || boot_vol->dev->name[2] != 'b') return 0;   /* not booted from a CD */
+    if (!diskfs_booted_from_cd()) return 0;
     if (dev->optical || dev->ro || dv->fat.ro) return 0;
     int found = 0;
     fat_list(&dv->fat, 0, marker_cb, &found);
     if (!found) return 0;
+    return cd_store_take(dev, dv);
+}
+
+static int cd_store_take(struct blkdev *dev, struct diskvol *dv)
+{
     struct diskvol *old = boot_vol;
     boot_vol = 0;
     old->gone = 1;
@@ -464,8 +479,39 @@ static int cd_store(struct blkdev *dev, struct diskvol *dv)
     boot_away = 0;
     dv->dev = dev;
     kprintf("NTOS: disk: /disk = %s FAT%u label='%s' (NTOSCFG.TXT: the settings store; the CD no longer is /disk)\n", dev->name, dv->fat.type, dv->fat.label);
-    persist_attach();
+    store_event = persist_attach();
     return 1;
+}
+
+int diskfs_store_event(void) { int e = store_event; store_event = 0; return e; }
+
+/* "Use this stick for settings": the stick is mounted at /usbN already. NTOSCFG.TXT is written to it, then it is taken out of /usbN and mounted as /disk. */
+int diskfs_store_adopt(struct blkdev *dev)
+{
+    if (!diskfs_booted_from_cd() || dev->optical) return -NTOS_EINVAL;
+    struct diskvol *dv = 0;
+    mutex_lock(&rv_mx);
+    for (int i = 0; i < MAX_RVOLS; i++) if (rvols[i] && rvols[i]->dev == dev && !rvols[i]->gone && !rvols[i]->iso) { dv = rvols[i]; break; }
+    mutex_unlock(&rv_mx);
+    if (!dv) return -NTOS_ENOENT;
+    if (dev->ro || dv->fat.ro) return -NTOS_EPERM;
+    char path[40], busy[96];
+    ksnprintf(path, sizeof path, "/%s/NTOSCFG.TXT", dv->mnt);
+    if (vfs_disk_busy(dv->mnt, 0, busy, sizeof busy)) return -NTOS_EBUSY;
+    struct file *f;
+    static const char msg[] = "NTOS settings store: /CONFIG and /HOME on this stick are loaded and saved by NTOS when it runs from a CD.\r\n";
+    int r = vfs_open(0, path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f);
+    if (r) return r;
+    ssize_t w = file_write(f, msg, sizeof msg - 1, 0);
+    file_unref(f);
+    if (w != (ssize_t)sizeof msg - 1) return -NTOS_EIO;
+    vfs_sync();
+    void *fs = 0;
+    if (vfs_disk_unmount(dv->mnt, &fs) != 1) return -NTOS_EBUSY;      /* something opened a file meanwhile: it stays mounted until closed */
+    mutex_lock(&rv_mx);
+    for (int i = 0; i < MAX_RVOLS; i++) if (rvols[i] == dv) rvols[i] = 0;
+    mutex_unlock(&rv_mx);
+    return cd_store_take(dev, dv) ? 0 : -NTOS_EIO;
 }
 
 /* disktest=cdstore (booted from the NTOS CD with a settings stick attached): the stick's /CONFIG must show up in /config, and a new file must reach the stick */
@@ -489,6 +535,31 @@ static void cdstore_thread(void *arg)
     persist_status(&ps);
     kprintf("NTOS: cdstore %s pending=%u dev=%s\n", ps.pending ? "FAIL" : "ok", ps.pending, ps.dev_name);
 }
+
+/* disktest=cdstick (booted from the CD, console=1): a setting changed in RAM; the test types `usestick /usb`; the change must be in /config/ram-backup afterwards */
+static void cdstick_thread(void *arg)
+{
+    (void)arg;
+    struct file *f;
+    static const char msg[] = "changed before the stick";
+    if (vfs_open(0, "/config/early.txt", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f) == 0) { file_write(f, msg, sizeof msg - 1, 0); file_unref(f); }
+    kprintf("NTOS: cdstick early written\n");
+    for (int i = 0; i < 1200; i++) {
+        size_t n = 0;
+        uint8_t *b = vfs_read_all(0, "/config/ram-backup/early.txt", &n);
+        if (b) { int same = n == sizeof msg - 1 && !memcmp(b, msg, n); kfree(b); kprintf("NTOS: cdstick backup %s\n", same ? "ok" : "differs"); sleep_ms(1500); break; }
+        sleep_ms(100);
+    }
+    vfs_sync();
+    struct ntos_persist_status ps;
+    for (int i = 0; i < 300; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(100); }
+    sleep_ms(1500);
+    vfs_sync();
+    persist_status(&ps);
+    kprintf("NTOS: cdstick done pending=%u dev=%s\n", ps.pending, ps.dev_name);
+}
+
+void diskfs_cdstick_test(void) { thread_create("cdstick", cdstick_thread, 0); }
 
 void diskfs_cdstore_test(void) { thread_create("cdstore", cdstore_thread, 0); }
 

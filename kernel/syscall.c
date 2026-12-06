@@ -368,6 +368,14 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         mp[sizeof mp - 1] = 0;
         return media_eject(mp, (uint32_t)a1);
     }
+    case SYS_MEDIA_STORE: {
+        char mp[20];
+        int r = strncpy_from_user(mp, (const char *)a0, sizeof mp);
+        if (r < 0) return r;
+        if (r >= (int)sizeof mp) return -NTOS_ENOENT;
+        mp[sizeof mp - 1] = 0;
+        return media_store(mp);
+    }
     case SYS_PROC_LIST: {
         int max = (int)a1;
         if (max <= 0) return 0;
