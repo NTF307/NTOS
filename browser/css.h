@@ -67,7 +67,7 @@ enum {
     P_BORDER_TOP_STYLE, P_BORDER_RIGHT_STYLE, P_BORDER_BOTTOM_STYLE, P_BORDER_LEFT_STYLE,
     P_BORDER_TOP_COLOR, P_BORDER_RIGHT_COLOR, P_BORDER_BOTTOM_COLOR, P_BORDER_LEFT_COLOR,
     P_WIDTH, P_HEIGHT, P_MIN_WIDTH, P_MAX_WIDTH, P_MIN_HEIGHT, P_MAX_HEIGHT, P_BOX_SIZING,
-    P_COLOR, P_BACKGROUND_COLOR, P_BACKGROUND_IMAGE,
+    P_COLOR, P_BACKGROUND_COLOR, P_BACKGROUND_IMAGE, P_ASPECT_RATIO,
     P_FONT_SIZE, P_FONT_WEIGHT, P_FONT_STYLE, P_FONT_FAMILY, P_LINE_HEIGHT,
     P_TEXT_ALIGN, P_TEXT_DECORATION, P_TEXT_TRANSFORM, P_TEXT_INDENT, P_WHITE_SPACE, P_VERTICAL_ALIGN, P_LETTER_SPACING,
     P_LIST_STYLE_TYPE, P_LIST_STYLE_POSITION,
@@ -159,6 +159,7 @@ struct b_style {
     int32_t order;
     int32_t z_index;                                    /* integer; 0 when auto */
     const char *bg_image;
+    int32_t aspect;                                     /* aspect-ratio width/height x4096; 0 = auto */
     const char *bg_grad;                                /* "linear-gradient(...)" / "radial-gradient(...)" text, painted by gradient.c */
     const char *grid_cols, *grid_rows, *grid_areas, *grid_auto_rows;   /* grid-template-columns / -rows / -areas, grid-auto-rows: text, parsed at layout against the container */
     const char *grid_area;                              /* grid-area (a name, or "r / c / r / c") */

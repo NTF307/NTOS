@@ -1285,7 +1285,7 @@ static const struct b_style *anon_style(struct b_arena *a, const struct b_style 
         s->margin[i].kind = L_PX; s->margin[i].v = 0; s->padding[i].kind = L_PX; s->padding[i].v = 0;
         s->border_w[i] = 0; s->border_style[i] = K_none;
     }
-    s->bg = 0; s->bg_image = 0; s->bg_grad = 0; s->flex_grow = 0; s->flex_shrink = V_FP; s->order = 0; s->align_self = K_auto;
+    s->bg = 0; s->bg_image = 0; s->bg_grad = 0; s->aspect = 0; s->flex_grow = 0; s->flex_shrink = V_FP; s->order = 0; s->align_self = K_auto;
     return s;
 }
 
@@ -1965,6 +1965,8 @@ static struct b_box *layout_box(struct ctx *c, struct flow *pf, const struct b_n
     int bbox = s->box_sizing == K_border_box;
     int wspec = rl(&s->width, cbw), hspec = rl(&s->height, cbh);
     int ctlw = AUTO, ctlh = AUTO, hasctl = ctl_size(n, s, &ctlw, &ctlh);
+    if (s->aspect > 0 && wspec == AUTO && hspec != AUTO && forced_bw == AUTO && !shrink)          /* aspect-ratio: width from a given height */
+        wspec = (int)((int64_t)hspec * s->aspect / 4096);
     int cw;
     if (forced_bw != AUTO) cw = forced_bw - ph;
     else if (wspec != AUTO) cw = bbox ? wspec - ph : wspec;
@@ -2025,6 +2027,10 @@ static struct b_box *layout_box(struct ctx *c, struct flow *pf, const struct b_n
     if (root) hc = imax(hc, own.bottom - f.oy);
     if (hspec != AUTO) hc = f.defh;
     else if (hasctl && ctlh != AUTO) hc = imax(hc, ctlh);
+    if (s->aspect > 0 && hspec == AUTO) {                                   /* aspect-ratio: height from the width (content may still grow it) */
+        int ah = bbox ? (int)((int64_t)(cw + ph) * 4096 / s->aspect) - pv : (int)((int64_t)cw * 4096 / s->aspect);
+        hc = imax(hc, ah);
+    }
     int hmax = rl(&s->max_h, cbh), hmin = rl(&s->min_h, cbh);
     if (hmax != AUTO) hc = imin(hc, bbox ? hmax - pv : hmax);
     if (hmin != AUTO) hc = imax(hc, bbox ? hmin - pv : hmin);

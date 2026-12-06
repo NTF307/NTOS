@@ -182,7 +182,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "border-right-color", P_BORDER_RIGHT_COLOR }, { "border-bottom-color", P_BORDER_BOTTOM_COLOR }, { "border-left-color", P_BORDER_LEFT_COLOR },
     { "width", P_WIDTH }, { "height", P_HEIGHT }, { "min-width", P_MIN_WIDTH }, { "max-width", P_MAX_WIDTH }, { "min-height", P_MIN_HEIGHT },
     { "max-height", P_MAX_HEIGHT }, { "box-sizing", P_BOX_SIZING }, { "color", P_COLOR }, { "background-color", P_BACKGROUND_COLOR },
-    { "background-image", P_BACKGROUND_IMAGE }, { "font-size", P_FONT_SIZE }, { "font-weight", P_FONT_WEIGHT }, { "font-style", P_FONT_STYLE },
+    { "background-image", P_BACKGROUND_IMAGE }, { "aspect-ratio", P_ASPECT_RATIO }, { "font-size", P_FONT_SIZE }, { "font-weight", P_FONT_WEIGHT }, { "font-style", P_FONT_STYLE },
     { "font-family", P_FONT_FAMILY }, { "line-height", P_LINE_HEIGHT }, { "text-align", P_TEXT_ALIGN }, { "text-decoration-line", P_TEXT_DECORATION },
     { "text-transform", P_TEXT_TRANSFORM }, { "text-indent", P_TEXT_INDENT }, { "white-space", P_WHITE_SPACE }, { "vertical-align", P_VERTICAL_ALIGN },
     { "letter-spacing", P_LETTER_SPACING }, { "list-style-type", P_LIST_STYLE_TYPE }, { "list-style-position", P_LIST_STYLE_POSITION },
@@ -659,6 +659,22 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             int kw = kw_lookup(t.s, t.n);
             if (kw == K_normal) { memset(&v, 0, sizeof v); v.kind = V_AUTO; emit(c, prop, v); }
         }
+        return;
+    }
+    case P_ASPECT_RATIO: {                                  /* "16 / 9", "1.5", "auto 4/3", "auto" */
+        long num = 0, den = 1000;
+        int got = 0;
+        tok_next(&p, ve, &t);
+        if (t.kind == T_IDENT && b_strneq_ci(t.s, "auto", 4)) tok_next(&p, ve, &t);
+        if (t.kind == T_NUM) {
+            num = t.num; got = 1;
+            const char *q = p;
+            tok_next(&q, ve, &t);
+            if (t.kind == T_SLASH) { p = q; tok_next(&p, ve, &t); if (t.kind == T_NUM && t.num > 0) den = t.num; else got = 0; }
+        }
+        memset(&v, 0, sizeof v);
+        v.kind = V_NUM; v.n = got && num > 0 ? (int32_t)(num * 4096 / den) : 0;
+        emit(c, prop, v);
         return;
     }
     case P_FLEX_GROW: case P_FLEX_SHRINK: case P_ORDER: case P_OPACITY: case P_Z_INDEX:
