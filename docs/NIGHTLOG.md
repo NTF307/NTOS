@@ -387,6 +387,9 @@ move to an add-on disk.
 85. **The disk sweep frees space only when it is certain.** It runs once, on the NTOS disk only, walks every raw
     directory entry, and stops at the first doubt. ntos-51 audited it against a checklist before the merge and
     fixed two gaps (label-bit chains, a directory with a bad cluster).
+86. **Very heavy tables stay cut at the 24 MB layout budget.** Realistic tables (22,500 cells of about 30 characters)
+    now fit. Only very wordy cells (80+ characters each, ~13 boxes per cell) still hit the limit, and the status line
+    says so. Raising the budget only moves the limit, and sharing line data is a big change for a rare page.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -411,7 +414,6 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/browser16 (ntos-e1) | slim table boxes, JS fuzz (+ E-line escape fix), QEMU input monkey | working |
 | feat/storage16 (ntos-51) | USB UAS, igc I225/I226 | working |
 | (ntos-f1) | next IDEAS items | choosing |
 

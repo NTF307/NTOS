@@ -51,8 +51,11 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   per-site zoom (64 sites; session-only with history=0; Clear wipes it); tab icons (<link rel=icon>, PNG/ICO, 64 KB cap);
   history file hardening (browser/histfile.c). **done** (browser15) seeded fuzz harness under ASan/UBSan over 14 targets (HTML, CSS, layout/paint, SVG,
   images, deflate, bookmark/history/zoom files, JS bridge, page loads with a mock fetcher; 280,000 inputs clean after
-  11 fixes, each kept as a regression file); large-page check (2 MB / 20k elements). **doing** (browser16) slimmer
-  table boxes, JS-side fuzzing, QEMU input monkey. **idea** coverage-guided fuzzing. **idea**
+  11 fixes, each kept as a regression file); large-page check (2 MB / 20k elements). **done** (browser16) style
+  interning (20k elements in 9 MB; before, content past ~4,000 elements was silently dropped); exact-size table arrays;
+  "page too large: shown in part" status; JS add-on fuzz harness (fixed: script error text could forge protocol lines);
+  QEMU monkey test (2000 seeded clicks/keys/wheel). **idea** coverage-guided fuzzing; larger layout budget or shared
+  line data for very heavy tables; UEFI monkey run. **idea**
   /favicon.ico fallback and SVG icons; live background tabs; tab reorder/pin/session restore.
   **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
   reorder/pin/session restore.
