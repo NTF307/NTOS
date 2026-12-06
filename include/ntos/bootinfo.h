@@ -27,7 +27,7 @@
 #include <ntos/types.h>
 
 #define NTOS_BOOTINFO_MAGIC   0x534F544E544F4F42ull   /* "BOOTNTOS" */
-#define NTOS_BOOTINFO_VERSION 2
+#define NTOS_BOOTINFO_VERSION 3
 
 #define NTOS_KERNEL_VMA       0xFFFFFFFF80000000ull   /* kernel linked here (-2 GiB) */
 #define NTOS_KERNEL_PHYS      0x0000000000100000ull   /* preferred physical load (1 MiB) */
@@ -101,7 +101,17 @@ struct ntos_bootinfo {
     uint32_t vol_serial;         /* BPB volume ID */
     char     vol_label[11];      /* BPB volume label, space padded, no NUL */
     uint8_t  reserved2;
+
+    /* v3: what the loader itself printed to the serial port (stage2 / UEFI loader lines), so the kernel log starts there.
+     * bootlog_addr -> ASCII text, '
+' line ends, not NUL-terminated, in NTOS_MEM_BOOTDATA memory; 0 = none.
+     * The kernel ignores it unless it lies inside a BOOTDATA region of the memory map, and uses at most 2048 bytes. */
+    uint64_t bootlog_addr;
+    uint32_t bootlog_len;
+    uint32_t reserved3;
 } NTOS_PACKED;
+
+#define NTOS_BOOTLOG_MAX 2048
 
 #define NTOS_BOOTMEDIA_UNKNOWN  0
 #define NTOS_BOOTMEDIA_FLOPPY   1    /* BIOS drive < 0x80 */
