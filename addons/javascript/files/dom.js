@@ -418,6 +418,8 @@ const navTo = (u, mode) => {
   emit('N', mode, r);
   if (r.split('#')[0] === curURL.split('#')[0] && r.includes('#')) curURL = r;     // the browser just scrolls: same document
 };
+// window.open: the browser opens a tab only right after a click or key press (popup blocker), never for non-http(s); always null here
+g.open = (u) => { const r = resolveURL(String(u == null ? '' : u), curURL); if (!r || !/^https?:/i.test(r)) { emit('l', 'window.open to a bad address ignored'); return null; } emit('N', 4, r); return null; };
 const lget = k => () => { const p = parseURL(curURL); return p ? p[k] : ''; };
 const loc = { get href() { return curURL; }, set href(v) { navTo(v, 0); },
   get origin() { const p = parseURL(curURL); return p ? p.protocol + '//' + p.host : ''; },
