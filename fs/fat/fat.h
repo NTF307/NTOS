@@ -104,7 +104,7 @@ int  fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const cha
 int  fat_sync(struct fat_vol *v);                                     /* commit + FSInfo + clean flag + barrier */
 
 /* A file whose clusters are consecutive on the device: *lba = device sector of its first byte. 0 = contiguous; <0 = not (or an error) */
-int  fat_reserve_contig(struct fat_vol *v, uint64_t bytes);          /* the next file written starts on a run of that many consecutive free clusters */
+int  fat_create_contig(struct fat_vol *v, uint32_t dir, const char *name, uint32_t bytes, struct fat_ref *out);   /* zero-filled file on consecutive clusters, no gap for another writer */
 int  fat_contig(struct fat_vol *v, uint32_t first, uint32_t size, uint64_t *lba);
 uint64_t fat_total_bytes(const struct fat_vol *v);
 uint64_t fat_free_bytes(const struct fat_vol *v);

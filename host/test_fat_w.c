@@ -307,7 +307,7 @@ static int run(const char *img, unsigned seed, int nops, int crash, const char *
 }
 
 /* contig <fat12 image>: the first free run is cut by a cluster whose entry straddles two FAT sectors (cluster 341); a plain 100-sector file written there is
- * not contiguous, one written after fat_reserve_contig is, and it skips the straddler. */
+ * not contiguous, one written made by fat_create_contig is, and it skips the straddler. */
 static int contig_test(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -331,11 +331,11 @@ static int contig_test(const char *path)
     if (fat_create(&V, 0, "PLAIN", 0, &a) || fat_write(&V, &a, 0, buf, sizeof buf) != (int)(sizeof buf)) { printf("plain failed\n"); return 1; }
     if (fat_contig(&V, a.first, sizeof buf, &lba) == 0) { printf("FAIL: the plain file is contiguous, the test would prove nothing\n"); bad = 1; }
     fat_remove(&V, &a);
-    if (fat_reserve_contig(&V, sizeof buf)) { printf("FAIL: no run found\n"); return 1; }
-    if (fat_create(&V, 0, "PANIC.LOG", 0, &b) || fat_write(&V, &b, 0, buf, sizeof buf) != (int)(sizeof buf)) { printf("panic failed\n"); return 1; }
+    if (fat_create_contig(&V, 0, "PANIC.LOG", sizeof buf, &b)) { printf("FAIL: no run found\n"); return 1; }
     if (fat_contig(&V, b.first, sizeof buf, &lba)) { printf("FAIL: the reserved file is not contiguous\n"); bad = 1; }
     if (b.first <= S) { printf("FAIL: it starts at %u, not after the straddler %u\n", b.first, S); bad = 1; }
-    if (fat_reserve_contig(&V, (uint64_t)5000 * 512) != FAT_ENOSPC) { printf("FAIL: a run that cannot exist was found\n"); bad = 1; }
+    struct fat_ref nb;
+    if (fat_create_contig(&V, 0, "NOPE.LOG", 5000 * 512, &nb) != FAT_ENOSPC) { printf("FAIL: a run that cannot exist was found\n"); bad = 1; }
     printf("%s contig first=%u\n", bad ? "FAIL" : "OK", b.first);
     return bad;
 }

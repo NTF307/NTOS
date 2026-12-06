@@ -44,13 +44,10 @@ static void panic_setup(void)
         else if (st.size != want * 512u) vfs_unlink(0, PANIC_FILE);
     }
     if (vfs_stat(0, PANIC_FILE, &st)) {
-        struct file *f;
-        diskfs_boot_reserve(want * 512u);                                  /* a run of free clusters: the file must be contiguous (the dump is written by sector) */
-        if (vfs_open(0, PANIC_FILE, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f)) return;
-        memset(pbuf, 0, want * 512u);
-        ssize_t w = file_write(f, pbuf, want * 512u, 0);
-        file_unref(f);
-        if (w != (ssize_t)(want * 512u)) { vfs_unlink(0, PANIC_FILE); return; }
+        if (diskfs_boot_create_contig("PANIC.LOG", want * 512u)) {            /* one step under the volume lock: the dump is written by sector, so the file must be contiguous */
+            kprintf("NTOS: log=disk: no panic dump (needs a boot disk with a polled write path and a contiguous PANIC.LOG)\n");
+            return;
+        }
         vfs_sync();
     }
     struct blkdev *dev;
