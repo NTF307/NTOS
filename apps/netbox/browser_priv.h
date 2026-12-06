@@ -124,6 +124,8 @@ void hs_set_title(struct app *a, const char *url, const char *title);
 void hs_toggle(struct app *a);
 int hs_open(struct app *a);
 void hs_clear(struct app *a);
+int hs_zoom_get(struct app *a, const char *url);
+void hs_zoom_set(struct app *a, const char *url, int z);
 int hs_count(struct app *a);
 void hs_free(struct app *a);
 void hs_tick(struct app *a, uint64_t now);

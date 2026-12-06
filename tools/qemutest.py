@@ -1406,7 +1406,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3591,12 +3591,89 @@ def main():
             finally:
                 mock.close()
 
+        if want("browserzoomsite"):                     # zoom is per site (host:port), remembered in /config/zoom.txt
+            mockA, mockB = MockWeb(), MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserzoomsite.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mockA.port}/zoom.html", bimg)
+                kind = "bios-floppy"
+                names = ("a100", "a150", "b", "aback")
+                shots = {k: ROOT / "build" / "qemu" / f"browserzoomsite-{k}.ppm" for k in names}
+                state = {"done": False}
+                logp = Path(tmp) / f"browserzoomsite-{kind}.log"
+
+                def count(pat):
+                    return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                def wait(pat, n, secs=45):
+                    end = time.time() + secs
+                    while time.time() < end and count(pat) < n: time.sleep(0.25)
+                    time.sleep(1.0)
+
+                def drive(m, state=state):
+                    wait("NTOS: browser page ready", 1)
+                    m.screendump(shots["a100"])
+                    for _ in range(3): m.cmd("sendkey ctrl-equal", 0.5)                # 110 125 150
+                    time.sleep(1.5)
+                    m.screendump(shots["a150"])
+                    m.cmd("sendkey ctrl-l", 0.4)
+                    m.type(f"http://10.0.2.2:{mockB.port}/zoom.html")
+                    m.cmd("sendkey ret", 0.5)
+                    wait("NTOS: browser page ready", 2)
+                    time.sleep(1.5)
+                    m.screendump(shots["b"])
+                    m.cmd("sendkey alt-left", 0.5)
+                    wait("NTOS: browser page ready", 3)
+                    time.sleep(1.5)
+                    m.screendump(shots["aback"])
+                    time.sleep(17)                                                      # the list is written within 15 s
+                    state["done"] = True
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserzoomsite-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    import fatcheck
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+
+                def width(path, rgb=(255, 0, 0)):
+                    w, h, px = read_ppm(path)
+                    best = 0
+                    for y in range(h - 60):
+                        run = 0
+                        for x in range(w):
+                            o = (y * w + x) * 3
+                            if abs(px[o] - rgb[0]) <= 24 and abs(px[o + 1] - rgb[1]) <= 24 and abs(px[o + 2] - rgb[2]) <= 24:
+                                run += 1
+                                best = max(best, run)
+                            else:
+                                run = 0
+                    return best
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    wa, wb, wc, wd = (width(shots[k]) for k in names)
+                    zf = [k for k in tree if k.lower().endswith("zoom.txt") and tree[k] is not None]
+                    ztxt = tree[zf[0]].decode("latin-1") if zf else ""
+                    if abs(wa - 100) > 2: ok, info = False, "unzoomed box should be 100 px, got %d" % wa
+                    elif abs(wb - 150) > 3: ok, info = False, "three Ctrl+plus (150%%) should give ~150 px, got %d" % wb
+                    elif abs(wc - 100) > 2: ok, info = False, "another site should start at 100%% (got %d px)" % wc
+                    elif abs(wd - 150) > 3: ok, info = False, "back on the first site its 150%% should return (got %d px)" % wd
+                    elif errs: ok, info = False, "fatcheck: %r" % errs[:3]
+                    elif ("10.0.2.2:%d	150" % mockA.port) not in ztxt: ok, info = False, "zoom.txt should list the site with 150: %r" % ztxt
+                    else: ok, info = True, "100 -> 150 on one site, 100 on another, 150 again when back, saved in /config/zoom.txt"
+                if ok and ("FAIL" in text or "PANIC" in text):
+                    ok, info = False, "error line in serial output"
+                report(f"browser zoom per site {kind} smp=2", ok, info, text, err)
+            finally:
+                mockA.close(); mockB.close()
+
         if want("browserhistclear"):                    # Ctrl+H, Clear history: the file is empty afterwards and the FAT is clean
             mock = MockWeb()
             try:
                 hist = (f"http://10.0.2.2:{mock.port}/tabs2.html\tZebra page\nhttp://10.0.2.2:{mock.port}/ctx.html\tCtx page\n").encode()
                 bimg = Path(tmp) / "ntos-browserhistclear.img"
-                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, {"CONFIG/history.txt": hist})
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, {"CONFIG/history.txt": hist, "CONFIG/zoom.txt": b"example.test\t150\n"})
                 kind = "bios-floppy"
                 state = {"done": False}
                 logp = Path(tmp) / f"browserhistclear-{kind}.log"
@@ -3628,6 +3705,7 @@ def main():
                     if "NTOS: browser history cleared" not in text: ok, info = False, "Clear history was not pressed (no log line)"
                     elif errs: ok, info = False, "fatcheck: %r" % errs[:3]
                     elif hf and names[hf[0]] != 0: ok, info = False, "history.txt still has %d bytes after Clear" % names[hf[0]]
+                    elif [k for k in names if k.lower().endswith("zoom.txt") and names[k] != 0]: ok, info = False, "zoom.txt (sites visited) should be emptied by Clear history too"
                     else: ok, info = True, "Clear history emptied /config/history.txt (%s) and the FAT is clean" % ("removed" if not hf else "0 bytes")
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
@@ -3640,7 +3718,7 @@ def main():
             try:
                 for variant in ("on", "off"):
                     hist = f"http://10.0.2.2:{mock.port}/tabs2.html\tZebra page\n".encode()
-                    files = {"CONFIG/history.txt": hist}
+                    files = {"CONFIG/history.txt": hist, "CONFIG/zoom.txt": f"10.0.2.2:{mock.port}\t150\n".encode()}
                     if variant == "off": files["CONFIG/browser.conf"] = b"history=0\n"
                     bimg = Path(tmp) / f"ntos-browserhist-{variant}.img"
                     with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, files)
@@ -3660,6 +3738,7 @@ def main():
 
                         def drive(m, shot=shot, state=state, variant=variant):
                             wait("NTOS: browser page ready", 1)
+                            m.screendump(shot.with_name(shot.stem + "-first.ppm"))
                             m.cmd("sendkey ctrl-l", 0.3)
                             m.type("zebra")
                             time.sleep(0.5)
@@ -3681,7 +3760,20 @@ def main():
                         if state["done"]:
                             got = mock.hits.count("/tabs2.html") - hits0
                             rec = len(re.findall("^NTOS: browser history recorded", text, re.M))
-                            if variant == "on":
+                            w = 0
+                            wi, hi, pxi = read_ppm(shot.with_name(shot.stem + "-first.ppm"))
+                            for yy in range(hi - 60):
+                                run = 0
+                                for xx in range(wi):
+                                    oo = (yy * wi + xx) * 3
+                                    if pxi[oo] > 200 and pxi[oo + 1] < 40 and pxi[oo + 2] < 40:
+                                        run += 1
+                                        w = max(w, run)
+                                    else:
+                                        run = 0
+                            if variant == "on" and abs(w - 180) > 4: ok, info = False, "zoom.txt (150%% for this site) should make the 120 px box ~180 px: %d" % w
+                            elif variant == "off" and abs(w - 120) > 3: ok, info = False, "history=0: zoom.txt must not be read (box should stay 120 px): %d" % w
+                            elif variant == "on":
                                 if got < 1: ok, info = False, "typing 'zebra' and picking the suggestion should open /tabs2.html (the saved entry titled Zebra page)"
                                 elif not find_color(read_ppm(shot), (0, 0, 255), min_run=100): ok, info = False, "the picked page (blue) is not shown"
                                 elif rec < 2: ok, info = False, "visited pages should be recorded (saw %d)" % rec

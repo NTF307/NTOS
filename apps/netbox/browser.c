@@ -69,6 +69,7 @@ static void set_zoom(struct app *a, int z)
     int old = zoom_of(b);
     b->zoom = z == 100 ? 0 : z;
     if (z != old) {
+        hs_zoom_set(a, b->url[0] ? b->url : b->want, z);                 /* remembered for this site */
         int top = b->scroll;
         b->scroll = top * old / z;
         update_geometry(a);
@@ -148,6 +149,7 @@ void br_navigate(struct app *a, const char *url, const struct b_req *post, int p
     b->anchor[0] = 0; b->anchor_on = 0;
     if (frag && *frag) { snprintf(b->anchor, sizeof b->anchor, "%s", frag); b->anchor_on = 1; }
     b_url_strip_fragment(u);
+    { int sz = hs_zoom_get(a, u); b->zoom = sz == 100 ? 0 : sz; }          /* a site has its own zoom */
     if (push) {
         hist_push(b);
         snprintf(b->hist[b->hpos].url, URL_MAX, "%s", u);

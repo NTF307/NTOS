@@ -16,6 +16,8 @@
 #define HS_HDR 36
 #define HS_STORE "history.txt"
 #define HS_FLUSH_MS 15000
+#define HS_ZMAX 64
+#define HS_ZSTORE "zoom.txt"
 #define SG_MAX 6
 #define SG_ROW 26
 
@@ -23,6 +25,8 @@
 struct sug { char url[HS_URL], title[HS_TITLE]; int from_bm; };
 
 struct hs {
+    int nz, zdirty;                                  /* per-site zoom (host -> percent) */
+    struct { char host[64]; uint16_t z; } zs[HS_ZMAX];
     int n, open, sel, top, hover, keep, dirty;
     uint64_t last_flush;
     struct hent e[HS_MAX];
@@ -59,15 +63,40 @@ static struct hs *get(struct app *a, int create)
             static char buf[HS_MAX * (HS_URL + HS_TITLE + 2) + 1];
             long len = br_backend->load(br_backend->ctx, HS_STORE, buf, sizeof buf - 1);
             if (len > 0) h->n = b_hf_parse(buf, (size_t)len, h->e, HS_MAX);          /* untrusted text: histfile.c checks every line */
+            long zl = br_backend->load(br_backend->ctx, HS_ZSTORE, buf, sizeof buf - 1);   /* "host<TAB>percent" lines, also untrusted */
+            for (long i = 0; zl > 0 && i < zl && h->nz < HS_ZMAX;) {
+                long s0 = i;
+                while (i < zl && buf[i] != 10) i++;
+                long e1 = i++;
+                long tab = s0;
+                while (tab < e1 && buf[tab] != 9) tab++;
+                if (tab == e1 || tab - s0 < 1 || tab - s0 >= (long)sizeof h->zs[0].host || e1 - tab > 5) continue;
+                int ok = 1, v = 0;
+                for (long k = s0; k < tab; k++) if ((unsigned char)buf[k] <= 32 || (unsigned char)buf[k] >= 127 || buf[k] == '/') ok = 0;
+                for (long k = tab + 1; k < e1; k++) { if (buf[k] < '0' || buf[k] > '9') { ok = 0; break; } v = v * 10 + (buf[k] - '0'); }
+                if (!ok || v < ZOOM_MIN || v > ZOOM_MAX || v == 100) continue;
+                memcpy(h->zs[h->nz].host, buf + s0, (size_t)(tab - s0));
+                h->zs[h->nz].host[tab - s0] = 0;
+                h->zs[h->nz].z = (uint16_t)v;
+                h->nz++;
+            }
         }
     }
     return b->hs;
 }
 
-static void flush(struct app *a)
+static void flush(struct app *a, int force)
 {
     struct hs *h = get(a, 0);
-    if (!h || !h->keep || !h->dirty || !br_backend->save) return;
+    if (!h || !br_backend->save || (!force && !h->keep)) return;
+    if (h->zdirty) {
+        static char zb[HS_ZMAX * 80];
+        size_t zn = 0;
+        for (int i = 0; i < h->nz; i++) zn += (size_t)snprintf(zb + zn, sizeof zb - zn, "%s\t%d\n", h->zs[i].host, h->zs[i].z);
+        br_backend->save(br_backend->ctx, HS_ZSTORE, zb, zn);
+        h->zdirty = 0;
+    }
+    if (!h->dirty) return;
     static char buf[HS_MAX * (HS_URL + HS_TITLE + 2) + 1];
     size_t n = b_hf_format(h->e, h->n, buf, sizeof buf);
     br_backend->save(br_backend->ctx, HS_STORE, buf, n);
@@ -78,13 +107,13 @@ static void flush(struct app *a)
 void hs_tick(struct app *a, uint64_t now)
 {
     struct hs *h = get(a, 0);
-    if (h && h->dirty && now - h->last_flush >= HS_FLUSH_MS) flush(a);
+    if (h && (h->dirty || h->zdirty) && now - h->last_flush >= HS_FLUSH_MS) flush(a, 0);
 }
 
 void hs_free(struct app *a)
 {
     struct br *b = B(a);
-    flush(a);
+    flush(a, 0);
     if (b->hs) { app_free(a, b->hs); b->hs = 0; }
 }
 
@@ -120,9 +149,9 @@ void hs_clear(struct app *a)
 {
     struct hs *h = get(a, 1);
     if (!h) return;
-    h->n = 0; h->sel = -1; h->top = 0; h->sn = 0; h->ssel = -1;
-    h->dirty = 1;
-    flush(a);
+    h->n = 0; h->sel = -1; h->top = 0; h->sn = 0; h->ssel = -1; h->nz = 0;
+    h->dirty = 1; h->zdirty = 1;
+    flush(a, 1);                                                          /* also with history=0: wiping is always allowed */
     br_log("NTOS: browser history cleared");
     app_invalidate(a);
 }
@@ -221,7 +250,7 @@ int hs_mouse(struct app *a, const struct ntos_event *e)
     if (e->x >= p.x + p.w - 36) {                                         /* the x: forget this entry */
         memmove(&h->e[k], &h->e[k + 1], sizeof h->e[0] * (size_t)(h->n - k - 1));
         h->n--; h->dirty = 1; h->hover = -1;
-        flush(a);
+        flush(a, 0);
         app_invalidate(a);
         return 1;
     }
@@ -248,7 +277,7 @@ int hs_key(struct app *a, const struct ntos_event *e)
         memmove(&h->e[h->sel], &h->e[h->sel + 1], sizeof h->e[0] * (size_t)(h->n - h->sel - 1));
         h->n--; h->dirty = 1;
         if (h->sel >= h->n) h->sel = h->n - 1;
-        flush(a);
+        flush(a, 0);
         app_invalidate(a);
         return 1;
     }
@@ -377,4 +406,48 @@ int hs_sug_key(struct app *a, const struct ntos_event *e)
     }
     if (e->key == KEY_ESC) { h->sn = 0; snprintf(h->last, sizeof h->last, "%s", "\x01"); app_invalidate(a); return 1; }       /* until the text changes */
     return 0;
+}
+
+/* ---- zoom per site ----------------------------------------------------------------------------------------------------- */
+static void host_of(const char *url, char *out, size_t cap)
+{
+    const char *h = strstr(url, "://");
+    size_t n = 0;
+    out[0] = 0;
+    if (!h) return;
+    h += 3;
+    while (h[n] && h[n] != '/' && h[n] != '?' && h[n] != '#' && n + 1 < cap) { char c = h[n]; out[n] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; n++; }
+    out[n] = 0;
+}
+
+/* the zoom for the site of url: 100 when none was set. history=0: kept for this session only (not read from or written to /config/zoom.txt). */
+int hs_zoom_get(struct app *a, const char *url)
+{
+    struct hs *h = get(a, 1);
+    char host[64];
+    host_of(url, host, sizeof host);
+    if (!h || !host[0]) return 100;
+    for (int i = 0; i < h->nz; i++) if (!strcmp(h->zs[i].host, host)) return h->zs[i].z;
+    return 100;
+}
+
+void hs_zoom_set(struct app *a, const char *url, int z)
+{
+    struct hs *h = get(a, 1);
+    char host[64];
+    host_of(url, host, sizeof host);
+    if (!h || !host[0]) return;
+    int at = -1;
+    for (int i = 0; i < h->nz; i++) if (!strcmp(h->zs[i].host, host)) { at = i; break; }
+    if (z == 100) {
+        if (at >= 0) { memmove(&h->zs[at], &h->zs[at + 1], sizeof h->zs[0] * (size_t)(h->nz - at - 1)); h->nz--; h->zdirty = 1; }
+        return;
+    }
+    if (at < 0) {
+        if (h->nz >= HS_ZMAX) { memmove(&h->zs[0], &h->zs[1], sizeof h->zs[0] * (HS_ZMAX - 1)); h->nz = HS_ZMAX - 1; }     /* the oldest goes */
+        at = h->nz++;
+        snprintf(h->zs[at].host, sizeof h->zs[at].host, "%s", host);
+    }
+    h->zs[at].z = (uint16_t)z;
+    h->zdirty = 1;
 }
