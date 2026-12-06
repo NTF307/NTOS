@@ -310,9 +310,9 @@ static void paint_bg_image(struct pctx *p, const struct b_box *b, int ax, int ay
                 if (sv) b_svg_paint(gc, sv, s->color, x, y, tw, th);
                 else blit_scaled(gc, x, y, tw, th, px, sw, sh, stride);
             }
-            if (!rx || ++count > 400) break;
+            if (!rx || ++count > (sv ? 48 : 400)) break;
         }
-        if (!ry || count > 400) break;
+        if (!ry || count > (sv ? 48 : 400)) break;
     }
     ntos_gc_restore_clip(gc, old);
 }
@@ -493,6 +493,7 @@ static const struct b_style *canvas_style(const struct b_layout *L, uint32_t *bg
 void b_paint(struct ntos_gc *gc, const struct b_layout *L, const struct b_view *v, const struct b_paint_env *env)
 {
     struct pctx p;
+    b_svg_frame_begin();
     memset(&p, 0, sizeof p);
     p.gc = gc; p.v = v; p.env = env; p.L = L;
     if (v->sel_a.box && v->sel_b.box) {
