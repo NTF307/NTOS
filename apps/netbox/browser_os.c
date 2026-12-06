@@ -588,7 +588,7 @@ static int be_poll(void *ctx, struct br_event *ev)
 
 static void be_log(void *ctx, const char *m) { (void)ctx; sys_debug_log(m); }
 
-static void store_path(char *out, size_t cap, const char *name) { snprintf(out, cap, "/config/%s.txt", name); }
+static void store_path(char *out, size_t cap, const char *name) { snprintf(out, cap, strchr(name, 46) ? "/config/%s" : "/config/%s.txt", name); }      /* "bookmarks" -> bookmarks.txt; a name with a dot is used as is */
 
 static long be_load(void *ctx, const char *name, char *buf, size_t cap)
 {

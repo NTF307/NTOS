@@ -64,6 +64,7 @@ struct br {
     char home[URL_MAX];                     /* start page (Alt+Home) */
     char warn[160];                         /* a form-submission warning kept in the status line until the next navigation */
     int dl_on, dl_logged; unsigned long dl_got, dl_total;   /* a download is running (status line shows a bar and Cancel) */
+    int start_blank;                        /* start=blank: an empty page, no bookmark list */
     char dl_url[URL_MAX]; int dl_failed;                    /* the last download requested, and whether it failed (the status line offers Retry; the worker resumes it) */
     int post_note;                          /* the next page is a GET reload of a POST result: say so */
     uint32_t watch[B_RECT_MAX]; int nwatch, wdirty;     /* elements whose layout a script read: their boxes go to the script process after each layout */
@@ -113,6 +114,7 @@ int  bm_mouse(struct app *a, const struct ntos_event *e);
 int  bm_key(struct app *a, const struct ntos_event *e);
 void bm_start_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);   /* bookmarks on the empty start page */
 int  bm_start_mouse(struct app *a, const struct ntos_event *e, const struct ntos_rect *pr);
+int  bm_start_key(struct app *a, const struct ntos_event *e);        /* arrows + Enter on the start page list */
 
 void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);
 int  bf_mouse(struct app *a, const struct ntos_event *e);        /* 1 = consumed */

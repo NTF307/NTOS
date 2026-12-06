@@ -1371,7 +1371,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2585,6 +2585,51 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser start page bookmarks {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserstartconf"):                    # keyboard on the start page; start= in /config/browser.conf
+            mock = MockWeb()
+            try:
+                variants = [("keys", None, "bookmarks"), ("blank", b"start=blank" + bytes([10]), "bookmarks"), ("url", b"js=0" + bytes([10]) + b"start=http://10.0.2.2:%d/css.html" % mock.port + bytes([10]), "bookmarks"),
+                            ("ddg", b"start=duckduckgo" + bytes([10]), "bookmarks"), ("list", b"start=bookmarks" + bytes([10]), "bookmarks")]
+                for name, conf, _ in variants:
+                    for kind in (("bios-floppy", "uefi") if name == "keys" else ("bios-floppy",)):
+                        bimg = Path(tmp) / f"ntos-browserstart-{name}.img"
+                        extra = {"CONFIG/browser.conf": conf} if conf else None
+                        with_cmdline(IMG, f"browsertest=bookmarks:http://10.0.2.2:{mock.port}/scrollbox.html", bimg, extra)
+                        del mock.hits[:]
+                        state = {"done": False}
+                        logp = Path(tmp) / f"browserstart-{name}-{kind}.log"
+
+                        def drive(m, state=state, name=name):
+                            time.sleep(2.0)
+                            if name == "keys":
+                                m.cmd("sendkey down", 0.4)
+                                m.cmd("sendkey ret", 0.4)
+                                end = time.time() + 30
+                                while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                                    time.sleep(0.25)
+                            else:
+                                time.sleep(4.0)
+                            state["done"] = True
+                        wait = r"NTOS: browser (start page|navigate)"
+                        text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                         lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserstart-{name}-{kind}", script=(wait, drive), cpu="max")
+                        sc = [h for h in mock.hits if h.startswith("/scrollbox.html")]
+                        css = [h for h in mock.hits if h.startswith("/css.html")]
+                        why = "the test script did not finish"
+                        ok = state["done"]
+                        if ok and name == "keys": ok, why = bool(sc), "Down then Enter on the start page should open the first bookmark (hits %r)" % mock.hits
+                        if ok and name == "blank": ok, why = "NTOS: browser start page blank" in text and not mock.hits, "start=blank: expected the blank page and no request (hits %r)" % mock.hits
+                        if ok and name == "url": ok, why = bool(css) and not sc, "start=<URL> should load that page and not the bookmark list (hits %r)" % mock.hits
+                        if ok and name == "list": ok, why = "NTOS: browser start page" in text and not mock.hits, "start=bookmarks: expected the list and no request (hits %r)" % mock.hits
+                        if ok and name == "ddg": ok, why = "NTOS: browser navigate" in text and not sc, "start=duckduckgo should navigate to the search page, not the list"
+                        if ok and ("FAIL" in text or "PANIC" in text): ok, why = False, "error line in serial output"
+                        info = {"keys": "Down + Enter opened the first bookmark from the start page", "blank": "start=blank: empty page, nothing requested", "url": "start=<URL> opened that page instead of the bookmark list",
+                                "ddg": "start=duckduckgo navigated to the search page", "list": "start=bookmarks: the list, nothing requested"}[name] if ok else why
+                        report(f"browser start page {name} {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

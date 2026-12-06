@@ -607,7 +607,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
             struct ntos_rect top = ntos_rect_make(pr.x, pr.y, pr.w, 0);
             centered(gc, &top, 18, fh, "NTOS Browser", th->text);
             centered(gc, &top, 48, fui, "Type an address above and press Enter.", th->text_dim);
-            bm_start_paint(a, gc, th, &pr);
+            if (!b->start_blank) bm_start_paint(a, gc, th, &pr);
         }
     }
     ntos_gc_restore_clip(gc, old);
@@ -690,7 +690,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
     struct br *b = B(a);
     struct ntos_rect pr = r_page(a, b), tr = r_track(&pr);
     int inside = ntos_rect_contains(&pr, e->x, e->y);
-    if (!b->lay && !b->loading && !b->have_err && bm_start_mouse(a, e, &pr)) return 1;
+    if (!b->lay && !b->loading && !b->have_err && !b->start_blank && bm_start_mouse(a, e, &pr)) return 1;
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (!inside) return 0;
         if (b->lay && e->x < pr.x + pr.w - SB_W) {                               /* an inner scroll box under the pointer takes it first */
@@ -868,6 +868,7 @@ static int key_default(struct app *a, const struct ntos_event *e)
     if (b->focus == F_CTL) { if (bf_key(a, e)) return 1; }
     if (e->key == KEY_TAB && b->focus == F_PAGE && bf_has_controls(a)) { if (bf_key(a, e)) return 1; }
 
+    if ((b->focus == F_ADDR || b->focus == F_PAGE) && !b->lay && !b->loading && !b->have_err && !b->start_blank && bm_start_key(a, e)) return 1;
     if (b->focus == F_ADDR) {
         if (e->key == KEY_ENTER || e->key == 0x58) { go_input(a); return 1; }
         if (e->key == KEY_ESC) { set_addr_text(a, b->url); b->focus = F_PAGE; app_invalidate(a); return 1; }
@@ -977,6 +978,28 @@ static void resized(struct app *a)
     app_invalidate(a);
 }
 
+/* /config/browser.conf: "start=bookmarks|duckduckgo|blank|<URL>" picks the start page (no key: the bookmark list when there are bookmarks, else DuckDuckGo) */
+static void read_start_conf(char *out, size_t cap)
+{
+    char buf[512];
+    out[0] = 0;
+    long n = br_backend->load ? br_backend->load(br_backend->ctx, "browser.conf", buf, sizeof buf - 1) : -1;
+    if (n <= 0) return;
+    buf[n] = 0;
+    for (char *l = buf; *l;) {
+        char *e = strchr(l, 10);
+        if (e) *e = 0;
+        if (!strncmp(l, "start=", 6)) {
+            size_t k = 0;
+            for (const char *v = l + 6; *v && *v != 13 && k + 1 < cap; v++) out[k++] = *v;
+            while (k && out[k - 1] == 32) k--;
+            out[k] = 0;
+        }
+        if (!e) break;
+        l = e + 1;
+    }
+}
+
 static int init(struct app *a, const char *arg)
 {
     struct br *b = B(a);
@@ -990,9 +1013,18 @@ static int init(struct app *a, const char *arg)
     a->content = ntos_rect_make(0, 0, a->def->width, a->def->height);
     update_geometry(a);
     snprintf(b->home, sizeof b->home, "%s", "https://html.duckduckgo.com/html/");
-    int list_start = bm_count(a) > 0;                                /* bookmarks exist: the list is the start page, unless --home= says otherwise */
+    int list_start = bm_count(a) > 0;                                /* bookmarks exist: the list is the start page, unless start= / --home= says otherwise */
+    {
+        char sv[URL_MAX], u[URL_MAX];
+        read_start_conf(sv, sizeof sv);
+        if (!strcmp(sv, "bookmarks")) list_start = 1;
+        else if (!strcmp(sv, "blank")) { list_start = 0; b->start_blank = 1; }
+        else if (!strcmp(sv, "duckduckgo")) list_start = 0;
+        else if (sv[0] && b_url_from_input(sv, u, sizeof u) == 0) { list_start = 0; snprintf(b->home, sizeof b->home, "%s", u); }
+    }
     if (arg && !strncmp(arg, "--home=", 7)) {                       /* tests and kiosks: a different start page */
         list_start = 0;
+        b->start_blank = 0;
         char u[URL_MAX];
         if (!strcmp(arg + 7, "bookmarks")) list_start = 1;
         else if (b_url_from_input(arg + 7, u, sizeof u) == 0) snprintf(b->home, sizeof b->home, "%s", u);
@@ -1002,7 +1034,8 @@ static int init(struct app *a, const char *arg)
         char u[URL_MAX];
         if (b_url_from_input(arg, u, sizeof u) == 0) { start_nav(a, u, 1, -1); b->focus = F_PAGE; }
         else set_addr_text(a, arg);
-    } else if (!list_start) {                                        /* no address: the start page */
+    } else if (b->start_blank) log_msg("NTOS: browser start page blank");
+    else if (!list_start) {                                          /* no address: the start page */
         start_nav(a, b->home, 1, -1);
         b->focus = F_PAGE;
     } else log_msg("NTOS: browser start page");                    /* the bookmark list is shown */
