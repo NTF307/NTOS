@@ -2322,6 +2322,12 @@ static void test_browser_settings(void)
     CHECK(!a->env->pref_set(a->env->ctx, "browser", "js", "0"));
     BCLICK(3);
     CHECK(!a->env->pref_get(a->env->ctx, "browser", "js", v, sizeof v) && !strcmp(v, "0"));
+    /* history: on by default; the box writes history=0 / 1 */
+    hostwm_app_click(&H, a, m.x + 20, m.y + 362 + 12, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "history", v, sizeof v) && !strcmp(v, "0"));
+    CHECK(strstr(H.logs[H.nlog - 1], "browser history off") != NULL);
+    hostwm_app_click(&H, a, m.x + 20, m.y + 362 + 12, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "history", v, sizeof v) && !strcmp(v, "1"));
     /* a fresh window shows the saved address */
     a->env->pref_set(a->env->ctx, "browser", "start", "https://ntos.example/");
     hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_UP, 0); hostwm_settle(&H);    /* Add-ons and back: the page reloads */
