@@ -9,6 +9,31 @@ The owner is away overnight and asked for:
 
 Everything added (by me, the coordinator, or by the workers I merge) is listed here as it happens, with the decisions made and why. Newest entries are at the bottom of each section. Test counts are real runs.
 
+## Read this first (summary for the owner, updated 2026-12-06 morning)
+**Your three goals, where they stand**
+- **Browser.** Merged since you left: CSS grid, gradients, inline SVG, SVG as images and backgrounds, background-image
+  with repeat/size/position, a JavaScript add-on (QuickJS, decision 33) up to milestone M6, streaming downloads with
+  resume (also across reboots), a Downloads panel (Ctrl+J), bookmark export/import, a start-page choice, and mouse
+  back/forward buttons. Being built (browser12): zoom, an HTTPS error page with a padlock, and tabs. Still missing for an
+  everyday browser: drag-select + copy, a history page (both next), print to PDF (idea).
+- **Settings.** It has a page for each area: Appearance, Date & time, Keyboard, Mouse, Network, Sound, Display, Storage,
+  Devices, Lock screen (password, lock at start, lock after N minutes), Browser (start page), Add-ons, About. When NTOS
+  starts from a CD, Storage offers "Use USB stick for settings".
+- **Drivers.** Storage: virtio-blk and NVMe with interrupts, NVMe 4K blocks, CD media change/eject/tray lock, bootable
+  and hybrid ISO, settings on a USB stick, a crash dump (PANIC.LOG) that is always contiguous and made in one locked step.
+  Input: 5-button mice (side buttons now reach apps). Earlier nights added the VMware SVGA II display and NICs.
+
+**Waiting for your decision** (nothing was built for these; safe defaults are in place)
+1. "Proceed anyway" on HTTPS certificate errors: not offered (decision 80).
+2. Saving passwords / form autofill: not built (decision 80).
+3. TRIM/discard for virtio-blk/NVMe: "no for now" (cost and risk vs. small gain; IDEAS has the design).
+
+**Health.** Batches were merged only after the full suite passed, with two exceptions. Batch 3 had one audio test that
+failed once and then passed on a rerun (a flaky test). Batch 36 went in with 5 known panic-dump failures; their fix
+arrived as batch 40. Every batch since then has passed with 0 failures. Floppy free space went from 968,192 bytes
+(batch 2) to about 766 KB (batch 43). The main floppy still has more than half its space free, so no feature had to
+move to an add-on disk.
+
 ## Ground rules I am following
 - **Defaults instead of questions.** When a choice would normally go to the owner, I pick the safe, reversible default and write it down here under "Decisions".
 - **Main floppy budget.** It stays ≤ 1,474,560 bytes. If something big does not fit, it goes to an add-on disk, decided here.
@@ -18,7 +43,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 ## Who is doing what
 | Who | Queue |
 |---|---|
-| ntos-f1 (me) | merges/reviews; VMware SVGA II display driver; Settings completion; include/ntos additions; Intel igb NIC |
+| ntos-f1 (me) | merges/reviews; Settings (Browser page, USB-stick settings); include/ntos; docs |
 | ntos-e1 | rebase usbcore + move USB storage onto it → **browser completion** (CSS layout, history UI, bookmarks, find, downloads) → USB audio |
 | ntos-51 | USB blk unregister, panic log flush, AHCI ATAPI → virtio-blk, SD card, write-behind everywhere |
 
