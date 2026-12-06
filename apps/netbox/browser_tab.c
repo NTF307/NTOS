@@ -10,10 +10,12 @@
 #include "browser_priv.h"
 #include "../../gui/font.h"
 #include "../../gui/widgets.h"
+#include "../../browser/histfile.h"
 
 #define TAB_MAXW 200
 #define TAB_NEW_W 30
 #define TAB_X_W 18
+#define CLOSED_MAX 8                             /* closed tabs Ctrl+Shift+T can bring back; their slots follow the live ones in b->tabs */
 
 struct btab {
     char url[URL_MAX];
@@ -95,10 +97,10 @@ static int tabs_init(struct app *a)
 {
     struct br *b = B(a);
     if (b->tabs) return 1;
-    b->tabs = app_alloc(a, sizeof(struct btab) * BR_MAX_TABS);
+    b->tabs = app_alloc(a, sizeof(struct btab) * (BR_MAX_TABS + CLOSED_MAX));
     if (!b->tabs) return 0;
-    memset(b->tabs, 0, sizeof(struct btab) * BR_MAX_TABS);
-    b->ntabs = 1; b->tab = 0;
+    memset(b->tabs, 0, sizeof(struct btab) * (BR_MAX_TABS + CLOSED_MAX));
+    b->ntabs = 1; b->tab = 0; b->nclosed = 0;
     return 1;
 }
 
@@ -139,26 +141,57 @@ void tab_new(struct app *a, const char *url)
     br_log("NTOS: browser tab new");
 }
 
+/* the slot of a tab that is closed goes to the front of the list of closed tabs (its history comes with it); the oldest one is dropped */
+static void closed_push(struct app *a, struct btab *t)
+{
+    struct br *b = B(a);
+    struct btab *c = &T(b)[BR_MAX_TABS];
+    if (b->nclosed == CLOSED_MAX && c[CLOSED_MAX - 1].hist) app_free(a, c[CLOSED_MAX - 1].hist);
+    int keep = b->nclosed < CLOSED_MAX ? b->nclosed : CLOSED_MAX - 1;
+    memmove(c + 1, c, sizeof(struct btab) * (size_t)keep);
+    c[0] = *t;
+    t->hist = 0;                                                 /* the list owns it now */
+    if (b->nclosed < CLOSED_MAX) b->nclosed++;
+}
+
+/* Ctrl+Shift+T: the newest closed tab comes back after the current one, with its history; it loads when it is on screen */
+int tab_reopen(struct app *a)
+{
+    struct br *b = B(a);
+    if (!b->tabs || b->nclosed < 1) return 0;
+    if (b->ntabs >= BR_MAX_TABS) { br_say(a, "Too many tabs"); return 1; }
+    struct btab *c = &T(b)[BR_MAX_TABS], pick = c[0];
+    memmove(c, c + 1, sizeof(struct btab) * (size_t)(b->nclosed - 1));
+    memset(&c[b->nclosed - 1], 0, sizeof(struct btab));
+    b->nclosed--;
+    tab_save(a, b->tab);
+    int at = b->tab + 1;
+    memmove(&T(b)[at + 1], &T(b)[at], sizeof(struct btab) * (size_t)(b->ntabs - at));
+    T(b)[at] = pick;
+    b->ntabs++;
+    b->tab = at;
+    tab_load(a, at);
+    geometry_changed(a);
+    br_log("NTOS: browser tab reopened");
+    return 1;
+}
+
 void tab_close(struct app *a, int i)
 {
     struct br *b = B(a);
     if (!b->tabs || b->ntabs < 2 || i < 0 || i >= b->ntabs) return;
-    if (i == b->tab) {
-        struct btab *t = &T(b)[i];
-        if (t->hist) { app_free(a, t->hist); t->hist = 0; }
-        memmove(t, t + 1, sizeof(struct btab) * (size_t)(b->ntabs - i - 1));
-        memset(&T(b)[b->ntabs - 1], 0, sizeof(struct btab));
-        b->ntabs--;
+    int cur = i == b->tab;
+    if (cur) tab_save(a, i);                                      /* the page on screen goes into its slot first: that is what is kept */
+    struct btab *t = &T(b)[i];
+    if (t->url[0]) closed_push(a, t);
+    else if (t->hist) { app_free(a, t->hist); t->hist = 0; }      /* an empty tab is not worth bringing back */
+    memmove(t, t + 1, sizeof(struct btab) * (size_t)(b->ntabs - i - 1));
+    memset(&T(b)[b->ntabs - 1], 0, sizeof(struct btab));
+    b->ntabs--;
+    if (cur) {
         if (b->tab >= b->ntabs) b->tab = b->ntabs - 1;
         tab_load(a, b->tab);
-    } else {
-        struct btab *t = &T(b)[i];
-        if (t->hist) { app_free(a, t->hist); t->hist = 0; }
-        memmove(t, t + 1, sizeof(struct btab) * (size_t)(b->ntabs - i - 1));
-        memset(&T(b)[b->ntabs - 1], 0, sizeof(struct btab));
-        b->ntabs--;
-        if (i < b->tab) b->tab--;
-    }
+    } else if (i < b->tab) b->tab--;
     geometry_changed(a);
     br_log("NTOS: browser tab closed");
 }
@@ -167,9 +200,52 @@ void tab_free(struct app *a)
 {
     struct br *b = B(a);
     if (!b->tabs) return;
-    for (int i = 0; i < BR_MAX_TABS; i++) if (T(b)[i].hist) app_free(a, T(b)[i].hist);
+    for (int i = 0; i < BR_MAX_TABS + CLOSED_MAX; i++) if (T(b)[i].hist) app_free(a, T(b)[i].hist);
     app_free(a, b->tabs);
-    b->tabs = 0; b->ntabs = 0;
+    b->tabs = 0; b->ntabs = 0; b->nclosed = 0;
+}
+
+/* ---- session ------------------------------------------------------------------------------------------------------- */
+/* the address and title of every tab that has a page (a tab showing the start page is left out) */
+int tab_snapshot(struct app *a, struct b_hf_entry *out, int max)
+{
+    struct br *b = B(a);
+    int n = 0;
+    for (int i = 0; i < (b->tabs ? b->ntabs : 1) && n < max; i++) {
+        const char *u, *t;
+        if (!b->tabs || i == b->tab) {
+            u = (b->loading || b->have_err) && b->want[0] ? b->want : b->url;
+            t = b->pg && b->pg->title[0] ? b->pg->title : "";
+        } else { u = T(b)[i].url; t = T(b)[i].title; }
+        if (!u[0] || strlen(u) >= B_HF_URL) continue;
+        snprintf(out[n].url, sizeof out[n].url, "%s", u);
+        b_hf_clean(out[n].title, sizeof out[n].title, t[0] ? t : u);
+        n++;
+    }
+    return n;
+}
+
+/* session restore: e[0] loads in the tab on screen, the others become background tabs (loaded when they are first shown) */
+void tab_restore(struct app *a, const struct b_hf_entry *e, int n)
+{
+    struct br *b = B(a);
+    if (n < 1) return;
+    if (n > 1 && tabs_init(a)) {
+        for (int k = 1; k < n && b->ntabs < BR_MAX_TABS; k++) {
+            struct btab *t = &T(b)[b->ntabs];
+            memset(t, 0, sizeof *t);
+            snprintf(t->url, sizeof t->url, "%s", e[k].url);
+            snprintf(t->title, sizeof t->title, "%s", e[k].title);
+            t->zoom = hs_zoom_get(a, e[k].url); if (t->zoom == 100) t->zoom = 0;
+            t->hpos = -1;
+            t->hist = app_alloc(a, sizeof(struct hist));
+            if (t->hist) { memset(t->hist, 0, sizeof(struct hist)); snprintf(t->hist->url, URL_MAX, "%s", e[k].url); t->nhist = 1; t->hpos = 0; }
+            b->ntabs++;
+        }
+    }
+    b->focus = F_PAGE;
+    br_navigate(a, e[0].url, 0, 1, -1, 0);
+    geometry_changed(a);
 }
 
 /* ---- strip ------------------------------------------------------------------------------------------------------- */
@@ -238,7 +314,11 @@ int tab_key(struct app *a, const struct ntos_event *e)
     int ctrl = (e->mods & NTOS_MOD_CTRL) != 0, shift = (e->mods & NTOS_MOD_SHIFT) != 0;
     if (!ctrl) return 0;
     int ch = (int)e->codepoint;
-    if (e->key == 0x17 || ch == 't' || ch == 'T') { tab_new(a, 0); return 1; }                                   /* Ctrl+T (HID 0x17) */
+    if (e->key == 0x17 || ch == 't' || ch == 'T') {                                                              /* Ctrl+T (HID 0x17) */
+        if (!shift) tab_new(a, 0);
+        else if (!tab_reopen(a)) hs_session_restore(a);                                                         /* Ctrl+Shift+T: a closed tab, else the last session offered on the start page */
+        return 1;
+    }
     if (!b->tabs || b->ntabs < 2) {
         return e->key == 0x1A || ch == 'w' || ch == 'W';                                                     /* Ctrl+W with one tab: nothing */
     }

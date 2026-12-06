@@ -1418,7 +1418,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3644,15 +3644,13 @@ def main():
                         if i % 100 == 99:
                             t = logp.read_text(errors="replace")
                             if "PANIC" in t or "FAIL" in t: return
-                    for attempt in range(3):                                      # panels (downloads, history, find) may still be open: Esc them away first
-                        for _ in range(4): m.cmd("sendkey esc", 0.4)
-                        m.cmd("sendkey ctrl-l", 0.5)
-                        m.cmd("sendkey ctrl-a", 0.3)
-                        m.type(f"http://10.0.2.2:{mock.port}/monkey_end.html")
-                        m.cmd("sendkey ret", 0.5)
-                        end = time.time() + 20
-                        while time.time() < end and not any(p.startswith("/monkey_end.html") for p in mock.hits): time.sleep(0.25)
-                        if any(p.startswith("/monkey_end.html") for p in mock.hits): break
+                    for _ in range(8): m.cmd("sendkey esc", 0.3)                  # every layer (context menu, popup, panels, find, address box) closes on its own Esc
+                    m.cmd("sendkey ctrl-l", 0.5)
+                    m.cmd("sendkey ctrl-a", 0.3)
+                    m.type(f"http://10.0.2.2:{mock.port}/monkey_end.html")
+                    m.cmd("sendkey ret", 0.5)
+                    end = time.time() + 30
+                    while time.time() < end and not any(p.startswith("/monkey_end.html") for p in mock.hits): time.sleep(0.25)
                     m.screendump(ROOT / "build" / "qemu" / "browsermonkey-end.ppm")
                     state["done"] = True
                 text, err = boot(kind, bimg, 2, a.timeout or 600, tmp,
@@ -3664,6 +3662,113 @@ def main():
                     else: info = "the browser did not navigate after the monkey"
                 if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
                 report(f"browser monkey {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsertabreopen"):                   # Ctrl+Shift+T brings back the last closed tab (URL and history); nothing left to bring back does nothing
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsertabreopen.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg)
+                kind = "bios-floppy"
+                state = {"done": False}
+                logp = Path(tmp) / f"browsertabreopen-{kind}.log"
+
+                def count(pat):
+                    return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                def wait(pat, n, secs=45):
+                    end = time.time() + secs
+                    while time.time() < end and count(pat) < n: time.sleep(0.25)
+                    time.sleep(1.0)
+
+                def drive(m, state=state):
+                    wait("NTOS: browser page ready", 1)
+                    m.cmd("sendkey ctrl-t", 0.8)
+                    m.type(f"http://10.0.2.2:{mock.port}/tabs2.html")
+                    m.cmd("sendkey ret", 0.5)
+                    wait("NTOS: browser page ready", 2)
+                    m.cmd("sendkey ctrl-w", 1.0)                                 # tabs2 closes, tabs1 is back
+                    state["h1"] = mock.hits.count("/tabs2.html")
+                    m.cmd("sendkey ctrl-shift-t", 1.0)
+                    wait("NTOS: browser page ready", 4)
+                    state["reopened"] = count("NTOS: browser tab reopened")
+                    state["h2"] = mock.hits.count("/tabs2.html")
+                    m.cmd("sendkey ctrl-shift-t", 1.0)                           # nothing more to bring back
+                    state["again"] = count("NTOS: browser tab reopened")
+                    state["done"] = True
+                text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                 a.verbose, f"browsertabreopen-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    if state["reopened"] != 1: ok, info = False, "Ctrl+Shift+T did not reopen the closed tab (%d)" % state["reopened"]
+                    elif state["h2"] <= state["h1"]: ok, info = False, "the reopened tab did not load its page"
+                    elif state["again"] != 1: ok, info = False, "a second Ctrl+Shift+T with nothing closed reopened something"
+                    else: ok, info = True, "the closed tab came back and loaded its page; a second Ctrl+Shift+T did nothing"
+                if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                report(f"browser tab reopen {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsersession"):                     # the last session is offered on the start page: one click opens its tabs (the others load when shown); the open tabs are written every 30 s
+            mock = MockWeb()
+            try:
+                for variant in ("on", "off"):
+                    base = f"http://10.0.2.2:{mock.port}"
+                    sess = f"{base}/tabs1.html\tSeed one\n{base}/tabs2.html\tSeed two\n{base}/ctx.html\tSeed three\nftp://evil/x\tbad\n".encode()
+                    files = {"CONFIG/session.txt": sess}
+                    if variant == "off": files["CONFIG/browser.conf"] = b"history=0\n"
+                    bimg = Path(tmp) / f"ntos-browsersession-{variant}.img"
+                    with_cmdline(IMG, f"browsertest=bookmarks:{base}/scrollbox.html", bimg, files)
+                    kind = "bios-floppy"
+                    del mock.hits[:]
+                    shot = ROOT / "build" / "qemu" / f"browsersession-{variant}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browsersession-{variant}-{kind}.log"
+
+                    def count(pat):
+                        return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                    def drive(m, state=state, variant=variant, shot=shot):
+                        time.sleep(1.5)
+                        m.screendump(shot)
+                        m.move_abs(400, 188)                                     # the "Restore last session" line
+                        time.sleep(0.5)
+                        m.click()
+                        time.sleep(4.0)
+                        state["h1"] = len([h for h in mock.hits if h.startswith("/tabs1.html")])
+                        state["h2"] = len([h for h in mock.hits if h.startswith("/tabs2.html")])
+                        if variant == "on":
+                            m.cmd("sendkey ctrl-tab", 3.0)                       # the second tab loads now
+                            state["h2b"] = len([h for h in mock.hits if h.startswith("/tabs2.html")])
+                            time.sleep(33)                                       # the 30 s write
+                        state["restored"] = count("NTOS: browser session restored")
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                         lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browsersession-{variant}-{kind}", script=(r"NTOS: browser start page", drive), cpu="max")
+                        import fatcheck
+                        errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                    finally:
+                        SNAPSHOT = "on"
+                    sf = [v for k, v in tree.items() if k.lower().endswith("session.txt") and v is not None] if state["done"] else []
+                    body = bytes(sf[0]).decode("latin-1") if sf else ""
+                    ok, info = False, "the test script did not finish"
+                    if state["done"] and variant == "on":
+                        if state["restored"] != 1: ok, info = False, "the offer was not taken (no restore log line)"
+                        elif state["h1"] != 1 or state["h2"] != 0: ok, info = False, "the first tab should load at once and the others not (tabs1 %d, tabs2 %d)" % (state["h1"], state["h2"])
+                        elif state["h2b"] != 1: ok, info = False, "the second tab did not load when switched to"
+                        elif "tabs1" not in body or "ftp:" in body or body.count(chr(10)) != 3: ok, info = False, "session.txt after 30 s is wrong: %r" % body[:200]
+                        else: ok, info = True, "one click restored 3 tabs (first loaded, others on demand; the bad line was dropped); the 30 s write kept them"
+                    elif state["done"]:
+                        if state["restored"] or state["h1"]: ok, info = False, "history=0 must not offer a session"
+                        elif body != sess.decode("latin-1"): ok, info = False, "history=0 must not write session.txt"
+                        else: ok, info = True, "history=0: no offer, session.txt untouched"
+                    if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                    report(f"browser session {variant} {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
@@ -3796,7 +3901,8 @@ def main():
             try:
                 hist = (f"http://10.0.2.2:{mock.port}/tabs2.html\tZebra page\nhttp://10.0.2.2:{mock.port}/ctx.html\tCtx page\n").encode()
                 bimg = Path(tmp) / "ntos-browserhistclear.img"
-                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, {"CONFIG/history.txt": hist, "CONFIG/zoom.txt": b"example.test\t150\n"})
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, {"CONFIG/history.txt": hist, "CONFIG/zoom.txt": b"example.test\t150\n",
+                                                                                                                  "CONFIG/session.txt": f"http://10.0.2.2:{mock.port}/tabs1.html\tA\nhttp://10.0.2.2:{mock.port}/tabs2.html\tB\n".encode()})
                 kind = "bios-floppy"
                 state = {"done": False}
                 logp = Path(tmp) / f"browserhistclear-{kind}.log"
@@ -3829,6 +3935,7 @@ def main():
                     elif errs: ok, info = False, "fatcheck: %r" % errs[:3]
                     elif hf and names[hf[0]] != 0: ok, info = False, "history.txt still has %d bytes after Clear" % names[hf[0]]
                     elif [k for k in names if k.lower().endswith("zoom.txt") and names[k] != 0]: ok, info = False, "zoom.txt (sites visited) should be emptied by Clear history too"
+                    elif [k for k in names if k.lower().endswith("session.txt") and names[k] != 0]: ok, info = False, "session.txt (the open tabs) should be emptied by Clear history too"
                     else: ok, info = True, "Clear history emptied /config/history.txt (%s) and the FAT is clean" % ("removed" if not hf else "0 bytes")
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"

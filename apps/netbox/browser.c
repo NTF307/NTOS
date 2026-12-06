@@ -740,7 +740,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
             struct ntos_rect top = ntos_rect_make(pr.x, pr.y, pr.w, 0);
             centered(gc, &top, 18, fh, "NTOS Browser", th->text);
             centered(gc, &top, 48, fui, "Type an address above and press Enter.", th->text_dim);
-            if (!b->start_blank) bm_start_paint(a, gc, th, &pr);
+            if (!b->start_blank) { hs_session_paint(a, gc, th, &pr); bm_start_paint(a, gc, th, &pr); }
         }
     }
     ntos_gc_restore_clip(gc, old);
@@ -846,7 +846,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
     struct br *b = B(a);
     struct ntos_rect pr = r_vpage(a, b), tr = r_track(&pr);
     int inside = ntos_rect_contains(&pr, e->x, e->y);
-    if (!b->lay && !b->loading && !b->have_err && !b->start_blank) { struct ntos_rect rp = r_page(a, b); if (bm_start_mouse(a, e, &rp)) return 1; }
+    if (!b->lay && !b->loading && !b->have_err && !b->start_blank) { struct ntos_rect rp = r_page(a, b); if (hs_session_mouse(a, e, &rp) || bm_start_mouse(a, e, &rp)) return 1; }
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (!inside) return 0;
         if (e->mods & NTOS_MOD_CTRL) { set_zoom(a, zoom_step(zoom_of(b), e->wheel > 0 ? 1 : -1)); return 1; }          /* Ctrl+wheel */
@@ -1328,6 +1328,7 @@ static void done(struct app *a)
     if (br_backend) br_backend->cancel(br_backend->ctx);
     drop_page(a);
     if (b->zbuf) { app_free(a, b->zbuf); b->zbuf = 0; b->zcap = 0; }
+    hs_session_save(a);                                          /* the tabs, before they go */
     tab_free(a);
     hs_free(a);
     bf_free(a);
