@@ -27,7 +27,7 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** linear and radial gradients; inline SVG (rect, circle, ellipse, line, poly*, path M/L/H/V/C/Q/Z, fill/stroke/
   opacity, <g> translate/scale/matrix); aspect-ratio on blocks; download names from Content-Disposition, sanitised
   (ntos-e1). **done** SVG arcs, S/T curves, rotate/matrix, <use>, <text>; repeating-linear/radial and conic gradients;
-  aspect-ratio on img/svg (ntos-e1). **idea** <img src=x.svg>; SVG gradients and CSS rules for SVG children.
+  aspect-ratio on img/svg (ntos-e1). **done** <img src=x.svg>, SVG gradients (browser10). **idea** CSS rules for SVG children.
 - **done** Bookmarks listed on the start page; download progress bar + Cancel (button or Esc) (browser6).
 - **done** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (decision 60).
 - **done** Settings > Browser: start page (automatic, bookmarks, DuckDuckGo, empty page or an address) as start= in
@@ -35,7 +35,11 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** (browser7-9, ntos-e1) streaming downloads to disk with .part, Range resume and Retry, also across reboots
   (NAME.part.url; the path comes from the file name, decision 78); redirects followed; start= key; keyboard navigation
   of start-page bookmarks; Downloads panel (Ctrl+J: Open, Show in Files, Retry, Cancel, Clear finished, Delete orphans);
-  disk-full and side-button tests. **doing** (browser10) <img src=x.svg>, SVG gradients, bookmark import/export.
+  disk-full and side-button tests. **done** (browser10) <img src=x.svg> and SVG backgrounds (fetch nothing, size and
+  paint caps); background-image/repeat/size/position (raster too); SVG linear/radial gradients; url() in a stylesheet
+  resolves against the sheet; bookmark export/import as a Netscape file (untrusted input checks). **doing** (browser11)
+  per-page paint budget, spreadMethod/gradientTransform, gradient strokes, <clipPath>. **idea** <pattern>; focal point;
+  import bookmark folders as lists.
   **idea** auto-clean .part files older than 30 days; download history kept in /config.
 - **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
   classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,
