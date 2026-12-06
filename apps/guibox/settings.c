@@ -1641,8 +1641,10 @@ static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_t
                             HEX[d->device >> 12], HEX[(d->device >> 8) & 15], HEX[(d->device >> 4) & 15], HEX[d->device & 15], 0 };
             app_cat(line, sizeof line, id);
             if (d->kind == NTOS_DEV_USB && d->func) { app_cat(line, sizeof line, "  \xC2\xB7  "); app_cat(line, sizeof line, ntos_usb_speed_name(d->func)); }
+            if (d->flags & NTOS_DEVF_RAIDMODE) app_cat(line, sizeof line, "  \xC2\xB7  RAID mode hides the disks: set AHCI in the firmware");
         }
-        ntos_font_draw(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, th->text_dim);
+        ntos_font_draw_ellipsis(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, r.w - 130,
+                                (d->kind != NTOS_DEV_DISK && (d->flags & NTOS_DEVF_RAIDMODE)) ? th->danger : th->text_dim);
         const char *badge = d->kind == NTOS_DEV_DISK ? "storage" : d->driver[0] ? d->driver : "No driver";
         int bw = ntos_font_width(cap, badge, -1) + 16, ok = d->kind == NTOS_DEV_DISK || d->driver[0];
         struct ntos_rect bg = ntos_rect_make(r.x + r.w - bw - 10, r.y + (r.h - 22) / 2, bw, 22);

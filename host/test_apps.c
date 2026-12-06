@@ -3132,7 +3132,10 @@ static void test_settings_devices(void)
     struct ntos_dev_info q = { NTOS_DEV_USB, 0xFF, 0, 0, 0x1234, 0x5678, 1, 1, 4, 0, "", "", 0 };
     ntos_dev_line(&q, line, sizeof line);
     CHECK(!strcmp(line, "usb port 01  1234:5678  USB vendor-specific device  SuperSpeed  [no driver]"));
-    H.devs[3] = v; H.devs[4] = u; H.devs[5] = m; H.devs[6] = q; H.ndevs = 7;
+    struct ntos_dev_info rd = { NTOS_DEV_PCI, 0x01, 0x04, 0x00, 0x8086, 0x2822, 0, 23, 2, NTOS_DEVF_RAIDMODE, "", "", 0 };   /* Intel RST */
+    ntos_dev_line(&rd, line, sizeof line);
+    CHECK(strstr(line, "[no driver]  RAID mode hides the disks: set SATA/NVMe mode to AHCI") != NULL);
+    H.devs[3] = v; H.devs[4] = u; H.devs[5] = m; H.devs[6] = q; H.devs[7] = rd; H.ndevs = 8;
     struct app *a = hostwm_launch_app(&H, "settings", "Devices");
     hostwm_settle(&H);
     CHECK(a != NULL && hostwm_verify_full(&H) == 0);
