@@ -180,22 +180,6 @@ static int isin16(int a16)
     return v + (b_isin(d + 1) - v) * f / 16;
 }
 static int icos16(int a16) { return isin16(a16 + 90 * 16); }
-/* atan2 in 1/16 degree, -180..180 */
-static int iatan2(int64_t y, int64_t x)
-{
-    static const uint16_t AT[33] = { 0, 8, 16, 24, 32, 40, 48, 55, 63, 70, 77, 84, 91, 98, 104, 111, 117, 123, 129, 134, 140, 145, 150, 155, 160, 164, 169, 173, 177, 181, 185, 189, 192 };   /* atan(i/32) x16 deg */
-    if (!x && !y) return 0;
-    int64_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
-    int swap = ay > ax;
-    int64_t n = swap ? ax : ay, m = swap ? ay : ax;
-    int64_t q = n * 1024 / m;                                           /* 0..1024 */
-    int i = (int)(q / 32), r = (int)(q % 32);
-    int a = AT[i] + (i < 32 ? (AT[i + 1] - AT[i]) * r / 32 : 0);
-    if (swap) a = 90 * 16 - a;
-    if (x < 0) a = 180 * 16 - a;
-    return y < 0 ? -a : a;
-}
-
 static void arc(const struct xf *t, fx x0, fx y0, fx rx, fx ry, fx rot, int large, int sweep, fx x, fx y)
 {
     if (rx < 0) rx = -rx;
@@ -213,8 +197,8 @@ static void arc(const struct xf *t, fx x0, fx y0, fx rx, fx ry, fx rot, int larg
     int64_t cxp = coef * (rx * y1 / ry) >> 16, cyp = -(coef * (ry * x1 / rx) >> 16);
     int64_t mx = ((int64_t)x0 + x) / 2, my = ((int64_t)y0 + y) / 2;
     int64_t cx = ((cp * cxp - sp * cyp) >> 10) + mx, cy = ((sp * cxp + cp * cyp) >> 10) + my;
-    int t1 = iatan2((y1 - cyp) * 65536 / ry, (x1 - cxp) * 65536 / rx);
-    int t2 = iatan2((-y1 - cyp) * 65536 / ry, (-x1 - cxp) * 65536 / rx);
+    int t1 = b_iatan2((y1 - cyp) * 65536 / ry, (x1 - cxp) * 65536 / rx);
+    int t2 = b_iatan2((-y1 - cyp) * 65536 / ry, (-x1 - cxp) * 65536 / rx);
     int d = t2 - t1;
     if (!sweep && d > 0) d -= 360 * 16;
     if (sweep && d < 0) d += 360 * 16;

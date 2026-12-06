@@ -214,7 +214,8 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_BACKGROUND_IMAGE:
         if (v->kind == V_STR) {
             const char *t = v->str && v->str[0] ? v->str : 0;
-            int g = t && (b_strneq_ci(t, "linear-gradient(", 16) || b_strneq_ci(t, "radial-gradient(", 16));
+            const char *par = t ? strchr(t, 40) : 0;
+            int g = par && b_gradient_name(t, (size_t)(par - t));
             s->bg_grad = g ? t : 0;
             s->bg_image = g ? 0 : t;
         }

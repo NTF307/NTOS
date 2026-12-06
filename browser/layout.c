@@ -214,6 +214,11 @@ static void img_size(struct ctx *c, const struct b_node *n, const struct b_style
     int w = rl(&s->width, cbw), h = rl(&s->height, -1);
     if (w == AUTO) { w = attr_int(n, "width", AUTO); }
     if (h == AUTO) { h = attr_int(n, "height", AUTO); }
+    if (s->aspect > 0) {                                                            /* aspect-ratio replaces the natural ratio */
+        if (w != AUTO && h == AUTO) h = (int)((int64_t)w * 4096 / s->aspect);
+        else if (h != AUTO && w == AUTO) w = (int)((int64_t)h * s->aspect / 4096);
+        else if (w == AUTO && h == AUTO && have) { w = nw; h = (int)((int64_t)nw * 4096 / s->aspect); }
+    }
     if (w != AUTO && h == AUTO) h = have ? (int)((int64_t)w * nh / nw) : 0;
     else if (h != AUTO && w == AUTO) w = have ? (int)((int64_t)h * nw / nh) : 0;
     else if (w == AUTO) { w = have ? nw : 0; h = have ? nh : 0; }

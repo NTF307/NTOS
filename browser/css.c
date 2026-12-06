@@ -447,11 +447,16 @@ static int parse_color_token(const struct tok *t, struct b_val *v)
     return 0;
 }
 
+int b_gradient_name(const char *s, size_t n)
+{
+    if (n > 10 && b_strneq_ci(s, "repeating-", 10)) { s += 10; n -= 10; }
+    return (n == 15 && (b_strneq_ci(s, "linear-gradient", 15) || b_strneq_ci(s, "radial-gradient", 15))) || (n == 14 && b_strneq_ci(s, "conic-gradient", 14));
+}
+
 /* The first stop colour stands in as background-color (so light text on a gradient does not land on white); the gradient itself is painted by gradient.c. */
 static int gradient_color(const struct tok *t, struct b_val *v)
 {
-    if (t->kind != T_FUNC || t->n < 15) return 0;
-    if (!((t->n >= 15 && b_strneq_ci(t->s, "linear-gradient", 15)) || (t->n >= 15 && b_strneq_ci(t->s, "radial-gradient", 15)))) return 0;
+    if (t->kind != T_FUNC || !b_gradient_name(t->s, t->n)) return 0;
     const char *q = t->arg, *qe = t->arg + t->argn;
     for (;;) {
         struct tok u;
