@@ -72,7 +72,8 @@ qjs -> browser:
 - `N <mode> <url>`: location: 0 assign, 1 replace, 2 reload, 3 history.go (the delta in the url field). (M4)
 - `P <mode> <url> <seq>`: history.pushState (0) / replaceState (1): the address bar changes, no reload. (M4)
 - `W <id>`: form.submit() (no submit event, as in other browsers). (M4)
-- `h` mask bit 16: popstate listeners. (M4)
+- `h` mask bit 16: popstate listeners (M4); bit 32: hashchange listeners (M5). `p` is sent when either is set; a
+  same-document fragment change also sends `p 0 <url>` (hashchange fires when only the hash changed).
 - `V <id> <value>` / `C <id> <0|1>`: a script set a control's value (text, or the option with that value) / checked.
 - `l <msg>` / `E <msg>`: console output / uncaught error, to the serial log as `NTOS: js ...`.
 - `. <flags>`: end of a batch; bit 0 = the click's default action was prevented.
@@ -125,10 +126,15 @@ qjs (SecurityError) and again in the browser ("Blocked: a script tried to leave 
 between entries of one document does not reload. When a page has scripts but js=0 or the add-on is missing or does not
 start, the status line says so ("JavaScript is off" / "JavaScript add-on not available").
 
+M5 adds: a script-initiated form submit (form.submit(), requestSubmit()) to another site or a non-http(s) action is
+refused like script navigation ("NTOS: browser blocked script form"); forms the user submits are unchanged.
+Script-set values up to 64 KB (lines from qjs up to 256 KB; longer values travel in br_event.blob); `.checked` on a
+radio unchecks its group; hashchange (oldURL/newURL); relative links and form actions resolve against the URL pushState
+set; keyCode/code/which on key events (US layout).
+
 Not yet: layout reads (offsetWidth etc. are 0), cross-origin fetch and navigation, multipart FormData and files,
-Request, keyCode and cancelable key events, hashchange, document.cookie; relative links keep resolving against the
-original URL after pushState; script-set values are cut at 127 bytes; `.checked` from a script does not uncheck the
-rest of a radio group; innerHTML children are not readable in the same run.
+Request, keypress/beforeinput and cancelable key events, document.cookie; images and stylesheets still resolve against
+the original URL after pushState; innerHTML children are not readable in the same run.
 
 ## Settings switch (M2)
 `/config/browser.conf`: plain text, one `key=value` per line; `js=1` or `js=0` (hidden test key: `js_budget_ms=N`, passed

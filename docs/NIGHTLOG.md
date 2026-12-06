@@ -55,6 +55,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 28 | feat/storage3 (ntos-51) | CD files in **scattered extents**, exact "Saving N" count, eject-cancel race closed, **AHCI hot-plug** (simulated test) | qemutest 201/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1190/0, js 44/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 809,472 |
 | 29 | feat/js4 (ntos-e1) | **JavaScript M4**: URLSearchParams/FormData/Headers, key modifiers, form API (elements, submit, select options), **location + history** with popstate (same-origin only), "JavaScript is off" hint | qemutest 203/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1201/0, js 56/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 807,936 |
 | 30 | feat/storage4 (ntos-51) | **virtio-blk + NVMe completion interrupts** (polling fallback; ~180 MiB/s with the CPU ~87% idle in QEMU), idle loop reschedules after hlt (decision 70), virtio-blk **4K blocks** | qemutest 208/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1201/0, js 56/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 806,400 |
+| 31 | feat/js5 (ntos-e1) | **JavaScript M5**: script form submits same-origin (closes the decision 69 side door), 64 KB script values (fixes big fetch bodies being dropped), radio groups, hashchange, relative URLs after pushState, keyCode | qemutest 210/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1201/0, js 64/0, http 36/0, fat 44/0, ntlz 76/0, iso 16/0 | 806,400 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -319,7 +320,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/js5 (ntos-e1) | script form.submit same-origin, long values, radio groups, hashchange, keyCode | working |
+| feat/storage5 (ntos-51) | CD hot insertion (ATAPI + USB CD), legacy virtio-blk interrupts | starting |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
