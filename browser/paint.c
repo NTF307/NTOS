@@ -616,13 +616,13 @@ int b_hit_test(const struct b_layout *L, int px, int py, struct b_hit *out)
     return 1;
 }
 
-struct near { int px, py, best; struct b_pos pos; int found; };
+struct near { int px, py; long long best; struct b_pos pos; int found; };
 static int near_cb(const struct b_box *t, int ax, int ay, void *ud)
 {
     struct near *n = ud;
     int dy = n->py < ay ? ay - n->py : n->py >= ay + t->h ? n->py - (ay + t->h - 1) : 0;
     int dx = n->px < ax ? ax - n->px : n->px >= ax + t->w ? n->px - (ax + t->w - 1) : 0;
-    int d = dy * 4096 + dx;                                     /* rows dominate */
+    long long d = (long long)dy * 4096 + dx;                    /* rows dominate */
     if (!n->found || d < n->best) { n->best = d; n->found = 1; n->pos.box = t; n->pos.off = offset_at(t, n->px - ax); }
     return 0;
 }
