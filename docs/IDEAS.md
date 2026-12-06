@@ -140,8 +140,9 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** USB audio Feature Unit volume/mute (ntos-e1). **done** the master volume drives devices with a hardware volume
   control (`hw_volume`). **done** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1, in review). **idea** `play rec` saves a WAV file; a dropped-frame counter on capture status. **done** HDA capture (hda-duplex; ntos-e1, in review). **idea** AC'97 and virtio-snd capture; mic gain and mute. **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
-- **done** NVMe completion interrupts (polling fallback). **idea** NVMe: more namespaces, 4K-native, several queues and
-  requests in flight. **idea** a request queue in blk.c so a device can have several requests outstanding.
+- **done** NVMe completion interrupts (polling fallback); NVMe 4K logical blocks for data disks (ntos-51). **idea** boot
+  from a 4K NVMe; NVMe: more namespaces, several queues and requests in flight. **no (for now)** virtio-blk/NVMe TRIM:
+  needs a blk discard op plus run merging in free_chain, small gain on these volume sizes (idea: blk.discard for runs >= 8). **idea** a request queue in blk.c so a device can have several requests outstanding.
 - **done** CD Joliet names (UCS-2 to UTF-8; Rock Ridge preferred when both); El Torito boot catalogue read and logged
   (information only); multi-extent files, contiguous or scattered (up to 8 extents after merging; ntos-51).
   **done** CD media change on IDE, AHCI and USB CD drives (a disc put in mounts at /cdrom and the desktop says
@@ -153,7 +154,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   stick boots on BIOS and UEFI) and settings on a USB stick with NTOSCFG.TXT when booted from CD; Settings > Storage says
   where they go (ntos-51, ntos-f1). **done** "Use USB stick for settings" in Settings > Storage and the shell `usestick MOUNT`
   (SYS_MEDIA_STORE); changes made before the stick took over are kept in /config/ram-backup (ntos-51, ntos-f1).
-  **idea** several backup generations or "restore from backup" in Settings. **idea** GPT hybrid. **done** PANIC.LOG always contiguous (fat_reserve_contig skips FAT12 straddlers; ntos-51).
+  **idea** several backup generations or "restore from backup" in Settings. **idea** GPT hybrid. **done** PANIC.LOG always contiguous, created in one step under the volume lock (fat_create_contig; ntos-51). **idea** fat_create_contig for other sector-addressed files.
   **idea** reserve + first allocation under one lock (a boot-time save cannot take the run). **idea** boot from a USB CD drive; audio/blank
   discs in the media table. **done** Eject for a CD in Files and the shell `eject MOUNT` command
   (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
