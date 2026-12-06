@@ -25,6 +25,12 @@ size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost)
     return n;
 }
 
+/* the loader's own log (bootinfo.bootlog_*) goes in front of the kernel's first line; not printed again (the loader already did) */
+void klog_prepend(const char *s, size_t n)
+{
+    for (size_t i = 0; i < n && klog_total < KLOG_SIZE; i++) { klog[klog_total % KLOG_SIZE] = s[i]; klog_total++; }
+}
+
 /* SYS_KLOG_READ: bytes ever written to the log (klog_read takes an absolute position and clamps it to what the ring still holds) */
 uint64_t klog_total_bytes(void) { return klog_total; }
 

@@ -53,6 +53,7 @@ NTOS_NORETURN void boot_jump(uint64_t cr3, uint64_t entry, struct ntos_bootinfo 
 /* ---- tiny debug output on COM1 (loaders only; the kernel reinitialises it) */
 void dbg_init(void);
 void dbg_puts(const char *s);
+uint32_t dbg_log_copy(void *dst, uint32_t cap);   /* what dbg_* printed so far (LF line ends), up to cap bytes -> bytes copied */
 void dbg_hex(uint64_t v);
 
 #endif

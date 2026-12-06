@@ -46,6 +46,7 @@ void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void serial_init(void);
 void serial_putc(char c);
 size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost);   /* the kernel log ring: bytes from absolute position *pos (clamped to what is kept) */
+void klog_prepend(const char *s, size_t n);                           /* the loader's log, before the first kernel line */
 uint64_t klog_total_bytes(void);                                      /* bytes ever written to the log */
 void serial_write_raw(const char *s);          /* no locking: panic path */
 NTOS_NORETURN void panic(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

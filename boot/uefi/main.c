@@ -245,10 +245,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
     struct ntos_bootinfo *bi = alloc_pages(1, EfiLoaderData, 0xFFFFFFFFull, 0);
     struct ntos_mem_region *mm = alloc_pages(MMAP_PAGES, EfiLoaderData, 0xFFFFFFFFull, 0);
+    void *blog = alloc_pages(1, EfiLoaderData, 0xFFFFFFFFull, 0);                        /* the loader's own log for the kernel */
     void *ptpool = alloc_pages(PT_PAGES, EfiLoaderData, 0xFFFFFFFFull, 0);
     void *stack = alloc_pages(STACK_PAGES, EfiLoaderData, 0xFFFFFFFFull, 0);
     EFI_MEMORY_DESCRIPTOR *emap = alloc_pages(EFIMAP_PAGES, EfiLoaderData, 0xFFFFFFFFull, 0);
-    if (!bi || !mm || !ptpool || !stack || !emap) { say(u"NTOS: out of memory\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR; }
+    if (!bi || !mm || !blog || !ptpool || !stack || !emap) { say(u"NTOS: out of memory\r\n"); BS->Stall(3000000); return EFI_LOAD_ERROR; }
     memset(bi, 0, sizeof *bi);
 
     setup_gop(&bi->fb, cmd);
@@ -276,6 +277,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bm_add(kphys, k.span, NTOS_MEM_KERNEL);
     bm_add((uint64_t)(uintptr_t)bi, 4096, NTOS_MEM_BOOTDATA);
     bm_add((uint64_t)(uintptr_t)mm, MMAP_PAGES * 4096ull, NTOS_MEM_BOOTDATA);
+    bm_add((uint64_t)(uintptr_t)blog, 4096, NTOS_MEM_BOOTDATA);
     if (rdsize) bm_add((uint64_t)(uintptr_t)rd, NTOS_ALIGN_UP(rdsize, 4096), NTOS_MEM_BOOTDATA);
     if (cmd && cmdsize) bm_add((uint64_t)(uintptr_t)cmd, 4096, NTOS_MEM_BOOTDATA);
     uint64_t fb_lo = 0, fb_hi = 0;
@@ -308,5 +310,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         dbg_puts("page table pool exhausted\n"); for (;;) __asm__ volatile("hlt");
     }
     dbg_puts("NTOS UEFI: jumping to kernel\n");
+    bi->bootlog_len = dbg_log_copy(blog, NTOS_BOOTLOG_MAX);
+    bi->bootlog_addr = (uint64_t)(uintptr_t)blog;
     boot_jump((uint64_t)(uintptr_t)pc.pml4, k.entry, bi, (uint64_t)(uintptr_t)stack + STACK_PAGES * 4096ull);
 }
