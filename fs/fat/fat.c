@@ -963,18 +963,25 @@ int fat_create(struct fat_vol *v, uint32_t dir, const char *name, int is_dir, st
 int fat_create_contig(struct fat_vol *v, uint32_t dir, const char *name, uint32_t bytes, struct fat_ref *out)
 {
     if (v->ro) return FAT_ERO;
-    uint32_t csz = v->spc * 512u, want = (bytes + csz - 1) / csz, first = 0;
+    uint32_t csz = v->spc * 512u, want = (bytes + csz - 1) / csz, first = 0, done = 0;
     if (!want) return FAT_EINVAL;
+    struct nm_scan sc = { name, 0 };
+    int r = fat_list(v, dir, nm_scan_cb, &sc);                       /* an existing name is refused before anything is allocated (put_entry checks again) */
+    if (r < 0) return r;
+    if (sc.clash) return FAT_EEXIST;
     wr_begin(v);
-    int r = find_run(v, want, &first);
-    for (uint32_t i = 0; !r && i < want; i++) {
-        if ((r = fat_put(v, first + i, i + 1 == want ? eoc(v) : first + i + 1))) break;
+    r = find_run(v, want, &first);
+    while (!r && done < want) {                                      /* done = clusters taken (entry written, counted); each is the end of the chain so far */
+        uint32_t c = first + done;
+        if ((r = fat_put(v, c, eoc(v)))) break;
+        if (done && (r = fat_put(v, c - 1, c))) { fat_put(v, c, 0); break; }
+        done++;
         if (v->free_clusters != 0xFFFFFFFFu && v->free_clusters) v->free_clusters--;
-        if ((r = zero_cluster(v, first + i))) { fat_put(v, first + i, eoc(v)); break; }
+        r = zero_cluster(v, c);
     }
     if (!r) r = put_entry(v, dir, name, 0x20, first, bytes, out);
     if (r) {
-        if (first && fat_raw(v, first) != 0) free_chain(v, first);
+        if (done) free_chain(v, first);                              /* exactly the clusters taken: the last one still ends the chain */
         commit(v);
         return r;
     }

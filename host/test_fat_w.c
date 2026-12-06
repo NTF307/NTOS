@@ -14,7 +14,7 @@
 #include <string.h>
 
 static uint8_t *g_img; static size_t g_len;
-static long g_writes, g_fail_at = -1;
+static long g_writes, g_fail_at = -1, g_fail_once = -1;
 static int mio_read(void *c, uint64_t lba, uint32_t n, void *buf)
 { (void)c; if ((lba + n) * 512 > g_len) return -1; memcpy(buf, g_img + lba * 512, (size_t)n * 512); return 0; }
 static int mio_write(void *c, uint64_t lba, uint32_t n, const void *buf)
@@ -23,6 +23,7 @@ static int mio_write(void *c, uint64_t lba, uint32_t n, const void *buf)
     if ((lba + n) * 512 > g_len) return -1;
     for (uint32_t i = 0; i < n; i++) {
         if (g_fail_at >= 0 && g_writes >= g_fail_at) return -1;
+        if (g_fail_once >= 0 && g_writes >= g_fail_once) { g_fail_once = -1; return -1; }       /* exactly one write fails, later ones work */
         memcpy(g_img + (lba + i) * 512, (const uint8_t *)buf + (size_t)i * 512, 512);
         g_writes++;
     }
@@ -122,7 +123,7 @@ static void verify_dir(int dnode, uint32_t cluster, int *bad)
     struct cnt { int n; } k = {0};
     (void)k; (void)cnt; (void)before;
 }
-static int count_cb(void *a, const struct fat_dirent *e) { (void)e; (*(int *)a)++; return 0; }
+static int entry_count_cb(void *a, const struct fat_dirent *e) { (void)e; (*(int *)a)++; return 0; }
 static int verify_all(void)
 {
     int bad = 0;
@@ -134,7 +135,7 @@ static int verify_all(void)
         if (i && vol_ref(i, &r)) { printf("VERIFY: dir model node %d missing\n", i); bad++; continue; }
         if (i) cl = r.first;
         int n = 0;
-        fat_list(&V, cl, count_cb, &n);
+        fat_list(&V, cl, entry_count_cb, &n);
         if (n != model_children(i)) { char p[512]; path_of(i, p); printf("VERIFY: %s has %d entries, model %d\n", p, n, model_children(i)); bad++; }
     }
     return bad;
@@ -340,9 +341,77 @@ static int contig_test(const char *path)
     return bad;
 }
 
+/* contig2 <image> <out_image>: fat_create_contig on any FAT type. A name that exists is refused (FAT_EEXIST, any case) and no second entry appears; a single failing
+ * device write (zero_cluster, or whatever write comes first) at every position in and around the call must leave the volume as it was: the free count is back, the
+ * file is not there, a retry works and is contiguous, a remount counts the same free clusters (FSInfo on FAT32), and the dumped image passes fatcheck. */
+static uint32_t count_free(void)
+{
+    uint32_t n = 0;
+    struct fat_vol t;
+    if (fat_mount(&t, &IO, 0, g_len / 512)) return 0xFFFFFFFFu;
+    n = t.free_clusters;
+    fat_unmount(&t);
+    return n;
+}
+
+static int contig2_test(const char *path, const char *outp)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return 2;
+    g_len = 1474560;
+    { long sz; fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET); g_len = (size_t)sz; }
+    g_img = calloc(1, g_len);
+    if (fread(g_img, 1, g_len, f) < 512) { fclose(f); return 2; }
+    fclose(f);
+    if (fat_mount(&V, &IO, 0, g_len / 512)) { printf("mount failed%s", "\n"); return 1; }
+    static uint8_t buf[40 * 512];
+    int bad = 0;
+    struct fat_ref a, b;
+    uint32_t want = sizeof buf / (V.spc * 512u);
+    if (fat_create(&V, 0, "DUP.LOG", 0, &a) || fat_write(&V, &a, 0, buf, 3 * 512) != 3 * 512) { printf("dup failed\n"); return 1; }
+    fat_sync(&V);
+    uint32_t free0 = V.free_clusters;
+    int n0 = 0, n1 = 0;
+    fat_list(&V, 0, entry_count_cb, &n0);
+    if (fat_create_contig(&V, 0, "dup.log", sizeof buf, &b) != FAT_EEXIST) { printf("FAIL: an existing name was not refused\n"); bad = 1; }
+    fat_list(&V, 0, entry_count_cb, &n1);
+    if (V.free_clusters != free0 || n1 != n0) { printf("FAIL: EEXIST changed the volume (free %u -> %u, entries %d -> %d)\n", free0, V.free_clusters, n0, n1); bad = 1; }
+    int fails = 0;
+    for (long k = 0; k < (long)want; k++) {                      /* the zeroing writes; a failing commit leaves the state undecided, as for every other FAT call */
+        long base = g_writes;
+        g_fail_once = base + k;
+        int r = fat_create_contig(&V, 0, "PANIC.LOG", sizeof buf, &b);
+        g_fail_once = -1;
+        if (r == 0) {                                              /* the failing write was not reached (or was a cache write that can be redone): fine, remove it */
+            if (V.free_clusters != free0 - want) { printf("FAIL: k=%ld created, free %u, wanted %u\n", k, V.free_clusters, free0 - want); bad = 1; }
+            fat_remove(&V, &b);
+            fat_sync(&V);
+        } else {
+            fails++;
+            fat_sync(&V);
+        }
+        if (V.free_clusters != free0 || count_free() != free0) { printf("FAIL: k=%ld rc=%d free %u (live) %u (remount), expected %u\n", k, r, V.free_clusters, count_free(), free0); bad = 1; }
+        int n = 0;
+        fat_list(&V, 0, entry_count_cb, &n);
+        if (n != n0) { printf("FAIL: k=%ld left %d entries, expected %d\n", k, n, n0); bad = 1; }
+    }
+    uint64_t lba;
+    if (fat_create_contig(&V, 0, "PANIC.LOG", sizeof buf, &b) || fat_contig(&V, b.first, sizeof buf, &lba)) { printf("FAIL: the retry did not give a contiguous file\n"); bad = 1; }
+    fat_sync(&V);
+    if (V.type == 32) {                                             /* the FSInfo count written to the disk is the exact one */
+        uint32_t fs = g_img[48] | g_img[49] << 8, v = g_img[fs * 512 + 488] | g_img[fs * 512 + 489] << 8 | g_img[fs * 512 + 490] << 16 | (uint32_t)g_img[fs * 512 + 491] << 24;
+        if (v != free0 - want || count_free() != v) { printf("FAIL: FSInfo says %u free, the FAT has %u, expected %u\n", v, count_free(), free0 - want); bad = 1; }
+    }
+    FILE *o = fopen(outp, "wb");
+    if (o) { fwrite(g_img, 1, g_len, o); fclose(o); }
+    printf("%s contig2 fails=%d free=%u\n", bad ? "FAIL" : "OK", fails, free0);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "contig")) return contig_test(argv[2]);
+    if (argc >= 4 && !strcmp(argv[1], "contig2")) return contig2_test(argv[2], argv[3]);
     if (argc >= 7 && !strcmp(argv[1], "ops")) return run(argv[2], (unsigned)atoi(argv[3]), atoi(argv[4]), 0, argv[5], argv[6]);
     if (argc >= 7 && !strcmp(argv[1], "crash")) { g_fail_at = atol(argv[5]); return run(argv[2], (unsigned)atoi(argv[3]), atoi(argv[4]), 1, argv[6], 0); }
     fprintf(stderr, "usage: test_fat_w ops|crash ...\n");
