@@ -77,6 +77,7 @@ void media_inserted(struct blkdev *b);       /* a removable blk was registered: 
 void media_start(void);                     /* VFS + boot volume are up: pick up sticks found during enumeration */
 void media_removed(struct blkdev *b);        /* it is going away (pulled / unplugged): unmount, tell the shell */
 int  media_list(struct ntos_media_info *out, int max);
+int  diskfs_cd_is_boot(struct blkdev *cd);   /* the boot volume is the El Torito image of this disc */
 int  media_eject_dev(struct blkdev *b);    /* the drive's eject button: unmount and open the tray; 0 = done, <0 = refused (files open) */
 int  media_eject(const char *mount, uint32_t flags);   /* flags: NTOS_MEDIA_EJECT_CANCEL */
 void diskfs_bootback_start(void);           /* disktest=bootback */
