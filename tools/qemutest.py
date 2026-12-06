@@ -871,6 +871,9 @@ class MockWeb:
                     col = b"255,0,0" if h.path == "/tabs1.html" else b"0,0,255"
                     h.reply(b"<html><head><title>" + h.path[1:5].encode() + h.path[5:6].encode() + b"</title></head><body style=\"margin:0\"><div style=\"width:120px;height:60px;background:rgb(" + col + b")\"></div></body></html>")
                     return
+                if h.path == "/ctx.html":                       # one link for the right-click menu
+                    h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p></body></html>")
+                    return
                 if h.path == "/sel.html":                       # one word that is an address: double-click, copy, paste it into the address bar
                     h.reply(b"<html><body><p>http://10.0.2.2:" + str(mock.port).encode() + b"/tabs2.html</p></body></html>")
                     return
@@ -1403,7 +1406,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3511,6 +3514,115 @@ def main():
                 finally:
                     tls_state["stop"] = True
                     srv.close()
+
+        if want("browserctx"):                          # right-click on a link: "Copy link address" (pasted into the address bar), "Open link in new tab"
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserctx.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/ctx.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"browserctx-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserctx-{kind}.log"
+                    hits0 = mock.hits.count("/tabs2.html")
+
+                    def count(pat):
+                        return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                    def wait(pat, n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end and count(pat) < n: time.sleep(0.25)
+                        time.sleep(1.0)
+
+                    def rclick(m, x, y):
+                        m.move_abs(x, y)
+                        time.sleep(0.4)
+                        for down in (True, False):
+                            m.qmp("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "right"}}]})
+                            time.sleep(0.2)
+                        time.sleep(0.3)
+
+                    def drive(m, shot=shot, state=state):
+                        wait("NTOS: browser page ready", 1)
+                        rclick(m, 65, 140)
+                        state["menu1"] = count("NTOS: browser context menu")
+                        m.screendump(shot)
+                        m.move_abs(85, 140 + 92)                      # Copy link address
+                        time.sleep(0.4)
+                        m.click()
+                        time.sleep(0.5)
+                        m.cmd("sendkey ctrl-l", 0.4)
+                        m.cmd("sendkey ctrl-v", 0.4)
+                        m.cmd("sendkey ret", 0.5)
+                        wait("NTOS: browser page ready", 2)
+                        m.cmd("sendkey alt-left", 0.5)
+                        wait("NTOS: browser page ready", 3)
+                        rclick(m, 65, 140)
+                        m.move_abs(85, 140 + 66)                      # Open link in new tab
+                        time.sleep(0.4)
+                        m.click()
+                        wait("NTOS: browser page ready", 4)
+                        m.screendump(shot.with_name(shot.stem + "-tab.ppm"))
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserctx-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        got = mock.hits.count("/tabs2.html") - hits0
+                        if state.get("menu1", 0) < 1: ok, info = False, "a right-click on the link did not open the menu"
+                        elif got < 2: ok, info = False, "Copy link address (pasted) and Open link in new tab should each fetch /tabs2.html: saw %d" % got
+                        elif "NTOS: browser tab new" not in text: ok, info = False, "Open link in new tab did not open a tab"
+                        else: ok, info = True, "right-click opened the menu; Copy link address then paste opened /tabs2.html, Open link in new tab opened it in a new tab"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser context menu {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserhistclear"):                    # Ctrl+H, Clear history: the file is empty afterwards and the FAT is clean
+            mock = MockWeb()
+            try:
+                hist = (f"http://10.0.2.2:{mock.port}/tabs2.html\tZebra page\nhttp://10.0.2.2:{mock.port}/ctx.html\tCtx page\n").encode()
+                bimg = Path(tmp) / "ntos-browserhistclear.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg, {"CONFIG/history.txt": hist})
+                kind = "bios-floppy"
+                state = {"done": False}
+                logp = Path(tmp) / f"browserhistclear-{kind}.log"
+
+                def drive(m, state=state):
+                    end = time.time() + 45
+                    while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                    time.sleep(1.0)
+                    m.cmd("sendkey ctrl-h", 1.0)
+                    m.move_abs(780, 131)                                # the Clear history button
+                    time.sleep(0.4)
+                    m.click()
+                    end = time.time() + 20
+                    while time.time() < end and "NTOS: browser history cleared" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                    time.sleep(6)                                       # let the floppy write land
+                    state["done"] = True
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserhistclear-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    import fatcheck
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                finally:
+                    SNAPSHOT = "on"
+                names = {k: len(v) for k, v in tree.items() if v is not None} if state["done"] else {}
+                hf = [k for k in names if k.lower().endswith("history.txt")]
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    if "NTOS: browser history cleared" not in text: ok, info = False, "Clear history was not pressed (no log line)"
+                    elif errs: ok, info = False, "fatcheck: %r" % errs[:3]
+                    elif hf and names[hf[0]] != 0: ok, info = False, "history.txt still has %d bytes after Clear" % names[hf[0]]
+                    else: ok, info = True, "Clear history emptied /config/history.txt (%s) and the FAT is clean" % ("removed" if not hf else "0 bytes")
+                if ok and ("FAIL" in text or "PANIC" in text):
+                    ok, info = False, "error line in serial output"
+                report(f"browser history clear {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
 
         if want("browserhist"):                         # history: suggestions from the saved list, a pick opens it; history=0 reads and keeps nothing
             mock = MockWeb()
