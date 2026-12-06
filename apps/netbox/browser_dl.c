@@ -13,6 +13,8 @@
 #define DL_ROW 42
 #define DL_W 580
 #define DL_BTN_W 58
+#define DL_HDR 34
+#define DL_HB_W 118
 enum { DS_RUNNING, DS_DONE, DS_FAILED };
 
 struct dlrec { char url[URL_MAX], path[96], name[48], msg[96]; unsigned long size; int state; };
@@ -112,10 +114,35 @@ int dl_open(struct app *a) { struct dlp *p = get(a, 0); return p && p->open; }
 static struct ntos_rect panel(struct app *a, const struct dlp *p)
 {
     int w = DL_W < a->content.w - 2 * PAD ? DL_W : a->content.w - 2 * PAD, rows = p->n ? p->n : 1;
-    return ntos_rect_make(a->content.w - PAD - w, TB_H - 2, w, 26 + rows * DL_ROW + 2);
+    return ntos_rect_make(a->content.w - PAD - w, TB_H - 2, w, DL_HDR + rows * DL_ROW + 2);
 }
-static struct ntos_rect row_rect(const struct ntos_rect *pr, int i) { return ntos_rect_make(pr->x + 1, pr->y + 26 + i * DL_ROW, pr->w - 2, DL_ROW); }
+static struct ntos_rect row_rect(const struct ntos_rect *pr, int i) { return ntos_rect_make(pr->x + 1, pr->y + DL_HDR + i * DL_ROW, pr->w - 2, DL_ROW); }
 static struct ntos_rect btn_rect(const struct ntos_rect *rr, int k) { return ntos_rect_make(rr->x + rr->w - 8 - (k + 1) * DL_BTN_W - k * 6, rr->y + (rr->h - 28) / 2, DL_BTN_W, 28); }
+
+static struct ntos_rect hb_rect(const struct ntos_rect *pr, int k) { return ntos_rect_make(pr->x + pr->w - 8 - (k + 1) * DL_HB_W - k * 6, pr->y + 3, DL_HB_W, 28); }
+
+/* drop the finished and failed records (a running one stays) */
+static void clear_finished(struct app *a, struct dlp *p)
+{
+    int w = 0;
+    for (int i = 0; i < p->n; i++) if (p->r[i].state == DS_RUNNING) p->r[w++] = p->r[i];
+    p->n = w;
+    p->sel = 0;
+    br_log("NTOS: browser downloads cleared");
+    app_invalidate(a);
+}
+
+/* delete the .part files nothing can resume (no .part.url) */
+static void clean_orphans(struct app *a)
+{
+    char m[96];
+    int n = br_backend->clean_parts ? br_backend->clean_parts(br_backend->ctx) : 0;
+    if (n < 0) { br_say(a, "A download is running; try again when it is done"); return; }
+    snprintf(m, sizeof m, "NTOS: browser downloads orphans %d", n);
+    br_log(m);
+    snprintf(m, sizeof m, n ? "Deleted %d leftover partial download(s)" : "No leftover partial downloads", n);
+    br_say(a, m);
+}
 
 static void fmt_size(char *out, size_t cap, unsigned long n)
 {
@@ -134,8 +161,10 @@ void dl_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
     ntos_fill_rect(gc, &pr, th->menu_bg);
     ntos_rect_outline(gc, &pr, th->menu_border);
     ntos_font_draw(gc, fui, pr.x + 10, pr.y + 5, "Downloads", -1, th->text);
-    ntos_font_draw(gc, fsm, pr.x + pr.w - 80, pr.y + 8, "Ctrl+J closes", -1, th->text_dim);
-    if (!p->n) { ntos_font_draw(gc, fui, pr.x + 10, pr.y + 26 + 10, "Nothing downloaded in this session.", -1, th->text_dim); return; }
+    { struct ntos_rect c = hb_rect(&pr, 1), d = hb_rect(&pr, 0);
+      app_button(a, gc, th, &c, "Clear finished", 0);
+      app_button(a, gc, th, &d, "Delete orphans", 0); }
+    if (!p->n) { ntos_font_draw(gc, fui, pr.x + 10, pr.y + DL_HDR + 10, "Nothing downloaded in this session.", -1, th->text_dim); return; }
     for (int i = 0; i < p->n; i++) {
         const struct dlrec *r = &p->r[p->n - 1 - i];
         struct ntos_rect rr = row_rect(&pr, i);
@@ -204,6 +233,9 @@ int dl_mouse(struct app *a, const struct ntos_event *e)
     if (e->type != NTOS_EV_MOUSE_DOWN) return 0;
     if (!in) { p->open = 0; app_invalidate(a); return 0; }
     if (e->button != NTOS_BTN_LEFT) return 1;
+    { struct ntos_rect c = hb_rect(&pr, 1), d = hb_rect(&pr, 0);
+      if (ntos_rect_contains(&c, e->x, e->y)) { clear_finished(a, p); return 1; }
+      if (ntos_rect_contains(&d, e->x, e->y)) { clean_orphans(a); return 1; } }
     for (int i = 0; i < p->n; i++) {
         struct ntos_rect rr = row_rect(&pr, i);
         if (!ntos_rect_contains(&rr, e->x, e->y)) continue;
@@ -231,5 +263,9 @@ int dl_key(struct app *a, const struct ntos_event *e)
     if (e->key == KEY_DOWN) { if (p->sel < p->n - 1) p->sel++; app_invalidate(a); return 1; }
     if (e->key == KEY_UP) { if (p->sel > 0) p->sel--; app_invalidate(a); return 1; }
     if (e->key == KEY_ENTER) { primary(a, p, p->sel); app_invalidate(a); return 1; }
+    if (!(e->mods & (NTOS_MOD_CTRL | NTOS_MOD_ALT))) {
+        if (e->codepoint == 'c' || e->codepoint == 'C') { clear_finished(a, p); return 1; }
+        if (e->codepoint == 'd' || e->codepoint == 'D') { clean_orphans(a); return 1; }
+    }
     return 0;
 }

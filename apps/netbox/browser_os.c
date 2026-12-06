@@ -598,6 +598,32 @@ static void be_toggle(void *ctx, uint32_t node, int w, int h)
     post(&j);
 }
 
+static int be_clean_parts(void *ctx)
+{
+    (void)ctx;
+    if (dl_active) return -1;
+    struct ntos_stat st;
+    int dfd = sys_open("/disk", NTOS_O_READ), gone = 0;
+    if (dfd < 0) return 0;
+    static char names[16][64];                                          /* collect first: do not unlink while reading the directory */
+    int nn = 0, k;
+    struct ntos_dirent de[8];
+    while ((k = sys_readdir(dfd, de, 8)) > 0)
+        for (int i = 0; i < k; i++) {
+            size_t nl = strlen(de[i].name);
+            if (nl >= 6 && !strcmp(de[i].name + nl - 5, ".part") && nl < sizeof names[0] - 5 && nn < 16) snprintf(names[nn++], sizeof names[0], "%s", de[i].name);
+        }
+    sys_close(dfd);
+    for (int i = 0; i < nn; i++) {
+        char p[96];
+        snprintf(p, sizeof p, "/disk/%s.url", names[i]);
+        if (sys_stat(p, &st) == 0) continue;                           /* resumable */
+        snprintf(p, sizeof p, "/disk/%s", names[i]);
+        if (sys_unlink(p) == 0) gone++;
+    }
+    return gone;
+}
+
 static int be_dl_progress(void *ctx, unsigned long *got, unsigned long *total)
 {
     (void)ctx;
@@ -689,7 +715,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event, be_clean_parts };
 
 int browser_main(int argc, char **argv)
 {

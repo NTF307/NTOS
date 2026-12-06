@@ -1379,7 +1379,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2782,6 +2782,59 @@ def main():
                     if not ok: info = f"stage {state['stage']}, files {sorted(k for k in names if 'slow' in k or k.endswith('x'))}, fatcheck {errs[:2]}"
                     if ok and not any(re.match(r"bytes=4096-$", r[1]) for r in mock.ranges): ok, info = False, "expected Range bytes=4096-, saw %r" % mock.ranges
                     report(f"browser download untrusted .part.url {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdlclean"):                      # Downloads panel: Clear finished (C) empties the list, Delete orphans (D) removes .part files without a .part.url
+            mock = MockWeb()
+            try:
+                import fatcheck
+                for kind in ("bios-hdd",):
+                    bimg = Path(tmp) / f"ntos-browserdlclean-{kind}.img"
+                    url = f"http://10.0.2.2:{mock.port}/note.txt"
+                    meta = ("http://10.0.2.2:1/keep.bin" + chr(10) + "x" + chr(10) + chr(10)).encode()
+                    with_cmdline(IMG, f"browsertest={url}", bimg, extra_files={"orph.bin.part": bytes(700), "keep.bin.part": bytes(700), "keep.bin.part.url": meta})
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browserdlclean-{kind}.log"
+
+                    def waitlog(pat, secs=40):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if re.search("^" + re.escape(pat), logp.read_text(errors="replace"), re.M): return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, state=state):
+                        if waitlog("NTOS: browser error"):
+                            time.sleep(0.5)
+                            m.cmd("sendkey ctrl-s", 0.5)
+                            if waitlog("NTOS: browser download Saved /disk/note.txt (31 bytes)", 60):
+                                m.cmd("sendkey ctrl-j", 0.6)
+                                if waitlog("NTOS: browser downloads panel 1"):
+                                    state["stage"] = 1
+                                    m.cmd("sendkey c", 0.6)
+                                    if waitlog("NTOS: browser downloads cleared"):
+                                        state["stage"] = 2
+                                        m.cmd("sendkey d", 0.6)
+                                        if waitlog("NTOS: browser downloads orphans 1", 30):
+                                            state["stage"] = 3
+                                            time.sleep(4)
+                                            m.cmd("sendkey esc", 0.4)
+                                            m.cmd("sendkey ctrl-j", 0.6)
+                                            if waitlog("NTOS: browser downloads panel 0"): state["stage"] = 4
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        text, err = boot(kind, bimg, 2, a.timeout or 200, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserdlclean-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    finally:
+                        SNAPSHOT = "on"
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                    names = {k.lower() for k, v in tree.items() if v is not None}
+                    ok = state["stage"] == 4 and "orph.bin.part" not in names and {"keep.bin.part", "keep.bin.part.url", "note.txt"} <= names and not errs
+                    info = "Clear finished emptied the list (panel 0 after), Delete orphans removed orph.bin.part and kept keep.bin.part + .url; fatcheck clean"
+                    if not ok: info = f"stage {state['stage']}, files {sorted(n for n in names if '.' in n and 'part' in n or n == 'note.txt')}, fatcheck {errs[:2]}"
+                    report(f"browser downloads clear + orphans {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
