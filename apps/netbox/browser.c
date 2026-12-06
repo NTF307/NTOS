@@ -333,6 +333,7 @@ static void take_event(struct app *a, struct br_event *ev)
     if (ev->kind == BRE_DOWNLOAD) {
         snprintf(b->status, sizeof b->status, "%s", ev->err);
         b->dl_failed = ev->err[0] != 'S' && b->dl_url[0];
+        dl_finished(a, ev->err);
         {
             char m[200];
             snprintf(m, sizeof m, "NTOS: browser download %s", ev->err[0] == 'S' ? "saved" : ev->err);
@@ -524,17 +525,29 @@ static void save_download(struct app *a)
     snprintf(b->dl_url, sizeof b->dl_url, "%s", b->want);
     b->dl_failed = 0;
     br_backend->download(br_backend->ctx, b->dl_url);
+    dl_started(a, b->dl_url);
     br_say(a, "Saving to /disk...");
+}
+
+void br_retry_url(struct app *a, const char *url)
+{
+    struct br *b = B(a);
+    if (!url[0] || !br_backend->download) return;
+    snprintf(b->dl_url, sizeof b->dl_url, "%s", url);
+    b->dl_failed = 0;
+    br_backend->download(br_backend->ctx, b->dl_url);
+    dl_started(a, b->dl_url);
+    br_say(a, "Resuming the download...");
 }
 
 /* the status line's Retry: the same address again (the worker resumes the half file when the server allows it) */
 static void retry_download(struct app *a)
 {
     struct br *b = B(a);
-    if (!b->dl_url[0] || !br_backend->download) return;
-    b->dl_failed = 0;
-    br_backend->download(br_backend->ctx, b->dl_url);
-    br_say(a, "Resuming the download...");
+    if (!b->dl_url[0]) return;
+    char url[URL_MAX];
+    snprintf(url, sizeof url, "%s", b->dl_url);
+    br_retry_url(a, url);
 }
 
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
@@ -647,6 +660,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, stw, th->text_dim);
     ntos_gc_restore_clip(gc, sold);
     bm_paint(a, gc, th);
+    dl_paint(a, gc, th);
 }
 
 /* ---- events ------------------------------------------------------------------------------------------------------ */
@@ -821,6 +835,7 @@ static int event(struct app *a, const struct ntos_event *e)
         struct textedit *t = b->focus == F_ADDR ? &b->addr : &b->find;
         if (t->drag) { te_event(t, e, a->now); app_invalidate(a); return 1; }
     }
+    if (dl_mouse(a, e)) return 1;
     if (bm_mouse(a, e)) return 1;
     if (e->type == NTOS_EV_MOUSE_DOWN && (e->button == NTOS_BTN_BACK || e->button == NTOS_BTN_FORWARD)) {      /* mouse side buttons */
         go_hist(a, e->button == NTOS_BTN_BACK ? -1 : 1);
@@ -843,9 +858,11 @@ static int event(struct app *a, const struct ntos_event *e)
     int ctrl = (e->mods & NTOS_MOD_CTRL) != 0, alt = (e->mods & NTOS_MOD_ALT) != 0, shift = (e->mods & NTOS_MOD_SHIFT) != 0;
     int ch = (int)e->codepoint;
     /* global shortcuts */
+    if (dl_key(a, e)) return 1;
     if (bm_key(a, e)) return 1;
     if (ctrl && (ch == 's' || ch == 'S' || e->key == 0x16)) { save_download(a); return 1; }                                             /* Ctrl+S */
     if (ctrl && (ch == 'd' || ch == 'D' || e->key == 0x07)) { bm_toggle_page(a); return 1; }                                          /* Ctrl+D */
+    if (ctrl && (ch == 'j' || ch == 'J' || e->key == 0x0D)) { dl_toggle(a); return 1; }                                                                  /* Ctrl+J: downloads */
     if (ctrl && (ch == 'b' || ch == 'B' || e->key == 0x05)) { bm_toggle(a); return 1; }                                                                  /* Ctrl+B */
     if (ctrl && (e->key == 0x0F || ch == 'l' || ch == 'L')) { b->focus = F_ADDR; te_select_all(&b->addr); app_invalidate(a); return 1; }   /* Ctrl+L */
     if (ctrl && (e->key == 0x09 || ch == 'f' || ch == 'F')) { open_find(a); return 1; }                                                      /* Ctrl+F */
@@ -1049,6 +1066,7 @@ static void done(struct app *a)
     drop_page(a);
     bf_free(a);
     bm_free(a);
+    dl_free(a);
     if (b->te_ok) { te_free(&b->addr); te_free(&b->find); }
 }
 

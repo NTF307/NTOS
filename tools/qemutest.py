@@ -928,6 +928,14 @@ class MockWeb:
                     h.end_headers()
                     h.wfile.write(body)
                     return
+                if h.path == "/note.txt":                       # a text file served as octet-stream: saved, then opened from the Downloads panel (editor)
+                    body = b"hello from the downloads panel" + bytes([10])
+                    h.send_response(200)
+                    h.send_header("Content-Type", "application/octet-stream")
+                    h.send_header("Content-Length", str(len(body)))
+                    h.end_headers()
+                    h.wfile.write(body)
+                    return
                 if h.path == "/secret":
                     ok = "login=tok123" in h.headers.get("Cookie", "")
                     h.reply(b"<html><body><h1>" + (b"Secret page for alice" if ok else b"Not logged in") + b"</h1></body></html>")
@@ -1371,7 +1379,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2585,6 +2593,73 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser start page bookmarks {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdlpanel"):                      # Ctrl+J: a saved download is listed and Open launches the editor; a cancelled one is listed and Retry resumes it
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserdlpanel.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/note.txt", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    del mock.ranges[:]
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browserdlpanel-{kind}.log"
+
+                    def waitlog(pat, secs=40, n=1):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M)) >= n:
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, state=state):
+                        if waitlog("NTOS: browser error"):
+                            time.sleep(0.5)
+                            m.cmd("sendkey ctrl-s", 0.5)
+                            if waitlog("NTOS: browser download Saved /disk/note.txt (31 bytes)", 40):
+                                state["stage"] = 1
+                                m.cmd("sendkey ctrl-l", 0.4)
+                                m.type(f"http://10.0.2.2:{mock.port}/slow.bin")
+                                m.cmd("sendkey ret", 0.5)
+                                if waitlog("NTOS: browser error", 30, 2):
+                                    time.sleep(0.5)
+                                    m.cmd("sendkey ctrl-s", 0.5)
+                                    if waitlog("NTOS: browser download progress", 30, 2):
+                                        m.cmd("sendkey esc", 0.5)
+                                        if waitlog("NTOS: browser download Not saved: cancelled", 20):
+                                            state["stage"] = 2
+                                            m.cmd("sendkey ctrl-j", 0.6)
+                                            if waitlog("NTOS: browser downloads panel 2"):
+                                                state["stage"] = 3
+                                                m.cmd("sendkey ret", 0.6)                          # the top row is the cancelled one: Retry
+                                                end = time.time() + 30
+                                                while time.time() < end and not any(r[0] == "/slow.bin" for r in mock.ranges): time.sleep(0.25)
+                                                if any(r[0] == "/slow.bin" for r in mock.ranges):
+                                                    time.sleep(1.0)
+                                                    m.cmd("sendkey esc", 0.5)                      # the panel closes first
+                                                    m.cmd("sendkey esc", 0.5)                      # then the download is cancelled
+                                                    if waitlog("NTOS: browser download Not saved: cancelled", 20, 2):
+                                                        state["stage"] = 4
+                                                        m.cmd("sendkey ctrl-j", 0.6)
+                                                        m.cmd("sendkey down", 0.4)                 # the saved note.txt
+                                                        m.cmd("sendkey ret", 0.6)                  # Open
+                                                        if waitlog("NTOS: browser downloads open editor /disk/note.txt", 10):
+                                                            state["stage"] = 5
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 200, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserdlpanel-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok = state["done"] and state["stage"] == 5
+                    rs = [r for r in mock.ranges if r[0] == "/slow.bin"]
+                    info = {0: "the note.txt download did not finish", 1: "the slow.bin download was not cancelled", 2: "Ctrl+J did not open the panel with two rows", 3: "Enter on the cancelled row did not retry the download",
+                            4: "Down + Enter on the saved row did not open the editor"}.get(state["stage"], "")
+                    if ok and not any(re.match(r"bytes=[1-9]\d*-$", r[1]) for r in rs): ok, info = False, "Retry from the panel should resume with a Range request; saw %r" % rs
+                    if ok: info = "Ctrl+J lists the saved and the cancelled download: Retry resumed it with Range, Open launched the editor"
+                    if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                    report(f"browser downloads panel {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
