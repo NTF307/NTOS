@@ -26,10 +26,15 @@ struct btab {
 
 static struct btab *T(struct br *b) { return (struct btab *)b->tabs; }
 
-/* the favicon of the page on screen (its <link rel=icon>, already decoded by the loader), scaled to 16x16 */
+/* the favicon of the page on screen (its <link rel=icon> or the host's /favicon.ico, already decoded by the loader), scaled to 16x16 */
 static int cur_icon(const struct br *b, uint32_t out[256])
 {
     if (!b->pg) return 0;
+    if (__atomic_load_n(&b->pg->has_fav, __ATOMIC_ACQUIRE)) {                              /* the host's /favicon.ico (the page has no <link rel=icon>) */
+        const struct b_pimg *p = &b->pg->fav;
+        for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) out[y * 16 + x] = p->px[(y * p->h / 16) * p->w + x * p->w / 16];
+        return p->w > 0 && p->h > 0;
+    }
     int n = __atomic_load_n(&b->pg->nimg, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++) {
         const struct b_pimg *p = &b->pg->imgs[i];

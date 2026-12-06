@@ -29,6 +29,7 @@ void b_page_unref(struct b_page *pg)
         if (pg->imgs[i].px) m->free(m->ctx, pg->imgs[i].px);
         if (pg->imgs[i].sdoc) b_doc_free(pg->imgs[i].sdoc);
     }
+    if (pg->has_fav && pg->fav.px) m->free(m->ctx, pg->fav.px);
     for (int i = 0; i < B_MAX_SHEETS; i++) if (pg->sheets[i]) m->free(m->ctx, pg->sheets[i]);
     if (pg->doc) b_doc_free(pg->doc);
     m->free(m->ctx, pg);
@@ -483,6 +484,27 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
     return rc;
 }
 
+/* A page without <link rel=icon>: ask its host for /favicon.ico (64 KB at most, like a linked icon). Once per host per session when the host has none
+ * (ld->fav remembers the misses); a host that has one is asked again by each page, as a linked icon would be. Not for file: pages. */
+static void fav_fallback(struct b_load *ld, struct b_page *pg)
+{
+    char o[B_URL_MAX], u[B_URL_MAX];
+    if (!ld->fav || !b_url_is_http(pg->url) || origin_of(pg->url, o, sizeof o) || strlen(o) + 13 >= sizeof u) return;
+    uint32_t h = fnv(o);
+    for (int i = 0; i < ld->fav->n; i++) if (ld->fav->miss[i] == h) return;
+    if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) return;
+    snprintf(u, sizeof u, "%s/favicon.ico", o);
+    struct b_pimg pi;
+    memset(&pi, 0, sizeof pi);
+    pi.uh = fnv(u);
+    if (load_image(ld, pg, u, &pi, 65536) == 0 && pi.px && !pi.sdoc) { pg->fav = pi; __atomic_store_n(&pg->has_fav, 1, __ATOMIC_RELEASE); return; }
+    if (pi.px) ld->mem->free(ld->mem->ctx, pi.px);
+    if (pi.sdoc) b_doc_free(pi.sdoc);
+    if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) return;                 /* cancelled is not a miss */
+    if (ld->fav->n < B_FAV_MAX) ld->fav->miss[ld->fav->n++] = h;
+    else { memmove(ld->fav->miss, ld->fav->miss + 1, sizeof ld->fav->miss[0] * (B_FAV_MAX - 1)); ld->fav->miss[B_FAV_MAX - 1] = h; }
+}
+
 struct b_page *b_page_load(struct b_load *ld, const char *url) { return b_page_load_req(ld, url, 0); }
 
 struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct b_req *rq)
@@ -560,6 +582,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
     for (int i = 0; i < ni; i++) pg->img_tried[pg->ntried++] = imgs[i];
 
     int err;
+    if (ni == 0) fav_fallback(ld, pg);                          /* no images at all: the first layout is the final one, so the icon comes first */
     struct b_layout *L = make_layout(ld, pg, &err);
     if (!L) { strcpy(ld->err, "out of memory"); b_page_unref(pg); return 0; }
     b_page_ref(pg);
@@ -568,6 +591,9 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
 
     uint64_t last = ld->fetch->now_ms ? ld->fetch->now_ms(ld->fetch->ctx) : 0;
     int dirty = 0, final_sent = 0;
+    int has_icon = 0;
+    for (int i = 0; i < ni; i++) if (imgs[i]->tag == B_T_link) has_icon = 1;
+    if (ni > 0 && !has_icon) { fav_fallback(ld, pg); dirty = pg->has_fav; }      /* with images the layouts that follow carry it */
     uint32_t seen[B_MAX_IMG];
     for (int i = 0; i < ni; i++) {
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
