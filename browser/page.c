@@ -152,7 +152,7 @@ static struct b_layout *make_layout(struct b_load *ld, struct b_page *pg, int *e
 int b_page_relayout(struct b_load *ld, struct b_page *pg)
 {
     int err;
-    if (b_style_needs_restyle(&pg->st, ld->viewport_w)) {
+    if (b_style_needs_restyle(&pg->st, ld->viewport_w, ld->viewport_h)) {
         const char *ext[B_MAX_SHEETS];
         size_t extn[B_MAX_SHEETS];
         for (int i = 0; i < B_MAX_SHEETS; i++) { ext[i] = pg->sheets[i]; extn[i] = pg->sheet_len[i]; }

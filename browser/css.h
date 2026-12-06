@@ -12,7 +12,7 @@
     X(none) X(block) X(inline) X(inline_block, "inline-block") X(list_item, "list-item") X(table) X(table_row, "table-row") \
     X(table_cell, "table-cell") X(table_row_group, "table-row-group") X(table_header_group, "table-header-group") \
     X(table_footer_group, "table-footer-group") X(table_caption, "table-caption") X(table_column, "table-column") \
-    X(table_column_group, "table-column-group") X(flex) X(inline_flex, "inline-flex") X(contents) X(grid) X(inline_table, "inline-table") \
+    X(table_column_group, "table-column-group") X(flex) X(inline_flex, "inline-flex") X(contents) X(grid) X(inline_grid, "inline-grid") X(inline_table, "inline-table") \
     X(static_, "static") X(relative) X(absolute) X(fixed) X(sticky) \
     X(left) X(right) X(center) X(justify) X(both) X(top) X(bottom) X(middle) X(baseline) X(sub) X(super) X(text_top, "text-top") X(text_bottom, "text-bottom") \
     X(ellipsis) X(disclosure_closed, "disclosure-closed") X(disclosure_open, "disclosure-open") X(normal) X(nowrap) X(pre) X(pre_wrap, "pre-wrap") X(pre_line, "pre-line") X(break_spaces, "break-spaces") \
@@ -75,7 +75,9 @@ enum {
     P_ROW_GAP, P_COLUMN_GAP, P_ORDER,
     P_BORDER_COLLAPSE, P_BORDER_SPACING, P_TABLE_LAYOUT, P_CAPTION_SIDE,
     P_CURSOR, P_OPACITY, P_TOP, P_RIGHT, P_BOTTOM, P_LEFT, P_Z_INDEX, P_DIRECTION,
-    P_TEXT_OVERFLOW, P_GRID_COLS, P_GRID_COLUMN,                         /* grid-template-columns (kept as text), grid-column (the span only) */
+    P_TEXT_OVERFLOW, P_GRID_COLS,                                        /* the grid properties below are kept as text and read at layout */
+    P_GRID_ROWS, P_GRID_AREAS, P_GRID_AUTO_ROWS, P_GRID_AREA, P_GRID_COLUMN, P_GRID_ROW,   /* grid-column / grid-row are split into the four start/end ones */
+    P_GRID_COL_START, P_GRID_COL_END, P_GRID_ROW_START, P_GRID_ROW_END, P_JUSTIFY_ITEMS, P_JUSTIFY_SELF,
     P_COUNT
 };
 
@@ -113,7 +115,9 @@ struct b_sheet {
     struct b_rule **rules; int nrules, cap;
     uint32_t next_order;
     int viewport_w;                                     /* for @media (min/max-width) */
+    int viewport_h;                                     /* for @media (min/max-height) */
     int bp[16], nbp;                                    /* widths where some @media result flips: it depends on (viewport_w >= bp[i]) */
+    int bph[16], nbph;                                  /* the same for heights */
     /* lookup buckets built by b_sheet_index() */
     struct b_rule **by_id, **by_class, **by_tag, *universal;
     int nbuckets;
@@ -155,8 +159,10 @@ struct b_style {
     int32_t order;
     int32_t z_index;                                    /* integer; 0 when auto */
     const char *bg_image;
-    const char *grid_cols;                              /* grid-template-columns, parsed at layout against the container width */
-    int32_t grid_span;                                  /* grid-column: span N (0 = 1) */
+    const char *grid_cols, *grid_rows, *grid_areas, *grid_auto_rows;   /* grid-template-columns / -rows / -areas, grid-auto-rows: text, parsed at layout against the container */
+    const char *grid_area;                              /* grid-area (a name, or "r / c / r / c") */
+    const char *gpl[4];                                 /* grid-column-start, -end, grid-row-start, -end: text ("2", "-1", "span 2", "name") */
+    uint8_t justify_items, justify_self;
 };
 /* margin/padding/border index order: 0 top, 1 right, 2 bottom, 3 left */
 
@@ -172,8 +178,8 @@ struct b_styles {                                       /* per-document style co
 int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next);
 /* Recompute styles after hover changes (cheap enough for pages of this size). */
 void b_style_recompute(struct b_styles *st);
-/* 1 if moving the viewport to new_w changes the outcome of an @media query the sheets contained (so styles must be redone). */
-int b_style_needs_restyle(const struct b_styles *st, int new_w);
+/* 1 if moving the viewport to new_w x new_h changes the outcome of an @media query the sheets contained (so styles must be redone). */
+int b_style_needs_restyle(const struct b_styles *st, int new_w, int new_h);
 const struct b_style *b_node_style(const struct b_node *n);
 /* <link rel=stylesheet href> targets in document order (up to max); returns the count. */
 int b_style_links(const struct b_doc *d, const char **hrefs, int max);

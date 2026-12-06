@@ -405,6 +405,55 @@ void test_layout(void)
     L = run("<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:0;width:350px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
     CHECK(find(L->root, "a")->w == 116 && find(L->root, "d")->y > find(L->root, "a")->y);                     /* 3 columns of 350/3 */
     CHECK(sane(L->root, 0));
+    /* ---- floats: text wraps around them over several lines, clear: left / right / both ---- */
+    L = run("<div style='width:300px'><div style='float:left;width:100px;height:60px'></div><div style='float:right;width:50px;height:30px'></div><p id=p style='margin:0'>one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty</p></div>", "", 800);
+    {
+        b = find(L->root, "p");
+        int squeezed = 0, full = 0, ok = b != 0;
+        for (struct b_box *ln = b ? b->first : 0; ln; ln = ln->next) {
+            if (ln->kind != BK_LINE || !ln->first) continue;
+            int x0 = ln->x + ln->first->x, x1 = ln->x + ln->last->x + ln->last->w;
+            if (ln->y < 30) { squeezed++; ok = ok && x0 >= 100 && x1 <= 250; }                 /* beside both floats */
+            else if (ln->y < 60) { squeezed++; ok = ok && x0 >= 100 && x1 <= 300; }              /* beside the left one only */
+            else { full++; ok = ok && x0 == 0; }                                                  /* below them: the whole width again */
+        }
+        CHECK(ok && squeezed >= 3 && full >= 1);
+    }
+    L = run("<div><div style='float:left;width:50px;height:50px'></div><div style='float:right;width:50px;height:80px'></div><div id=a style='clear:left;height:10px'></div><div id=b style='clear:right;height:10px'></div><div id=c style='clear:both;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->y == 50 && find(L->root, "b")->y == 80 && find(L->root, "c")->y == 90);   /* each clears its side; a later one clears the floats already past */
+    L = run("<div><div style='float:left;width:50px;height:50px'></div><div id=a style='clear:right;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->y == 0);                                                                   /* clear: right ignores a left float */
+    L = run("<div><div style='float:left;width:60px;height:60px'></div><div id=a style='clear:both;margin-top:20px;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->y == 60);                                                                  /* the margin is absorbed by the clearance */
+    /* ---- grid: rows, explicit placement, areas, alignment ---- */
+    L = run("<div style='display:grid;grid-template-columns:100px 1fr;grid-template-rows:50px auto;gap:10px 20px;width:320px'><div id=a>1</div><div id=b>2</div><div id=c style='height:30px'>3</div><div id=d>4</div></div>", "", 800);
+    a = find(L->root, "a"); b = find(L->root, "b");
+    CHECK(a->x == 0 && a->y == 0 && a->w == 100 && a->h == 50);                                    /* a fixed row stretches its item */
+    CHECK(b->x == 120 && b->w == 200 && b->h == 50);                                              /* column gap 20 */
+    CHECK(find(L->root, "c")->y == 60 && find(L->root, "c")->h == 30 && find(L->root, "d")->y == 60 && find(L->root, "d")->x == 120);   /* row gap 10, the auto row takes its tallest item */
+    L = run("<div style='display:grid;grid-template-columns:repeat(3,100px);width:300px'><div id=a style='grid-column:2 / 4;height:20px'></div><div id=b style='height:20px'></div><div id=c style='grid-column:1 / span 2;height:20px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->x == 100 && find(L->root, "a")->w == 200 && find(L->root, "a")->y == 0);
+    CHECK(find(L->root, "b")->x == 0 && find(L->root, "b")->y == 20);                             /* sparse auto placement: the cursor is past a, so b starts the next row */
+    CHECK(find(L->root, "c")->x == 0 && find(L->root, "c")->w == 200 && find(L->root, "c")->y == 40);
+    L = run("<div style='display:grid;grid-template-columns:100px 100px;width:200px'><div id=a style='grid-row:1 / span 2;height:40px'></div><div id=b style='height:10px'></div><div id=c style='height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->h == 40 && find(L->root, "b")->x == 100 && find(L->root, "b")->y == 0 && find(L->root, "c")->x == 100 && find(L->root, "c")->y == 10);   /* the spanning item needs 40: the last row it covers grows */
+    L = run("<div style='display:grid;grid-template-columns:50px 1fr 50px;grid-template-areas:\"h h h\" \"s m m\";width:300px'><div id=a style='grid-area:m;height:30px'></div><div id=b style='grid-area:h;height:20px'></div><div id=c style='grid-area:s;height:30px'></div></div>", "", 800);
+    CHECK(find(L->root, "b")->x == 0 && find(L->root, "b")->w == 300 && find(L->root, "b")->y == 0);
+    CHECK(find(L->root, "c")->x == 0 && find(L->root, "c")->w == 50 && find(L->root, "c")->y == 20);
+    CHECK(find(L->root, "a")->x == 50 && find(L->root, "a")->w == 250 && find(L->root, "a")->y == 20);
+    L = run("<div style='display:grid;grid-template-columns:200px 200px;grid-template-rows:100px;justify-items:center;align-items:end;width:400px'><div id=a style='width:60px;height:20px'></div><div id=b style='width:80px;height:40px;justify-self:start;align-self:center'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->x == 70 && find(L->root, "a")->y == 80);
+    CHECK(find(L->root, "b")->x == 200 && find(L->root, "b")->y == 30);
+    L = run("<div style='display:grid;grid-template-columns:auto 1fr;width:300px'><div id=a style='width:80px;height:10px'></div><div id=b style='height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->w == 80 && find(L->root, "b")->x == 80 && find(L->root, "b")->w == 220);          /* an auto column is as wide as its item */
+    L = run("<div style='display:grid;grid-template-columns:repeat(2,1fr);grid-auto-rows:25px;width:200px'><div id=a></div><div id=b></div><div id=c></div></div>", "", 800);
+    CHECK(find(L->root, "c")->y == 25 && find(L->root, "c")->h == 25);
+    L = run("<div style='display:grid;grid-template-columns:1fr 1fr 1fr;width:300px'><div id=a style='grid-column:-2 / -1;height:10px'></div><div id=b style='grid-column:2;grid-row:2;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->x == 200 && find(L->root, "a")->w == 100 && find(L->root, "b")->x == 100 && find(L->root, "b")->y == 10);
+    L = run("<div style='display:grid;grid-template-columns:50px 50px;width:100px;height:100px;grid-template-rows:1fr 3fr'><div id=a></div><div id=b></div><div id=c></div></div>", "", 800);
+    CHECK(find(L->root, "a")->h == 25 && find(L->root, "c")->y == 25 && find(L->root, "c")->h == 75);        /* fr rows share a definite height */
+    L = run("<div><span id=s style='display:inline-grid;grid-template-columns:30px 30px'><span id=a style='display:block;height:5px'></span><span id=b style='display:block;height:5px'></span></span>text</div>", "", 800);
+    CHECK(find(L->root, "b")->x == 30 && sane(L->root, 0));
     L = run("<div id=a style='width:calc(100% - 40px);height:10px'></div>", "", 500);
     CHECK(find(L->root, "a")->w == 460);                             /* calc() with a percentage */
     /* ---- colspan: the spanning cell gets the width of the columns it spans, its text does not wrap ---- */
