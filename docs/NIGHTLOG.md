@@ -29,8 +29,8 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 3. TRIM/discard for virtio-blk/NVMe: "no for now" (cost and risk vs. small gain; IDEAS has the design).
 
 **Health.** Batches were merged only after the full suite passed, with two exceptions. Batch 3 had one audio test that
-failed once and then passed on a rerun (a flaky test). Batch 36 went in with 5 known panic-dump failures; their fix
-arrived as batch 40. Every batch since then has passed with 0 failures. Floppy free space went from 968,192 bytes
+failed once and then passed on a rerun (a flaky test). Batch 36's full run had 5 panic-dump failures. Their fix was
+in the same batch and passed a targeted rerun (72/0). Every full run since then has had 0 failures. Floppy free space went from 968,192 bytes
 (batch 2) to about 766 KB (batch 43). The main floppy still has more than half its space free, so no feature had to
 move to an add-on disk.
 
