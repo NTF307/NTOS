@@ -37,9 +37,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   of start-page bookmarks; Downloads panel (Ctrl+J: Open, Show in Files, Retry, Cancel, Clear finished, Delete orphans);
   disk-full and side-button tests. **done** (browser10) <img src=x.svg> and SVG backgrounds (fetch nothing, size and
   paint caps); background-image/repeat/size/position (raster too); SVG linear/radial gradients; url() in a stylesheet
-  resolves against the sheet; bookmark export/import as a Netscape file (untrusted input checks). **doing** (browser11)
-  per-page paint budget, spreadMethod/gradientTransform, gradient strokes, <clipPath>. **idea** <pattern>; focal point;
-  import bookmark folders as lists.
+  resolves against the sheet; bookmark export/import as a Netscape file (untrusted input checks). **done** (browser11)
+  per-page paint budget, spreadMethod/gradientTransform, gradient strokes, <clipPath> (fixed 2x256 KB scratch).
+  **idea** <pattern>; focal point; clipPathUnits=objectBoundingBox; nested clip-path; <mask>/<filter>; import bookmark
+  folders as lists.
 - **doing** (browser12, ntos-e1) zoom (Ctrl +/-/0, Ctrl+wheel, per host); HTTPS error page with the reason and a padlock
   in the address bar; tabs. **planned** drag-select text + copy; history page (Ctrl+H) and address-bar suggestions.
   **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **idea** print to PDF;
