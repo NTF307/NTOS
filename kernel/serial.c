@@ -7,8 +7,9 @@
 static ntos_spinlock serial_lock = SPINLOCK_INIT;
 static char last_char;
 
-/* Everything printed to the serial log is also kept here (the last 64 KiB), for log=disk (logdisk.c). */
-#define KLOG_SIZE 65536
+/* Everything printed to the serial log is also kept here (the last 256 KiB: a whole boot with every driver and test marker is
+ * well under that), for log=disk (logdisk.c) and SYS_KLOG_READ (dmesg). */
+#define KLOG_SIZE 262144
 static char klog[KLOG_SIZE];
 static volatile uint64_t klog_total;
 
@@ -23,6 +24,9 @@ size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost)
     *pos += n;
     return n;
 }
+
+/* SYS_KLOG_READ: bytes ever written to the log (klog_read takes an absolute position and clamps it to what the ring still holds) */
+uint64_t klog_total_bytes(void) { return klog_total; }
 
 /* the last max bytes of the log (panic dump: lock-free) */
 size_t klog_tail(char *out, size_t max)

@@ -66,6 +66,7 @@ int  sys_socket(int type);                                           /* 1 = TCP,
 int  sys_connect(int fd, uint32_t ip_be, uint16_t port);
 int  sys_bind(int fd, uint32_t ip_be, uint16_t port);
 int  sys_listen(int fd, int backlog);
+int64_t sys_klog_read(void *buf, size_t len, uint64_t offset);   /* kernel log bytes from an absolute offset; len 0 = total bytes written since boot */
 int  sys_accept(int fd, uint32_t *ip_be, uint16_t *port);            /* -> new fd */
 long sys_send(int fd, const void *buf, size_t n, int flags);
 long sys_recv(int fd, void *buf, size_t n, int flags);               /* 0 = EOF */

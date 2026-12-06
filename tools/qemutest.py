@@ -1392,7 +1392,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2057,6 +2057,31 @@ def main():
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"shell {kind} smp=4", ok, info, text, err)
+        if want("dmesg"):                        # SYS_KLOG_READ through the shell: `dmesg` prints the boot log, `dmesg > file` saves it (checked in the saved image)
+            import fatcheck
+            dm_img = Path(tmp) / "ntos-dmesg.img"
+            with_cmdline(IMG, "console=1", dm_img)
+            def dm_keys(m):
+                m.type("dmesg\n")                                           # to the console: every boot line shows up a second time on the serial log
+                time.sleep(3.0)
+                m.type("dmesg > /config/dm.txt\n")
+                time.sleep(8.0)                                            # the /config save to the disk is debounced
+            SNAPSHOT = "off"
+            try:
+                text, err = boot("bios-hdd", dm_img, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos:/> ") >= 3, a.verbose, "dmesg",
+                                 script=(r"ntos:/> ", dm_keys), cpu="max")
+                time.sleep(2.0)
+            finally:
+                SNAPSHOT = "on"
+            errs, tree, _ = fatcheck.check(dm_img.read_bytes(), strict=False)
+            saved = next((v for k, v in tree.items() if k.upper().replace(chr(92), "/") == "CONFIG/DM.TXT"), b"").decode("latin-1")
+            miss = []
+            if text.count("NTOS: acpi ok") < 2: miss.append("dmesg printed nothing to the console")
+            for what, marker in (("first kernel line", "NTOS: kernel ok"), ("late boot line", "NTOS: utest ok"), ("shell banner", "NTOS shell - type help")):
+                if marker not in saved: miss.append(f"the saved log lacks the {what}")
+            if len(saved) < 1500: miss.append(f"saved log only {len(saved)} bytes")
+            if errs: miss.append(f"fatcheck {errs[:2]}")
+            report("dmesg (SYS_KLOG_READ)", not miss and "PANIC" not in text, f"dmesg printed the boot log to the console; `dmesg > /config/dm.txt` saved {len(saved)} bytes, from the first kernel line to the shell banner; fatcheck clean" if not miss else "; ".join(miss), text, err)
         if want("shellnet"):
             sn_img = Path(tmp) / "ntos-shellnet.img"
             with_cmdline(IMG, "console=1", sn_img)

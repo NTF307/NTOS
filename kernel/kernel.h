@@ -45,6 +45,8 @@ static inline void raw_unlock(volatile uint32_t *l) { __atomic_store_n(l, 0, __A
 void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void serial_init(void);
 void serial_putc(char c);
+size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost);   /* the kernel log ring: bytes from absolute position *pos (clamped to what is kept) */
+uint64_t klog_total_bytes(void);                                      /* bytes ever written to the log */
 void serial_write_raw(const char *s);          /* no locking: panic path */
 NTOS_NORETURN void panic(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 NTOS_NORETURN void panic_regs(const struct regs *r, const char *what);
