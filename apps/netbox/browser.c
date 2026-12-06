@@ -98,6 +98,7 @@ static void hist_push(struct br *b)
 void br_navigate(struct app *a, const char *url, const struct b_req *post, int push, int restore, int redact)
 {
     struct br *b = B(a);
+    b->dl_failed = 0;
     char u[URL_MAX];
     snprintf(u, sizeof u, "%s", url);
     const char *frag = b_url_fragment(u);
@@ -331,10 +332,13 @@ static void take_event(struct app *a, struct br_event *ev)
     const struct b_mem *m = br_backend->mem;
     if (ev->kind == BRE_DOWNLOAD) {
         snprintf(b->status, sizeof b->status, "%s", ev->err);
+        b->dl_failed = ev->err[0] != 'S' && b->dl_url[0];
+        dl_finished(a, ev->err);
         {
             char m[200];
             snprintf(m, sizeof m, "NTOS: browser download %s", ev->err[0] == 'S' ? "saved" : ev->err);
             log_msg(m);
+            if (ev->err[0] == 'S') { snprintf(m, sizeof m, "NTOS: browser download %s", ev->err); log_msg(m); }       /* "Saved <file> (<n> bytes)" */
         }
         app_invalidate(a);
         return;
@@ -518,8 +522,32 @@ static void save_download(struct app *a)
 {
     struct br *b = B(a);
     if (!can_save(b)) { br_say(a, "Nothing to save here"); return; }
-    br_backend->download(br_backend->ctx, b->want);
+    snprintf(b->dl_url, sizeof b->dl_url, "%s", b->want);
+    b->dl_failed = 0;
+    br_backend->download(br_backend->ctx, b->dl_url);
+    dl_started(a, b->dl_url);
     br_say(a, "Saving to /disk...");
+}
+
+void br_retry_url(struct app *a, const char *url)
+{
+    struct br *b = B(a);
+    if (!url[0] || !br_backend->download) return;
+    snprintf(b->dl_url, sizeof b->dl_url, "%s", url);
+    b->dl_failed = 0;
+    br_backend->download(br_backend->ctx, b->dl_url);
+    dl_started(a, b->dl_url);
+    br_say(a, "Resuming the download...");
+}
+
+/* the status line's Retry: the same address again (the worker resumes the half file when the server allows it) */
+static void retry_download(struct app *a)
+{
+    struct br *b = B(a);
+    if (!b->dl_url[0]) return;
+    char url[URL_MAX];
+    snprintf(url, sizeof url, "%s", b->dl_url);
+    br_retry_url(a, url);
 }
 
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
@@ -592,7 +620,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
             struct ntos_rect top = ntos_rect_make(pr.x, pr.y, pr.w, 0);
             centered(gc, &top, 18, fh, "NTOS Browser", th->text);
             centered(gc, &top, 48, fui, "Type an address above and press Enter.", th->text_dim);
-            bm_start_paint(a, gc, th, &pr);
+            if (!b->start_blank) bm_start_paint(a, gc, th, &pr);
         }
     }
     ntos_gc_restore_clip(gc, old);
@@ -618,6 +646,11 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         stw = bar.x - 20;
         st = t;
     }
+    if (b->dl_failed && !b->dl_on) {                                 /* a failed download: Retry at the right */
+        struct ntos_rect cb = r_dl_cancel(a);
+        app_button(a, gc, th, &cb, "Retry", 0);
+        stw = cb.x - 20;
+    }
     if (b->nojs && !b->dl_on) {                                      /* scripts on this page are not running */
         const char *h = b->nojs == 1 ? "JavaScript is off" : "JavaScript add-on not available";
         int hw = ntos_font_width(fsm, h, (int)strlen(h));
@@ -627,6 +660,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, stw, th->text_dim);
     ntos_gc_restore_clip(gc, sold);
     bm_paint(a, gc, th);
+    dl_paint(a, gc, th);
 }
 
 /* ---- events ------------------------------------------------------------------------------------------------------ */
@@ -670,7 +704,7 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
     struct br *b = B(a);
     struct ntos_rect pr = r_page(a, b), tr = r_track(&pr);
     int inside = ntos_rect_contains(&pr, e->x, e->y);
-    if (!b->lay && !b->loading && !b->have_err && bm_start_mouse(a, e, &pr)) return 1;
+    if (!b->lay && !b->loading && !b->have_err && !b->start_blank && bm_start_mouse(a, e, &pr)) return 1;
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (!inside) return 0;
         if (b->lay && e->x < pr.x + pr.w - SB_W) {                               /* an inner scroll box under the pointer takes it first */
@@ -770,6 +804,7 @@ static int event(struct app *a, const struct ntos_event *e)
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == 1) {
         struct ntos_rect dc = r_dl_cancel(a);
         if (b->dl_on && ntos_rect_contains(&dc, e->x, e->y)) { br_backend->cancel(br_backend->ctx); return 1; }
+        if (b->dl_failed && !b->dl_on && ntos_rect_contains(&dc, e->x, e->y)) { retry_download(a); return 1; }
         if (ntos_rect_contains(&rb, e->x, e->y)) { go_hist(a, -1); return 1; }
         if (ntos_rect_contains(&rf, e->x, e->y)) { go_hist(a, 1); return 1; }
         if (ntos_rect_contains(&rr, e->x, e->y)) {
@@ -800,6 +835,7 @@ static int event(struct app *a, const struct ntos_event *e)
         struct textedit *t = b->focus == F_ADDR ? &b->addr : &b->find;
         if (t->drag) { te_event(t, e, a->now); app_invalidate(a); return 1; }
     }
+    if (dl_mouse(a, e)) return 1;
     if (bm_mouse(a, e)) return 1;
     if (e->type == NTOS_EV_MOUSE_DOWN && (e->button == NTOS_BTN_BACK || e->button == NTOS_BTN_FORWARD)) {      /* mouse side buttons */
         go_hist(a, e->button == NTOS_BTN_BACK ? -1 : 1);
@@ -822,9 +858,11 @@ static int event(struct app *a, const struct ntos_event *e)
     int ctrl = (e->mods & NTOS_MOD_CTRL) != 0, alt = (e->mods & NTOS_MOD_ALT) != 0, shift = (e->mods & NTOS_MOD_SHIFT) != 0;
     int ch = (int)e->codepoint;
     /* global shortcuts */
+    if (dl_key(a, e)) return 1;
     if (bm_key(a, e)) return 1;
     if (ctrl && (ch == 's' || ch == 'S' || e->key == 0x16)) { save_download(a); return 1; }                                             /* Ctrl+S */
     if (ctrl && (ch == 'd' || ch == 'D' || e->key == 0x07)) { bm_toggle_page(a); return 1; }                                          /* Ctrl+D */
+    if (ctrl && (ch == 'j' || ch == 'J' || e->key == 0x0D)) { dl_toggle(a); return 1; }                                                                  /* Ctrl+J: downloads */
     if (ctrl && (ch == 'b' || ch == 'B' || e->key == 0x05)) { bm_toggle(a); return 1; }                                                                  /* Ctrl+B */
     if (ctrl && (e->key == 0x0F || ch == 'l' || ch == 'L')) { b->focus = F_ADDR; te_select_all(&b->addr); app_invalidate(a); return 1; }   /* Ctrl+L */
     if (ctrl && (e->key == 0x09 || ch == 'f' || ch == 'F')) { open_find(a); return 1; }                                                      /* Ctrl+F */
@@ -847,6 +885,7 @@ static int key_default(struct app *a, const struct ntos_event *e)
     if (b->focus == F_CTL) { if (bf_key(a, e)) return 1; }
     if (e->key == KEY_TAB && b->focus == F_PAGE && bf_has_controls(a)) { if (bf_key(a, e)) return 1; }
 
+    if ((b->focus == F_ADDR || b->focus == F_PAGE) && !b->lay && !b->loading && !b->have_err && !b->start_blank && bm_start_key(a, e)) return 1;
     if (b->focus == F_ADDR) {
         if (e->key == KEY_ENTER || e->key == 0x58) { go_input(a); return 1; }
         if (e->key == KEY_ESC) { set_addr_text(a, b->url); b->focus = F_PAGE; app_invalidate(a); return 1; }
@@ -956,6 +995,28 @@ static void resized(struct app *a)
     app_invalidate(a);
 }
 
+/* /config/browser.conf: "start=bookmarks|duckduckgo|blank|<URL>" picks the start page (no key: the bookmark list when there are bookmarks, else DuckDuckGo) */
+static void read_start_conf(char *out, size_t cap)
+{
+    char buf[512];
+    out[0] = 0;
+    long n = br_backend->load ? br_backend->load(br_backend->ctx, "browser.conf", buf, sizeof buf - 1) : -1;
+    if (n <= 0) return;
+    buf[n] = 0;
+    for (char *l = buf; *l;) {
+        char *e = strchr(l, 10);
+        if (e) *e = 0;
+        if (!strncmp(l, "start=", 6)) {
+            size_t k = 0;
+            for (const char *v = l + 6; *v && *v != 13 && k + 1 < cap; v++) out[k++] = *v;
+            while (k && out[k - 1] == 32) k--;
+            out[k] = 0;
+        }
+        if (!e) break;
+        l = e + 1;
+    }
+}
+
 static int init(struct app *a, const char *arg)
 {
     struct br *b = B(a);
@@ -969,9 +1030,18 @@ static int init(struct app *a, const char *arg)
     a->content = ntos_rect_make(0, 0, a->def->width, a->def->height);
     update_geometry(a);
     snprintf(b->home, sizeof b->home, "%s", "https://html.duckduckgo.com/html/");
-    int list_start = bm_count(a) > 0;                                /* bookmarks exist: the list is the start page, unless --home= says otherwise */
+    int list_start = bm_count(a) > 0;                                /* bookmarks exist: the list is the start page, unless start= / --home= says otherwise */
+    {
+        char sv[URL_MAX], u[URL_MAX];
+        read_start_conf(sv, sizeof sv);
+        if (!strcmp(sv, "bookmarks")) list_start = 1;
+        else if (!strcmp(sv, "blank")) { list_start = 0; b->start_blank = 1; }
+        else if (!strcmp(sv, "duckduckgo")) list_start = 0;
+        else if (sv[0] && b_url_from_input(sv, u, sizeof u) == 0) { list_start = 0; snprintf(b->home, sizeof b->home, "%s", u); }
+    }
     if (arg && !strncmp(arg, "--home=", 7)) {                       /* tests and kiosks: a different start page */
         list_start = 0;
+        b->start_blank = 0;
         char u[URL_MAX];
         if (!strcmp(arg + 7, "bookmarks")) list_start = 1;
         else if (b_url_from_input(arg + 7, u, sizeof u) == 0) snprintf(b->home, sizeof b->home, "%s", u);
@@ -981,7 +1051,8 @@ static int init(struct app *a, const char *arg)
         char u[URL_MAX];
         if (b_url_from_input(arg, u, sizeof u) == 0) { start_nav(a, u, 1, -1); b->focus = F_PAGE; }
         else set_addr_text(a, arg);
-    } else if (!list_start) {                                        /* no address: the start page */
+    } else if (b->start_blank) log_msg("NTOS: browser start page blank");
+    else if (!list_start) {                                          /* no address: the start page */
         start_nav(a, b->home, 1, -1);
         b->focus = F_PAGE;
     } else log_msg("NTOS: browser start page");                    /* the bookmark list is shown */
@@ -995,6 +1066,7 @@ static void done(struct app *a)
     drop_page(a);
     bf_free(a);
     bm_free(a);
+    dl_free(a);
     if (b->te_ok) { te_free(&b->addr); te_free(&b->find); }
 }
 

@@ -86,6 +86,131 @@ struct gctx { struct b_resp *r; size_t max, cap; int big; };
 static volatile unsigned long dl_got, dl_total;         /* progress of the download in flight (worker writes, UI reads) */
 static volatile int dl_active;
 
+/* A download is streamed to /disk/NAME.part while it arrives (no RAM buffer, so any size that fits on the disk) and renamed to NAME at the end.
+ * A failed or cancelled one leaves the .part file and is remembered (<part>.url): fetching the same URL again resumes it with a Range request
+ * (If-Range: the ETag seen the first time, so a changed file starts over). */
+struct dlstate {
+    int on, fd, discard, werr, resumed;
+    unsigned long offset;                               /* bytes already in the .part file (the Range start asked for) */
+    char url[B_URL_MAX];                                /* the request in flight (after redirects) */
+    char orig[B_URL_MAX];                               /* what the user asked for (the key of the .part.url file) */
+    char dir[8], fin[96], part[104], etag[96];
+};
+static struct dlstate dls;
+static uint8_t dlbuf[32768];                            /* writes go out in big pieces: a floppy or USB stick is slow per call */
+static size_t dlfill;
+
+static int dl_flush(void)
+{
+    size_t put = 0;
+    while (put < dlfill && dls.fd >= 0) {
+        long w = sys_write(dls.fd, dlbuf + put, dlfill - put);
+        if (w <= 0) { dls.werr = w < 0 ? (int)w : -NTOS_ENOSPC; dlfill = 0; return 1; }
+        put += (size_t)w;
+    }
+    dlfill = 0;
+    return 0;
+}
+/* Next to NAME.part sits NAME.part.url: the URL, the final path and the ETag (3 lines). It is what makes a half file resumable, also after a reboot:
+ * a download of the same URL finds it by scanning /disk. Both files go away when the download is saved or dropped. */
+static void dl_state_write(void)
+{
+    static char buf[B_URL_MAX + 256];
+    char p[120];
+    snprintf(p, sizeof p, "%s.url", dls.part);
+    int fd = sys_open(p, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+    if (fd < 0) return;
+    int n = snprintf(buf, sizeof buf, "%s\n%s\n%s\n", dls.orig, dls.fin, dls.etag);
+    if (n > 0 && (size_t)n < sizeof buf) sys_write(fd, buf, (size_t)n);
+    sys_close(fd);
+}
+
+static void dl_drop(const char *part)                   /* the half file and its state */
+{
+    char p[120];
+    snprintf(p, sizeof p, "%s.url", part);
+    sys_unlink(part);
+    sys_unlink(p);
+}
+
+/* the half file of this URL left by an earlier try (this boot or an earlier one): fills dls.fin / etag / offset */
+static int dl_state_find(const char *url)
+{
+    static char buf[B_URL_MAX + 256];
+    struct ntos_stat st;
+    int dfd = sys_open(dls.dir, NTOS_O_READ);
+    if (dfd < 0) return 0;
+    struct ntos_dirent de[8];
+    int found = 0, k;
+    while (!found && (k = sys_readdir(dfd, de, 8)) > 0) {
+        for (int i = 0; i < k && !found; i++) {
+            size_t nl = strlen(de[i].name);
+            if (nl < 10 || strcmp(de[i].name + nl - 9, ".part.url")) continue;
+            char sp[120], pp[120];
+            snprintf(sp, sizeof sp, "%s/%s", dls.dir, de[i].name);
+            int fd = sys_open(sp, NTOS_O_READ);
+            if (fd < 0) continue;
+            long n = sys_read(fd, buf, sizeof buf - 1);
+            sys_close(fd);
+            if (n <= 0) continue;
+            buf[n] = 0;
+            char *l2 = strchr(buf, 10), *l3 = l2 ? strchr(l2 + 1, 10) : 0;
+            if (!l2 || !l3) continue;
+            *l2 = 0; *l3 = 0;
+            if (strcmp(buf, url)) continue;
+            snprintf(pp, sizeof pp, "%s", sp);
+            pp[strlen(pp) - 4] = 0;                                         /* NAME.part */
+            if (sys_stat(pp, &st) != 0 || st.size == 0) continue;
+            snprintf(dls.fin, sizeof dls.fin, "%s", pp);                                      /* the final path comes from the file name, never from the (untrusted) content */
+            dls.fin[strlen(dls.fin) - 5] = 0;                                    /* NAME */
+            snprintf(dls.etag, sizeof dls.etag, "%s", l3 + 1);
+            for (char *e = dls.etag; *e; e++) if (*e == 10) *e = 0;
+            dls.offset = (unsigned long)st.size;
+            found = 1;
+        }
+    }
+    sys_close(dfd);
+    return found;
+}
+
+static int dl_open(struct b_resp *r, const struct http_hdrs *h)
+{
+    struct ntos_stat st;
+    const char *v;
+    int partial = 0;
+    unsigned long clen = 0, total = 0;
+    if ((v = http_hdr_get(h, "content-length"))) for (; *v >= '0' && *v <= '9'; v++) clen = clen * 10 + (unsigned long)(*v - '0');
+    total = clen;
+    if (h->status == 206 && dls.offset && (v = http_hdr_get(h, "content-range"))) {          /* "bytes S-E/T" */
+        unsigned long s0 = 0, t = 0;
+        if (!strncmp(v, "bytes ", 6)) v += 6;
+        for (; *v >= '0' && *v <= '9'; v++) s0 = s0 * 10 + (unsigned long)(*v - '0');
+        while (*v && *v != '/') v++;
+        if (*v == '/') for (v++; *v >= '0' && *v <= '9'; v++) t = t * 10 + (unsigned long)(*v - '0');
+        if (s0 == dls.offset) { partial = 1; total = t ? t : dls.offset + clen; }
+    }
+    if (!partial) dls.offset = 0;                                       /* a full answer: start the file over */
+    if ((v = http_hdr_get(h, "etag"))) snprintf(dls.etag, sizeof dls.etag, "%s", v); else if (!partial) dls.etag[0] = 0;
+    if (!dls.fin[0]) {                                                  /* name: Content-Disposition, else the URL; never overwrite a file */
+        char name[48];
+        b_download_name(r->disp, dls.url, name, sizeof name);
+        snprintf(dls.fin, sizeof dls.fin, "%s/%s", dls.dir, name);
+        for (int i = 1; i < 100; i++) {
+            snprintf(dls.part, sizeof dls.part, "%s.part", dls.fin);
+            if (sys_stat(dls.fin, &st) != 0 && sys_stat(dls.part, &st) != 0) break;
+            snprintf(dls.fin, sizeof dls.fin, "%s/%d-%s", dls.dir, i, name);
+        }
+    }
+    snprintf(dls.part, sizeof dls.part, "%s.part", dls.fin);
+    dls.fd = sys_open(dls.part, NTOS_O_WRITE | NTOS_O_CREATE | (partial ? NTOS_O_APPEND : NTOS_O_TRUNC));
+    if (dls.fd < 0) { dls.werr = dls.fd; return 1; }
+    dls.resumed = partial;
+    dl_got = dls.offset;
+    dl_total = total;
+    dl_state_write();
+    return 0;
+}
+
 static int g_headers(void *u, const struct http_hdrs *h)
 {
     struct gctx *g = u;
@@ -97,6 +222,11 @@ static int g_headers(void *u, const struct http_hdrs *h)
     if ((v = http_hdr_get(h, "content-disposition"))) snprintf(g->r->disp, sizeof g->r->disp, "%s", v);
     if ((v = http_hdr_get(h, "content-encoding"))) snprintf(g->r->encoding, sizeof g->r->encoding, "%s", v);
     if ((v = http_hdr_get(h, "location"))) snprintf(g->r->location, sizeof g->r->location, "%s", v);
+    if (dls.on) {
+        if (h->status >= 200 && h->status < 300) return dl_open(g->r, h);
+        dls.discard = 1;                                                /* redirects and errors: the body is not saved */
+        return 0;
+    }
     if (dl_active && (v = http_hdr_get(h, "content-length"))) {
         unsigned long t = 0;
         for (; *v >= '0' && *v <= '9'; v++) t = t * 10 + (unsigned long)(*v - '0');
@@ -109,6 +239,18 @@ static int g_body(void *u, const void *d, size_t n)
 {
     struct gctx *g = u;
     struct b_resp *r = g->r;
+    if (dls.on) {
+        if (dls.discard || dls.fd < 0) return 0;
+        const uint8_t *p = d;
+        for (size_t left = n; left;) {
+            size_t c = sizeof dlbuf - dlfill < left ? sizeof dlbuf - dlfill : left;
+            memcpy(dlbuf + dlfill, p, c);
+            dlfill += c; p += c; left -= c;
+            if (dlfill == sizeof dlbuf && dl_flush()) return 1;
+        }
+        dl_got += (unsigned long)n;
+        return 0;
+    }
     if (r->len + n > g->max) { g->big = 1; return 1; }
     if (r->len + n + 1 > g->cap) {
         size_t nc = g->cap ? g->cap * 2 : 16384;
@@ -184,7 +326,7 @@ static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
     (void)ctx;
     if (b_url_is_file(url)) return file_get(url, max, r);
     struct gctx g = { r, max, 0, 0 };
-    struct http_header hdr[6] = {
+    struct http_header hdr[9] = {
         { "accept", "text/html,application/xhtml+xml,image/png,image/jpeg,image/gif,image/bmp,*/*;q=0.5" },
         { "accept-encoding", "gzip, deflate" },
         { "accept-language", "en" },
@@ -193,6 +335,15 @@ static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
     int nh = 4, is_post = r->req_post;
     if (is_post) { hdr[nh].name = "content-type"; hdr[nh].value = r->req_ctype ? r->req_ctype : "application/x-www-form-urlencoded"; nh++; }
     if (r->req_cookie[0]) { hdr[nh].name = "cookie"; hdr[nh].value = r->req_cookie; nh++; }
+    char rng[40];
+    if (dls.on) {
+        hdr[1].value = "identity";                                      /* a file is saved as sent, and ranges count its bytes */
+        if (dls.offset) {
+            snprintf(rng, sizeof rng, "bytes=%lu-", dls.offset);
+            hdr[nh].name = "range"; hdr[nh].value = rng; nh++;
+            if (dls.etag[0]) { hdr[nh].name = "if-range"; hdr[nh].value = dls.etag; nh++; }
+        }
+    }
     struct http_request rq = { is_post ? "POST" : "GET", url, hdr, nh, is_post ? r->req_body : 0, is_post ? r->req_len : 0, -1 };
     struct http_callbacks cb = { &g, g_headers, g_body };
     int rc = http_request(&client, &rq, &cb);
@@ -232,7 +383,6 @@ static void w_publish(void *user, struct b_page *pg, struct b_layout *lay, int f
 }
 
 /* ---- downloads: fetch the address as a file into /disk, named by Content-Disposition or the URL ---- */
-#define DL_MAX (16u << 20)
 
 static void dl_report(const char *fmt, const char *a1, unsigned long n)
 {
@@ -257,31 +407,77 @@ static void do_download2(const char *url)
     struct ntos_stat st;
     const char *dir = sys_stat("/disk", &st) == 0 ? "/disk" : 0;      /* never /config: a page could plant a file the system reads at boot */
     if (!dir) { dl_report("Not saved: no /disk to save to%s", "", 0); return; }
+    memset(&dls, 0, sizeof dls);
+    dls.fd = -1;
+    snprintf(dls.dir, sizeof dls.dir, "%s", dir);
+    snprintf(dls.orig, sizeof dls.orig, "%s", url);
+    dl_state_find(url);                                                 /* a half file of this URL: resume it */
+    char cur[B_URL_MAX];
+    snprintf(cur, sizeof cur, "%s", url);
     struct b_resp r;
-    memset(&r, 0, sizeof r);
+    int rc = -1, hops = 0, restarted = 0;
     cancel_flag = 0;
-    if (w_get(0, url, DL_MAX, &r) < 0) { dl_report("Not saved: %s", cancel_flag ? "cancelled" : r.err[0] ? r.err : "download failed", 0); return; }
-    if (r.status < 200 || r.status >= 300) { free(r.data); dl_report("Not saved: the server answered %s %lu", "", (unsigned long)r.status); return; }
-    char name[48], path[96];
-    b_download_name(r.disp, url, name, sizeof name);
-    snprintf(path, sizeof path, "%s/%s", dir, name);
-    for (int i = 1; i < 100 && sys_stat(path, &st) == 0; i++) snprintf(path, sizeof path, "%s/%d-%s", dir, i, name);
-    int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
-    size_t put = 0;
-    if (fd >= 0) {
-        while (put < r.len) {
-            long n = sys_write(fd, r.data + put, r.len - put);
-            if (n <= 0) break;
-            put += (size_t)n;
+    for (;;) {
+        memset(&r, 0, sizeof r);
+        snprintf(dls.url, sizeof dls.url, "%s", cur);
+        dls.on = 1; dls.fd = -1; dls.discard = 0; dls.werr = 0; dls.resumed = 0;
+        dl_got = dls.offset;
+        rc = w_get(0, cur, (size_t)-1, &r);
+        if (dls.fd >= 0) { dl_flush(); sys_close(dls.fd); dls.fd = -1; }
+        dlfill = 0;
+        free(r.data); r.data = 0;
+        if (rc == 0 && r.status >= 300 && r.status < 400 && r.location[0] && hops++ < 5) {       /* follow redirects like page loads do */
+            char nx[B_URL_MAX];
+            if (b_url_resolve(cur, r.location, nx, sizeof nx) != 0 || !b_url_is_http(nx)) break;
+            snprintf(cur, sizeof cur, "%s", nx);
+            continue;
         }
-        sys_close(fd);
+        if (rc == 0 && r.status == 416 && dls.offset && !restarted) {                         /* the half file does not fit the server's file: start over */
+            if (dls.part[0]) dl_drop(dls.part); else if (dls.fin[0]) { char pp[120]; snprintf(pp, sizeof pp, "%s.part", dls.fin); dl_drop(pp); }
+            dls.offset = 0; dls.fin[0] = 0; dls.etag[0] = 0; restarted = 1;
+            continue;
+        }
+        break;
     }
-    size_t total = r.len;
-    free(r.data);
-    if (fd < 0 || put != total) { dl_report("Not saved: cannot write %s%s", path, 0); return; }
-    char shown[96];
-    snprintf(shown, sizeof shown, "%s", path);
-    dl_report("Saved %s (%lu bytes)", shown, (unsigned long)total);
+    dls.on = 0;
+    unsigned long got = dl_got;
+    int have_part = dls.part[0] && sys_stat(dls.part, &st) == 0;
+    if (have_part) got = (unsigned long)st.size;                         /* what is really in the file */
+    int remember = have_part && st.size > 0;
+    char m[160];
+    if (dls.werr) {
+        if (dls.werr == -NTOS_ENOSPC) snprintf(m, sizeof m, "Not saved: the disk is full (%lu KB written; free some space, then Retry)", got >> 10);
+        else snprintf(m, sizeof m, "Not saved: cannot write the file (%lu KB written)", got >> 10);
+        dl_report("%s", m, 0);
+    } else if (rc < 0) {
+        const char *why = cancel_flag ? "cancelled" : r.err[0] ? r.err : "download failed";
+        if (remember) snprintf(m, sizeof m, "Not saved: %s - Retry continues at %lu KB", why, got >> 10);
+        else snprintf(m, sizeof m, "Not saved: %s", why);
+        dl_report("%s", m, 0);
+    } else if (r.status < 200 || r.status >= 300) {
+        snprintf(m, sizeof m, "Not saved: the server answered %d", r.status);
+        dl_report("%s", m, 0);
+        remember = 0;
+    } else if (dl_total && got < dl_total) {                          /* the connection closed early */
+        snprintf(m, sizeof m, "Not saved: the connection closed early - Retry continues at %lu KB", got >> 10);
+        dl_report("%s", m, 0);
+        remember = 1;
+    } else if (!dls.part[0]) {
+        dl_report("%s", "Not saved: no data", 0);
+        remember = 0;
+    } else {
+        if (sys_rename(dls.part, dls.fin) != 0) {
+            snprintf(m, sizeof m, "Not saved: cannot rename %s", dls.part);
+            dl_report("%s", m, 0);
+            remember = 1;
+        } else {
+            { char u[sizeof dls.part + 8]; snprintf(u, sizeof u, "%s.url", dls.part); sys_unlink(u); }
+            snprintf(m, sizeof m, "Saved %s (%lu bytes)", dls.fin, got);
+            dl_report("%s", m, 0);
+            remember = 0;
+        }
+    }
+    if (!remember && have_part && dls.part[0] && sys_stat(dls.part, &st) == 0 && (rc < 0 || dls.werr || r.status < 200 || r.status >= 300)) dl_drop(dls.part);
 }
 
 extern int js_active(void);
@@ -402,6 +598,32 @@ static void be_toggle(void *ctx, uint32_t node, int w, int h)
     post(&j);
 }
 
+static int be_clean_parts(void *ctx)
+{
+    (void)ctx;
+    if (dl_active) return -1;
+    struct ntos_stat st;
+    int dfd = sys_open("/disk", NTOS_O_READ), gone = 0;
+    if (dfd < 0) return 0;
+    static char names[16][64];                                          /* collect first: do not unlink while reading the directory */
+    int nn = 0, k;
+    struct ntos_dirent de[8];
+    while ((k = sys_readdir(dfd, de, 8)) > 0)
+        for (int i = 0; i < k; i++) {
+            size_t nl = strlen(de[i].name);
+            if (nl >= 6 && !strcmp(de[i].name + nl - 5, ".part") && nl < sizeof names[0] - 5 && nn < 16) snprintf(names[nn++], sizeof names[0], "%s", de[i].name);
+        }
+    sys_close(dfd);
+    for (int i = 0; i < nn; i++) {
+        char p[96];
+        snprintf(p, sizeof p, "/disk/%s.url", names[i]);
+        if (sys_stat(p, &st) == 0) continue;                           /* resumable */
+        snprintf(p, sizeof p, "/disk/%s", names[i]);
+        if (sys_unlink(p) == 0) gone++;
+    }
+    return gone;
+}
+
 static int be_dl_progress(void *ctx, unsigned long *got, unsigned long *total)
 {
     (void)ctx;
@@ -446,7 +668,7 @@ static int be_poll(void *ctx, struct br_event *ev)
 
 static void be_log(void *ctx, const char *m) { (void)ctx; sys_debug_log(m); }
 
-static void store_path(char *out, size_t cap, const char *name) { snprintf(out, cap, "/config/%s.txt", name); }
+static void store_path(char *out, size_t cap, const char *name) { snprintf(out, cap, strchr(name, 46) ? "/config/%s" : "/config/%s.txt", name); }      /* "bookmarks" -> bookmarks.txt; a name with a dot is used as is */
 
 static long be_load(void *ctx, const char *name, char *buf, size_t cap)
 {
@@ -493,7 +715,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event, be_clean_parts };
 
 int browser_main(int argc, char **argv)
 {

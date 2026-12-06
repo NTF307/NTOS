@@ -57,6 +57,8 @@ struct br_backend {
      * up (node = the focused control or 0, text = one hex digit of modifiers (1 shift, 2 ctrl, 4 alt, 8 meta) then the key name),
      * 'p' popstate (node = the state number, text = the URL), 's' submit (node = the form; answered by BRE_SUBMIT). May be NULL. */
     void (*event)(void *ctx, int kind, uint32_t node, const char *text);
+    /* Delete the .part files in the download folder that have no .part.url (nothing can resume them). Returns how many went, or < 0 while a download runs. May be NULL. */
+    int (*clean_parts)(void *ctx);
 };
 
 extern const struct br_backend *br_backend;

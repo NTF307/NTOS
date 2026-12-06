@@ -679,6 +679,7 @@ class MockWeb:
         import socketserver
         import threading
         self.hits = []
+        self.ranges = []                                # (path, Range header, If-Range header) of requests that had a Range
         self.cookies = []                               # (path, Cookie header) of every request
         self.posts = []                                 # (path, body, Cookie header) of every POST
         pages = {
@@ -753,15 +754,28 @@ class MockWeb:
                             b"</select><input type=submit value=Go></form><details><summary>More</summary>"
                             b"<div style=\"height:60px;background:rgb(0,0,255)\"></div></details></body></html>")
                     return
-                if h.path == "/slow.bin":                       # 400 KB trickling out over ~5 s: download progress and Cancel
-                    h.send_response(200)
+                if h.path == "/slow.bin":                       # 400 KB trickling out over ~5 s: download progress, Cancel and resume (Range / If-Range / ETag)
+                    start, rng = 0, h.headers.get("Range")
+                    if rng:
+                        mock.ranges.append((h.path, rng, h.headers.get("If-Range")))
+                        m = re.match(r"bytes=(\d+)-$", rng)
+                        if m and h.headers.get("If-Range") in (None, '"slow1"'): start = int(m.group(1))
+                    if start >= 400000:
+                        h.send_response(416); h.send_header("Content-Range", "bytes */400000"); h.send_header("Content-Length", "0"); h.end_headers()
+                        return
+                    h.send_response(206 if start else 200)
                     h.send_header("Content-Type", "application/octet-stream")
-                    h.send_header("Content-Length", "400000")
+                    h.send_header("ETag", '"slow1"')
+                    h.send_header("Content-Length", str(400000 - start))
+                    if start: h.send_header("Content-Range", "bytes %d-399999/400000" % start)
                     h.end_headers()
                     try:
-                        for _ in range(8):
-                            h.wfile.write(b"x" * 50000)
+                        left = 400000 - start
+                        while left > 0:
+                            n = min(50000, left)
+                            h.wfile.write(bytes((start + i) & 255 for i in range(n)))
                             h.wfile.flush()
+                            start += n; left -= n
                             time.sleep(0.6)
                     except OSError:
                         pass
@@ -908,6 +922,14 @@ class MockWeb:
                     return
                 if h.path == "/blob.bin":                       # not displayable: the error page offers Save to /disk
                     body = b"NTOSBLOB" * 375
+                    h.send_response(200)
+                    h.send_header("Content-Type", "application/octet-stream")
+                    h.send_header("Content-Length", str(len(body)))
+                    h.end_headers()
+                    h.wfile.write(body)
+                    return
+                if h.path == "/note.txt":                       # a text file served as octet-stream: saved, then opened from the Downloads panel (editor)
+                    body = b"hello from the downloads panel" + bytes([10])
                     h.send_response(200)
                     h.send_header("Content-Type", "application/octet-stream")
                     h.send_header("Content-Length", str(len(body)))
@@ -1357,7 +1379,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2513,17 +2535,31 @@ def main():
                                             m.click()
                                             if waitlog("NTOS: browser download Not saved: cancelled", 20, 2):
                                                 state["seen"] = 4
+                                                time.sleep(0.5)
+                                                m.move_abs(897, 697)              # the same spot now holds Retry
+                                                time.sleep(0.4)
+                                                m.click()
+                                                if waitlog("NTOS: browser download progress", 30, 4):
+                                                    state["seen"] = 5
+                                                    m.cmd("sendkey esc", 0.5)
+                                                    waitlog("NTOS: browser download Not saved: cancelled", 20, 3)
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 180, tmp,
                                      lambda t: "FAIL" in t or "PANIC" in t or state["done"],
                                      a.verbose, f"browserdl-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
                     ok, info = False, "the test script did not finish"
                     if state["done"]:
-                        info = {0: "the error page / download did not start", 1: "no download progress or Esc did not cancel it", 2: "the download after the cancel did not complete", 3: "the Cancel button did not cancel"}.get(state["seen"], "")
-                        ok = state["seen"] == 4
-                        if ok: info = "progress shown while downloading, Esc cancelled it, a second download completed, the Cancel button cancelled a third"
+                        info = {0: "the error page / download did not start", 1: "no download progress or Esc did not cancel it", 2: "the download after the cancel did not complete", 3: "the Cancel button did not cancel", 4: "the Retry button did not restart the download"}.get(state["seen"], "")
+                        ok = state["seen"] == 5
+                        if ok: info = "progress shown while downloading, Esc cancelled it, a second download completed, the Cancel button cancelled a third, the Retry button started it again"
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
+                    rs = [r for r in mock.ranges if r[0] == "/slow.bin"]
+                    if ok and not any(re.match(r"bytes=[1-9]\d*-$", r[1]) and r[2] == '"slow1"' for r in rs):
+                        ok, info = False, "the download after the cancel should resume with Range: bytes=N- and If-Range: the ETag; saw %r" % rs
+                    if ok and not re.search(r"^NTOS: browser download Saved /disk/slow\.bin \(400000 bytes\)$", text, re.M):
+                        ok, info = False, "the resumed download should end with a complete slow.bin of 400000 bytes (Saved /disk/slow.bin (400000 bytes))"
+                    if ok: info += "; the second one resumed with Range/If-Range"
                     report(f"browser download cancel {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
@@ -2558,6 +2594,342 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser start page bookmarks {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdlpanel"):                      # Ctrl+J: a saved download is listed and Open launches the editor; a cancelled one is listed and Retry resumes it
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserdlpanel.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/note.txt", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    del mock.ranges[:]
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browserdlpanel-{kind}.log"
+
+                    def waitlog(pat, secs=40, n=1):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M)) >= n:
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, state=state):
+                        if waitlog("NTOS: browser error"):
+                            time.sleep(0.5)
+                            m.cmd("sendkey ctrl-s", 0.5)
+                            if waitlog("NTOS: browser download Saved /disk/note.txt (31 bytes)", 40):
+                                state["stage"] = 1
+                                m.cmd("sendkey ctrl-l", 0.4)
+                                m.type(f"http://10.0.2.2:{mock.port}/slow.bin")
+                                m.cmd("sendkey ret", 0.5)
+                                if waitlog("NTOS: browser error", 30, 2):
+                                    time.sleep(0.5)
+                                    m.cmd("sendkey ctrl-s", 0.5)
+                                    if waitlog("NTOS: browser download progress", 30, 2):
+                                        m.cmd("sendkey esc", 0.5)
+                                        if waitlog("NTOS: browser download Not saved: cancelled", 20):
+                                            state["stage"] = 2
+                                            m.cmd("sendkey ctrl-j", 0.6)
+                                            if waitlog("NTOS: browser downloads panel 2"):
+                                                state["stage"] = 3
+                                                m.cmd("sendkey ret", 0.6)                          # the top row is the cancelled one: Retry
+                                                end = time.time() + 30
+                                                while time.time() < end and not any(r[0] == "/slow.bin" for r in mock.ranges): time.sleep(0.25)
+                                                if any(r[0] == "/slow.bin" for r in mock.ranges):
+                                                    time.sleep(1.0)
+                                                    m.cmd("sendkey esc", 0.5)                      # the panel closes first
+                                                    m.cmd("sendkey esc", 0.5)                      # then the download is cancelled
+                                                    if waitlog("NTOS: browser download Not saved: cancelled", 20, 2):
+                                                        state["stage"] = 4
+                                                        m.cmd("sendkey ctrl-j", 0.6)
+                                                        m.cmd("sendkey down", 0.4)                 # the saved note.txt
+                                                        m.cmd("sendkey ret", 0.6)                  # Open
+                                                        if waitlog("NTOS: browser downloads open editor /disk/note.txt", 10):
+                                                            state["stage"] = 5
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 200, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserdlpanel-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok = state["done"] and state["stage"] == 5
+                    rs = [r for r in mock.ranges if r[0] == "/slow.bin"]
+                    info = {0: "the note.txt download did not finish", 1: "the slow.bin download was not cancelled", 2: "Ctrl+J did not open the panel with two rows", 3: "Enter on the cancelled row did not retry the download",
+                            4: "Down + Enter on the saved row did not open the editor"}.get(state["stage"], "")
+                    if ok and not any(re.match(r"bytes=[1-9]\d*-$", r[1]) for r in rs): ok, info = False, "Retry from the panel should resume with a Range request; saw %r" % rs
+                    if ok: info = "Ctrl+J lists the saved and the cancelled download: Retry resumed it with Range, Open launched the editor"
+                    if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                    report(f"browser downloads panel {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdlfull"):                       # disk full: the .part and .part.url are kept; after the space is freed a second boot resumes with Range
+            mock = MockWeb()
+            try:
+                for kind in ("bios-floppy", "bios-hdd"):                      # the image is read back, so BIOS boots only
+                    del mock.hits[:]
+                    del mock.ranges[:]
+                    bimg = Path(tmp) / f"ntos-browserdlfull-{kind}.img"
+                    base = Path(tmp) / f"ntos-browserdlfull-base-{kind}.img"
+                    with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/slow.bin", base)
+                    raw = base.read_bytes()
+                    free = mkfloppy.read_fat12(raw)["\0free_bytes"]
+                    fill = max(4096, free - 150000)                                         # leaves ~150 KB: a 400000-byte download cannot fit
+                    with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/slow.bin", bimg, extra_files={"FILL.BIN": bytes(fill)})
+                    state = {"done": False, "stage": 0}
+                    logp = [None]
+
+                    def waitlog(pat, secs=60):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if re.search("^" + re.escape(pat), logp[0].read_text(errors="replace"), re.M):
+                                return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive1(m, state=state):
+                        logp[0] = Path(tmp) / f"browserdlfull1-{kind}.log"
+                        if waitlog("NTOS: browser error", 40):
+                            time.sleep(0.5)
+                            m.cmd("sendkey ctrl-s", 0.5)
+                            if waitlog("NTOS: browser download Not saved: the disk is full", 120):
+                                time.sleep(6)                                                       # let the pending floppy writes land
+                                state["stage"] = 1
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        t1, e1 = boot(kind, bimg, 2, a.timeout or 300, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                      a.verbose, f"browserdlfull1-{kind}", script=(r"NTOS: browser navigate", drive1), cpu="max")
+                        import fatcheck
+                        raw1 = bimg.read_bytes()
+                        errs1, tree, _ = fatcheck.check(raw1, strict=False)
+                        names = {k: len(v) for k, v in tree.items() if v is not None}
+                        part = [k for k in names if k.endswith(".part")]
+                        keep = not errs1 and len(part) == 1 and (part[0] + ".url") in names and names[part[0]] > 0
+                        if state["stage"] == 1 and keep:
+                            b = mkfloppy.Builder()
+                            for k, v in tree.items():
+                                if v is not None and k.upper() != "FILL.BIN":
+                                    b.add_file(k, v)
+                            bimg.write_bytes(b.build(raw1[:512], raw1[512:64 * 512]))
+                            del mock.ranges[:]
+                            state2 = {"done": False, "stage": 0}
+
+                            def drive2(m, state=state2):
+                                logp[0] = Path(tmp) / f"browserdlfull2-{kind}.log"
+                                if waitlog("NTOS: browser error", 40):
+                                    time.sleep(0.5)
+                                    m.cmd("sendkey ctrl-s", 0.5)
+                                    if waitlog("NTOS: browser download Saved /disk/slow.bin (400000 bytes)", 240):
+                                        state["stage"] = 1
+                                state["done"] = True
+                            t2, e2 = boot(kind, bimg, 2, a.timeout or 300, tmp, lambda t: "FAIL" in t or "PANIC" in t or state2["done"],
+                                          a.verbose, f"browserdlfull2-{kind}", script=(r"NTOS: browser navigate", drive2), cpu="max")
+                        else:
+                            t2, e2, state2 = "", "", {"stage": 0}
+                    finally:
+                        SNAPSHOT = "on"
+                    ok = state["stage"] == 1 and keep and state2["stage"] == 1
+                    info = "boot 1: the disk filled up, .part + .part.url kept; boot 2 (space freed) resumed with Range and saved all 400000 bytes"
+                    if state["stage"] != 1: info = "no 'the disk is full' message in boot 1"
+                    elif not keep: info = "boot 1 did not leave exactly one .part with its .part.url: %r" % sorted(names)
+                    elif state2["stage"] != 1: info = "boot 2 did not finish the download"
+                    elif not any(re.match(r"bytes=[1-9]\d*-$", r[1]) for r in mock.ranges if r[0] == "/slow.bin"):
+                        ok, info = False, "boot 2 should resume with a Range request; saw %r" % mock.ranges
+                    if ok and ("PANIC" in t1 + t2): ok, info = False, "panic in serial output"
+                    report(f"browser download disk full + resume across reboot {kind} smp=2", ok, info, t1 + t2, e1 + e2)
+            finally:
+                mock.close()
+
+        if want("browserdlurl"):                        # a planted .part.url naming another path (/config/x) must not steer the rename
+            mock = MockWeb()
+            try:
+                import fatcheck
+                for kind in ("bios-hdd",):
+                    del mock.hits[:]
+                    del mock.ranges[:]
+                    bimg = Path(tmp) / f"ntos-browserdlurl-{kind}.img"
+                    url = f"http://10.0.2.2:{mock.port}/slow.bin"
+                    meta = (url + chr(10) + "/config/x" + chr(10) + '"slow1"' + chr(10)).encode()
+                    with_cmdline(IMG, f"browsertest={url}", bimg, extra_files={"slow.bin.part": bytes(4096), "slow.bin.part.url": meta})
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browserdlurl-{kind}.log"
+
+                    def drive(m, state=state):
+                        end = time.time() + 40
+                        while time.time() < end and "NTOS: browser error" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                        time.sleep(0.5)
+                        m.cmd("sendkey ctrl-s", 0.5)
+                        end = time.time() + 240
+                        while time.time() < end:
+                            t = logp.read_text(errors="replace")
+                            if "NTOS: browser download Saved " in t:
+                                state["stage"] = 1
+                                time.sleep(4)
+                                break
+                            time.sleep(0.25)
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        text, err = boot(kind, bimg, 2, a.timeout or 300, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserdlurl-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    finally:
+                        SNAPSHOT = "on"
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                    names = {k.lower(): len(v) for k, v in tree.items() if v is not None}
+                    ok = state["stage"] == 1 and names.get("slow.bin") == 400000 and "config/x" not in names and "x" not in names and "slow.bin.part" not in names and not errs
+                    info = "a .part.url whose line 2 was /config/x was ignored: the file was saved as /disk/slow.bin (400000 bytes) after a Range resume, nothing was written to /config/x"
+                    if not ok: info = f"stage {state['stage']}, files {sorted(k for k in names if 'slow' in k or k.endswith('x'))}, fatcheck {errs[:2]}"
+                    if ok and not any(re.match(r"bytes=4096-$", r[1]) for r in mock.ranges): ok, info = False, "expected Range bytes=4096-, saw %r" % mock.ranges
+                    report(f"browser download untrusted .part.url {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserdlclean"):                      # Downloads panel: Clear finished (C) empties the list, Delete orphans (D) removes .part files without a .part.url
+            mock = MockWeb()
+            try:
+                import fatcheck
+                for kind in ("bios-hdd",):
+                    bimg = Path(tmp) / f"ntos-browserdlclean-{kind}.img"
+                    url = f"http://10.0.2.2:{mock.port}/note.txt"
+                    meta = ("http://10.0.2.2:1/keep.bin" + chr(10) + "x" + chr(10) + chr(10)).encode()
+                    with_cmdline(IMG, f"browsertest={url}", bimg, extra_files={"orph.bin.part": bytes(700), "keep.bin.part": bytes(700), "keep.bin.part.url": meta})
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browserdlclean-{kind}.log"
+
+                    def waitlog(pat, secs=40):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if re.search("^" + re.escape(pat), logp.read_text(errors="replace"), re.M): return True
+                            time.sleep(0.25)
+                        return False
+
+                    def drive(m, state=state):
+                        if waitlog("NTOS: browser error"):
+                            time.sleep(0.5)
+                            m.cmd("sendkey ctrl-s", 0.5)
+                            if waitlog("NTOS: browser download Saved /disk/note.txt (31 bytes)", 60):
+                                m.cmd("sendkey ctrl-j", 0.6)
+                                if waitlog("NTOS: browser downloads panel 1"):
+                                    state["stage"] = 1
+                                    m.cmd("sendkey c", 0.6)
+                                    if waitlog("NTOS: browser downloads cleared"):
+                                        state["stage"] = 2
+                                        m.cmd("sendkey d", 0.6)
+                                        if waitlog("NTOS: browser downloads orphans 1", 30):
+                                            state["stage"] = 3
+                                            time.sleep(4)
+                                            m.cmd("sendkey esc", 0.4)
+                                            m.cmd("sendkey ctrl-j", 0.6)
+                                            if waitlog("NTOS: browser downloads panel 0"): state["stage"] = 4
+                        state["done"] = True
+                    SNAPSHOT = "off"
+                    try:
+                        text, err = boot(kind, bimg, 2, a.timeout or 200, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserdlclean-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    finally:
+                        SNAPSHOT = "on"
+                    errs, tree, _ = fatcheck.check(bimg.read_bytes(), strict=False)
+                    names = {k.lower() for k, v in tree.items() if v is not None}
+                    ok = state["stage"] == 4 and "orph.bin.part" not in names and {"keep.bin.part", "keep.bin.part.url", "note.txt"} <= names and not errs
+                    info = "Clear finished emptied the list (panel 0 after), Delete orphans removed orph.bin.part and kept keep.bin.part + .url; fatcheck clean"
+                    if not ok: info = f"stage {state['stage']}, files {sorted(n for n in names if '.' in n and 'part' in n or n == 'note.txt')}, fatcheck {errs[:2]}"
+                    report(f"browser downloads clear + orphans {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsersidebtn"):                      # mouse side buttons 4/5 (QMP btn side/extra -> PS/2 IntelliMouse Explorer) = history back / forward
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsersidebtn.img"
+                with_cmdline(IMG, f"mouseaccel=0 vmmouse=0 browsertest=http://10.0.2.2:{mock.port}/index.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browsersidebtn-{kind}.log"
+
+                    def wait_hits(n, secs=30):
+                        end = time.time() + secs
+                        while time.time() < end and len([h for h in mock.hits if h.endswith(".html")]) < n:
+                            time.sleep(0.25)
+                        return len([h for h in mock.hits if h.endswith(".html")]) >= n
+
+                    def side(m, which):
+                        for down in (True, False):
+                            m.qmp("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": which}}]})
+                            time.sleep(0.2)
+
+                    def drive(m, state=state):
+                        if wait_hits(1):
+                            time.sleep(1.0)
+                            m.move(-1500, -1500)                                       # relative mouse: park the pointer over the browser window
+                            m.move(400, 400)
+                            m.cmd("sendkey ctrl-l", 0.4)
+                            m.type(f"http://10.0.2.2:{mock.port}/img.html")
+                            m.cmd("sendkey ret", 0.5)
+                            if wait_hits(2):
+                                time.sleep(1.5)
+                                side(m, "side")                                        # back: /index.html again
+                                state["stage"] = 1 if wait_hits(3) else 0
+                                if state["stage"]:
+                                    time.sleep(1.5)
+                                    side(m, "extra")                                   # forward: /img.html again
+                                    state["stage"] = 2 if wait_hits(4) else 1
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browsersidebtn-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    pages = [h for h in mock.hits if h.endswith(".html")]
+                    ok = state["done"] and state["stage"] == 2 and pages[:4] == ["/index.html", "/img.html", "/index.html", "/img.html"]
+                    info = "side button went back to /index.html, the extra button forward to /img.html (QMP btn side/extra, 5-button PS/2 mouse)" if ok else                            "stage %d, page requests %r (want index, img, index, img); mouse line: %r" % (state["stage"], pages, re.findall(r"NTOS: input: .*mouse.*", text)[:1])
+                    if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                    report(f"browser mouse side buttons {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserstartconf"):                    # keyboard on the start page; start= in /config/browser.conf
+            mock = MockWeb()
+            try:
+                variants = [("keys", None, "bookmarks"), ("blank", b"start=blank" + bytes([10]), "bookmarks"), ("url", b"js=0" + bytes([10]) + b"start=http://10.0.2.2:%d/css.html" % mock.port + bytes([10]), "bookmarks"),
+                            ("ddg", b"start=duckduckgo" + bytes([10]), "bookmarks"), ("list", b"start=bookmarks" + bytes([10]), "bookmarks")]
+                for name, conf, _ in variants:
+                    for kind in (("bios-floppy", "uefi") if name == "keys" else ("bios-floppy",)):
+                        bimg = Path(tmp) / f"ntos-browserstart-{name}.img"
+                        extra = {"CONFIG/browser.conf": conf} if conf else None
+                        with_cmdline(IMG, f"browsertest=bookmarks:http://10.0.2.2:{mock.port}/scrollbox.html", bimg, extra)
+                        del mock.hits[:]
+                        state = {"done": False}
+                        logp = Path(tmp) / f"browserstart-{name}-{kind}.log"
+
+                        def drive(m, state=state, name=name):
+                            time.sleep(2.0)
+                            if name == "keys":
+                                m.cmd("sendkey down", 0.4)
+                                m.cmd("sendkey ret", 0.4)
+                                end = time.time() + 30
+                                while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                                    time.sleep(0.25)
+                            else:
+                                time.sleep(4.0)
+                            state["done"] = True
+                        wait = r"NTOS: browser (start page|navigate)"
+                        text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                         lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browserstart-{name}-{kind}", script=(wait, drive), cpu="max")
+                        sc = [h for h in mock.hits if h.startswith("/scrollbox.html")]
+                        css = [h for h in mock.hits if h.startswith("/css.html")]
+                        why = "the test script did not finish"
+                        ok = state["done"]
+                        if ok and name == "keys": ok, why = bool(sc), "Down then Enter on the start page should open the first bookmark (hits %r)" % mock.hits
+                        if ok and name == "blank": ok, why = "NTOS: browser start page blank" in text and not mock.hits, "start=blank: expected the blank page and no request (hits %r)" % mock.hits
+                        if ok and name == "url": ok, why = bool(css) and not sc, "start=<URL> should load that page and not the bookmark list (hits %r)" % mock.hits
+                        if ok and name == "list": ok, why = "NTOS: browser start page" in text and not mock.hits, "start=bookmarks: expected the list and no request (hits %r)" % mock.hits
+                        if ok and name == "ddg": ok, why = "NTOS: browser navigate" in text and not sc, "start=duckduckgo should navigate to the search page, not the list"
+                        if ok and ("FAIL" in text or "PANIC" in text): ok, why = False, "error line in serial output"
+                        info = {"keys": "Down + Enter opened the first bookmark from the start page", "blank": "start=blank: empty page, nothing requested", "url": "start=<URL> opened that page instead of the bookmark list",
+                                "ddg": "start=duckduckgo navigated to the search page", "list": "start=bookmarks: the list, nothing requested"}[name] if ok else why
+                        report(f"browser start page {name} {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
@@ -3100,7 +3472,12 @@ def main():
                         waitlog("NTOS: browser error", 1)
                         m.screendump(shots["errpage"])
                         m.cmd("sendkey ctrl-s", 0.5)                      # Save to /disk
-                        waitlog("NTOS: browser download", 1)
+                        waitlog("NTOS: browser download", 3)
+                        end = time.time() + 30                            # streamed to NAME.part and renamed: a floppy takes a few seconds
+                        while time.time() < end:
+                            t = logp.read_text(errors="replace")
+                            if "NTOS: browser download saved" in t or "NTOS: browser download Not saved" in t: break
+                            time.sleep(0.25)
                         time.sleep(1.0)
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,

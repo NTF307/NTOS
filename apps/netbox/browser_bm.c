@@ -15,7 +15,7 @@
 #define STORE    "bookmarks"
 
 struct bm {
-    int n, open, hover, start_hover;
+    int n, open, hover, start_hover, start_sel;                      /* start_sel: the row picked with the arrow keys on the start page, -1 none */
     struct { char url[BM_URL], title[BM_TITLE]; } e[BM_MAX];
 };
 
@@ -26,7 +26,7 @@ static struct bm *get(struct app *a, int create)
         b->bm = app_realloc(a, 0, sizeof *b->bm);
         if (!b->bm) return 0;
         memset(b->bm, 0, sizeof *b->bm);
-        b->bm->hover = -1;
+        b->bm->hover = -1; b->bm->start_hover = -1; b->bm->start_sel = -1;
         if (br_backend->load) {
             static char buf[BM_MAX * (BM_URL + BM_TITLE + 2)];
             long len = br_backend->load(br_backend->ctx, STORE, buf, sizeof buf - 1);
@@ -213,7 +213,7 @@ void bm_start_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *
     if (!m || !m->n) { ntos_font_draw(gc, fui, h.x + 8, h.y + 4 + ST_ROW, "None yet: press Ctrl+D on a page to add it.", -1, th->text_dim); return; }
     for (int i = 0; i < m->n && st_row(pr, i).y + ST_ROW <= pr->y + pr->h; i++) {
         struct ntos_rect r = st_row(pr, i);
-        if (i == m->start_hover) ntos_fill_rect(gc, &r, th->surface_alt);
+        if (i == m->start_hover || i == m->start_sel) ntos_fill_rect(gc, &r, th->surface_alt);
         struct ntos_rect clip = ntos_rect_make(r.x, r.y, r.w - 4, r.h), old = ntos_gc_push_clip(gc, &clip);
         ntos_font_draw(gc, fui, r.x + 8, r.y + (r.h - fui->ascent - fui->descent) / 2, m->e[i].title[0] ? m->e[i].title : m->e[i].url, -1, th->accent);
         ntos_gc_restore_clip(gc, old);
@@ -235,5 +235,25 @@ int bm_start_mouse(struct app *a, const struct ntos_event *e, const struct ntos_
         br_navigate(a, url, 0, 1, -1, 0);
         return 1;
     }
+    return 0;
+}
+
+/* Keys on the start page: Down/Up pick a bookmark (Up from the first goes back to the address box), Enter opens the picked one.
+ * Any other key drops the pick, so typing an address and pressing Enter still goes to the address. Returns 1 when the key was used. */
+int bm_start_key(struct app *a, const struct ntos_event *e)
+{
+    struct bm *m = get(a, 0);
+    if (!m || !m->n) return 0;
+    if (e->key == KEY_DOWN) { m->start_sel = m->start_sel < m->n - 1 ? m->start_sel + 1 : m->n - 1; m->start_hover = -1; app_invalidate(a); return 1; }
+    if (e->key == KEY_UP && m->start_sel >= 0) { m->start_sel--; app_invalidate(a); return 1; }
+    if (e->key == KEY_ENTER && m->start_sel >= 0) {
+        char url[BM_URL];
+        snprintf(url, sizeof url, "%s", m->e[m->start_sel].url);
+        m->start_sel = -1;
+        B(a)->focus = F_PAGE;
+        br_navigate(a, url, 0, 1, -1, 0);
+        return 1;
+    }
+    if (m->start_sel >= 0) { m->start_sel = -1; app_invalidate(a); }
     return 0;
 }
