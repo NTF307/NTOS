@@ -874,6 +874,15 @@ class MockWeb:
                 if h.path == "/icon.html":                      # a page with a favicon (the magenta png)
                     h.reply(b"<html><head><title>Icon</title><link rel=\"icon\" href=\"/pic.png\"></head><body>no icon in here</body></html>")
                     return
+                if h.path == "/monkey.html":                    # hub for the monkey test: links (same tab, new tab, 404, local), a form, a tall block
+                    links = b"".join(b"<a href=\"/monkey.html?n=%d\"%s>link%d</a> " % (i, b" target=_blank" if i % 5 == 0 else b"", i) for i in range(12))
+                    h.reply(b"<html><head><title>Monkey</title></head><body>" + links + b"<a href=\"/nothere.html\">dead</a> <a href=\"#end\">down</a> <a href=\"/ctx.html\">ctx</a>"
+                            b"<form action=\"/monkey_end.html\"><input name=q value=x> <input type=checkbox name=c> <select name=s><option>a<option>b</select> <textarea name=t>t</textarea> <button>go</button></form>"
+                            b"<div style=\"height:3000px;background:rgb(200,220,200)\">tall</div><p id=end>end</p></body></html>")
+                    return
+                if h.path.startswith("/monkey_end.html"):
+                    h.reply(b"<html><head><title>MonkeyEnd</title></head><body>the monkey is done</body></html>")
+                    return
                 if h.path == "/ctx.html":                       # one link for the right-click menu
                     h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p><p><a href=\"/tabs1.html\" target=\"_blank\">BLANKLINK</a></p></body></html>")
                     return
@@ -1409,7 +1418,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3591,6 +3600,70 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser context menu {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsermonkey"):                      # 2000 random clicks, keys and wheel events (fixed seed): no PANIC, no hang, the browser still navigates
+            import random
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsermonkey.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/monkey.html", bimg)
+                kind = "bios-floppy"
+                state = {"done": False, "n": 0}
+                logp = Path(tmp) / f"browsermonkey-{kind}.log"
+
+                def count(pat):
+                    return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                def drive(m, state=state):
+                    end = time.time() + 60
+                    while time.time() < end and count("NTOS: browser page ready") < 1: time.sleep(0.25)
+                    time.sleep(1.5)
+                    rnd = random.Random(0x4d4f4e4b)
+                    keys = ["ctrl-t", "ctrl-w", "ctrl-tab", "ctrl-h", "ctrl-j", "ctrl-b", "ctrl-d", "ctrl-f", "ctrl-equal", "ctrl-minus", "ctrl-0",
+                            "f5", "alt-left", "alt-right", "esc", "ret", "tab", "shift-tab", "pgdn", "pgup", "home", "end", "up", "down", "left", "right",
+                            "backspace", "delete", "spc", "a", "h", "t", "slash", "ctrl-a", "ctrl-c", "ctrl-v", "ctrl-l"]
+                    for i in range(2000):
+                        r = rnd.random()
+                        x, y = rnd.randint(4, 1019), rnd.randint(60, 700)         # inside the window; the taskbar stays out of reach
+                        if r < 0.40:
+                            m.move_abs(x, y)
+                            btn = rnd.choice(["left", "left", "left", "right", "middle"])
+                            for down in (True, False):
+                                m.qmp("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": btn}}]})
+                        elif r < 0.60:
+                            m.move_abs(x, y)
+                            m.qmp("input-send-event", {"events": [{"type": "btn", "data": {"down": True, "button": rnd.choice(["wheel-up", "wheel-down"])}},
+                                                                  {"type": "btn", "data": {"down": False, "button": "wheel-up"}}]})
+                        else:
+                            k = rnd.choice(keys)
+                            m.cmd("sendkey " + k, 0)
+                        state["n"] = i + 1
+                        time.sleep(0.02)
+                        if i % 100 == 99:
+                            t = logp.read_text(errors="replace")
+                            if "PANIC" in t or "FAIL" in t: return
+                    for attempt in range(3):                                      # panels (downloads, history, find) may still be open: Esc them away first
+                        for _ in range(4): m.cmd("sendkey esc", 0.4)
+                        m.cmd("sendkey ctrl-l", 0.5)
+                        m.cmd("sendkey ctrl-a", 0.3)
+                        m.type(f"http://10.0.2.2:{mock.port}/monkey_end.html")
+                        m.cmd("sendkey ret", 0.5)
+                        end = time.time() + 20
+                        while time.time() < end and not any(p.startswith("/monkey_end.html") for p in mock.hits): time.sleep(0.25)
+                        if any(p.startswith("/monkey_end.html") for p in mock.hits): break
+                    m.screendump(ROOT / "build" / "qemu" / "browsermonkey-end.ppm")
+                    state["done"] = True
+                text, err = boot(kind, bimg, 2, a.timeout or 600, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                 a.verbose, f"browsermonkey-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                ok, info = False, f"the monkey stopped after {state['n']} of 2000 actions"
+                if state["done"]:
+                    if any(p.startswith("/monkey_end.html") for p in mock.hits): ok, info = True, "2000 random clicks, keys and wheel events; the browser still navigated afterwards"
+                    else: info = "the browser did not navigate after the monkey"
+                if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                report(f"browser monkey {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
