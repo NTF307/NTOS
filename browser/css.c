@@ -292,6 +292,9 @@ static void tok_next(const char **pp, const char *end, struct tok *t)
 /* ---- declarations ------------------------------------------------------------------------------------------ */
 struct dctx { struct b_arena *a; struct b_decl *head, **tail; int important; const char *base; };
 
+/* A copy of text in the arena; on out-of-memory the empty string, so a declaration value is never a NULL pointer. */
+static const char *sdup(struct b_arena *a, const char *s, size_t n) { const char *r = b_strndup(a, s, n); return r ? r : ""; }
+
 /* the text of a url(...) value: resolved against the address the declaration came from when there is one */
 static const char *url_text(struct dctx *c, const char *a, size_t n)
 {
@@ -299,9 +302,9 @@ static const char *url_text(struct dctx *c, const char *a, size_t n)
     if (c->base && c->base[0] && n > 0 && n < sizeof in) {
         memcpy(in, a, n);
         in[n] = 0;
-        if (b_url_resolve(c->base, in, out, sizeof out) == 0) return b_strndup(c->a, out, strlen(out));
+        if (b_url_resolve(c->base, in, out, sizeof out) == 0) return sdup(c->a, out, strlen(out));
     }
-    return b_strndup(c->a, a, n);
+    return sdup(c->a, a, n);
 }
 
 static void emit(struct dctx *c, int prop, struct b_val v)
@@ -707,7 +710,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     case P_GRID_COL_START: case P_GRID_COL_END: case P_GRID_ROW_START: case P_GRID_ROW_END:
         memset(&v, 0, sizeof v);
         v.kind = V_STR;
-        v.str = b_strndup(c->a, vs, (size_t)(ve - vs));
+        v.str = sdup(c->a, vs, (size_t)(ve - vs));
         emit(c, prop, v);
         return;
     case P_GRID_COLUMN: case P_GRID_ROW: {                                 /* "a / b": the start and the end line, as text */
@@ -715,9 +718,9 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         int col = prop == P_GRID_COLUMN;
         memset(&v, 0, sizeof v);
         v.kind = V_STR;
-        v.str = b_strndup(c->a, vs, (size_t)((sl ? sl : ve) - vs));
+        v.str = sdup(c->a, vs, (size_t)((sl ? sl : ve) - vs));
         emit(c, col ? P_GRID_COL_START : P_GRID_ROW_START, v);
-        v.str = sl ? b_strndup(c->a, sl + 1, (size_t)(ve - sl - 1)) : "";
+        v.str = sl ? sdup(c->a, sl + 1, (size_t)(ve - sl - 1)) : "";
         emit(c, col ? P_GRID_COL_END : P_GRID_ROW_END, v);
         return;
     }
@@ -726,7 +729,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         while (a < e && b_isspace((unsigned char)*a)) a++;
         while (e > a && b_isspace((unsigned char)e[-1])) e--;
         memset(&v, 0, sizeof v);
-        v.kind = V_STR; v.str = b_strndup(c->a, a, (size_t)(e - a));
+        v.kind = V_STR; v.str = sdup(c->a, a, (size_t)(e - a));
         emit(c, prop, v);
         return;
     }
@@ -735,7 +738,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         if (gradient_color(&t, &v)) {
             emit(c, P_BACKGROUND_COLOR, v);
             memset(&v, 0, sizeof v);
-            v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + (t.arg + t.argn < ve ? 1 : 0) - t.s));
+            v.kind = V_STR; v.str = sdup(c->a, t.s, (size_t)(t.arg + t.argn + (t.arg + t.argn < ve ? 1 : 0) - t.s));
             emit(c, P_BACKGROUND_IMAGE, v);
             return;
         }
@@ -820,7 +823,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             else if (gradient_color(&t, &v)) {
                 emit(c, P_BACKGROUND_COLOR, v); got_color = 1;
                 memset(&v, 0, sizeof v);
-                v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + (t.arg + t.argn < ve ? 1 : 0) - t.s));
+                v.kind = V_STR; v.str = sdup(c->a, t.s, (size_t)(t.arg + t.argn + (t.arg + t.argn < ve ? 1 : 0) - t.s));
                 emit(c, P_BACKGROUND_IMAGE, v);
             }
             else if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
@@ -837,9 +840,9 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         (void)rep_seen;
         memset(&v, 0, sizeof v);
         v.kind = V_STR;
-        v.str = b_strndup(c->a, repb, strlen(repb)); emit(c, P_BG_REPEAT, v);                     /* the shorthand resets them */
-        v.str = b_strndup(c->a, sizeb, strlen(sizeb)); emit(c, P_BG_SIZE, v);
-        v.str = b_strndup(c->a, posb, strlen(posb)); emit(c, P_BG_POS, v);
+        v.str = sdup(c->a, repb, strlen(repb)); emit(c, P_BG_REPEAT, v);                     /* the shorthand resets them */
+        v.str = sdup(c->a, sizeb, strlen(sizeb)); emit(c, P_BG_SIZE, v);
+        v.str = sdup(c->a, posb, strlen(posb)); emit(c, P_BG_POS, v);
         return;
     }
     case SH_FONT: {
@@ -1074,6 +1077,7 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
             size_t l = sp_ident(p, &id);
             if (!l) { p->bad = 1; return 0; }
             c->id = b_strndup(p->a, id, l);
+            if (!c->id) { p->bad = 1; return 0; }
             p->spec += 0x10000;
             any = 1;
         } else if (ch == '.') {
@@ -1081,7 +1085,8 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
             const char *id;
             size_t l = sp_ident(p, &id);
             if (!l || ncls >= 16) { p->bad = 1; return 0; }
-            cls[ncls++] = b_strndup(p->a, id, l);
+            cls[ncls] = b_strndup(p->a, id, l);
+            if (!cls[ncls++]) { p->bad = 1; return 0; }
             p->spec += 0x100;
             any = 1;
         } else if (ch == '[') {
@@ -1092,6 +1097,7 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
             if (!l || nat >= 8) { p->bad = 1; return 0; }
             struct b_selattr *a = &at[nat++];
             a->name = b_strndup(p->a, id, l);
+            if (!a->name) { p->bad = 1; return 0; }
             for (char *q = (char *)a->name; *q; q++) *q = (char)b_lower((unsigned char)*q);
             a->value = ""; a->op = A_EXISTS;
             sp_ws(p);
@@ -1113,7 +1119,7 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
                     vl = (size_t)(p->s + p->i - vs);
                     if (p->i < p->n) p->i++;
                 } else { vl = sp_ident(p, &vs); }
-                a->value = b_strndup(p->a, vs, vl);
+                a->value = sdup(p->a, vs, vl);
                 sp_ws(p);
                 if (p->i < p->n && (p->s[p->i] == 'i' || p->s[p->i] == 'I')) { p->i++; sp_ws(p); }
             }
