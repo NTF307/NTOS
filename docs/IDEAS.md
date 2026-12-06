@@ -23,11 +23,15 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **idea** relative-box stacking; z-index auto as its own layer.
 - **done** position:sticky for block boxes with `top` (ntos-e1). **idea** sticky bottom/left/right; sticky inside an inner scroll box; inline sticky.
 - **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **done** overflow-x scrolling (browser6). **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
-- **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column, inline SVG, real gradients.
+- **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column.
+- **done** linear and radial gradients; inline SVG (rect, circle, ellipse, line, poly*, path M/L/H/V/C/Q/Z, fill/stroke/
+  opacity, <g> translate/scale/matrix); aspect-ratio on blocks; download names from Content-Disposition, sanitised
+  (ntos-e1). **doing** SVG arcs/rotate/<use>/<text>, repeating gradients, aspect-ratio on images (ntos-e1).
+  **idea** <img src=x.svg>; conic gradients; SVG gradients and CSS rules for SVG children.
 - **done** Bookmarks listed on the start page; download progress bar + Cancel (button or Esc) (browser6).
 - **done** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (decision 60).
 - **idea** "Start page" option in Settings; keyboard navigation of start-page bookmarks; bookmark import/export;
-  Content-Disposition names; streaming downloads to disk with resume.
+  streaming downloads to disk with resume.
 - **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
   classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,
   appendChild, innerHTML...), <noscript> hidden, on/off switch (Settings > Add-ons), kill-path test. **done** M3: fetch/XHR
