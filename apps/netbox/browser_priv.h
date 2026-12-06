@@ -30,6 +30,8 @@ struct br {
     int focus, te_ok;
     struct hist hist[MAX_HIST];
     int nhist, hpos;
+    int zoom;                                       /* page zoom in percent; 0 = 100 */
+    uint32_t *zbuf; size_t zcap;                    /* offscreen page while zoomed (pixels) */
     struct b_page *pg;
     struct b_layout *lay;
     char url[URL_MAX];                      /* URL of the page on screen (final, no fragment) */
@@ -85,6 +87,20 @@ static inline struct ntos_rect r_page(const struct app *a, const struct br *b)
 {
     int y0 = TB_H + (b->find_open ? FIND_H : 0);
     return ntos_rect_make(0, y0, a->content.w, a->content.h - y0 - STATUS_H);
+}
+/* Zoom: the page is laid out and painted in page px (a virtual page rect of size screen*100/zoom, same origin) and scaled to the screen. */
+#define ZOOM_MIN 50
+#define ZOOM_MAX 300
+#define ZOOM_MAX_PX (4200000)                                                   /* offscreen page budget: 16 MB */
+static inline int zoom_of(const struct br *b) { return b->zoom ? b->zoom : 100; }
+static inline struct ntos_rect r_vpage(const struct app *a, const struct br *b)
+{
+    struct ntos_rect p = r_page(a, b);
+    int z = zoom_of(b);
+    if (z == 100) return p;
+    p.w = SB_W + (p.w - SB_W > 1 ? p.w - SB_W : 1) * 100 / z;
+    p.h = p.h * 100 / z;
+    return p;
 }
 static inline int max_scroll(const struct br *b) { int m = b->content_h - b->view_h; return m > 0 ? m : 0; }
 static inline void set_scroll(struct br *b, int s)

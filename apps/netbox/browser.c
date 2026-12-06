@@ -37,10 +37,52 @@ static void thumb(const struct br *b, const struct ntos_rect *tr, int *ty, int *
 }
 
 
+static const uint16_t zoom_levels[] = { 50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300 };
+static int zoom_step(int z, int dir)
+{
+    int n = (int)(sizeof zoom_levels / sizeof zoom_levels[0]);
+    if (dir > 0) { for (int i = 0; i < n; i++) if (zoom_levels[i] > z) return zoom_levels[i]; return zoom_levels[n - 1]; }
+    for (int i = n - 1; i >= 0; i--) if (zoom_levels[i] < z) return zoom_levels[i];
+    return zoom_levels[0];
+}
+static void update_geometry(struct app *a);
+static int zbuf_grow(struct app *a, size_t px)
+{
+    struct br *b = B(a);
+    uint32_t *n = app_alloc(a, px * 4);
+    if (!n) return 0;
+    if (b->zbuf) app_free(a, b->zbuf);
+    b->zbuf = n; b->zcap = px;
+    return 1;
+}
+
+/* Zoom to `z` percent (clamped; 0 = back to 100). The page is laid out again for the new width. */
+static void set_zoom(struct app *a, int z)
+{
+    struct br *b = B(a);
+    if (z <= 0) z = 100;
+    if (z < ZOOM_MIN) z = ZOOM_MIN;
+    if (z > ZOOM_MAX) z = ZOOM_MAX;
+    struct ntos_rect p = r_page(a, b);
+    if (z < 100 && (size_t)(p.w * 100 / z) * (size_t)(p.h * 100 / z) > ZOOM_MAX_PX) return;     /* would not fit the offscreen budget */
+    int old = zoom_of(b);
+    b->zoom = z == 100 ? 0 : z;
+    if (z != old) {
+        int top = b->scroll;
+        b->scroll = top * old / z;
+        update_geometry(a);
+        char m[48];
+        snprintf(m, sizeof m, "Zoom %d%%", z);
+        br_say(a, m);
+        log_msg(z > 100 ? "NTOS: browser zoom in" : "NTOS: browser zoom out");
+    }
+    app_invalidate(a);
+}
+
 static void update_geometry(struct app *a)
 {
     struct br *b = B(a);
-    struct ntos_rect p = r_page(a, b);
+    struct ntos_rect p = r_vpage(a, b);
     b->view_w = p.w - SB_W > 0 ? p.w - SB_W : 1;
     b->view_h = p.h > 0 ? p.h : 1;
     b->content_h = b->lay ? b->lay->height : 0;
@@ -607,8 +649,28 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
         struct b_paint_env env = { img_pixels, b->pg, img_svg };
         b_layout_scroll(b->lay, 0, b->scroll);
-        b_paint(gc, b->lay, &v, &env);
-        bf_paint(a, gc, th, &pr);
+        int z = zoom_of(b);
+        if (z == 100) {
+            b_paint(gc, b->lay, &v, &env);
+            bf_paint(a, gc, th, &pr);
+        } else {                                                        /* zoomed: paint the page at its own size, then scale it to the window */
+            struct ntos_rect vp = r_vpage(a, b);
+            int vw = vp.w, vh = vp.h;
+            size_t need = (size_t)vw * (size_t)vh;
+            if (need > ZOOM_MAX_PX || (need > b->zcap && !zbuf_grow(a, need))) { b->zoom = 100; app_invalidate(a); }
+            else {
+                struct ntos_surface zs = { b->zbuf, vw, vh, vw, 0 };
+                struct ntos_gc zg;
+                ntos_gc_init(&zg, &zs);
+                struct ntos_rect all = ntos_rect_make(0, 0, vw, vh), zp = all;
+                ntos_fill_rect(&zg, &all, th->surface);
+                v.x = 0; v.y = -b->scroll;
+                b_paint(&zg, b->lay, &v, &env);
+                bf_paint(a, &zg, th, &zp);
+                struct ntos_rect src = ntos_rect_make(0, 0, vw - SB_W, vh);
+                ntos_blit_scaled(gc, &pc, &zs, &src);
+            }
+        }
         ntos_gc_restore_clip(gc, o2);
         struct ntos_rect tr = r_track(&pr);
         ntos_fill_rect(gc, &tr, th->bg);
@@ -694,7 +756,7 @@ static void copy_selection(struct app *a)
 static void hover_at(struct app *a, int x, int y)
 {
     struct br *b = B(a);
-    struct ntos_rect pr = r_page(a, b);
+    struct ntos_rect pr = r_vpage(a, b);
     const struct b_node *l = 0;
     if (b->lay && x >= pr.x && x < pr.x + pr.w - SB_W && y >= pr.y && y < pr.y + pr.h) {
         struct b_hit h;
@@ -711,11 +773,12 @@ static void hover_at(struct app *a, int x, int y)
 static int page_mouse(struct app *a, const struct ntos_event *e)
 {
     struct br *b = B(a);
-    struct ntos_rect pr = r_page(a, b), tr = r_track(&pr);
+    struct ntos_rect pr = r_vpage(a, b), tr = r_track(&pr);
     int inside = ntos_rect_contains(&pr, e->x, e->y);
-    if (!b->lay && !b->loading && !b->have_err && !b->start_blank && bm_start_mouse(a, e, &pr)) return 1;
+    if (!b->lay && !b->loading && !b->have_err && !b->start_blank) { struct ntos_rect rp = r_page(a, b); if (bm_start_mouse(a, e, &rp)) return 1; }
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (!inside) return 0;
+        if (e->mods & NTOS_MOD_CTRL) { set_zoom(a, zoom_step(zoom_of(b), e->wheel > 0 ? 1 : -1)); return 1; }          /* Ctrl+wheel */
         if (b->lay && e->x < pr.x + pr.w - SB_W) {                               /* an inner scroll box under the pointer takes it first */
             b_layout_scroll(b->lay, 0, b->scroll);
             int wd = -e->wheel * LINE_STEP, horiz = (e->mods & NTOS_MOD_SHIFT) != 0;                 /* shift + wheel scrolls sideways */
@@ -853,6 +916,16 @@ static int event(struct app *a, const struct ntos_event *e)
         return 1;
     }
     if (e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_MOUSE_UP || e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_WHEEL) {
+        struct ntos_event ze;
+        int z = zoom_of(b);
+        if (z != 100 && b->lay) {                                       /* into page px: the page area is scaled around its top-left corner */
+            struct ntos_rect pr = r_page(a, b);
+            ze = *e;
+            if (ze.y >= pr.y) ze.y = pr.y + (ze.y - pr.y) * 100 / z;
+            if (ze.x >= pr.x + pr.w - SB_W) { struct ntos_rect vp = r_vpage(a, b); ze.x = vp.x + vp.w - SB_W + (ze.x - (pr.x + pr.w - SB_W)); }
+            else ze.x = pr.x + (ze.x - pr.x) * 100 / z;
+            e = &ze;
+        }
         if (bf_mouse(a, e)) return 1;
         if (page_mouse(a, e)) return 1;
         return 0;
@@ -871,6 +944,9 @@ static int event(struct app *a, const struct ntos_event *e)
     /* global shortcuts */
     if (dl_key(a, e)) return 1;
     if (bm_key(a, e)) return 1;
+    if (ctrl && (ch == '+' || ch == '=' || e->key == 0x2E || e->key == 0x57)) { set_zoom(a, zoom_step(zoom_of(b), 1)); return 1; }                                          /* Ctrl+plus */
+    if (ctrl && (ch == '-' || ch == '_' || e->key == 0x2D || e->key == 0x56)) { set_zoom(a, zoom_step(zoom_of(b), -1)); return 1; }                                         /* Ctrl+minus */
+    if (ctrl && (ch == '0' || e->key == 0x27 || e->key == 0x62)) { set_zoom(a, 100); return 1; }                                                                               /* Ctrl+0 */
     if (ctrl && (ch == 's' || ch == 'S' || e->key == 0x16)) { save_download(a); return 1; }                                             /* Ctrl+S */
     if (ctrl && (ch == 'd' || ch == 'D' || e->key == 0x07)) { bm_toggle_page(a); return 1; }                                          /* Ctrl+D */
     if (ctrl && (ch == 'j' || ch == 'J' || e->key == 0x0D)) { dl_toggle(a); return 1; }                                                                  /* Ctrl+J: downloads */
@@ -1075,6 +1151,7 @@ static void done(struct app *a)
     struct br *b = B(a);
     if (br_backend) br_backend->cancel(br_backend->ctx);
     drop_page(a);
+    if (b->zbuf) { app_free(a, b->zbuf); b->zbuf = 0; b->zcap = 0; }
     bf_free(a);
     bm_free(a);
     dl_free(a);

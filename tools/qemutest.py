@@ -867,6 +867,10 @@ class MockWeb:
                             b"<div style=\"overflow:hidden\"><div class=f></div><div class=c></div><div style=\"clear:both;height:20px;background:rgb(0,160,0)\"></div></div>"
                             b"<div id=m></div></body></html>")
                     return
+                if h.path == "/zoom.html":                      # a 100x30 red box and a 60x20 blue box: zoom scales both
+                    h.reply(b"<html><body style=\"margin:0\"><div style=\"width:100px;height:30px;background:rgb(255,0,0)\"></div>"
+                            b"<div style=\"width:60px;height:20px;background:rgb(0,0,255);overflow:hidden;white-space:nowrap\"><a href=\"/zoomed.html\" style=\"color:rgb(0,0,255)\">WWWWWWWWWWWW</a></div></body></html>")
+                    return
                 if h.path == "/svgimg.html":                    # SVG files as <img> and CSS background, SVG gradient fills
                     h.reply(b"<html><head><style>body{margin:0}.b{width:200px;height:30px;background:url(/bg.svg) no-repeat}</style><link rel=stylesheet href=\"/css/bgx.css\"></head><body>"
                             b"<img src=\"/ic.svg\" width=160 height=80 style=\"display:block\">"
@@ -1392,7 +1396,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3432,6 +3436,76 @@ def main():
                 ok = state["done"] and "NTOS: js" not in text and "NTOS: browser scripts off" in text and find_color(read_ppm(shot), (255, 0, 0), min_run=40) is not None                     and find_color(read_ppm(shot), (0, 255, 0), min_run=40) is None
                 report("browser without the JavaScript add-on: scripts are ignored, nothing starts", ok,
                        "page with scripts loaded, no script process, box still red" if ok else "unexpected: %r" % [l for l in text.splitlines() if "js" in l][:4], text, err)
+            finally:
+                mock.close()
+
+        if want("browserzoom"):                         # Ctrl+plus / Ctrl+minus / Ctrl+0 scale the page
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserzoom.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/zoom.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    names = ("z100", "zin", "zout", "zreset", "zhover")
+                    shots = {k: ROOT / "build" / "qemu" / f"browserzoom-{k}-{kind}.ppm" for k in names}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserzoom-{kind}.log"
+
+                    def drive(m, shots=shots, state=state):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.screendump(shots["z100"])
+                        for _ in range(4): m.cmd("sendkey ctrl-equal", 0.5)           # 110 125 150 175
+                        time.sleep(1.5)
+                        m.screendump(shots["zin"])
+                        m.cmd("sendkey ctrl-0", 1.0)
+                        for _ in range(4): m.cmd("sendkey ctrl-minus", 0.5)           # 90 80 67 50
+                        time.sleep(1.5)
+                        m.screendump(shots["zout"])
+                        m.cmd("sendkey ctrl-0", 1.0)
+                        time.sleep(1.5)
+                        m.screendump(shots["zreset"])
+                        for _ in range(4): m.cmd("sendkey ctrl-equal", 0.5)
+                        time.sleep(1.5)
+                        m.screendump(shots["zhover"])
+                        blue = find_color(read_ppm(shots["zhover"]), (0, 0, 255), min_run=40)
+                        if blue:
+                            m.move_abs(blue[0] + 70, blue[1] + 5)                 # inside the zoomed link (105 px wide), outside the unzoomed one
+                            time.sleep(0.5)
+                            m.click()
+                            time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserzoom-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        def width(path, rgb):
+                            img = read_ppm(path)
+                            w, h, px = img
+                            best = 0
+                            for y in range(h - 60):
+                                run = 0
+                                for x in range(w):
+                                    o = (y * w + x) * 3
+                                    if abs(px[o] - rgb[0]) <= 24 and abs(px[o + 1] - rgb[1]) <= 24 and abs(px[o + 2] - rgb[2]) <= 24:
+                                        run += 1
+                                        best = max(best, run)
+                                    else:
+                                        run = 0
+                            return best
+                        w0, w1, w2, w3 = (width(shots[k], (255, 0, 0)) for k in names[:4])
+                        if w0 < 98 or w0 > 102: ok, info = False, "unzoomed red box should be 100 px wide, got %d" % w0
+                        elif abs(w1 - 175) > 4: ok, info = False, "after four Ctrl+plus (175%%) the box should be ~175 px, got %d" % w1
+                        elif abs(w2 - 50) > 3: ok, info = False, "after four Ctrl+minus (50%%) the box should be ~50 px, got %d" % w2
+                        elif abs(w3 - 100) > 2: ok, info = False, "Ctrl+0 should return to 100 px, got %d" % w3
+                        elif "/zoomed.html" not in mock.hits: ok, info = False, "a click on the zoomed link (right of its unzoomed edge) did not follow it: %r" % mock.hits
+                        elif "NTOS: browser zoom in" not in text or "NTOS: browser zoom out" not in text: ok, info = False, "zoom log markers missing"
+                        else: ok, info = True, "red box 100 px, 175 px after 4x Ctrl+plus (a click on the scaled link hit it), 50 px after 4x Ctrl+minus, 100 px after Ctrl+0"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser zoom {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
