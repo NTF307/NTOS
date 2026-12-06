@@ -4,10 +4,11 @@
 #include "gradient.h"
 #include "css.h"
 #include "mem.h"
+#include "../gui/font.h"
 #include <string.h>
 
 typedef int32_t fx;                                      /* 16.16 */
-struct xf { int64_t sx, sy, tx, ty; };                   /* device = user * s + t (16.16 px) */
+struct xf { int64_t a, b, c, d, e, f; };                 /* affine: X = a x + c y + e, Y = b x + d y + f (16.16) */
 struct pt { int32_t x, y; };
 struct paint { uint32_t fill, stroke, cur; fx sw; int op, fop, sop; };    /* colours 0 = none; opacities 0..255 */
 
@@ -121,11 +122,12 @@ static void add_dev(int64_t x, int64_t y)
     pts[npts].x = (int32_t)x; pts[npts].y = (int32_t)y;
     npts++; subs[nsubs - 1].n++;
 }
-static void add_user(const struct xf *t, fx x, fx y) { add_dev(((int64_t)x * t->sx >> 16) + t->tx, ((int64_t)y * t->sy >> 16) + t->ty); }
+static void add_user(const struct xf *t, fx x, fx y) { add_dev((((int64_t)x * t->a + (int64_t)y * t->c) >> 16) + t->e, (((int64_t)x * t->b + (int64_t)y * t->d) >> 16) + t->f); }
+static int64_t xf_scale(const struct xf *t) { int64_t det = t->a * t->d - t->b * t->c; return isqrt64((uint64_t)(det < 0 ? -det : det)); }
 
 static void ellipse(const struct xf *t, fx cx, fx cy, fx rx, fx ry)
 {
-    int64_t dr = (int64_t)(rx > ry ? rx : ry) * (t->sx > t->sy ? t->sx : t->sy) >> 16;
+    int64_t dr = (int64_t)(rx > ry ? rx : ry) * xf_scale(t) >> 16;
     int step = dr > 20 * 65536 ? 9 : 15;
     sub_new();
     for (int a = 0; a < 360; a += step)
@@ -170,48 +172,98 @@ static void quad(const struct xf *t, fx x0, fx y0, fx x1, fx y1, fx x2, fx y2)
     }
 }
 
+/* sin / cos x1024 of an angle in 1/16 degree */
+static int icos16(int a16);
+static int isin16(int a16)
+{
+    int d = a16 >> 4, f = a16 & 15, v = b_isin(d);
+    return v + (b_isin(d + 1) - v) * f / 16;
+}
+static int icos16(int a16) { return isin16(a16 + 90 * 16); }
+static void arc(const struct xf *t, fx x0, fx y0, fx rx, fx ry, fx rot, int large, int sweep, fx x, fx y)
+{
+    if (rx < 0) rx = -rx;
+    if (ry < 0) ry = -ry;
+    if (!rx || !ry || (x == x0 && y == y0)) { add_user(t, x, y); return; }
+    int phi = (int)(rot >> 16);
+    int64_t cp = b_icos(phi), sp = b_isin(phi);
+    int64_t dx = (int64_t)(x0 - x) / 2, dy = (int64_t)(y0 - y) / 2;
+    int64_t x1 = (cp * dx + sp * dy) >> 10, y1 = (-sp * dx + cp * dy) >> 10;
+    int64_t qa = x1 * 65536 / rx, qb = y1 * 65536 / ry, s2 = (qa * qa + qb * qb) >> 16;      /* lambda, 16.16 */
+    if (s2 > 65536) { int64_t k = isqrt64((uint64_t)s2 << 16); rx = (fx)(rx * k >> 16); ry = (fx)(ry * k >> 16); qa = x1 * 65536 / rx; qb = y1 * 65536 / ry; s2 = 65536; }
+    if (!s2) s2 = 1;
+    int64_t q = (65536 - s2) * 65536 / s2, coef = isqrt64((uint64_t)q << 16);
+    if (large == sweep) coef = -coef;
+    int64_t cxp = coef * (rx * y1 / ry) >> 16, cyp = -(coef * (ry * x1 / rx) >> 16);
+    int64_t mx = ((int64_t)x0 + x) / 2, my = ((int64_t)y0 + y) / 2;
+    int64_t cx = ((cp * cxp - sp * cyp) >> 10) + mx, cy = ((sp * cxp + cp * cyp) >> 10) + my;
+    int t1 = b_iatan2((y1 - cyp) * 65536 / ry, (x1 - cxp) * 65536 / rx);
+    int t2 = b_iatan2((-y1 - cyp) * 65536 / ry, (-x1 - cxp) * 65536 / rx);
+    int d = t2 - t1;
+    if (!sweep && d > 0) d -= 360 * 16;
+    if (sweep && d < 0) d += 360 * 16;
+    int n = (d < 0 ? -d : d) / (15 * 16) + 1;
+    for (int i = 1; i < n; i++) {
+        int a = t1 + (int)((int64_t)d * i / n);
+        int64_t ex = rx * (int64_t)icos16(a) >> 10, ey = ry * (int64_t)isin16(a) >> 10;
+        add_user(t, (fx)(((cp * ex - sp * ey) >> 10) + cx), (fx)(((sp * ex + cp * ey) >> 10) + cy));
+    }
+    add_user(t, x, y);
+}
+
 static void path(const struct xf *t, const char *d)
 {
-    fx cx = 0, cy = 0, sx = 0, sy = 0, a[6];
-    char cmd = 0;
+    fx cx = 0, cy = 0, sx = 0, sy = 0, a[7], lx = 0, ly = 0;                    /* lx,ly: the last control point */
+    char cmd = 0, prev = 0;
     int fresh = 1;
     for (;;) {
         d = skipws(d);
         if (!*d) break;
         if ((*d >= 'a' && *d <= 'z') || (*d >= 'A' && *d <= 'Z')) cmd = *d++;
         else if (!cmd) break;
-        int rel = cmd >= 'a', up = rel ? cmd - 32 : cmd, na = up == 'M' || up == 'L' ? 2 : up == 'H' || up == 'V' ? 1 : up == 'C' ? 6 : up == 'Q' ? 4 : up == 'Z' ? 0 : -1;
-        if (na < 0) break;                                              /* arcs and smooth curves are not drawn */
+        int rel = cmd >= 'a', up = rel ? cmd - 32 : cmd;
+        int na = up == 'M' || up == 'L' || up == 'T' ? 2 : up == 'H' || up == 'V' ? 1 : up == 'C' ? 6 : up == 'Q' || up == 'S' ? 4 : up == 'A' ? 7 : up == 'Z' ? 0 : -1;
+        if (na < 0) break;
         if (up == 'Z') {
             if (nsubs) subs[nsubs - 1].closed = 1;
-            cx = sx; cy = sy; fresh = 1;
+            cx = sx; cy = sy; fresh = 1; prev = 0;
             cmd = 0; d = skipws(d);
             if (!*d) break;
             continue;
         }
         int ok = 1;
-        for (int i = 0; i < na && ok; i++) ok = pnum(&d, &a[i]);
+        for (int i = 0; i < na && ok; i++) {
+            if (up == 'A' && (i == 3 || i == 4)) {                      /* flags may be glued to what follows: "a1 1 0 01.5 2" */
+                d = skipws(d);
+                if (*d != '0' && *d != '1') ok = 0; else { a[i] = (*d++ - '0') << 16; }
+            } else ok = pnum(&d, &a[i]);
+        }
         if (!ok) break;
         fx ox = rel ? cx : 0, oy = rel ? cy : 0;
+        if (up != 'M' && fresh) { sub_new(); add_user(t, cx, cy); fresh = 0; }
+        char now = 0;
         switch (up) {
         case 'M': cx = a[0] + ox; cy = a[1] + oy; sx = cx; sy = cy; sub_new(); add_user(t, cx, cy); fresh = 0; cmd = rel ? 'l' : 'L'; break;
-        case 'L': case 'H': case 'V': {
-            fx nx = up == 'V' ? cx : a[0] + ox, ny = up == 'H' ? cy : up == 'V' ? a[0] + oy : a[1] + oy;
-            if (fresh) { sub_new(); add_user(t, cx, cy); fresh = 0; }
-            cx = nx; cy = ny; add_user(t, cx, cy);
+        case 'L': cx = a[0] + ox; cy = a[1] + oy; add_user(t, cx, cy); break;
+        case 'H': cx = a[0] + ox; add_user(t, cx, cy); break;
+        case 'V': cy = a[0] + oy; add_user(t, cx, cy); break;
+        case 'C': cubic(t, cx, cy, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy, a[4] + ox, a[5] + oy); lx = a[2] + ox; ly = a[3] + oy; cx = a[4] + ox; cy = a[5] + oy; now = 'C'; break;
+        case 'S': {
+            fx x1 = prev == 'C' ? 2 * cx - lx : cx, y1 = prev == 'C' ? 2 * cy - ly : cy;
+            cubic(t, cx, cy, x1, y1, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy);
+            lx = a[0] + ox; ly = a[1] + oy; cx = a[2] + ox; cy = a[3] + oy; now = 'C';
             break;
         }
-        case 'C':
-            if (fresh) { sub_new(); add_user(t, cx, cy); fresh = 0; }
-            cubic(t, cx, cy, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy, a[4] + ox, a[5] + oy);
-            cx = a[4] + ox; cy = a[5] + oy;
-            break;
-        case 'Q':
-            if (fresh) { sub_new(); add_user(t, cx, cy); fresh = 0; }
-            quad(t, cx, cy, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy);
-            cx = a[2] + ox; cy = a[3] + oy;
+        case 'Q': quad(t, cx, cy, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy); lx = a[0] + ox; ly = a[1] + oy; cx = a[2] + ox; cy = a[3] + oy; now = 'Q'; break;
+        case 'T': {
+            fx x1 = prev == 'Q' ? 2 * cx - lx : cx, y1 = prev == 'Q' ? 2 * cy - ly : cy;
+            quad(t, cx, cy, x1, y1, a[0] + ox, a[1] + oy);
+            lx = x1; ly = y1; cx = a[0] + ox; cy = a[1] + oy; now = 'Q';
             break;
         }
+        case 'A': arc(t, cx, cy, a[0], a[1], a[2], a[3] != 0, a[4] != 0, a[5] + ox, a[6] + oy); cx = a[5] + ox; cy = a[6] + oy; break;
+        }
+        prev = now;
     }
 }
 
@@ -280,61 +332,131 @@ static void stroke_all(struct dctx *dc, uint32_t c, fx sw, int64_t scale)
     }
 }
 
+static void xf_mul(struct xf *t, const struct xf *m)                           /* t = t o m */
+{
+    struct xf r;
+    r.a = (t->a * m->a + t->c * m->b) >> 16; r.b = (t->b * m->a + t->d * m->b) >> 16;
+    r.c = (t->a * m->c + t->c * m->d) >> 16; r.d = (t->b * m->c + t->d * m->d) >> 16;
+    r.e = ((t->a * m->e + t->c * m->f) >> 16) + t->e; r.f = ((t->b * m->e + t->d * m->f) >> 16) + t->f;
+    *t = r;
+}
+
 static void parse_xform(const char *s, struct xf *t)
 {
     while (s && *s) {
         while (*s == ' ' || *s == ',') s++;
         const char *o = strchr(s, '(');
         if (!o) return;
-        int tr = !strncmp(s, "translate", 9), sc = !strncmp(s, "scale", 5), mx = !strncmp(s, "matrix", 6);
-        const char *a = o + 1;
         fx v[6] = { 0, 0, 0, 0, 0, 0 };
         int nv = 0;
+        const char *a = o + 1;
         while (nv < 6 && pnum(&a, &v[nv])) nv++;
-        if (tr) { t->tx += v[0] * t->sx >> 16; t->ty += (nv > 1 ? v[1] : 0) * t->sy >> 16; }
-        else if (sc) { fx sy = nv > 1 ? v[1] : v[0]; t->sx = t->sx * v[0] >> 16; t->sy = t->sy * sy >> 16; }
-        else if (mx && nv == 6) {
-            t->tx += v[4] * t->sx >> 16; t->ty += v[5] * t->sy >> 16;
-            t->sx = t->sx * v[0] >> 16; t->sy = t->sy * v[3] >> 16;
-        }
+        struct xf m = { 65536, 0, 0, 65536, 0, 0 };
+        if (!strncmp(s, "translate", 9)) { m.e = v[0]; m.f = nv > 1 ? v[1] : 0; }
+        else if (!strncmp(s, "scale", 5)) { m.a = v[0]; m.d = nv > 1 ? v[1] : v[0]; }
+        else if (!strncmp(s, "rotate", 6)) {
+            int cs = b_icos((int)(v[0] >> 16)), sn = b_isin((int)(v[0] >> 16));
+            m.a = cs * 64; m.b = sn * 64; m.c = -sn * 64; m.d = cs * 64;
+            if (nv >= 3) { m.e = v[1] - ((m.a * v[1] + m.c * v[2]) >> 16); m.f = v[2] - ((m.b * v[1] + m.d * v[2]) >> 16); }
+        } else if (!strncmp(s, "matrix", 6) && nv == 6) { m.a = v[0]; m.b = v[1]; m.c = v[2]; m.d = v[3]; m.e = v[4]; m.f = v[5]; }
+        xf_mul(t, &m);
         const char *c = strchr(o, ')');
         if (!c) return;
         s = c + 1;
     }
 }
 
-static void draw_node(struct dctx *dc, const struct b_node *n, struct xf t, struct paint ps, int depth)
+static const struct b_node *find_id(const struct b_node *n, const char *id)
 {
     for (const struct b_node *e = n->first; e; e = e->next) {
-        if (e->type != B_NODE_ELEMENT || !e->name) continue;
-        struct paint p = ps;
-        struct xf xt = t;
-        const char *nm = e->name, *v;
-        if ((v = b_attr(e, "transform"))) parse_xform(v, &xt);
-        read_paint(e, &p);
-        if (!strcmp(nm, "g") || !strcmp(nm, "a")) { if (depth < 8) draw_node(dc, e, xt, p, depth + 1); continue; }
-        npts = nsubs = 0;
-        fx x = plen(b_attr(e, "x"), 0), y = plen(b_attr(e, "y"), 0);
-        int open = 0;
-        if (!strcmp(nm, "rect")) {
-            fx rx = plen(b_attr(e, "rx"), -1), ry = plen(b_attr(e, "ry"), -1);
-            if (rx < 0) rx = ry < 0 ? 0 : ry;
-            if (ry < 0) ry = rx;
-            rrect(&xt, x, y, plen(b_attr(e, "width"), 0), plen(b_attr(e, "height"), 0), rx, ry);
-        } else if (!strcmp(nm, "circle")) { fx r = plen(b_attr(e, "r"), 0); ellipse(&xt, plen(b_attr(e, "cx"), 0), plen(b_attr(e, "cy"), 0), r, r); }
-        else if (!strcmp(nm, "ellipse")) ellipse(&xt, plen(b_attr(e, "cx"), 0), plen(b_attr(e, "cy"), 0), plen(b_attr(e, "rx"), 0), plen(b_attr(e, "ry"), 0));
-        else if (!strcmp(nm, "line")) {
-            sub_new();
-            add_user(&xt, plen(b_attr(e, "x1"), 0), plen(b_attr(e, "y1"), 0)); add_user(&xt, plen(b_attr(e, "x2"), 0), plen(b_attr(e, "y2"), 0));
-            open = 1;
-        } else if (!strcmp(nm, "polyline") || !strcmp(nm, "polygon")) { if ((v = b_attr(e, "points"))) points(&xt, v, nm[4] == 'g'); open = nm[4] == 'l'; }
-        else if (!strcmp(nm, "path")) { if ((v = b_attr(e, "d"))) path(&xt, v); open = 1; }
-        else continue;
-        struct ntos_gc *gc = dc->gc;
-        (void)gc;
-        if (p.fill && !(open && !strcmp(nm, "line"))) fill_all(dc, with_op(p.fill, p.op, p.fop));
-        if (p.stroke && p.sw > 0) stroke_all(dc, with_op(p.stroke, p.op, p.sop), p.sw, (xt.sx + xt.sy) / 2);
+        if (e->type != B_NODE_ELEMENT) continue;
+        const char *v = b_attr(e, "id");
+        if (v && !strcmp(v, id)) return e;
+        const struct b_node *r = find_id(e, id);
+        if (r) return r;
     }
+    return 0;
+}
+
+static void text_node(const struct b_node *n, char *out, size_t cap, size_t *len)
+{
+    for (const struct b_node *e = n->first; e; e = e->next) {
+        if (e->type == B_NODE_TEXT && e->text) {
+            for (uint32_t i = 0; i < e->len && *len + 1 < cap; i++) {
+                char c = e->text[i];
+                if (c == '\n' || c == '\t' || c == '\r') c = ' ';
+                if (c == ' ' && (!*len || out[*len - 1] == ' ')) continue;
+                out[(*len)++] = c;
+            }
+        } else if (e->type == B_NODE_ELEMENT) text_node(e, out, cap, len);
+    }
+}
+
+static const struct b_node *svg_root;
+
+static void draw_node(struct dctx *dc, const struct b_node *n, struct xf t, struct paint ps, int depth);
+
+static void draw_one(struct dctx *dc, const struct b_node *e, struct xf t, struct paint ps, int depth)
+{
+    struct xf xt = t;
+    const char *nm = e->name, *v;
+    if (!nm) return;
+    if ((v = b_attr(e, "transform"))) parse_xform(v, &xt);
+    read_paint(e, &ps);
+    if (!strcmp(nm, "g") || !strcmp(nm, "a") || !strcmp(nm, "svg")) { if (depth < 8) draw_node(dc, e, xt, ps, depth + 1); return; }
+    if (!strcmp(nm, "use")) {
+        const char *h = b_attr(e, "href");
+        if (!h) h = b_attr(e, "xlink:href");
+        const struct b_node *tg = h && h[0] == '#' && svg_root && depth < 8 ? find_id(svg_root, h + 1) : 0;
+        if (!tg) return;
+        struct xf m = { 65536, 0, 0, 65536, plen(b_attr(e, "x"), 0), plen(b_attr(e, "y"), 0) };
+        xf_mul(&xt, &m);
+        if (!strcmp(tg->name, "symbol")) draw_node(dc, tg, xt, ps, depth + 1);
+        else draw_one(dc, tg, xt, ps, depth + 1);
+        return;
+    }
+    npts = nsubs = 0;
+    fx x = plen(b_attr(e, "x"), 0), y = plen(b_attr(e, "y"), 0);
+    int is_line = 0;
+    if (!strcmp(nm, "text")) {
+        char buf[160];
+        size_t len = 0;
+        text_node(e, buf, sizeof buf, &len);
+        while (len && buf[len - 1] == ' ') len--;
+        if (!len || !ps.fill) return;
+        int64_t sc = xf_scale(&xt), fs = plen(prop(e, "font-size", (char[24]){0}, 24), 14 << 16) * sc >> 16;
+        const struct ntos_font *f = ntos_font_get(fs >> 16 <= 13 ? NTOS_FONT_UI_SMALL : fs >> 16 <= 17 ? NTOS_FONT_UI : NTOS_FONT_UI_LARGE);
+        if (!f) return;
+        int tw = ntos_font_width(f, buf, (int)len);
+        char an[16];
+        const char *anc = prop(e, "text-anchor", an, sizeof an);
+        int64_t px = (((int64_t)x * xt.a + (int64_t)y * xt.c) >> 16) + xt.e, py = (((int64_t)x * xt.b + (int64_t)y * xt.d) >> 16) + xt.f;
+        int ix = (int)(px >> 16) - (anc && !strncmp(anc, "middle", 6) ? tw / 2 : anc && !strncmp(anc, "end", 3) ? tw : 0), iy = (int)(py >> 16) - f->ascent;
+        ntos_font_draw(dc->gc, f, dc->ox + ix, dc->oy + iy, buf, (int)len, with_op(ps.fill, ps.op, ps.fop));
+        return;
+    }
+    if (!strcmp(nm, "rect")) {
+        fx rx = plen(b_attr(e, "rx"), -1), ry = plen(b_attr(e, "ry"), -1);
+        if (rx < 0) rx = ry < 0 ? 0 : ry;
+        if (ry < 0) ry = rx;
+        rrect(&xt, x, y, plen(b_attr(e, "width"), 0), plen(b_attr(e, "height"), 0), rx, ry);
+    } else if (!strcmp(nm, "circle")) { fx r = plen(b_attr(e, "r"), 0); ellipse(&xt, plen(b_attr(e, "cx"), 0), plen(b_attr(e, "cy"), 0), r, r); }
+    else if (!strcmp(nm, "ellipse")) ellipse(&xt, plen(b_attr(e, "cx"), 0), plen(b_attr(e, "cy"), 0), plen(b_attr(e, "rx"), 0), plen(b_attr(e, "ry"), 0));
+    else if (!strcmp(nm, "line")) {
+        sub_new();
+        add_user(&xt, plen(b_attr(e, "x1"), 0), plen(b_attr(e, "y1"), 0)); add_user(&xt, plen(b_attr(e, "x2"), 0), plen(b_attr(e, "y2"), 0));
+        is_line = 1;
+    } else if (!strcmp(nm, "polyline") || !strcmp(nm, "polygon")) { if ((v = b_attr(e, "points"))) points(&xt, v, nm[4] == 'g'); }
+    else if (!strcmp(nm, "path")) { if ((v = b_attr(e, "d"))) path(&xt, v); }
+    else return;
+    if (ps.fill && !is_line) fill_all(dc, with_op(ps.fill, ps.op, ps.fop));
+    if (ps.stroke && ps.sw > 0) stroke_all(dc, with_op(ps.stroke, ps.op, ps.sop), ps.sw, xf_scale(&xt));
+}
+
+static void draw_node(struct dctx *dc, const struct b_node *n, struct xf t, struct paint ps, int depth)
+{
+    for (const struct b_node *e = n->first; e; e = e->next)
+        if (e->type == B_NODE_ELEMENT && e->name) draw_one(dc, e, t, ps, depth);
 }
 
 /* ---- API ------------------------------------------------------------------------------------------------------ */
@@ -364,13 +486,15 @@ void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int
     struct xf t;
     if (have) {                                                         /* xMidYMid meet */
         int64_t s = sx < sy ? sx : sy;
-        t.sx = t.sy = s;
-        t.tx = ((int64_t)w << 16) / 2 - (((int64_t)vb[2] * s >> 16) / 2) - ((int64_t)vb[0] * s >> 16);
-        t.ty = ((int64_t)h << 16) / 2 - (((int64_t)vb[3] * s >> 16) / 2) - ((int64_t)vb[1] * s >> 16);
-    } else { t.sx = t.sy = 65536; t.tx = t.ty = 0; }
+        t.a = t.d = s; t.b = t.c = 0;
+        t.e = ((int64_t)w << 16) / 2 - (((int64_t)vb[2] * s >> 16) / 2) - ((int64_t)vb[0] * s >> 16);
+        t.f = ((int64_t)h << 16) / 2 - (((int64_t)vb[3] * s >> 16) / 2) - ((int64_t)vb[1] * s >> 16);
+    } else { t.a = t.d = 65536; t.b = t.c = 0; t.e = t.f = 0; }
     struct paint ps = { NTOS_ARGB(255, 0, 0, 0), 0, cur, 65536, 255, 255, 255 };
     struct dctx dc = { gc, x, y };
     read_paint(svg, &ps);
+    svg_root = svg;
     draw_node(&dc, svg, t, ps, 0);
+    svg_root = 0;
     ntos_gc_restore_clip(gc, old);
 }

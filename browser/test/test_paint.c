@@ -129,6 +129,17 @@ static void test_gradient(void)
     L = run("<div style='width:100px;height:100px;background:radial-gradient(circle, rgb(255,255,255), rgb(0,0,0))'></div>", "");
     render(L, &v);
     CHECK((pix[50 * SW + 50] & 255) > 240 && (pix[1 * SW + 1] & 255) < 15);
+    /* repeating: 20px red / 20px blue stripes */
+    L = run("<div style='width:100px;height:20px;background:repeating-linear-gradient(to right, rgb(255,0,0) 0, rgb(255,0,0) 10px, rgb(0,0,255) 10px, rgb(0,0,255) 20px)'></div>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 5] == 0xffff0000u && pix[10 * SW + 15] == 0xff0000ffu && pix[10 * SW + 25] == 0xffff0000u && pix[10 * SW + 35] == 0xff0000ffu && pix[10 * SW + 85] == 0xffff0000u);
+    /* conic: hard quarters, clockwise from the top (red, green, blue, yellow) */
+    L = run("<div style='width:100px;height:100px;background:conic-gradient(rgb(255,0,0) 0 25%, rgb(0,255,0) 0 50%, rgb(0,0,255) 0 75%, rgb(255,255,0) 0)'></div>", "");
+    render(L, &v);
+    CHECK(pix[25 * SW + 75] == 0xffff0000u && pix[75 * SW + 75] == 0xff00ff00u && pix[75 * SW + 25] == 0xff0000ffu && pix[25 * SW + 25] == 0xffffff00u);
+    L = run("<div style='width:100px;height:100px;background:conic-gradient(from 90deg, rgb(255,0,0) 0 25%, rgb(0,255,0) 0)'></div>", "");
+    render(L, &v);
+    CHECK(pix[75 * SW + 75] == 0xffff0000u && pix[25 * SW + 75] == 0xff00ff00u);
     /* shorthand and a nonsense gradient fall back to the flat colour */
     L = run("<div style='width:40px;height:40px;background:linear-gradient(to bottom, rgb(0,0,255), rgb(0,255,0))'></div>", "");
     render(L, &v);
@@ -162,6 +173,32 @@ static void test_svg(void)
     L = run("<div style='color:rgb(255,0,0)'><svg viewBox='0 0 20 20' width='20' height='20'><rect width='20' height='20' rx='10' style='fill:currentColor'/></svg></div>", "");
     render(L, &v);
     CHECK(pix[10 * SW + 10] == red && pix[0 * SW + 0] == 0xffffffffu);
+    /* arcs: a circle from two half arcs; relative arc; S/T smooth curves */
+    L = run("<svg width='60' height='60'><path d='M10 30 A20 20 0 0 1 50 30 A20 20 0 0 1 10 30 Z' fill='blue'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[30 * SW + 30] == blue && pix[30 * SW + 12] == blue && pix[30 * SW + 48] == blue && pix[12 * SW + 30] == blue && pix[8 * SW + 8] == 0xffffffffu && pix[52 * SW + 52] == 0xffffffffu);
+    L = run("<svg width='60' height='40'><path d='M10 30 a20 20 0 0 1 40 0 z' fill='red'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 30] == red && pix[35 * SW + 30] == 0xffffffffu);                    /* the upper half only */
+    L = run("<svg width='60' height='60'><path d='M0 30 C 10 0 20 0 30 30 S 50 60 60 30 L 60 60 L 0 60 Z' fill='blue'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[55 * SW + 30] == blue && pix[2 * SW + 30] == 0xffffffffu);
+    /* rotate(90) about the origin, then translate: a 20x10 rect becomes 10 wide and 20 tall */
+    L = run("<svg width='60' height='60'><g transform='translate(30 10) rotate(90)'><rect width='20' height='10' fill='red'/></g></svg>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 25] == red && pix[20 * SW + 35] == 0xffffffffu && pix[35 * SW + 25] == 0xffffffffu);
+    /* use: symbol and shape references with x/y, inherited fill */
+    L = run("<svg width='60' height='30'><defs><rect id='q' width='10' height='10'/></defs><use href='#q' x='5' y='5' fill='red'/><use href='#q' x='30' y='5' fill='blue'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == red && pix[10 * SW + 35] == blue && pix[10 * SW + 20] == 0xffffffffu);
+    /* text puts ink where the string is, anchored at the baseline */
+    L = run("<svg width='80' height='30'><text x='4' y='20' fill='red'>HHHH</text></svg>", "");
+    render(L, &v);
+    {
+        int ink = 0;
+        for (int yy = 0; yy < 30; yy++) for (int xx = 0; xx < 80; xx++) if (pix[yy * SW + xx] != 0xffffffffu) ink++;
+        CHECK(ink > 40);
+    }
     L = run("<p>a</p><svg><rect width='10' height='10'/></svg><p id='z'>b</p>", "");
     CHECK(L->height >= 150);
 }

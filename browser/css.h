@@ -49,6 +49,9 @@ enum { V_NONE = 0, V_KW, V_NUM, V_PX, V_EM, V_REM, V_PCT, V_COLOR, V_AUTO, V_INH
 #define V_FP 64                                         /* fixed point: 1/64 */
 #define COLOR_CURRENT 0x01000000u                       /* V_COLOR payload meaning currentColor (alpha byte 01, never a real colour) */
 
+/* 1 if the function name (n bytes) is [repeating-]linear-gradient, [repeating-]radial-gradient or [repeating-]conic-gradient */
+int b_gradient_name(const char *s, size_t n);
+
 struct b_val {
     uint8_t kind;
     uint8_t kw2;                                        /* second keyword (e.g. overflow x/y) */

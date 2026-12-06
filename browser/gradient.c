@@ -22,6 +22,22 @@ int b_isin(int deg)
 }
 int b_icos(int deg) { return b_isin(deg + 90); }
 
+/* atan2 in 1/16 degree, -180..180 */
+int b_iatan2(int64_t y, int64_t x)
+{
+    static const uint16_t AT[33] = { 0, 8, 16, 24, 32, 40, 48, 55, 63, 70, 77, 84, 91, 98, 104, 111, 117, 123, 129, 134, 140, 145, 150, 155, 160, 164, 169, 173, 177, 181, 185, 189, 192 };   /* atan(i/32) x16 deg */
+    if (!x && !y) return 0;
+    int64_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    int swap = ay > ax;
+    int64_t n = swap ? ax : ay, m = swap ? ay : ax;
+    int64_t q = n * 1024 / m;                                           /* 0..1024 */
+    int i = (int)(q / 32), r = (int)(q % 32);
+    int a = AT[i] + (i < 32 ? (AT[i + 1] - AT[i]) * r / 32 : 0);
+    if (swap) a = 90 * 16 - a;
+    if (x < 0) a = 180 * 16 - a;
+    return y < 0 ? -a : a;
+}
+
 static int isqrt(uint64_t v)
 {
     uint64_t r = 0, bit = 1ull << 62;
@@ -83,8 +99,11 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
 {
     const char *p = text, *e = text + strlen(text);
     if (w <= 0 || h <= 0) return 0;
-    int radial = !strncmp(p, "radial", 6);
-    if (!radial && strncmp(p, "linear", 6)) return 0;
+    int rep = !strncmp(p, "repeating-", 10);
+    if (rep) p += 10;
+    int radial = !strncmp(p, "radial", 6), conic = !strncmp(p, "conic", 5), from = 0;
+    if (!radial && !conic && strncmp(p, "linear", 6)) return 0;
+    radial |= conic;
     p = strchr(p, '(');
     if (!p || e[-1] != ')') return 0;
     p++; e--;
@@ -104,6 +123,11 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
                     ang = -1;
                 } else if (num(&r, ae, &v, &u)) ang = u == 3 ? v * 360 / 100 : u == 4 ? (int)((long)v * 180 / 314) : u == 5 ? v * 9 / 1000 : v / 100;
             } else {
+                if (conic) {
+                    const char *fr = strstr(q, "from ");
+                    int v, u;
+                    if (fr && fr < ae) { const char *r = fr + 5; if (num(&r, ae, &v, &u)) from = u == 3 ? v * 360 / 100 : v / 100; }
+                }
                 circle = has_word(q, ae, "circle");
                 size = has_word(q, ae, "closest-side") ? 0 : has_word(q, ae, "closest-corner") ? 1 : has_word(q, ae, "farthest-side") ? 2 : 3;
                 const char *at = ae;
@@ -142,7 +166,8 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
         if (b_parse_color(q, (size_t)(te - q), &c)) {
             int v, u, k = 0;
             while (k < 2 && ns < MAXSTOPS && num(&te, ce, &v, &u)) {
-                st[ns].c = c; st[ns].kind = u == 1 ? 1 : 2; st[ns].pos = u == 1 ? v / 10 : v / 100; ns++; k++;
+                st[ns].c = c; st[ns].kind = u == 1 || u == 2 || u == 3 ? 1 : 2;
+                st[ns].pos = u == 1 ? v / 10 : u == 2 ? v / 36 : u == 3 ? v * 10 : v / 100; ns++; k++;       /* per mille; deg and turn for conic */
             }
             if (!k) { st[ns].c = c; st[ns].kind = 0; st[ns].pos = 0; ns++; }
         }
@@ -185,6 +210,11 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
         while (pos[j] < 0) j++;
         for (int k = i; k < j; k++) pos[k] = pos[i - 1] + (pos[j] - pos[i - 1]) * (k - i + 1) / (j - i + 1);
     }
+    int p0 = 0, per = 1000;
+    if (rep && pos[ns - 1] - pos[0] >= 10) {
+        p0 = pos[0]; per = pos[ns - 1] - p0;
+        for (int i = 0; i < ns; i++) pos[i] = (pos[i] - p0) * 1000 / per;
+    } else rep = 0;
     /* colour ramp over t in [0,1]; premultiplied interpolation */
     uint32_t ramp[RAMP];
     for (int k = 0; k < RAMP; k++) {
@@ -206,12 +236,13 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
     }
     struct ntos_rect box = { x, y, w, h }, r;
     if (!ntos_rect_intersect(&box, &gc->clip, &r)) return 1;
+#define KOF(tm) (rep ? (int)((((int64_t)(tm) - p0) % per + per) % per * (RAMP - 1) / per) : (tm) < 0 ? 0 : (tm) >= 1000 ? RAMP - 1 : (int)((tm) * (RAMP - 1) / 1000))
     if (!radial && (dx == 0 || dy == 0)) {               /* axis-aligned: one line of pixels per row/column */
         int vert = dy != 0, sgn = (vert ? dy : dx) < 0 ? -1 : 1, span = vert ? h : w, n = vert ? r.h : r.w;
         for (int i = 0; i < n; i++) {
             int o = (vert ? r.y - y : r.x - x) + i;
             int t = (o * 2 + 1 - span) * sgn * 32768 / span + 32768;
-            int k = t < 0 ? 0 : t >= 65536 ? RAMP - 1 : t * RAMP / 65536;
+            int k = KOF((int64_t)t * 1000 / 65536);
             struct ntos_rect ln = vert ? ntos_rect_make(r.x, r.y + i, r.w, 1) : ntos_rect_make(r.x + i, r.y, 1, r.h);
             ntos_fill_rect(gc, &ln, ramp[k]);
         }
@@ -224,11 +255,15 @@ int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, 
             int k;
             if (!radial) {
                 int64_t t = 32768 + (Px * dx + Py * dy) * 32768 / lnum;
-                k = t < 0 ? 0 : t >= 65536 ? RAMP - 1 : (int)(t * RAMP / 65536);
+                k = KOF(t * 1000 / 65536);
+            } else if (conic) {
+                int th = b_iatan2(Px, -Py) - from * 16;
+                th = (th % (360 * 16) + 360 * 16) % (360 * 16);
+                k = KOF(th * 1000 / (360 * 16));
             } else {
                 int64_t ux = Px * 1024 / (2 * rx), uy = Py * 1024 / (2 * ry);     /* x1024 of the normalised radius */
                 int64_t d = isqrt((uint64_t)(ux * ux + uy * uy));                  /* radius x1024 */
-                k = d >= 1024 ? RAMP - 1 : (int)(d * (RAMP - 1) / 1024);
+                k = KOF(d * 1000 / 1024);
             }
             ntos_put_pixel(gc, px, py, ramp[k]);
         }

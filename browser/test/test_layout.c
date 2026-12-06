@@ -400,6 +400,8 @@ void test_layout(void)
             "<div id=c style='height:50px;aspect-ratio:1.5'></div><div id=d style='width:100px;padding:10px;box-sizing:border-box;aspect-ratio:1/1'></div>"
             "<div id=e style='width:100px;aspect-ratio:1/1;height:20px'></div>", "", 800);
     CHECK(find(L->root, "a")->h == 90 && find(L->root, "b")->h == 50 && find(L->root, "c")->w == 75 && find(L->root, "d")->h == 100 && find(L->root, "e")->h == 20);
+    L = run("<img id=a src=x width=100 style='aspect-ratio:2'><br><img id=b src=x style='height:30px;aspect-ratio:3'><br><svg id=c width=50 style='aspect-ratio:1'></svg>", "", 800);
+    CHECK(find(L->root, "a")->w == 100 && find(L->root, "a")->h == 50 && find(L->root, "b")->w == 90 && find(L->root, "b")->h == 30 && find(L->root, "c")->h == 50);
     /* ---- grid: columns from grid-template-columns, gap, spans ---- */
     L = run("<div style='display:grid;grid-template-columns:100px 1fr 1fr;gap:10px;width:430px'><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div></div>", "", 800);
     a = find(L->root, "a"); b = find(L->root, "b");

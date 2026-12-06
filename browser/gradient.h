@@ -10,6 +10,7 @@
 /* Paints the gradient `text` ("linear-gradient(...)") over the box x,y,w,h, clipped to gc->clip. Returns 0 if the text is not a usable gradient. */
 int b_gradient_paint(struct ntos_gc *gc, const char *text, int x, int y, int w, int h);
 /* sin / cos of an angle in degrees, x1024 (shared with the SVG rasteriser) */
+int b_iatan2(int64_t y, int64_t x);        /* atan2 in 1/16 degree, -180..180 */
 int b_isin(int deg);
 int b_icos(int deg);
 
