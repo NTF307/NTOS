@@ -98,6 +98,7 @@ static void hist_push(struct br *b)
 void br_navigate(struct app *a, const char *url, const struct b_req *post, int push, int restore, int redact)
 {
     struct br *b = B(a);
+    b->dl_failed = 0;
     char u[URL_MAX];
     snprintf(u, sizeof u, "%s", url);
     const char *frag = b_url_fragment(u);
@@ -331,6 +332,7 @@ static void take_event(struct app *a, struct br_event *ev)
     const struct b_mem *m = br_backend->mem;
     if (ev->kind == BRE_DOWNLOAD) {
         snprintf(b->status, sizeof b->status, "%s", ev->err);
+        b->dl_failed = ev->err[0] != 'S' && b->dl_url[0];
         {
             char m[200];
             snprintf(m, sizeof m, "NTOS: browser download %s", ev->err[0] == 'S' ? "saved" : ev->err);
@@ -518,8 +520,20 @@ static void save_download(struct app *a)
 {
     struct br *b = B(a);
     if (!can_save(b)) { br_say(a, "Nothing to save here"); return; }
-    br_backend->download(br_backend->ctx, b->want);
+    snprintf(b->dl_url, sizeof b->dl_url, "%s", b->want);
+    b->dl_failed = 0;
+    br_backend->download(br_backend->ctx, b->dl_url);
     br_say(a, "Saving to /disk...");
+}
+
+/* the status line's Retry: the same address again (the worker resumes the half file when the server allows it) */
+static void retry_download(struct app *a)
+{
+    struct br *b = B(a);
+    if (!b->dl_url[0] || !br_backend->download) return;
+    b->dl_failed = 0;
+    br_backend->download(br_backend->ctx, b->dl_url);
+    br_say(a, "Resuming the download...");
 }
 
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
@@ -617,6 +631,11 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         app_button(a, gc, th, &cb, "Cancel", 0);
         stw = bar.x - 20;
         st = t;
+    }
+    if (b->dl_failed && !b->dl_on) {                                 /* a failed download: Retry at the right */
+        struct ntos_rect cb = r_dl_cancel(a);
+        app_button(a, gc, th, &cb, "Retry", 0);
+        stw = cb.x - 20;
     }
     if (b->nojs && !b->dl_on) {                                      /* scripts on this page are not running */
         const char *h = b->nojs == 1 ? "JavaScript is off" : "JavaScript add-on not available";
@@ -770,6 +789,7 @@ static int event(struct app *a, const struct ntos_event *e)
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == 1) {
         struct ntos_rect dc = r_dl_cancel(a);
         if (b->dl_on && ntos_rect_contains(&dc, e->x, e->y)) { br_backend->cancel(br_backend->ctx); return 1; }
+        if (b->dl_failed && !b->dl_on && ntos_rect_contains(&dc, e->x, e->y)) { retry_download(a); return 1; }
         if (ntos_rect_contains(&rb, e->x, e->y)) { go_hist(a, -1); return 1; }
         if (ntos_rect_contains(&rf, e->x, e->y)) { go_hist(a, 1); return 1; }
         if (ntos_rect_contains(&rr, e->x, e->y)) {
