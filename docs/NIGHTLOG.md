@@ -415,8 +415,7 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage16 (ntos-51) | USB UAS, igc I225/I226 | approved (UAS fatcheck asked), batch 51 |
-| feat/browser17 (ntos-e1) | reopen closed tab, session restore, /favicon.ico fallback | working |
+| feat/storage16 (ntos-51) | USB UAS, igc I225/I226 | approved (UAS fatcheck asked), batch 52 |
 | feat/storage17 (ntos-51) | kernel log read (dmesg) for a "Save system report" | working |
 | (ntos-f1) | next IDEAS items | choosing |
 

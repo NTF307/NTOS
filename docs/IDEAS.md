@@ -56,7 +56,9 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   "page too large: shown in part" status; JS add-on fuzz harness (fixed: script error text could forge protocol lines);
   QEMU monkey test (2000 seeded clicks/keys/wheel). **idea** coverage-guided fuzzing; larger layout budget or shared
   line data for very heavy tables; UEFI monkey run. **idea**
-  /favicon.ico fallback and SVG icons; live background tabs; tab reorder/pin/session restore.
+  SVG icons; live background tabs; tab reorder/pin. **done** (browser17) Ctrl+Shift+T reopens the last 8 closed tabs;
+  session restore offered on the start page (/config/session.txt; not with history=0; wiped by Clear history);
+  /favicon.ico fallback with a per-host miss cache. **idea** cache favicon hits per host.
   **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
   reorder/pin/session restore.
   **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **idea** print to PDF;
