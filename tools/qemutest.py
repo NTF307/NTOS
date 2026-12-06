@@ -799,6 +799,21 @@ class MockWeb:
                             b"setTimeout(function(){document.getElementById('t').value='x'.repeat(5000);document.getElementById('r2').checked=true;history.pushState(null,'','/dir/x/p');document.getElementById('g').submit();},1400);"
                             b"</script></body></html>")
                     return
+                if h.path == "/css1.html":                      # CSS grid (tracks, span, areas, alignment), floats with clear, @media range syntax and height queries
+                    h.reply(b"<html><head><style>body{margin:0}"
+                            b".g{display:grid;width:600px;grid-template-columns:100px 200px 300px;grid-template-rows:40px 40px}"
+                            b".a{display:grid;width:600px;grid-template-columns:150px 1fr;grid-template-areas:'h h' 's m';grid-template-rows:30px 30px}"
+                            b".f{width:100px;height:100px;float:left;background:rgb(255,0,0)}.c{overflow:hidden;background:rgb(0,255,255);height:60px}"
+                            b"#m{width:300px;height:20px;background:rgb(255,0,0)}"
+                            b"@media (width >= 300px) and (height >= 200px){#m{background:rgb(0,255,0)}}"
+                            b"@media (width < 300px) or (height < 100px){#m{background:rgb(0,0,255)}}"
+                            b"</style></head><body>"
+                            b"<div class=g><div style=\"background:rgb(255,0,0)\"></div><div style=\"background:rgb(0,255,0)\"></div><div style=\"background:rgb(0,0,255)\"></div>"
+                            b"<div style=\"grid-column:2 / 4;background:rgb(255,0,255)\"></div></div>"
+                            b"<div class=a><div style=\"grid-area:h;background:rgb(255,255,0)\"></div><div style=\"grid-area:s;background:rgb(0,128,255)\"></div><div style=\"grid-area:m;background:rgb(255,128,0)\"></div></div>"
+                            b"<div style=\"overflow:hidden\"><div class=f></div><div class=c></div><div style=\"clear:both;height:20px;background:rgb(0,160,0)\"></div></div>"
+                            b"<div id=m></div></body></html>")
+                    return
                 if h.path == "/jsnav.html":                     # M4: pushState + history.back() = popstate without a reload (green), then form.submit() leaves for /jsnav2.html
                     h.reply(b"<html><body style=\"margin:0\"><div id=a style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
                             b"<form id=f action=\"/jsnav2.html\" method=get><input name=q value=hi><input type=checkbox name=c checked><select name=s><option value=x><option value=y selected></select></form>"
@@ -1298,7 +1313,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browserjsnav,browserjsm5,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2623,6 +2638,24 @@ def main():
                 if any(x[0].endswith("/steal") for x in mock.posts): return False, "the blocked form reached the other site"
                 return True, "script submit to another site blocked, hashchange fired, 5000-byte value sent, only the ticked radio sent, relative action followed pushState"
             js_case("browserjsm5", "jsm5.html", None, "NTOS: browser form post", 60, chk)
+
+        if want("browsercss"):                         # CSS grid, floats, @media range syntax
+            def chk(text, img):
+                F = lambda c, run=40: find_color(img, c, min_run=run)
+                R, G, B, M, Y, S, O, C, K = F((255, 0, 0)), F((0, 255, 0)), F((0, 0, 255)), F((255, 0, 255)), F((255, 255, 0)), F((0, 128, 255)), F((255, 128, 0)), F((0, 255, 255)), F((0, 160, 0))
+                if not (R and G and B and M): return False, "grid cells missing: red %r green %r blue %r magenta %r" % (R, G, B, M)
+                if not (R[1] == G[1] == B[1]) or not (R[0] < G[0] < B[0]): return False, "the first row should hold red, green, blue left to right: %r %r %r" % (R, G, B)
+                if G[0] - R[0] != 100 or B[0] - G[0] != 200: return False, "columns should be 100, 200 and 300 px wide: %r %r %r" % (R, G, B)
+                if M[1] != G[1] + 40 or M[0] != G[0]: return False, "grid-column: 2 / 4 should start under the green cell on the next row: green %r magenta %r" % (G, M)
+                if not F((255, 0, 255), 450): return False, "the spanning cell should be 500 px wide"
+                if not (Y and S and O): return False, "template areas missing: yellow %r blue %r orange %r" % (Y, S, O)
+                if not F((255, 255, 0), 550) or F((0, 128, 255), 200) or not F((255, 128, 0), 400): return False, "grid-template-areas: the header spans 600, the side column is 150, main takes the rest"
+                if S[1] != Y[1] + 30 or O[1] != S[1] or O[0] - S[0] != 150: return False, "areas: side and main sit on row 2, 150 px apart: %r %r %r" % (Y, S, O)
+                if not C or not K: return False, "float page missing: cyan %r green %r" % (C, K)
+                if K[1] < C[1] + 60: return False, "clear: both should put the green block below the float (and the cyan block): cyan %r green %r" % (C, K)
+                if not F((0, 255, 0), 250): return False, "the @media (width >= 300px) and (height >= 200px) rule should have turned the box green"
+                return True, "grid tracks/spans/areas, floats with clear and the range-syntax @media rule all render as expected"
+            js_case("browsercss", "css1.html", None, "NTOS: browser page ready", 40, chk)
 
         if want("browserjsnav"):                       # M4: FormData/URLSearchParams, pushState and popstate (no reload), form.submit(), location.replace, a script cannot leave the site
             def chk(text, img):

@@ -857,9 +857,11 @@ static void tick(struct app *a, uint64_t now)
     int guard = 0;
     while (guard++ < 8 && br_backend->poll(br_backend->ctx, &ev)) { take_event(a, &ev); free(ev.blob); ev.blob = 0; }
     /* resize: lay the page out again (no fetch, no parse) 150 ms after the width stopped changing, and only between loads */
-    if (b->view_w != b->w_seen) { b->w_seen = b->view_w; b->w_seen_at = now; }
-    else if (b->lay && !b->loading && b->view_w != b->lay->viewport_w && b->view_w != b->req_w && now - b->w_seen_at >= 150) {
-        b->req_w = b->view_w;
+    int hq = b->pg && b->pg->st.sheet.nbph > 0;                         /* the page has (min/max-height) queries: the height counts too */
+    int seen = b->view_w + (hq ? b->view_h << 16 : 0);
+    if (seen != b->w_seen) { b->w_seen = seen; b->w_seen_at = now; }
+    else if (b->lay && !b->loading && (b->view_w != b->lay->viewport_w || (hq && b->view_h != b->lay->viewport_h)) && seen != b->req_w && now - b->w_seen_at >= 150) {
+        b->req_w = seen;
         br_backend->relayout(br_backend->ctx, b->view_w, b->view_h);
     }
     if (br_backend->dl_progress) {                                      /* download progress: status line bar */

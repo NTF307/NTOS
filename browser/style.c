@@ -52,7 +52,7 @@ static void style_defaults(struct b_style *s)
     s->white_space = K_normal;
     s->vertical_align = K_baseline;
     s->list_style_type = K_disc;
-    s->flex_dir = K_row; s->flex_wrap = K_nowrap; s->justify = K_flex_start; s->align_items = K_stretch; s->align_self = K_auto;
+    s->flex_dir = K_row; s->flex_wrap = K_nowrap; s->justify = K_flex_start; s->align_items = K_stretch; s->align_self = K_auto; s->justify_items = K_stretch; s->justify_self = K_auto;
     s->border_collapse = K_separate;
     s->color = 0xFF000000u;
     s->bg = 0;
@@ -157,6 +157,8 @@ static uint8_t *kw_field(struct b_style *s, int p)
     case P_JUSTIFY_CONTENT: return &s->justify;
     case P_ALIGN_ITEMS: return &s->align_items;
     case P_ALIGN_SELF: return &s->align_self;
+    case P_JUSTIFY_ITEMS: return &s->justify_items;
+    case P_JUSTIFY_SELF: return &s->justify_self;
     case P_BORDER_COLLAPSE: return &s->border_collapse;
     case P_BORDER_TOP_STYLE: case P_BORDER_RIGHT_STYLE: case P_BORDER_BOTTOM_STYLE: case P_BORDER_LEFT_STYLE: return &s->border_style[p - P_BORDER_TOP_STYLE];
     }
@@ -239,7 +241,12 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_ORDER: s->order = v->n / V_FP; break;
     case P_Z_INDEX: s->z_index = v->n / V_FP; break;
     case P_GRID_COLS: s->grid_cols = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
-    case P_GRID_COLUMN: s->grid_span = v->n / V_FP; break;
+    case P_GRID_ROWS: s->grid_rows = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_AREAS: s->grid_areas = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_AUTO_ROWS: s->grid_auto_rows = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_AREA: s->grid_area = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_COL_START: case P_GRID_COL_END: case P_GRID_ROW_START: case P_GRID_ROW_END:
+        s->gpl[p - P_GRID_COL_START] = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
     case P_LIST_STYLE_POSITION: s->list_inside = v->kw == K_inside; break;
     case P_TABLE_LAYOUT: s->table_fixed = v->kw == K_fixed; break;
     default: break;
@@ -518,6 +525,7 @@ int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int v
     st->viewport_w = viewport_w;
     st->viewport_h = viewport_h;
     b_sheet_init(&st->sheet, &d->arena, viewport_w);
+    st->sheet.viewport_h = viewport_h;
     b_css_parse(&st->sheet, ua_css, sizeof ua_css - 1, 0);
     int ei = 0;
     walk_sheets(st, d->root, ext_css, ext_len, next, &ei);
@@ -527,10 +535,12 @@ int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int v
     return d->arena.oom ? -1 : 0;
 }
 
-int b_style_needs_restyle(const struct b_styles *st, int new_w)
+int b_style_needs_restyle(const struct b_styles *st, int new_w, int new_h)
 {
     for (int i = 0; i < st->sheet.nbp; i++)
         if ((st->viewport_w >= st->sheet.bp[i]) != (new_w >= st->sheet.bp[i])) return 1;
+    for (int i = 0; i < st->sheet.nbph; i++)
+        if ((st->viewport_h >= st->sheet.bph[i]) != (new_h >= st->sheet.bph[i])) return 1;
     return 0;
 }
 
