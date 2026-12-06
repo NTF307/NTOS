@@ -1371,7 +1371,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2585,6 +2585,55 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser start page bookmarks {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsersidebtn"):                      # mouse side buttons 4/5 (QMP btn side/extra -> PS/2 IntelliMouse Explorer) = history back / forward
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsersidebtn.img"
+                with_cmdline(IMG, f"mouseaccel=0 vmmouse=0 browsertest=http://10.0.2.2:{mock.port}/index.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    del mock.hits[:]
+                    state = {"done": False, "stage": 0}
+                    logp = Path(tmp) / f"browsersidebtn-{kind}.log"
+
+                    def wait_hits(n, secs=30):
+                        end = time.time() + secs
+                        while time.time() < end and len([h for h in mock.hits if h.endswith(".html")]) < n:
+                            time.sleep(0.25)
+                        return len([h for h in mock.hits if h.endswith(".html")]) >= n
+
+                    def side(m, which):
+                        for down in (True, False):
+                            m.qmp("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": which}}]})
+                            time.sleep(0.2)
+
+                    def drive(m, state=state):
+                        if wait_hits(1):
+                            time.sleep(1.0)
+                            m.move(-1500, -1500)                                       # relative mouse: park the pointer over the browser window
+                            m.move(400, 400)
+                            m.cmd("sendkey ctrl-l", 0.4)
+                            m.type(f"http://10.0.2.2:{mock.port}/img.html")
+                            m.cmd("sendkey ret", 0.5)
+                            if wait_hits(2):
+                                time.sleep(1.5)
+                                side(m, "side")                                        # back: /index.html again
+                                state["stage"] = 1 if wait_hits(3) else 0
+                                if state["stage"]:
+                                    time.sleep(1.5)
+                                    side(m, "extra")                                   # forward: /img.html again
+                                    state["stage"] = 2 if wait_hits(4) else 1
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browsersidebtn-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    pages = [h for h in mock.hits if h.endswith(".html")]
+                    ok = state["done"] and state["stage"] == 2 and pages[:4] == ["/index.html", "/img.html", "/index.html", "/img.html"]
+                    info = "side button went back to /index.html, the extra button forward to /img.html (QMP btn side/extra, 5-button PS/2 mouse)" if ok else                            "stage %d, page requests %r (want index, img, index, img); mouse line: %r" % (state["stage"], pages, re.findall(r"NTOS: input: .*mouse.*", text)[:1])
+                    if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                    report(f"browser mouse side buttons {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
