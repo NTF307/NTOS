@@ -418,6 +418,13 @@ static int contig2_test(const char *path, const char *outp)
  *  C. the cost: mounts per second on this image. */
 static const struct fat_io IO_RO = { 0, mio_read, 0, mio_alloc, mio_free, 0, mio_now };
 
+static int mount_sweep(struct fat_vol *v, const struct fat_io *io)     /* what the kernel does for the volume it keeps */
+{
+    int r = fat_mount(v, io, 0, g_len / 512);
+    if (!r) fat_sweep(v);
+    return r;
+}
+
 static int sweep_test(const char *path, const char *outp)
 {
     FILE *f = fopen(path, "rb");
@@ -429,7 +436,7 @@ static int sweep_test(const char *path, const char *outp)
     fclose(f);
     int bad = 0;
     memcpy(g_img, orig, g_len);
-    if (fat_mount(&V, &IO, 0, g_len / 512)) { printf("mount failed\n"); return 1; }
+    if (mount_sweep(&V, &IO)) { printf("mount failed\n"); return 1; }
     if (V.lost_freed || V.sweep_err) { printf("FAIL: a clean image was swept (%u freed, err %d)\n", V.lost_freed, V.sweep_err); bad = 1; }
     uint32_t free0 = V.free_clusters, cs = V.spc * 512u;
     static uint8_t buf[64 * 4096];
@@ -444,13 +451,13 @@ static int sweep_test(const char *path, const char *outp)
     if (hit != 1) { printf("FAIL: found %d LEAK.BIN entries\n", hit); return 1; }
     uint8_t *snap = malloc(g_len);
     memcpy(snap, g_img, g_len);
-    if (fat_mount(&V, &IO_RO, 0, g_len / 512)) { printf("read-only mount failed\n"); return 1; }
+    if (mount_sweep(&V, &IO_RO)) { printf("read-only mount failed\n"); return 1; }
     if (V.lost_freed || memcmp(snap, g_img, g_len)) { printf("FAIL: a read-only mount swept or wrote\n"); bad = 1; }
     fat_unmount(&V);
-    if (fat_mount(&V, &IO, 0, g_len / 512)) { printf("mount failed\n"); return 1; }
+    if (mount_sweep(&V, &IO)) { printf("mount failed\n"); return 1; }
     if (V.lost_freed != 5 || V.free_clusters != free0) { printf("FAIL: A: freed %u (want 5), free %u (want %u)\n", V.lost_freed, V.free_clusters, free0); bad = 1; }
     fat_unmount(&V);
-    if (fat_mount(&V, &IO, 0, g_len / 512)) return 1;
+    if (mount_sweep(&V, &IO)) return 1;
     if (V.lost_freed || V.free_clusters != free0) { printf("FAIL: A: the second mount freed %u / free %u\n", V.lost_freed, V.free_clusters); bad = 1; }
     fat_unmount(&V);
     free(snap);
@@ -458,7 +465,7 @@ static int sweep_test(const char *path, const char *outp)
     int runs = 0, leaked = 0;
     for (long k = 0; k < 40; k++) {
         memcpy(g_img, orig, g_len);
-        if (fat_mount(&V, &IO, 0, g_len / 512)) return 1;
+        if (mount_sweep(&V, &IO)) return 1;
         struct fat_ref b, d;
         if (fat_create(&V, 0, "SUB", 1, &d) || fat_create(&V, d.first, "BIG.BIN", 0, &b) || fat_write(&V, &b, 0, buf, 12 * cs) != (int)(12 * cs)) { printf("setup B failed\n"); return 1; }
         fat_sync(&V);
@@ -469,7 +476,7 @@ static int sweep_test(const char *path, const char *outp)
         g_fail_once = -1;
         fat_sync(&V);
         fat_unmount(&V);
-        if (fat_mount(&V, &IO, 0, g_len / 512)) { printf("remount B failed (k=%ld)\n", k); bad = 1; continue; }
+        if (mount_sweep(&V, &IO)) { printf("remount B failed (k=%ld)\n", k); bad = 1; continue; }
         runs++;
         if (V.lost_freed) leaked++;
         struct find fd = { "SUB", {0}, 0 };
@@ -484,7 +491,7 @@ static int sweep_test(const char *path, const char *outp)
             free(got);
         } else { printf("FAIL: B k=%ld: odd size %u\n", k, fb.ref.size); bad = 1; }
         fat_unmount(&V);
-        if (fat_mount(&V, &IO, 0, g_len / 512)) return 1;
+        if (mount_sweep(&V, &IO)) return 1;
         if (V.lost_freed) { printf("FAIL: B k=%ld: second mount freed %u\n", k, V.lost_freed); bad = 1; }
         fat_unmount(&V);
         char name[600];
@@ -498,7 +505,7 @@ static int sweep_test(const char *path, const char *outp)
     memcpy(g_img, orig, g_len);
     clock_t t0 = clock();
     int N = 50;
-    for (int i = 0; i < N; i++) { if (fat_mount(&V, &IO, 0, g_len / 512)) return 1; fat_unmount(&V); }
+    for (int i = 0; i < N; i++) { if (mount_sweep(&V, &IO)) return 1; fat_unmount(&V); }
     double ms = (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC / N;
     printf("%s sweep: freed 5 lost clusters of a removed file; %d truncate-failure runs (%d needed the sweep); mount+sweep %.3f ms (%u clusters)\n", bad ? "FAIL" : "OK", runs, leaked, ms, V.nclusters);
     return bad;

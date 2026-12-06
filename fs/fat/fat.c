@@ -578,7 +578,8 @@ static uint32_t fat_resync(struct fat_vol *v)
     return fixed;
 }
 
-/* Frees allocated clusters that no entry reaches. Returns how many were freed (>= 0), or a negative FAT_E* when the sweep was
+/* Frees allocated clusters that no entry reaches. Call it once, on a volume the system keeps (never on a probing mount: it writes), before
+ * anything else uses it. Sets v->lost_freed / fat2_fixed / sweep_err. Returns how many were freed (>= 0), or a negative FAT_E* when the sweep was
  * skipped or abandoned (nothing is freed after the problem). 0 and untouched on a read-only or large volume. */
 int fat_sweep(struct fat_vol *v)
 {
@@ -607,7 +608,8 @@ int fat_sweep(struct fat_vol *v)
         if (sr && !r) r = sr;
     }
     if (!r) r = (int)freed;
-    else if (freed) v->lost_freed = freed;
+    if (freed) v->lost_freed = freed;
+    if (r < 0) v->sweep_err = (int8_t)r;
 out:
     if (r != FAT_EIO) v->fat2_fixed = fat_resync(v);
     v->io.release(s.bits);
@@ -672,9 +674,6 @@ int fat_mount(struct fat_vol *v, const struct fat_io *io, uint64_t base, uint64_
         }
         v->free_clusters = fr;
     }
-    int sw = fat_sweep(v);                                   /* lost clusters left by an interrupted write: freed here, the caller logs v->lost_freed */
-    if (sw > 0) v->lost_freed = (uint32_t)sw;
-    else if (sw < 0) v->sweep_err = (int8_t)sw;
     return 0;
 }
 

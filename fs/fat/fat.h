@@ -104,7 +104,8 @@ int  fat_write(struct fat_vol *v, struct fat_ref *f, uint64_t off, const void *b
 int  fat_truncate(struct fat_vol *v, struct fat_ref *f, uint64_t size);
 int  fat_remove(struct fat_vol *v, const struct fat_ref *f);          /* file, or an empty directory */
 int  fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const char *newname);
-/* Frees allocated clusters that no directory entry reaches (run by fat_mount on a writable volume of <= 256K clusters, i.e. every FAT12/16 and FAT32 up to a ~1 MiB FAT): count freed, or negative if abandoned. */
+/* Frees allocated clusters that no directory entry reaches, and rewrites a different second FAT copy from the first. For a writable volume of <= 256K clusters (every FAT12/16, FAT32 up to a
+ * ~1 MiB FAT); fat_mount does NOT call it (mount also probes volumes that are then dropped): the owner calls it once on the volume it keeps. Count freed, or negative if abandoned. */
 int  fat_sweep(struct fat_vol *v);
 int  fat_sync(struct fat_vol *v);                                     /* commit + FSInfo + clean flag + barrier */
 

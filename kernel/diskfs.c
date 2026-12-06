@@ -69,9 +69,6 @@ static struct diskvol *try_volume(struct blkdev *dev, uint64_t base, uint64_t ns
     struct fat_io io = { dev, io_read, dev->ro || !dev->write ? 0 : io_write, io_alloc, io_free, io_flush, io_now };
     if (fat_mount(&dv->fat, &io, base, nsect) == 0) {
         int found = 0;
-        if (dv->fat.lost_freed) kprintf("NTOS: fat: freed %u lost cluster(s) (%u KiB) at mount\n", dv->fat.lost_freed, dv->fat.lost_freed * dv->fat.spc / 2);
-        if (dv->fat.fat2_fixed) kprintf("NTOS: fat: second FAT copy differed in %u sector(s), rewritten from the first\n", dv->fat.fat2_fixed);
-        if (dv->fat.sweep_err) kprintf("NTOS: fat: lost-cluster sweep abandoned (%d), nothing more was freed\n", dv->fat.sweep_err);
         if (need_ntos) fat_list(&dv->fat, 0, has_ntos_cb, &found);
         if (!need_ntos || found) { dv->dev = dev; return dv; }
         fat_unmount(&dv->fat);
@@ -132,6 +129,16 @@ static int is_loader_volume(const struct diskvol *dv)
     return dv->fat.serial == g_bi.vol_serial && strcmp(dv->fat.label, l) == 0;
 }
 
+/* The volume we keep as /disk: free clusters an interrupted write left behind, resync the FAT copies (fat_sweep); one log line each. Read-only and big volumes: nothing. */
+static void sweep_volume(struct diskvol *dv)
+{
+    if (dv->fat.ro) return;
+    fat_sweep(&dv->fat);
+    if (dv->fat.lost_freed) kprintf("NTOS: fat: freed %u lost cluster(s) (%u KiB) at mount\n", dv->fat.lost_freed, dv->fat.lost_freed * dv->fat.spc / 2);
+    if (dv->fat.fat2_fixed) kprintf("NTOS: fat: second FAT copy differed in %u sector(s), rewritten from the first\n", dv->fat.fat2_fixed);
+    if (dv->fat.sweep_err) kprintf("NTOS: fat: lost-cluster sweep abandoned (%d), nothing more was freed\n", dv->fat.sweep_err);
+}
+
 /* mounts the first volume (from block device index `from` on) that holds NTOS.SYS; match_only: it must also be the volume the loader booted from */
 static int mount_pass(int match_only, int from)
 {
@@ -141,6 +148,7 @@ static int mount_pass(int match_only, int from)
         struct diskvol *dv = scan_device(dev, 1);
         if (!dv) { blk_unpin(dev); continue; }
         if (match_only && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); blk_unpin(dev); continue; }
+        sweep_volume(dv);
         if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
             fat_unmount(&dv->fat);
             kfree(dv);
