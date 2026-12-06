@@ -103,6 +103,7 @@ move to an add-on disk.
 | 47 | feat/browser13 (ntos-e1) + feat/storage14 (ntos-51) | **history page (Ctrl+H) + address suggestions**, word select, right-click menu; **Intel I217/I218/I219 Ethernet** (45 IDs, logged init, not yet run on hardware) | qemutest 271/0, usbtest 38/0, vmware 7/0, host 358/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 753,664 |
 | 48 | feat/apps14 (ntos-f1; holds browser14 by ntos-e1) | **target=_blank and window.open open tabs** (click-gated popup blocker), **per-site zoom**, **tab icons**, history file hardening, context-menu and Clear-history tests | qemutest 277/0, usbtest 38/0, vmware 7/0, host 358/0, browser 1399/0, js 74/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 751,616 |
 | 49 | feat/browser15 (ntos-e1) + feat/storage15 (ntos-51) | **browser fuzz harness** (14 targets, 280,000 inputs clean) and its **11 fixes**: 4 CSS over-reads/underflows (unclosed gradient, string cut at EOF, unclosed @media paren), CSS null after OOM, SVG divide-by-zero (viewBox 0 0 0 0), SVG exponent overflow, 4 int overflows (paint, gradient, grid tracks, 32-bit long on the host) and BMP INT_MIN height; large-page check; **RTL8125 2.5 GbE** (not yet on hardware); **FAT lost-cluster sweep** on /disk | qemutest 278/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 28,000 + 11 regressions 0 failures, browser 1416/0, js 74/0, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 749,056 |
+| 50 | feat/browser16 (ntos-e1) | **style interning** (fixes silent content loss past ~4,000 elements; 20k elements in 9 MB), exact table arrays, "page too large" status; **JS add-on fuzzing** and its fix (script error text could forge protocol lines); **QEMU monkey test** (2000 seeded inputs) | qemutest 279/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 28,000 + 11 regressions 0, browser 1430/0, js 74/0, js fuzz 120 + 4 regressions 0, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 749,056 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -414,7 +415,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage16 (ntos-51) | USB UAS, igc I225/I226 | working |
+| feat/storage16 (ntos-51) | USB UAS, igc I225/I226 | approved (UAS fatcheck asked), batch 51 |
+| feat/browser17 (ntos-e1) | reopen closed tab, session restore, /favicon.ico fallback | working |
+| feat/storage17 (ntos-51) | kernel log read (dmesg) for a "Save system report" | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
