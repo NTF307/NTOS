@@ -142,6 +142,12 @@ static int commit(struct fat_vol *v)
 {
     int r = flush_kind(v, K_DATA), e;
     if (v->evict_err) { if (!r) r = v->evict_err; v->evict_err = 0; }   /* a write that failed when its sector was evicted */
+    if (r) {                                     /* data (or an evicted sector) did not reach the disk: neither the table nor the entries that would promise it may follow; forget them, the disk stays as it was */
+        for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) if (v->cdirty[i] == K_FAT + 1 || v->cdirty[i] == K_DIR + 1) { v->cdirty[i] = 0; v->ctag[i] = 0; }
+        v->hint_cl = 0;
+        recount_free(v);
+        return r;
+    }
     e = flush_kind(v, K_FAT); if (e) r = e;
     barrier(v);
     if (e) {                                     /* the table could not be written: directory entries must not point at clusters it does not show as taken; forget them */
