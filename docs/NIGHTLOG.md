@@ -94,6 +94,7 @@ move to an add-on disk.
 | 42 | feat/storage11 (ntos-51) | fat_create_contig refuses duplicates (EEXIST) and **rolls back exactly** on a failed write; failure-injection host test on FAT12/16/32 | qemutest 250/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 48/0, ntlz 76/0, iso 16/0 | 774,144 |
 | 43 | feat/browser10 (ntos-e1) | **SVG as images and backgrounds** (fetch nothing, size and paint caps), **background-image/repeat/size/position** (raster too), SVG gradients, url() resolved per stylesheet, **bookmark export/import** | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1358/0, js 73/0, http 36/0, fat 48/0, ntlz 76/0, iso 16/0 | 766,464 |
 | 44 | feat/browser11 (ntos-e1) + include/ntos (ntos-f1) | SVG: **paint budget shared per page**, spreadMethod/gradientTransform, **gradient strokes**, **clipPath** (fixed 2x256 KB scratch); NTOS_KEY_POWER/SLEEP codes | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 48/0, ntlz 76/0, iso 16/0 | 764,928 |
+| 45 | feat/storage12 (ntos-51) | **FAT write-failure injection for every operation found and fixed 6 holes** (directory before FAT, links to unflushed clusters, lost evictions, entry after a failed commit, rename duplicates, free-count drift); mkfat writes FAT32 FSInfo | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 764,416 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -389,7 +390,6 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/browser12 (ntos-e1) | zoom, HTTPS error page + Secure/Not secure, tabs | done, POST-on-tab-reload check asked, batch 46 |
-| feat/storage12 (ntos-51) | mkfat FSInfo; failure injection found and fixed 6 FAT write-failure holes | approved, batch 45 |
 | feat/storage13 (ntos-51) | ACPI power/sleep button (fixed events), Intel RST/VMD detection | working |
 | feat/apps13 (ntos-f1) | power button in the desktop: Shut down sheet, second press / locked = clean shutdown | done, waits for storage13 |
 | (ntos-f1) | next IDEAS items | choosing |
