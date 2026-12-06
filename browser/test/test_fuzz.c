@@ -906,19 +906,25 @@ static char *big_page(int shape, int nelem)
     static const char filler[] = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua";
     int per = (int)((cap - 600) / (size_t)nelem);                    /* bytes per element: the page ends up about 2 MB */
     if (shape == 3) o += (size_t)snprintf(b + o, 64, "<p>");
-    if (shape == 2) o += (size_t)snprintf(b + o, 64, "<table>");
+    if (shape == 2 || shape == 4) o += (size_t)snprintf(b + o, 64, "<table>");
     for (int i = 0; i < nelem && o + (size_t)per + 64 < cap; i++) {
         switch (shape) {
         case 0: o += (size_t)snprintf(b + o, 200, "<p class=r id=i%d>", i); break;
         case 1: o += (size_t)snprintf(b + o, 64, "<div>"); break;
-        case 2: o += (size_t)snprintf(b + o, 64, "%s<td>", i % 8 ? "" : "<tr>"); break;
+        case 2: case 4: {
+            o += (size_t)snprintf(b + o, 64, "%s<td class=c id=c%d", i % 8 ? "" : "<tr>", i);
+            if (shape == 2) { o += (size_t)snprintf(b + o, 16, " x=\""); for (int k = 0; k < per - 90; k++) b[o++] = 'x'; b[o++] = '"'; }
+            b[o++] = '>';
+            break;
+        }
         default: o += (size_t)snprintf(b + o, 64, "<span>"); break;
         }
         int want = per - (shape == 0 ? 20 : 8) - (shape == 1 ? 6 : 7);
-        if (shape == 1) want = 20;                                   /* nested: every element holds a little text */
+        if (shape == 1) want = 20;
+        if (shape == 2) want = 30;                                   /* a realistic cell: a few words; the rest of the 100 bytes is markup */                                   /* nested: every element holds a little text */
         for (int k = 0; k < want; k += (int)sizeof filler - 1) { size_t l = sizeof filler - 1; if ((int)l > want - k) l = (size_t)(want - k); memcpy(b + o, filler, l); o += l; }
         if (shape == 0) o += (size_t)snprintf(b + o, 16, "</p>");
-        else if (shape == 2) o += (size_t)snprintf(b + o, 16, "</td>");
+        else if (shape == 2 || shape == 4) o += (size_t)snprintf(b + o, 16, "</td>");
         else if (shape == 3) o += (size_t)snprintf(b + o, 16, "</span> ");
     }
     if (shape == 1) for (int i = 0; i < nelem; i++) { memcpy(b + o, "</div>", 6); o += 6; }
@@ -931,8 +937,8 @@ static char *big_page(int shape, int nelem)
 static double msnow(void) { return (double)now_ms(); }
 void test_largepage(void)
 {
-    static const char *const names[] = { "flat <p>", "nested <div>", "table cells", "inline <span>" };
-    for (int shape = 0; shape < 4; shape++) {
+    static const char *const names[] = { "flat <p>", "nested <div>", "table cells", "inline <span>", "table, heavy" };
+    for (int shape = 0; shape < 5; shape++) {
         char *page = big_page(shape, 20000);
         size_t live0 = fm.live;
         fm.peak = fm.live; fm.calls = 0; fm.fail_at = 0; fm.capped = 0;
@@ -972,12 +978,15 @@ void test_largepage(void)
         }
         double t4 = msnow();
         size_t peak = fm.peak - live0;
+        int cut = lay.cut, domoom = doc->arena.oom;
         b_layout_free(&lay);
         b_doc_free(doc);
         free(page);
         CHECK(fm.live == live0);
         printf("  large page %-14s %4.2f MB, %5d elements: parse %4.0f ms, style %4.0f ms, layout %4.0f ms%s, paint x2 %4.0f ms, peak %5zu KB, height %d px\n",
                names[shape], (double)big_len / 1048576.0, nel, t1 - t0, t2 - t1, t3 - t2, rc ? " (cut at the memory limit)" : "", t4 - t3, peak / 1024, docs_h);
+        if (shape == 4) { CHECK(cut); }                          /* 80-char cells in narrow columns: 13 boxes per cell, over the layout budget: shown in part, no crash */
+        else { CHECK(!cut); CHECK(!domoom); }            /* everything else fits: every element styled and laid out */
         CHECK(peak < 90u << 20);                                     /* the memory budget: HTML 4 MB + layout 24 MB + styles, well under the 96 MB cap */
         CHECK(t4 - t0 < 60000.0);                                    /* bounded time, even under ASan */
     }

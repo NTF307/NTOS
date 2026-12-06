@@ -477,6 +477,7 @@ static void take_event(struct app *a, struct br_event *ev)
         if (!b->pg->posted) hs_record(a, b->url, b->pg->title);
         if (b->hpos >= 0 && b->hpos < b->nhist) b->hist[b->hpos].posted = b->pg->posted != 0;
         if (b->post_note) snprintf(b->status, sizeof b->status, "Done - this page came from a form: it was loaded again with GET, the form was not resent");
+        else if (b->lay && b->lay->cut) snprintf(b->status, sizeof b->status, "Done - page too large: shown in part");
         else if (b->warn[0]) snprintf(b->status, sizeof b->status, "%s", b->warn);
         else snprintf(b->status, sizeof b->status, "Done");
         b->post_note = 0;

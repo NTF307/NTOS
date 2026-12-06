@@ -170,6 +170,7 @@ static struct b_layout *make_layout(struct b_load *ld, struct b_page *pg, int *e
     struct b_layout_env env = { env_image_size, &li };
     int rc = b_layout_document(L, ld->mem, &pg->st, ld->viewport_w, ld->viewport_h, &env, 24u << 20);
     if (rc < 0 && !L->root) { b_layout_free(L); ld->mem->free(ld->mem->ctx, L); *err = 1; return 0; }
+    if (pg->doc && pg->doc->arena.oom) L->cut = 1;                   /* the parse or the styles hit the document budget */
     return L;
 }
 

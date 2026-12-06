@@ -1194,11 +1194,31 @@ static void grid_group(struct tgrid *g, struct b_arena *a, const struct b_node *
     }
 }
 
+/* Rows and cells of a table, counted first so the arrays are allocated once at their final size (growing by doubling in an arena wastes half). */
+static void grid_count(const struct b_node *grp, int depth, int *nrows, int *ncells)
+{
+    for (const struct b_node *ch = grp->first; ch; ch = ch->next) {
+        if (ch->type != B_NODE_ELEMENT || !ch->style) continue;
+        int d = NSTY(ch)->display;
+        if (d == K_table_row) {
+            (*nrows)++;
+            for (const struct b_node *k = ch->first; k; k = k->next) if (k->type == B_NODE_ELEMENT && k->style && NSTY(k)->display == K_table_cell) (*ncells)++;
+        } else if (depth == 0 && (d == K_table_header_group || d == K_table_footer_group || d == K_table_row_group)) grid_count(ch, 1, nrows, ncells);
+    }
+}
+
 static struct tgrid *grid_build(struct ctx *c, struct b_arena *a, const struct b_node *tbl)
 {
     (void)c;
     struct tgrid *g = b_alloc(a, sizeof *g);
     if (!g) return 0;
+    {
+        int nr = 0, nc = 0;
+        grid_count(tbl, 0, &nr, &nc);
+        if (nr > MAXROWS) nr = MAXROWS;
+        if (nr > 0) { g->rows = b_alloc(a, (size_t)nr * sizeof *g->rows); if (g->rows) g->rcap = nr; }
+        if (nc > 0) { g->cells = b_alloc(a, (size_t)nc * sizeof *g->cells); if (g->cells) g->ccap = nc; }
+    }
     const struct b_style *s = tbl->style;
     g->collapse = s->border_collapse == K_collapse;
     g->ns = g->collapse ? 0 : px(s->border_spacing);
@@ -2170,6 +2190,7 @@ int b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_styl
     if (mx > L->width) L->width = mx;
     collect_scrollers(L, root, 0, 0);
     if (c->scratch.chunks) b_arena_free(&c->scratch);
+    L->cut = L->arena.oom != 0;
     return L->arena.oom ? -1 : 0;
 }
 
