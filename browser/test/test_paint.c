@@ -146,6 +146,41 @@ static void test_gradient(void)
     CHECK((pix[1 * SW + 5] & 255) > 240);
 }
 
+static void test_svg_grad(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    /* linear, objectBoundingBox default: red at the left edge to blue at the right edge of a 100x20 rect */
+    L = run("<svg width='100' height='20'><defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+            "<rect width='100' height='20' fill='url(#g)'/></svg>", "");
+    render(L, &v);
+    uint32_t l = pix[10 * SW + 2], m = pix[10 * SW + 50], r = pix[10 * SW + 97];
+    CHECK((l >> 16 & 255) > 230 && (l & 255) < 25);
+    CHECK((r & 255) > 230 && (r >> 16 & 255) < 25);
+    CHECK((m >> 16 & 255) > 100 && (m >> 16 & 255) < 155 && (m & 255) > 100 && (m & 255) < 155);
+    /* the gradient is clipped to the shape: the corners of a circle's box stay white */
+    L = run("<svg width='40' height='40'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#fff'/></linearGradient></defs>"
+            "<circle cx='20' cy='20' r='20' fill='url(#g)'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[1 * SW + 1] == 0xffffffffu && pix[38 * SW + 38] == 0xffffffffu);
+    CHECK((pix[5 * SW + 20] & 255) < 80 && (pix[34 * SW + 20] & 255) > 175);                 /* top dark, bottom light */
+    /* radial: the centre takes the first stop, near the edge the last */
+    L = run("<svg width='60' height='60'><defs><radialGradient id='r'><stop offset='0' stop-color='#fff'/><stop offset='1' stop-color='#000'/></radialGradient></defs>"
+            "<rect width='60' height='60' fill='url(#r)'/></svg>", "");
+    render(L, &v);
+    CHECK((pix[30 * SW + 30] & 255) > 235 && (pix[30 * SW + 2] & 255) < 40 && (pix[2 * SW + 30] & 255) < 40);
+    /* stops inherited through href, userSpaceOnUse coordinates, stop-opacity over the white page */
+    L = run("<svg width='80' height='10'><defs><linearGradient id='a'><stop offset='0' stop-color='#00f'/><stop offset='1' stop-color='#00f' stop-opacity='0'/></linearGradient>"
+            "<linearGradient id='b' href='#a' gradientUnits='userSpaceOnUse' x1='0' y1='0' x2='80' y2='0'/></defs><rect width='80' height='10' fill='url(#b)'/></svg>", "");
+    render(L, &v);
+    CHECK((pix[5 * SW + 2] & 255) == 255 && (pix[5 * SW + 2] >> 16 & 255) < 20);               /* opaque blue */
+    CHECK((pix[5 * SW + 77] >> 16 & 255) > 225);                                                /* nearly transparent: white page shows */
+    /* a missing id paints nothing */
+    L = run("<svg width='20' height='20'><rect width='20' height='20' fill='url(#nope)'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == 0xffffffffu);
+}
+
 static void test_svg(void)
 {
     struct b_view v = view();
@@ -431,6 +466,7 @@ void test_paint(void)
 
     test_gradient();
     test_svg();
+    test_svg_grad();
     test_stack();
     if (have) { b_layout_free(&lay); have = 0; }
     if (doc) { b_doc_free(doc); doc = 0; }
