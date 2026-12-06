@@ -243,11 +243,14 @@ static void apply_scroll(struct br *b)
     else if (b->restore_on) set_scroll(b, b->restore);
 }
 
-/* keydown / keyup for the page's scripts (not cancelable: the key still does what it did) */
-static void key_event(struct app *a, const struct ntos_event *e, int kind)
+static int key_default(struct app *a, const struct ntos_event *e);
+
+/* keydown / keyup for the page's scripts. When they listen for cancelable keys (js_mask bit 128) a key down is held until they answer
+ * (BRE_KEYA): preventDefault stops what the browser would do with it. Returns 1 when the key is held (or dropped, queue full), else 0. */
+static int key_event(struct app *a, const struct ntos_event *e, int kind)
 {
     struct br *b = B(a);
-    if (!(b->js_mask & 4) || !br_backend->event || (b->focus != F_PAGE && b->focus != F_CTL)) return;
+    if (!(b->js_mask & 4) || !br_backend->event || (b->focus != F_PAGE && b->focus != F_CTL)) return 0;
     char buf[10];
     const char *n = 0;
     switch (e->key) {
@@ -262,8 +265,26 @@ static void key_event(struct app *a, const struct ntos_event *e, int kind)
     if (n) {
         char kb[24];                                                /* one hex digit of modifiers, then the key name */
         snprintf(kb, sizeof kb, "%x%s", (unsigned)(e->mods & 15), n);
+        int hold = kind == 'K' && (b->js_mask & 128);
+        if (hold && b->nkq >= 8) return 1;
         br_backend->event(br_backend->ctx, kind, bf_cur_id(a), kb);
+        if (hold) { if (!b->nkq) b->kq_at = a->now; b->kq[b->nkq++] = *e; return 1; }
     }
+    return 0;
+}
+
+/* The scripts have answered (or given up): let the held keys through, the first one only when it was not cancelled. */
+static void keys_release(struct app *a, int all)
+{
+    struct br *b = B(a);
+    while (b->nkq) {
+        struct ntos_event e = b->kq[0];
+        memmove(&b->kq[0], &b->kq[1], (size_t)(b->nkq - 1) * sizeof b->kq[0]);
+        b->nkq--;
+        if (!all) return;
+        key_default(a, &e);
+    }
+    app_invalidate(a);
 }
 
 /* Scripts may only stay on their own site: the address of the page on screen and the target share scheme, host and port. */
@@ -318,8 +339,22 @@ static void take_event(struct app *a, struct br_event *ev)
         app_invalidate(a);
         return;
     }
+    if (ev->kind == BRE_KEYA) {
+        if (b->kskip > 0) { b->kskip--; return; }            /* the keys were let through already: this is the late answer */
+        if (b->nkq) { struct ntos_event k = b->kq[0]; int cancelled = ev->final; keys_release(a, 0); b->kq_at = a->now; if (!cancelled) key_default(a, &k); app_invalidate(a); }
+        return;
+    }
+    if (ev->kind == BRE_WATCH) {
+        uint32_t id = (uint32_t)ev->final;
+        int i;
+        for (i = 0; i < b->nwatch && b->watch[i] != id; i++) {}
+        if (i == b->nwatch && b->nwatch < B_RECT_MAX) { b->watch[b->nwatch] = id; b->wknown[b->nwatch] = 0; b->nwatch++; }
+        b->wdirty = 1;
+        return;
+    }
     if (ev->kind == BRE_JS) {
         b->js_mask = ev->final;
+        if (!ev->final) { b->kskip = 0; keys_release(a, 1); }
         if (!ev->final && b->pend_link) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); }
         if (!ev->final && b->pend_form) { const struct b_node *f = b->pend_form, *s = b->pend_sub; b->pend_form = 0; bf_submit_now(a, f, s); }
         return;
@@ -368,6 +403,8 @@ static void take_event(struct app *a, struct br_event *ev)
         b->got_first = 1;
         b->have_err = 0;
         bf_new_doc(a);
+        b->nwatch = 0; b->wdirty = 0; b->vknown = 0; b->wlay = 0;
+        if (b->nkq) { b->nkq = 0; b->kskip = 0; }
     }
     bf_layout(a);
     update_geometry(a);
@@ -796,7 +833,17 @@ static int event(struct app *a, const struct ntos_event *e)
     if (alt && e->key == KEY_RIGHT) { go_hist(a, 1); return 1; }
     if (e->key == KEY_F3) { if (!b->find_open) open_find(a); else find_step(a, shift); return 1; }
     if (alt && e->key == KEY_HOME && b->home[0]) { b->focus = F_PAGE; start_nav(a, b->home, 1, -1); return 1; }
-    key_event(a, e, 'K');
+    if (key_event(a, e, 'K')) return 1;
+    return key_default(a, e);
+}
+
+/* what the browser does with a key down once the page's scripts have had their say */
+static int key_default(struct app *a, const struct ntos_event *e)
+{
+    struct br *b = B(a);
+    int ctrl = (e->mods & NTOS_MOD_CTRL) != 0, shift = (e->mods & NTOS_MOD_SHIFT) != 0;
+    int ch = (int)e->codepoint;
+    (void)ch;
     if (b->focus == F_CTL) { if (bf_key(a, e)) return 1; }
     if (e->key == KEY_TAB && b->focus == F_PAGE && bf_has_controls(a)) { if (bf_key(a, e)) return 1; }
 
@@ -849,6 +896,31 @@ static int event(struct app *a, const struct ntos_event *e)
     return 0;
 }
 
+/* The boxes of the elements the page's scripts read the layout of, and the view, go to the script process whenever they changed. */
+static void js_layout_sync(struct app *a)
+{
+    struct br *b = B(a);
+    if (!(b->js_mask & 64) || !br_backend->event || !b->lay) return;
+    char t[64];
+    if (b->nwatch && (b->wlay != b->lay || b->wdirty)) {
+        int r[B_RECT_MAX][4];
+        b_layout_node_rects(b->lay, b->watch, b->nwatch, r);
+        for (int i = 0; i < b->nwatch; i++) {
+            if (b->wknown[i] && !memcmp(b->wr[i], r[i], sizeof r[i])) continue;
+            memcpy(b->wr[i], r[i], sizeof r[i]); b->wknown[i] = 1;
+            snprintf(t, sizeof t, "%d %d %d %d", r[i][0], r[i][1], r[i][2], r[i][3]);
+            br_backend->event(br_backend->ctx, 'b', b->watch[i], t);
+        }
+        b->wlay = b->lay; b->wdirty = 0;
+    }
+    int v[6] = { b->view_w, b->view_h, 0, b->scroll, b->lay->width, b->lay->height };
+    if (!b->vknown || memcmp(v, b->vsent, sizeof v)) {
+        memcpy(b->vsent, v, sizeof v); b->vknown = 1;
+        snprintf(t, sizeof t, "%d %d %d %d %d %d", v[0], v[1], v[2], v[3], v[4], v[5]);
+        br_backend->event(br_backend->ctx, 'v', 0, t);
+    }
+}
+
 /* ---- lifecycle ---------------------------------------------------------------------------------------------------- */
 static void tick(struct app *a, uint64_t now)
 {
@@ -873,6 +945,8 @@ static void tick(struct app *a, uint64_t now)
     }
     if (b->pend_form && now - b->pend_form_at > 800) { const struct b_node *f = b->pend_form, *s = b->pend_sub; b->pend_form = 0; bf_submit_now(a, f, s); }   /* no answer: send it */
     if (b->pend_link && now - b->pend_at > 800) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); }   /* no answer: follow it */
+    if (b->nkq && now - b->kq_at > 800) { b->kskip += b->nkq; keys_release(a, 1); }   /* no answer: let the keys through */
+    js_layout_sync(a);
     if (b->loading) a->wants_fast = 0;
 }
 

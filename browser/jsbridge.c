@@ -300,6 +300,38 @@ void b_js_send_url(const char *url, b_js_sink sink, void *user)
     flushb(&b);
 }
 
+void b_js_send_cookies(const char *cookies, b_js_sink sink, void *user)
+{
+    char tmp[2048];
+    struct buf b = { tmp, 0, sizeof tmp, sink, user };
+    puts_(&b, "o ");
+    put(&b, cookies, strlen(cookies), 1);
+    puts_(&b, "\n");
+    flushb(&b);
+}
+
+static void nums(b_js_sink sink, void *user, char tag, const int *v, int n)
+{
+    char l[160];
+    int k = 0;
+    l[k++] = tag;
+    for (int i = 0; i < n; i++) k += snprintf(l + k, sizeof l - (size_t)k, " %d", v[i]);
+    l[k++] = '\n';
+    sink(user, l, (size_t)k);
+}
+
+void b_js_send_box(unsigned id, int x, int y, int w, int h, b_js_sink sink, void *user)
+{
+    int v[5] = { (int)id, x, y, w, h };
+    nums(sink, user, 'b', v, 5);
+}
+
+void b_js_send_view(int w, int h, int sx, int sy, int dw, int dh, b_js_sink sink, void *user)
+{
+    int v[6] = { w, h, sx, sy, dw, dh };
+    nums(sink, user, 'v', v, 6);
+}
+
 void b_js_send_fetch(unsigned id, int status, const char *ctype, const char *body, size_t len, b_js_sink sink, void *user)
 {
     char tmp[1024];
@@ -416,6 +448,9 @@ int b_js_line(struct b_doc *d, char *line, struct b_js_msg *m)
         if (n < 2) return B_JS_NONE;
         m->fetch[0] = tok[1];
         return B_JS_FORM;
+    case 'Y': if (n < 2) return B_JS_NONE; m->fetch[0] = tok[1]; return B_JS_WATCH;                 /* Y id: the script read this element's layout */
+    case 'O': m->fetch[0] = n > 1 ? tok[1] : ""; return B_JS_COOKIE;                                /* O string: document.cookie = string */
+    case 'Z': m->flags = n > 1 ? atoi(tok[1]) : 0; return B_JS_KEYA;                                /* Z n: key down answered, n = 1 cancelled */
     case 'R': return B_JS_READY;
     case '.': m->flags = n > 1 ? atoi(tok[1]) : 0; return B_JS_FLUSH;
     }

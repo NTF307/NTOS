@@ -20,6 +20,7 @@ struct b_pimg {
     uint32_t *px;                           /* ARGB, w*h, owned by the page unless shared */
     int w, h;
     int shared;                             /* px belongs to an earlier entry (same URL) */
+    uint32_t uh;                            /* hash of the URL it came from (images a script adds are matched against it) */
 };
 
 struct b_page {
@@ -35,7 +36,11 @@ struct b_page {
     int nimg_wanted;                        /* images the loader will try */
     char *sheets[B_MAX_SHEETS]; size_t sheet_len[B_MAX_SHEETS];
     size_t img_bytes;
+    uint32_t sheet_h[B_MAX_SHEETS];         /* hash of each loaded stylesheet's URL (0 = none): <link>s a script adds are fetched, known ones kept */
+    const struct b_node *img_tried[B_MAX_IMG];   /* <img> elements already fetched (or given up on): a restyle loads the ones not in here */
+    int ntried;
     int nlinks;                             /* stylesheet <link>s (slots of sheets[]), for restyling */
+    char base_url[B_URL_MAX];               /* the document's address after history.pushState / replaceState ("" = url): relative URLs resolve against it */
     int posted;                             /* the document is the response to a POST (history must not resend it) */
 };
 
@@ -96,6 +101,8 @@ int b_page_fetch(struct b_load *ld, struct b_page *pg, const char *method, const
 void b_page_resp_free(struct b_load *ld, struct b_resp *r);
 char *b_page_script_source(struct b_load *ld, struct b_page *pg, const struct b_node *script, size_t *len);   /* text or fetched src; free with ld->mem */
 int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id);   /* <details>/<summary> open/close; 1 = toggled */
+/* The address relative URLs resolve against from now on (a script's pushState); the page's own url stays what was loaded. Worker thread only; another origin is refused (-1). */
+int b_page_set_base(struct b_page *pg, const char *url);
 void b_page_ref(struct b_page *pg);
 void b_page_unref(struct b_page *pg);
 /* The decoded pixels of an <img> element of the page (for paint), or 0. */

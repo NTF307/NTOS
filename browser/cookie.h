@@ -15,7 +15,7 @@
 
 struct b_cookie {
     char name[48], value[192], domain[96], path[96];
-    uint8_t used, secure, hostonly;
+    uint8_t used, secure, hostonly, httponly;
     uint8_t samesite;                       /* 0 unset (= Lax), 1 Strict, 2 Lax, 3 None */
     uint64_t expires;                       /* unix seconds; 0 = until the session ends */
     uint32_t seq;                           /* creation order (older first) */
@@ -32,6 +32,11 @@ void b_jar_clear(struct b_jar *j);
  * changed (stored, replaced or deleted), 0 if the cookie was ignored. top_url is the page the request was made for when it is a
  * subresource (NULL for the page itself and its redirects). */
 int b_jar_set(struct b_jar *j, const char *url, const char *set_cookie, uint64_t now_s, const char *top_url);
+/* document.cookie = "..." from a script on page `url` (a first-party context): like b_jar_set, but a cookie with the HttpOnly attribute is
+ * refused and an HttpOnly cookie of the same name, domain and path can be neither replaced nor deleted. */
+int b_jar_script_set(struct b_jar *j, const char *url, const char *set_cookie, uint64_t now_s);
+/* document.cookie as read by a script on page `url`: the b_jar_header list without the HttpOnly cookies. */
+size_t b_jar_script_header(struct b_jar *j, const char *url, uint64_t now_s, char *out, size_t cap);
 /* "a=b; c=d" for a request to `url`, longest path first. Returns the length (0 = no cookies). */
 size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, const char *top_url, char *out, size_t cap);
 /* 1 if both URLs are on the same site (see above). */

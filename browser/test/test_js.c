@@ -162,6 +162,21 @@ void test_js(void)
         k.n = 0; k.out[0] = 0;
         b_js_send_url("http://h/a b?q=%", collect, &k);
         CHECK(!strcmp(k.out, "u http://h/a%20b?q=%25\n"));
+        k.n = 0; k.out[0] = 0;
+        b_js_send_cookies("a=1; b=x y", collect, &k);
+        CHECK(!strcmp(k.out, "o a=1;%20b=x%20y\n"));
+        k.n = 0; k.out[0] = 0;
+        b_js_send_cookies("", collect, &k);
+        CHECK(!strcmp(k.out, "o \n"));
+        k.n = 0; k.out[0] = 0;
+        b_js_send_box(4, 10, -20, 300, 40, collect, &k);
+        CHECK(!strcmp(k.out, "b 4 10 -20 300 40\n"));
+        k.n = 0; k.out[0] = 0;
+        b_js_send_view(800, 600, 0, 120, 800, 2000, collect, &k);
+        CHECK(!strcmp(k.out, "v 800 600 0 120 800 2000\n"));
+        CHECK(LN("Y 12", &nm) == B_JS_WATCH && !strcmp(nm.fetch[0], "12") && LN("Y", &nm) == B_JS_NONE);
+        CHECK(LN("O a=1;%20Path=/", &nm) == B_JS_COOKIE && !strcmp(nm.fetch[0], "a=1; Path=/"));
+        CHECK(LN("Z 1", &nm) == B_JS_KEYA && nm.flags == 1 && LN("Z 0", &nm) == B_JS_KEYA && nm.flags == 0);
     #undef LN
     }
 

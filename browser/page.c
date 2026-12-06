@@ -44,6 +44,16 @@ static int env_image_size(void *user, const struct b_node *n, int *w, int *h)
 }
 
 static int origin_of(const char *url, char *o, size_t cap);
+/* what relative URLs of the document resolve against: its address after a script's pushState, else where it was loaded from */
+static const char *doc_url(const struct b_page *pg) { return pg->base_url[0] ? pg->base_url : pg->url; }
+int b_page_set_base(struct b_page *pg, const char *url)
+{
+    char o1[B_URL_MAX], o2[B_URL_MAX];
+    if (!url || !*url) { pg->base_url[0] = 0; return 0; }
+    if (strlen(url) >= sizeof pg->base_url || origin_of(pg->url, o1, sizeof o1) || origin_of(url, o2, sizeof o2) || strcmp(o1, o2)) return -1;     /* same origin only */
+    strcpy(pg->base_url, url);
+    return 0;
+}
 static const char *lock_origin;                         /* set while a script's request runs: every hop must stay on this origin */
 
 static void resp_free(const struct b_mem *m, struct b_resp *r)
@@ -164,15 +174,6 @@ int b_page_relayout(struct b_load *ld, struct b_page *pg)
     return 0;
 }
 
-/* The document changed (a script, a toggled <details>): style it again from scratch, lay it out and publish. */
-int b_page_restyle(struct b_load *ld, struct b_page *pg)
-{
-    const char *ext[B_MAX_SHEETS];
-    size_t extn[B_MAX_SHEETS];
-    for (int i = 0; i < B_MAX_SHEETS; i++) { ext[i] = pg->sheets[i]; extn[i] = pg->sheet_len[i]; }
-    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
-    return b_page_relayout(ld, pg);
-}
 
 /* The source text of a <script> element: its own text, or the file its src names (fetched like a stylesheet, same-origin rules of
  * fetch_follow). Returns a NUL-terminated buffer from ld->mem (the caller frees it), or NULL when there is nothing to run. */
@@ -192,8 +193,8 @@ char *b_page_script_source(struct b_load *ld, struct b_page *pg, const struct b_
         return o;
     }
     char base[B_URL_MAX], u[B_URL_MAX], f2[B_URL_MAX], e[96];
-    strcpy(base, pg->url);
-    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(pg->url, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    strcpy(base, doc_url(pg));
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(base, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
     if (b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) return 0;
     struct b_resp r;
     if (fetch_follow(ld, pg->url, u, MAX_JS, &r, f2, e, sizeof e, 0, 0) < 0) return 0;
@@ -225,8 +226,8 @@ int b_page_fetch(struct b_load *ld, struct b_page *pg, const char *method, const
     char base[B_URL_MAX], u[B_URL_MAX], fin[B_URL_MAX], o1[160], o2[160], e[96] = "";
     int post = method && b_streq_ci(method, "POST");
     if (!post && !(method && b_streq_ci(method, "GET"))) { snprintf(err, errcap, "method not supported"); return -1; }
-    strcpy(base, pg->url);
-    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(pg->url, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    strcpy(base, doc_url(pg));
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(base, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
     if (b_url_resolve(base, url, u, sizeof u) != 0 || !b_url_is_http(u)) { snprintf(err, errcap, "bad or unsupported URL"); return -1; }
     if (origin_of(pg->url, o1, sizeof o1) || origin_of(u, o2, sizeof o2) || strcmp(o1, o2)) { snprintf(err, errcap, "blocked: not the page's origin"); return -1; }
     struct b_req rq = { post, body, blen, ctype && *ctype ? ctype : "text/plain;charset=UTF-8" };
@@ -315,6 +316,78 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
     return rc;
 }
 
+/* The document changed (a script, a toggled <details>): style it again from scratch, lay it out and publish. <link rel=stylesheet> and <img>
+ * elements a script added are fetched first (relative to the document's address, which pushState may have changed); ones it took away are dropped. */
+int b_page_restyle(struct b_load *ld, struct b_page *pg)
+{
+    const struct b_mem *m = ld->mem;
+    char base[B_URL_MAX];
+    strcpy(base, doc_url(pg));
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(base, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    const char *hrefs[B_MAX_SHEETS];
+    int nl = b_style_links(pg->doc, hrefs, B_MAX_SHEETS);
+    char *ns[B_MAX_SHEETS];
+    size_t nsl[B_MAX_SHEETS];
+    uint32_t nh[B_MAX_SHEETS];
+    uint8_t used[B_MAX_SHEETS];
+    memset(ns, 0, sizeof ns); memset(nsl, 0, sizeof nsl); memset(nh, 0, sizeof nh); memset(used, 0, sizeof used);
+    for (int i = 0; i < nl; i++) {
+        char u[B_URL_MAX], f2[B_URL_MAX], e[96];
+        if (b_url_resolve(base, hrefs[i], u, sizeof u) != 0) continue;
+        uint32_t h = fnv(u);
+        nh[i] = h;
+        int j = 0;
+        while (j < pg->nlinks && j < B_MAX_SHEETS && !(pg->sheet_h[j] == h && !used[j])) j++;
+        if (j < pg->nlinks && j < B_MAX_SHEETS) { used[j] = 1; ns[i] = pg->sheets[j]; nsl[i] = pg->sheet_len[j]; continue; }       /* already have it */
+        if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) continue;
+        struct b_resp cr;
+        if (fetch_follow(ld, pg->url, u, MAX_CSS, &cr, f2, e, sizeof e, 0, 0) < 0) continue;
+        if (cr.status == 200 && cr.data) { ns[i] = (char *)cr.data; nsl[i] = cr.len; }
+        else resp_free(m, &cr);
+    }
+    char *drop[B_MAX_SHEETS];
+    int nd = 0;
+    for (int j = 0; j < B_MAX_SHEETS; j++) if (pg->sheets[j] && !used[j]) drop[nd++] = pg->sheets[j];
+    const char *ext[B_MAX_SHEETS];
+    size_t extn[B_MAX_SHEETS];
+    for (int i = 0; i < B_MAX_SHEETS; i++) { pg->sheets[i] = ns[i]; pg->sheet_len[i] = nsl[i]; pg->sheet_h[i] = nh[i]; ext[i] = ns[i]; extn[i] = nsl[i]; }
+    pg->nlinks = nl;
+    b_style_document(&pg->st, pg->doc, ld->viewport_w, ld->viewport_h, ext, extn, pg->nlinks);
+    for (int i = 0; i < nd; i++) m->free(m->ctx, drop[i]);
+    int rc = b_page_relayout(ld, pg);
+    const struct b_node *imgs[B_MAX_IMG];
+    int ni = 0, added = 0;
+    collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG);
+    for (int i = 0; i < ni && rc == 0; i++) {
+        int tried = 0;
+        for (int k = 0; k < pg->ntried && !tried; k++) tried = pg->img_tried[k] == imgs[i];
+        if (tried) continue;
+        if (pg->ntried >= B_MAX_IMG || pg->nimg >= B_MAX_IMG) break;
+        if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
+        pg->img_tried[pg->ntried++] = imgs[i];
+        char u[B_URL_MAX];
+        const char *src = b_attr(imgs[i], "src");
+        if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
+        b_url_strip_fragment(u);
+        struct b_pimg pi;
+        memset(&pi, 0, sizeof pi);
+        pi.node = imgs[i]; pi.uh = fnv(u);
+        int dup = -1;
+        for (int k = 0; k < pg->nimg; k++) if (pg->imgs[k].uh == pi.uh && pg->imgs[k].px) { dup = k; break; }
+        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
+        else if (load_image(ld, pg, u, &pi) < 0) continue;
+        pg->imgs[pg->nimg] = pi;
+        __atomic_store_n(&pg->nimg, pg->nimg + 1, __ATOMIC_RELEASE);
+        added = 1;
+    }
+    if (added) {
+        int err;
+        struct b_layout *L = make_layout(ld, pg, &err);
+        if (L) { b_page_ref(pg); ld->publish(ld->user, pg, L, 1); b_page_unref(pg); }
+    }
+    return rc;
+}
+
 struct b_page *b_page_load(struct b_load *ld, const char *url) { return b_page_load_req(ld, url, 0); }
 
 struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct b_req *rq)
@@ -361,8 +434,8 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
 
     /* base for relative references */
     char base[B_URL_MAX];
-    strcpy(base, pg->url);
-    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(pg->url, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    strcpy(base, doc_url(pg));
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(base, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
 
     /* stylesheets */
     const char *hrefs[B_MAX_SHEETS];
@@ -375,6 +448,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
         struct b_resp cr;
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) { strcpy(ld->err, "cancelled"); b_page_unref(pg); return 0; }
         if (b_url_resolve(base, hrefs[i], u, sizeof u) != 0) continue;
+        pg->sheet_h[i] = fnv(u);
         if (fetch_follow(ld, pg->url, u, MAX_CSS, &cr, f2, e, sizeof e, 0, 0) < 0) continue;
         if (cr.status == 200 && cr.data) { pg->sheets[i] = (char *)cr.data; pg->sheet_len[i] = cr.len; ext[i] = pg->sheets[i]; extn[i] = cr.len; }
         else resp_free(m, &cr);
@@ -387,6 +461,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
     int ni = 0;
     collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG);
     pg->nimg_wanted = ni;
+    for (int i = 0; i < ni; i++) pg->img_tried[pg->ntried++] = imgs[i];
 
     int err;
     struct b_layout *L = make_layout(ld, pg, &err);
@@ -408,7 +483,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
         seen[i] = fnv(u);
         struct b_pimg pi;
         memset(&pi, 0, sizeof pi);
-        pi.node = imgs[i];
+        pi.node = imgs[i]; pi.uh = seen[i];
         int dup = -1;
         for (int k = 0; k < pg->nimg; k++) if (seen[k] == seen[i] && pg->imgs[k].px) { dup = k; break; }
         if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
