@@ -1348,7 +1348,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1602,6 +1602,43 @@ def main():
                 if not ok and "NTOS: cdtest ok" not in text:
                     info = "no 'NTOS: cdtest ok' / no /cdrom mount"
                 report(f"cdrom {kind}", ok, info, text, err)
+        if want("cdstick"):                      # booted from the CD: `usestick /usb` makes a plain stick the settings store; RAM changes are kept in /config/ram-backup
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            simg = Path(tmp) / "ntos-cdstick.img"
+            with_cmdline(IMG, "console=1 disktest=cdstick", simg)
+            iso = Path(tmp) / "ntos-cdstick.iso"
+            iso.write_bytes(mkiso.make({"boot/ntos.img": simg.read_bytes()}, label="NTOS", joliet=True, rock=False,
+                                       boot=[{"file": "boot/ntos.img", "platform": 0, "media": 2, "sectors": 1}, {"file": "boot/ntos.img", "platform": 0xEF, "media": 0, "sectors": 2880}]))
+            raw = IMG.read_bytes()
+            b = mkfloppy.Builder()
+            b.add_file("CONFIG/ptest.txt", b"from the stick")
+            stick = Path(tmp) / "plain-stick.img"
+            stick.write_bytes(b.build(raw[:512], raw[512:64 * 512]))
+            logp = Path(tmp) / "cdstick.log"
+
+            def drive(m):
+                t_end = time.time() + 60
+                while time.time() < t_end and "ntos:/> " not in logp.read_text(encoding="utf-8", errors="replace"):
+                    time.sleep(0.3)
+                m.type("usestick /usb\n")
+
+            text, err = boot("bios-cd", iso, 2, a.timeout or 120, tmp, lambda t: "NTOS: cdstick done" in t or "PANIC" in t, a.verbose, "cdstick",
+                             script=(r"NTOS: cdstick early written", drive),
+                             extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=stk,format=raw,file={stick}", "-device", "usb-storage,bus=sx.0,drive=stk"])
+            need = [("usestick /usb: done", "the shell command worked"), ("(NTOSCFG.TXT: the settings store", "the stick became /disk"),
+                    ("changes made before it was plugged in were kept in /config/ram-backup", "RAM changes were kept"), ("NTOS: cdstick backup ok", "the backup has the RAM file"),
+                    ("NTOS: cdstick done pending=0 dev=usb0", "everything was saved to the stick")]
+            missing = [w for s, w in need if s not in text]
+            files = {}
+            try:
+                files = {k.lower(): v for k, v in mkfloppy.read_fat12(stick.read_bytes()).items()}
+            except AssertionError as e:
+                missing.append(f"stick image unreadable: {e}")
+            for name, want_data in (("ntoscfg.txt", None), ("config/ptest.txt", b"from the stick"), ("config/early.txt", b"changed before the stick"), ("config/ram-ba~1/early.txt", b"changed before the stick")):  # ram-backup is an LFN: the reader sees the 8.3 alias
+                if name not in files or (want_data is not None and files[name] != want_data):
+                    missing.append(f"{name} on the stick")
+            report("cdstick bios-cd", not missing and "PANIC" not in text, "`usestick /usb` on a CD boot: NTOSCFG.TXT written, the stick is /disk, its settings loaded, the RAM change kept in /config/ram-backup and saved to the stick" if not missing else "missing: " + ", ".join(missing), text, err)
         if want("cdstore"):                      # booted from the CD: a USB stick with NTOSCFG.TXT becomes the settings store (/disk)
             sys.path.insert(0, str(ROOT / "tools"))
             import mkiso

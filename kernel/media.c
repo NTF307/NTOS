@@ -74,6 +74,8 @@ void media_inserted(struct blkdev *b)
     mutex_unlock(&mx);
     kprintf("NTOS: media: %s inserted%s%s%s\n", b->name, mounted ? ", mounted at " : ", no FAT volume", mounted ? m->i.mount : "", boot ? " (the NTOS disk)" : "");
     if (mr != 2) post(NTOS_MEDIA_INSERTED, id);                              /* the boot disk found at start-up is no news; coming back is */
+    int se = diskfs_store_event();                                          /* a stick became the settings store while the CD is /disk */
+    if (se) post(se, id);
 }
 
 static void gone(struct blkdev *b, int what, int flush)
@@ -119,8 +121,32 @@ int media_list(struct ntos_media_info *out, int max)
     /* oldest first */
     for (int a = 1; a < n; a++)
         for (int c = a; c > 0 && out[c].id < out[c - 1].id; c--) { struct ntos_media_info t = out[c]; out[c] = out[c - 1]; out[c - 1] = t; }
+    int cd = diskfs_booted_from_cd();
+    for (int i = 0; i < n; i++)                                            /* a stick that could be the settings store */
+        if (cd && (out[i].flags & NTOS_MEDIA_MOUNTED) && !(out[i].flags & (NTOS_MEDIA_RO | NTOS_MEDIA_BOOT | NTOS_MEDIA_GONE))) out[i].flags |= NTOS_MEDIA_CAN_STORE;
     mutex_unlock(&mx);
     return n;
+}
+
+/* SYS_MEDIA_STORE: "Use this stick for settings" */
+int media_store(const char *mount)
+{
+    struct blkdev *b = 0;
+    uint32_t id = 0;
+    mutex_lock(&mx);
+    for (int i = 0; i < NTOS_MEDIA_MAX; i++)
+        if (tab[i].used && tab[i].b && (tab[i].i.flags & NTOS_MEDIA_MOUNTED) && !strcmp(tab[i].i.mount, mount)) { b = tab[i].b; id = tab[i].i.id; break; }
+    mutex_unlock(&mx);
+    if (!b) return -NTOS_ENOENT;
+    int r = diskfs_store_adopt(b);
+    if (r) return r;
+    mutex_lock(&mx);
+    for (int i = 0; i < NTOS_MEDIA_MAX; i++)
+        if (tab[i].used && tab[i].i.id == id) { strcpy(tab[i].i.mount, "/disk"); tab[i].i.flags |= NTOS_MEDIA_BOOT; }
+    mutex_unlock(&mx);
+    int se = diskfs_store_event();
+    if (se) post(se, id);
+    return 0;
 }
 
 /* The NTOS disk is ejected from the desktop: the queued /config and /home saves are written first (minutes on a floppy), so this runs

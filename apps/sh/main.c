@@ -197,6 +197,20 @@ static int cmd_eject(int argc, char **argv)
     return r < 0;
 }
 
+/* usestick MOUNT: when NTOS runs from a CD, make this USB stick the place settings are saved (writes NTOSCFG.TXT, loads its settings) */
+static int cmd_usestick(int argc, char **argv)
+{
+    if (argc < 2) { puts("usage: usestick MOUNT (e.g. /usb): save settings on this stick (needs NTOS started from a CD)"); return 1; }
+    long r = sys_call6(SYS_MEDIA_STORE, (long)argv[1], 0, 0, 0, 0, 0);
+    if (r == -NTOS_ENOENT) printf("usestick %s: no such stick\n", argv[1]);
+    else if (r == -NTOS_EINVAL) printf("usestick %s: NTOS did not start from a CD, or it is the settings stick already\n", argv[1]);
+    else if (r == -NTOS_EPERM) printf("usestick %s: write protected\n", argv[1]);
+    else if (r == -NTOS_EBUSY) printf("usestick %s: busy (a file on it is open)\n", argv[1]);
+    else if (r < 0) printf("usestick %s: error %ld\n", argv[1], r);
+    else printf("usestick %s: done, settings are saved on it from now on\n", argv[1]);
+    return r < 0;
+}
+
 static int cmd_devices(void)
 {
     static struct ntos_dev_info d[NTOS_DEV_MAX];
@@ -364,6 +378,7 @@ static int exec_line(char *line)
     else if (!strcmp(c, "mouse")) rc = cmd_mouse(argc, argv);
     else if (!strcmp(c, "devices") || !strcmp(c, "lspci")) rc = cmd_devices();
     else if (!strcmp(c, "eject")) rc = cmd_eject(argc, argv);
+    else if (!strcmp(c, "usestick")) rc = cmd_usestick(argc, argv);
     else if (!strcmp(c, "ps")) rc = cmd_ps();
     else if (!strcmp(c, "kill")) rc = cmd_kill(argc, argv);
     else if (!strcmp(c, "clear")) out("\f");
