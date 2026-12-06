@@ -49,7 +49,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   history page (Ctrl+H, last 200 in /config/history.txt, Clear); address-bar suggestions from bookmarks and history.
   **done** (browser14) target=_blank and window.open open a tab (a script needs a click in the last 2 s, else "Blocked");
   per-site zoom (64 sites; session-only with history=0; Clear wipes it); tab icons (<link rel=icon>, PNG/ICO, 64 KB cap);
-  history file hardening (browser/histfile.c). **doing** (browser15) fuzzing under ASan + large-page check. **idea**
+  history file hardening (browser/histfile.c). **done** (browser15) seeded fuzz harness under ASan/UBSan over 14 targets (HTML, CSS, layout/paint, SVG,
+  images, deflate, bookmark/history/zoom files, JS bridge, page loads with a mock fetcher; 280,000 inputs clean after
+  11 fixes, each kept as a regression file); large-page check (2 MB / 20k elements). **doing** (browser16) slimmer
+  table boxes, JS-side fuzzing, QEMU input monkey. **idea** coverage-guided fuzzing. **idea**
   /favicon.ico fallback and SVG icons; live background tabs; tab reorder/pin/session restore.
   **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
   reorder/pin/session restore.
@@ -278,7 +281,10 @@ Candidates discussed (sizes are compressed estimates):
   press on the lock screen shuts down cleanly; in the text shell the kernel syncs and powers off; sleep says it is not
   available (ntos-f1 desktop side). `noacpibtn` turns it off. **done** RAID-mode storage controller hint (log, Devices
   page in red, saved list). **done** Intel I217/I218/I219 Ethernet (e1000e PCH family, 45 device IDs, every init step logged; written fresh, not yet
-  run on real hardware; ntos-51). **doing** (storage15) RTL8125 2.5 GbE; FAT lost-cluster sweep at mount. **idea** igc
+  run on real hardware; ntos-51). **done** RTL8125 2.5 GbE (10EC:8125/3000; logged init, not yet run on hardware) and a FAT lost-cluster sweep +
+  FAT2 resync once at mount on a writable /disk (walks raw entries; any doubt abandons it; ntos-51). **no** sweeping
+  other USB sticks at mount. **doing** (storage16) USB UAS; igc (I225/I226). **idea** RTL8126 5 GbE; manual full
+  disk check in Settings. **idea** igc
   (I225/I226); newest I219 IDs (0x550x); I219 Tx-hang workaround, per-speed K1, ASPM. **idea** ACPI interpreter (AML) for
   laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
 - **idea** CPU frequency and temperatures.

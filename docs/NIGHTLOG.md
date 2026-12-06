@@ -380,6 +380,12 @@ move to an add-on disk.
     interrupt storm on real firmware. A 100 ms poll costs nothing, and `noacpibtn` turns it off if a machine misbehaves.
 83. **browser12 and apps13 (with storage13) were merged as one batch.** Both were reviewed and touch separate
     areas, and merging them together saves a two-hour suite run.
+84. **Robustness counts as part of a completed browser.** A browser that crashes on a broken page is not complete,
+    so browser15 and browser16 went to fuzzing instead of more features. The first run found 11 memory/overflow bugs
+    (listed in batch 49) and, in the JS add-on, a way for page scripts to forge protocol lines (fixed in browser16).
+85. **The disk sweep frees space only when it is certain.** It runs once, on the NTOS disk only, walks every raw
+    directory entry, and stops at the first doubt. ntos-51 audited it against a checklist before the merge and
+    fixed two gaps (label-bit chains, a directory with a bad cluster).
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -404,8 +410,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage15 (ntos-51) | RTL8125 2.5 GbE, FAT lost-cluster sweep | working |
-| feat/browser15 (ntos-e1) | fuzzing of parsers/decoders under ASan, large-page check | working |
+| feat/browser16 (ntos-e1) | slim table boxes, JS fuzz (+ E-line escape fix), QEMU input monkey | working |
+| feat/storage16 (ntos-51) | USB UAS, igc I225/I226 | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
