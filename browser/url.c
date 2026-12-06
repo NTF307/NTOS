@@ -230,3 +230,87 @@ int b_url_from_input(const char *in, char *out, size_t cap)
     else { strcpy(full, scheme); strcat(full, t); }
     return b_url_resolve(full, full, out, cap);
 }
+
+/* ---- download file names ---------------------------------------------------------------------------------------- */
+
+/* sanitise raw[0..n) (percent-decoded when dec) into out */
+static int clean_name(const char *raw, size_t n, int dec, char *out, size_t cap, size_t max)
+{
+    char tmp[200];
+    size_t t = 0;
+    for (size_t i = 0; i < n && t + 1 < sizeof tmp; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        if (dec && c == '%' && i + 2 < n && hexv(raw[i + 1]) >= 0 && hexv(raw[i + 2]) >= 0) { c = (unsigned char)(hexv(raw[i + 1]) * 16 + hexv(raw[i + 2])); i += 2; }
+        if (c == '/' || c == '\\') { t = 0; continue; }                   /* a path: keep only what follows the last separator */
+        if (c < 0x20 || c == 0x7f) continue;
+        tmp[t++] = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || strchr("._ +()~,@=-", c) ? (char)c : '_';
+    }
+    size_t a = 0;
+    while (a < t && tmp[a] == '.') a++;
+    while (t > a && (tmp[t - 1] == '.' || tmp[t - 1] == ' ')) t--;
+    size_t len = t - a;
+    if (!len) return 0;
+    if (max >= cap) max = cap - 1;
+    if (len > max) {                                                    /* keep the extension */
+        const char *dot = 0;
+        for (size_t i = t; i > a; i--) if (tmp[i - 1] == '.') { dot = tmp + i - 1; break; }
+        size_t ext = dot && (size_t)(tmp + t - dot) <= 8 ? (size_t)(tmp + t - dot) : 0;
+        memcpy(out, tmp + a, max - ext);
+        if (ext) memcpy(out + max - ext, tmp + t - ext, ext);
+        out[max] = 0;
+        return 1;
+    }
+    memcpy(out, tmp + a, len);
+    out[len] = 0;
+    return 1;
+}
+
+/* the value of parameter `name` (name*= when star, RFC 5987) in a header value, quotes removed; NULL if absent */
+static const char *disp_param(const char *d, const char *name, int star, size_t *n)
+{
+    size_t nl = strlen(name);
+    for (size_t i = 0; d[i]; i++) {
+        if (i && d[i - 1] != ';' && d[i - 1] != ' ' && d[i - 1] != 9) continue;
+        if (!b_strneq_ci(d + i, name, nl)) continue;
+        const char *q = d + i + nl;
+        if (star ? *q++ != '*' : *q == '*') continue;
+        while (*q == ' ') q++;
+        if (*q != '=') continue;
+        q++;
+        while (*q == ' ') q++;
+        const char *e;
+        if (*q == '"') {
+            q++;
+            for (e = q; *e && *e != '"'; e++) if (*e == '\\' && e[1]) e++;
+        } else for (e = q; *e && *e != ';' && *e != ' '; e++) { }
+        *n = (size_t)(e - q);
+        return q;
+    }
+    return 0;
+}
+
+void b_download_name(const char *disp, const char *url, char *out, size_t cap)
+{
+    size_t n = 0;
+    if (cap < 2) { if (cap) out[0] = 0; return; }
+    if (disp) {
+        const char *v = disp_param(disp, "filename", 1, &n);
+        if (v) {                                                        /* charset'language'percent-encoded-name */
+            const char *ap = memchr(v, 39, n);
+            ap = ap ? memchr(ap + 1, 39, n - (size_t)(ap + 1 - v)) : 0;
+            if (ap) { n -= (size_t)(ap + 1 - v); v = ap + 1; }
+            else v = 0;
+        }
+        if (v && clean_name(v, n, 1, out, cap, 40)) return;
+        if ((v = disp_param(disp, "filename", 0, &n)) && clean_name(v, n, 0, out, cap, 40)) return;
+    }
+    if (url) {
+        const char *e = url;
+        while (*e && *e != '?' && *e != '#') e++;
+        const char *s = e;
+        while (s > url && s[-1] != '/') s--;
+        if (clean_name(s, (size_t)(e - s), 1, out, cap, 40)) return;
+    }
+    memcpy(out, "download.bin", cap > 13 ? 13 : cap - 1);
+    out[cap > 13 ? 12 : cap - 1] = 0;
+}

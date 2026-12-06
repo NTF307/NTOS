@@ -1,0 +1,500 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 NTF307 and NTOS contributors */
+#include "svg.h"
+#include "gradient.h"
+#include "css.h"
+#include "mem.h"
+#include "../gui/font.h"
+#include <string.h>
+
+typedef int32_t fx;                                      /* 16.16 */
+struct xf { int64_t a, b, c, d, e, f; };                 /* affine: X = a x + c y + e, Y = b x + d y + f (16.16) */
+struct pt { int32_t x, y; };
+struct paint { uint32_t fill, stroke, cur; fx sw; int op, fop, sop; };    /* colours 0 = none; opacities 0..255 */
+
+#define MAXPTS 1024
+#define MAXSUB 48
+static struct pt pts[MAXPTS];
+static struct { int first, n, closed; } subs[MAXSUB];
+static int npts, nsubs;
+
+static int isqrt64(uint64_t v)
+{
+    uint64_t r = 0, bit = 1ull << 62;
+    while (bit > v) bit >>= 2;
+    while (bit) { if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1; bit >>= 2; }
+    return (int)r;
+}
+
+/* ---- numbers and attributes ---------------------------------------------------------------------------------- */
+static const char *skipws(const char *p) { while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\n' || *p == '\r') p++; return p; }
+
+static int pnum(const char **pp, fx *out)
+{
+    const char *p = skipws(*pp);
+    int neg = 0;
+    int64_t v = 0, f = 0, fd = 1;
+    if (*p == '-' || *p == '+') neg = *p++ == '-';
+    if (!((*p >= '0' && *p <= '9') || *p == '.')) return 0;
+    while (*p >= '0' && *p <= '9') { if (v < 30000) v = v * 10 + (*p - '0'); p++; }
+    if (*p == '.') { p++; while (*p >= '0' && *p <= '9') { if (fd < 100000) { f = f * 10 + (*p - '0'); fd *= 10; } p++; } }
+    int64_t r = (v << 16) + (f << 16) / fd;
+    if (*p == 'e' && (p[1] == '-' || (p[1] >= '0' && p[1] <= '9'))) {            /* e-5 style exponents: tiny numbers */
+        int en = p[1] == '-'; p += 1 + en;
+        int ev = 0;
+        while (*p >= '0' && *p <= '9') ev = ev * 10 + (*p++ - '0');
+        for (; ev > 0 && ev < 8; ev--) r = en ? r / 10 : r * 10;
+    }
+    *out = (fx)(neg ? -r : r);
+    *pp = p;
+    return 1;
+}
+static fx plen(const char *s, fx def)                                            /* "12", "12px", "50%" (the % sign is ignored) */
+{
+    fx v;
+    const char *p = s;
+    return s && pnum(&p, &v) ? v : def;
+}
+
+/* attribute or style="name:value" declaration */
+static const char *prop(const struct b_node *n, const char *name, char *buf, size_t cap)
+{
+    const char *st = b_attr(n, "style");
+    size_t nl = strlen(name);
+    for (; st && *st; st++) {
+        if ((st == b_attr(n, "style") || st[-1] == ';' || st[-1] == ' ') && !strncmp(st, name, nl)) {
+            const char *q = st + nl;
+            while (*q == ' ') q++;
+            if (*q != ':') continue;
+            q++;
+            while (*q == ' ') q++;
+            size_t k = 0;
+            while (q[k] && q[k] != ';' && k + 1 < cap) { buf[k] = q[k]; k++; }
+            while (k && buf[k - 1] == ' ') k--;
+            buf[k] = 0;
+            return buf;
+        }
+    }
+    return b_attr(n, name);
+}
+
+static int color_of(const char *v, const struct paint *ps, uint32_t *out)       /* returns 1 if the property was understood */
+{
+    if (!v) return 0;
+    if (b_strneq_ci(v, "none", 4) || b_strneq_ci(v, "transparent", 11)) { *out = 0; return 1; }
+    if (b_strneq_ci(v, "currentcolor", 12)) { *out = ps->cur; return 1; }
+    if (b_strneq_ci(v, "url(", 4)) { *out = 0; return 1; }
+    return b_parse_color(v, strlen(v), out) ? (*out ? 1 : 1) : 0;
+}
+
+static void read_paint(const struct b_node *n, struct paint *ps)
+{
+    char buf[80];
+    const char *v;
+    uint32_t c;
+    if ((v = prop(n, "fill", buf, sizeof buf)) && color_of(v, ps, &c)) ps->fill = c;
+    if ((v = prop(n, "stroke", buf, sizeof buf)) && color_of(v, ps, &c)) ps->stroke = c;
+    if ((v = prop(n, "stroke-width", buf, sizeof buf))) ps->sw = plen(v, ps->sw);
+    if ((v = prop(n, "opacity", buf, sizeof buf))) { fx o = plen(v, 65536); ps->op = ps->op * (o < 0 ? 0 : o > 65536 ? 256 : (o >> 8)) >> 8; }
+    if ((v = prop(n, "fill-opacity", buf, sizeof buf))) { fx o = plen(v, 65536); ps->fop = o < 0 ? 0 : o > 65536 ? 255 : (o >> 8); if (ps->fop > 255) ps->fop = 255; }
+    if ((v = prop(n, "stroke-opacity", buf, sizeof buf))) { fx o = plen(v, 65536); ps->sop = o < 0 ? 0 : o > 65536 ? 255 : (o >> 8); if (ps->sop > 255) ps->sop = 255; }
+}
+static uint32_t with_op(uint32_t c, int a, int b)
+{
+    uint32_t al = (c >> 24) * (uint32_t)a / 255 * (uint32_t)b / 255;
+    return (c & 0xffffffu) | al << 24;
+}
+
+/* ---- point buffer --------------------------------------------------------------------------------------------- */
+static void sub_new(void)
+{
+    if (nsubs >= MAXSUB) return;
+    subs[nsubs].first = npts; subs[nsubs].n = 0; subs[nsubs].closed = 0;
+    nsubs++;
+}
+static void add_dev(int64_t x, int64_t y)
+{
+    if (!nsubs || npts >= MAXPTS) return;
+    if (x > 2000 * 65536) x = 2000 * 65536;
+    if (x < -2000 * 65536) x = -2000 * 65536;
+    if (y > 2000 * 65536) y = 2000 * 65536;
+    if (y < -2000 * 65536) y = -2000 * 65536;
+    pts[npts].x = (int32_t)x; pts[npts].y = (int32_t)y;
+    npts++; subs[nsubs - 1].n++;
+}
+static void add_user(const struct xf *t, fx x, fx y) { add_dev((((int64_t)x * t->a + (int64_t)y * t->c) >> 16) + t->e, (((int64_t)x * t->b + (int64_t)y * t->d) >> 16) + t->f); }
+static int64_t xf_scale(const struct xf *t) { int64_t det = t->a * t->d - t->b * t->c; return isqrt64((uint64_t)(det < 0 ? -det : det)); }
+
+static void ellipse(const struct xf *t, fx cx, fx cy, fx rx, fx ry)
+{
+    int64_t dr = (int64_t)(rx > ry ? rx : ry) * xf_scale(t) >> 16;
+    int step = dr > 20 * 65536 ? 9 : 15;
+    sub_new();
+    for (int a = 0; a < 360; a += step)
+        add_user(t, cx + (fx)((int64_t)rx * b_icos(a) >> 10), cy + (fx)((int64_t)ry * b_isin(a) >> 10));
+    subs[nsubs - 1].closed = 1;
+}
+
+static void rrect(const struct xf *t, fx x, fx y, fx w, fx h, fx rx, fx ry)
+{
+    sub_new();
+    if (rx > w / 2) rx = w / 2;
+    if (ry > h / 2) ry = h / 2;
+    if (rx <= 0 || ry <= 0) {
+        add_user(t, x, y); add_user(t, x + w, y); add_user(t, x + w, y + h); add_user(t, x, y + h);
+    } else {
+        for (int q = 0; q < 4; q++) {                                    /* clockwise: top-left, top-right, bottom-right, bottom-left */
+            int right = q == 1 || q == 2, bottom = q >= 2;
+            fx ccx = right ? x + w - rx : x + rx, ccy = bottom ? y + h - ry : y + ry;
+            for (int a = 0; a <= 90; a += 30) {
+                int ang = 180 + 90 * q + a;
+                add_user(t, ccx + (fx)((int64_t)rx * b_icos(ang) >> 10), ccy + (fx)((int64_t)ry * b_isin(ang) >> 10));
+            }
+        }
+    }
+    subs[nsubs - 1].closed = 1;
+}
+
+static void cubic(const struct xf *t, fx x0, fx y0, fx x1, fx y1, fx x2, fx y2, fx x3, fx y3)
+{
+    for (int i = 1; i <= 8; i++) {
+        int64_t u = i * 8192, v = 65536 - u;                            /* t in 16.16 */
+        int64_t b0 = v * v >> 16 * 1, b = 0; (void)b0; (void)b;
+        int64_t a0 = (v * v >> 16) * v >> 16, a1 = 3 * ((v * v >> 16) * u >> 16), a2 = 3 * ((u * u >> 16) * v >> 16), a3 = (u * u >> 16) * u >> 16;
+        add_user(t, (fx)((a0 * x0 + a1 * x1 + a2 * x2 + a3 * x3) >> 16), (fx)((a0 * y0 + a1 * y1 + a2 * y2 + a3 * y3) >> 16));
+    }
+}
+static void quad(const struct xf *t, fx x0, fx y0, fx x1, fx y1, fx x2, fx y2)
+{
+    for (int i = 1; i <= 8; i++) {
+        int64_t u = i * 8192, v = 65536 - u, a0 = v * v >> 16, a1 = 2 * (v * u >> 16), a2 = u * u >> 16;
+        add_user(t, (fx)((a0 * x0 + a1 * x1 + a2 * x2) >> 16), (fx)((a0 * y0 + a1 * y1 + a2 * y2) >> 16));
+    }
+}
+
+/* sin / cos x1024 of an angle in 1/16 degree */
+static int icos16(int a16);
+static int isin16(int a16)
+{
+    int d = a16 >> 4, f = a16 & 15, v = b_isin(d);
+    return v + (b_isin(d + 1) - v) * f / 16;
+}
+static int icos16(int a16) { return isin16(a16 + 90 * 16); }
+static void arc(const struct xf *t, fx x0, fx y0, fx rx, fx ry, fx rot, int large, int sweep, fx x, fx y)
+{
+    if (rx < 0) rx = -rx;
+    if (ry < 0) ry = -ry;
+    if (!rx || !ry || (x == x0 && y == y0)) { add_user(t, x, y); return; }
+    int phi = (int)(rot >> 16);
+    int64_t cp = b_icos(phi), sp = b_isin(phi);
+    int64_t dx = (int64_t)(x0 - x) / 2, dy = (int64_t)(y0 - y) / 2;
+    int64_t x1 = (cp * dx + sp * dy) >> 10, y1 = (-sp * dx + cp * dy) >> 10;
+    int64_t qa = x1 * 65536 / rx, qb = y1 * 65536 / ry, s2 = (qa * qa + qb * qb) >> 16;      /* lambda, 16.16 */
+    if (s2 > 65536) { int64_t k = isqrt64((uint64_t)s2 << 16); rx = (fx)(rx * k >> 16); ry = (fx)(ry * k >> 16); qa = x1 * 65536 / rx; qb = y1 * 65536 / ry; s2 = 65536; }
+    if (!s2) s2 = 1;
+    int64_t q = (65536 - s2) * 65536 / s2, coef = isqrt64((uint64_t)q << 16);
+    if (large == sweep) coef = -coef;
+    int64_t cxp = coef * (rx * y1 / ry) >> 16, cyp = -(coef * (ry * x1 / rx) >> 16);
+    int64_t mx = ((int64_t)x0 + x) / 2, my = ((int64_t)y0 + y) / 2;
+    int64_t cx = ((cp * cxp - sp * cyp) >> 10) + mx, cy = ((sp * cxp + cp * cyp) >> 10) + my;
+    int t1 = b_iatan2((y1 - cyp) * 65536 / ry, (x1 - cxp) * 65536 / rx);
+    int t2 = b_iatan2((-y1 - cyp) * 65536 / ry, (-x1 - cxp) * 65536 / rx);
+    int d = t2 - t1;
+    if (!sweep && d > 0) d -= 360 * 16;
+    if (sweep && d < 0) d += 360 * 16;
+    int n = (d < 0 ? -d : d) / (15 * 16) + 1;
+    for (int i = 1; i < n; i++) {
+        int a = t1 + (int)((int64_t)d * i / n);
+        int64_t ex = rx * (int64_t)icos16(a) >> 10, ey = ry * (int64_t)isin16(a) >> 10;
+        add_user(t, (fx)(((cp * ex - sp * ey) >> 10) + cx), (fx)(((sp * ex + cp * ey) >> 10) + cy));
+    }
+    add_user(t, x, y);
+}
+
+static void path(const struct xf *t, const char *d)
+{
+    fx cx = 0, cy = 0, sx = 0, sy = 0, a[7], lx = 0, ly = 0;                    /* lx,ly: the last control point */
+    char cmd = 0, prev = 0;
+    int fresh = 1;
+    for (;;) {
+        d = skipws(d);
+        if (!*d) break;
+        if ((*d >= 'a' && *d <= 'z') || (*d >= 'A' && *d <= 'Z')) cmd = *d++;
+        else if (!cmd) break;
+        int rel = cmd >= 'a', up = rel ? cmd - 32 : cmd;
+        int na = up == 'M' || up == 'L' || up == 'T' ? 2 : up == 'H' || up == 'V' ? 1 : up == 'C' ? 6 : up == 'Q' || up == 'S' ? 4 : up == 'A' ? 7 : up == 'Z' ? 0 : -1;
+        if (na < 0) break;
+        if (up == 'Z') {
+            if (nsubs) subs[nsubs - 1].closed = 1;
+            cx = sx; cy = sy; fresh = 1; prev = 0;
+            cmd = 0; d = skipws(d);
+            if (!*d) break;
+            continue;
+        }
+        int ok = 1;
+        for (int i = 0; i < na && ok; i++) {
+            if (up == 'A' && (i == 3 || i == 4)) {                      /* flags may be glued to what follows: "a1 1 0 01.5 2" */
+                d = skipws(d);
+                if (*d != '0' && *d != '1') ok = 0; else { a[i] = (*d++ - '0') << 16; }
+            } else ok = pnum(&d, &a[i]);
+        }
+        if (!ok) break;
+        fx ox = rel ? cx : 0, oy = rel ? cy : 0;
+        if (up != 'M' && fresh) { sub_new(); add_user(t, cx, cy); fresh = 0; }
+        char now = 0;
+        switch (up) {
+        case 'M': cx = a[0] + ox; cy = a[1] + oy; sx = cx; sy = cy; sub_new(); add_user(t, cx, cy); fresh = 0; cmd = rel ? 'l' : 'L'; break;
+        case 'L': cx = a[0] + ox; cy = a[1] + oy; add_user(t, cx, cy); break;
+        case 'H': cx = a[0] + ox; add_user(t, cx, cy); break;
+        case 'V': cy = a[0] + oy; add_user(t, cx, cy); break;
+        case 'C': cubic(t, cx, cy, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy, a[4] + ox, a[5] + oy); lx = a[2] + ox; ly = a[3] + oy; cx = a[4] + ox; cy = a[5] + oy; now = 'C'; break;
+        case 'S': {
+            fx x1 = prev == 'C' ? 2 * cx - lx : cx, y1 = prev == 'C' ? 2 * cy - ly : cy;
+            cubic(t, cx, cy, x1, y1, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy);
+            lx = a[0] + ox; ly = a[1] + oy; cx = a[2] + ox; cy = a[3] + oy; now = 'C';
+            break;
+        }
+        case 'Q': quad(t, cx, cy, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy); lx = a[0] + ox; ly = a[1] + oy; cx = a[2] + ox; cy = a[3] + oy; now = 'Q'; break;
+        case 'T': {
+            fx x1 = prev == 'Q' ? 2 * cx - lx : cx, y1 = prev == 'Q' ? 2 * cy - ly : cy;
+            quad(t, cx, cy, x1, y1, a[0] + ox, a[1] + oy);
+            lx = x1; ly = y1; cx = a[0] + ox; cy = a[1] + oy; now = 'Q';
+            break;
+        }
+        case 'A': arc(t, cx, cy, a[0], a[1], a[2], a[3] != 0, a[4] != 0, a[5] + ox, a[6] + oy); cx = a[5] + ox; cy = a[6] + oy; break;
+        }
+        prev = now;
+    }
+}
+
+static void points(const struct xf *t, const char *s, int closed)
+{
+    fx x, y;
+    sub_new();
+    while (pnum(&s, &x) && pnum(&s, &y)) add_user(t, x, y);
+    if (nsubs) subs[nsubs - 1].closed = closed;
+}
+
+/* ---- drawing -------------------------------------------------------------------------------------------------- */
+struct dctx { struct ntos_gc *gc; int ox, oy; };
+
+static void fill_pts(struct dctx *dc, const int16_t *p, const uint16_t *counts, int nc, uint32_t c)
+{
+    struct ntos_poly poly = { p, counts, nc };
+    ntos_fill_polygon(dc->gc, &poly, dc->ox * 256, dc->oy * 256, 4096, c);
+}
+static int16_t to16(int32_t v) { return (int16_t)(v >> 12); }          /* 16.16 px -> 1/16 px */
+
+static void fill_all(struct dctx *dc, uint32_t c)
+{
+    static int16_t p16[2 * NTOS_POLY_MAX_PTS];
+    static uint16_t cnt[MAXSUB];
+    int tot = 0, nc = 0;
+    for (int i = 0; i < nsubs; i++) if (subs[i].n >= 3) tot += subs[i].n;
+    int stride = (tot + NTOS_POLY_MAX_PTS - 1) / NTOS_POLY_MAX_PTS, n = 0;
+    if (stride < 1) stride = 1;
+    for (int i = 0; i < nsubs; i++) {
+        if (subs[i].n < 3) continue;
+        int c0 = n;
+        for (int k = 0; k < subs[i].n && n < NTOS_POLY_MAX_PTS; k += stride) {
+            p16[2 * n] = to16(pts[subs[i].first + k].x); p16[2 * n + 1] = to16(pts[subs[i].first + k].y); n++;
+        }
+        if (n - c0 >= 3) cnt[nc++] = (uint16_t)(n - c0); else n = c0;
+    }
+    if (nc) fill_pts(dc, p16, cnt, nc, c);
+}
+
+static void stroke_all(struct dctx *dc, uint32_t c, fx sw, int64_t scale)
+{
+    int64_t hw = (int64_t)sw * scale >> 17;                             /* half width, 16.16 px */
+    if (hw < 22000) hw = 22000;
+    for (int i = 0; i < nsubs; i++) {
+        int n = subs[i].n, segs = subs[i].closed ? n : n - 1;
+        const struct pt *p = pts + subs[i].first;
+        for (int k = 0; k < segs; k++) {
+            struct pt a = p[k], b = p[(k + 1) % n];
+            int64_t dx = (int64_t)b.x - a.x, dy = (int64_t)b.y - a.y;
+            int len = isqrt64((uint64_t)(dx * dx + dy * dy));
+            if (len < 16) continue;
+            int32_t nx = (int32_t)(-dy * hw / len), ny = (int32_t)(dx * hw / len);
+            int16_t q[8] = { to16(a.x + nx), to16(a.y + ny), to16(b.x + nx), to16(b.y + ny), to16(b.x - nx), to16(b.y - ny), to16(a.x - nx), to16(a.y - ny) };
+            uint16_t cnt = 4;
+            fill_pts(dc, q, &cnt, 1, c);
+            if (hw >= 65536 && (k + 1 < segs || subs[i].closed)) {      /* round join */
+                int16_t r[16];
+                uint16_t rc = 8;
+                for (int j = 0; j < 8; j++) {
+                    r[2 * j] = to16(b.x + (int32_t)(hw * b_icos(j * 45) >> 10)); r[2 * j + 1] = to16(b.y + (int32_t)(hw * b_isin(j * 45) >> 10));
+                }
+                fill_pts(dc, r, &rc, 1, c);
+            }
+        }
+    }
+}
+
+static void xf_mul(struct xf *t, const struct xf *m)                           /* t = t o m */
+{
+    struct xf r;
+    r.a = (t->a * m->a + t->c * m->b) >> 16; r.b = (t->b * m->a + t->d * m->b) >> 16;
+    r.c = (t->a * m->c + t->c * m->d) >> 16; r.d = (t->b * m->c + t->d * m->d) >> 16;
+    r.e = ((t->a * m->e + t->c * m->f) >> 16) + t->e; r.f = ((t->b * m->e + t->d * m->f) >> 16) + t->f;
+    *t = r;
+}
+
+static void parse_xform(const char *s, struct xf *t)
+{
+    while (s && *s) {
+        while (*s == ' ' || *s == ',') s++;
+        const char *o = strchr(s, '(');
+        if (!o) return;
+        fx v[6] = { 0, 0, 0, 0, 0, 0 };
+        int nv = 0;
+        const char *a = o + 1;
+        while (nv < 6 && pnum(&a, &v[nv])) nv++;
+        struct xf m = { 65536, 0, 0, 65536, 0, 0 };
+        if (!strncmp(s, "translate", 9)) { m.e = v[0]; m.f = nv > 1 ? v[1] : 0; }
+        else if (!strncmp(s, "scale", 5)) { m.a = v[0]; m.d = nv > 1 ? v[1] : v[0]; }
+        else if (!strncmp(s, "rotate", 6)) {
+            int cs = b_icos((int)(v[0] >> 16)), sn = b_isin((int)(v[0] >> 16));
+            m.a = cs * 64; m.b = sn * 64; m.c = -sn * 64; m.d = cs * 64;
+            if (nv >= 3) { m.e = v[1] - ((m.a * v[1] + m.c * v[2]) >> 16); m.f = v[2] - ((m.b * v[1] + m.d * v[2]) >> 16); }
+        } else if (!strncmp(s, "matrix", 6) && nv == 6) { m.a = v[0]; m.b = v[1]; m.c = v[2]; m.d = v[3]; m.e = v[4]; m.f = v[5]; }
+        xf_mul(t, &m);
+        const char *c = strchr(o, ')');
+        if (!c) return;
+        s = c + 1;
+    }
+}
+
+static const struct b_node *find_id(const struct b_node *n, const char *id)
+{
+    for (const struct b_node *e = n->first; e; e = e->next) {
+        if (e->type != B_NODE_ELEMENT) continue;
+        const char *v = b_attr(e, "id");
+        if (v && !strcmp(v, id)) return e;
+        const struct b_node *r = find_id(e, id);
+        if (r) return r;
+    }
+    return 0;
+}
+
+static void text_node(const struct b_node *n, char *out, size_t cap, size_t *len)
+{
+    for (const struct b_node *e = n->first; e; e = e->next) {
+        if (e->type == B_NODE_TEXT && e->text) {
+            for (uint32_t i = 0; i < e->len && *len + 1 < cap; i++) {
+                char c = e->text[i];
+                if (c == '\n' || c == '\t' || c == '\r') c = ' ';
+                if (c == ' ' && (!*len || out[*len - 1] == ' ')) continue;
+                out[(*len)++] = c;
+            }
+        } else if (e->type == B_NODE_ELEMENT) text_node(e, out, cap, len);
+    }
+}
+
+static const struct b_node *svg_root;
+
+static void draw_node(struct dctx *dc, const struct b_node *n, struct xf t, struct paint ps, int depth);
+
+static void draw_one(struct dctx *dc, const struct b_node *e, struct xf t, struct paint ps, int depth)
+{
+    struct xf xt = t;
+    const char *nm = e->name, *v;
+    if (!nm) return;
+    if ((v = b_attr(e, "transform"))) parse_xform(v, &xt);
+    read_paint(e, &ps);
+    if (!strcmp(nm, "g") || !strcmp(nm, "a") || !strcmp(nm, "svg")) { if (depth < 8) draw_node(dc, e, xt, ps, depth + 1); return; }
+    if (!strcmp(nm, "use")) {
+        const char *h = b_attr(e, "href");
+        if (!h) h = b_attr(e, "xlink:href");
+        const struct b_node *tg = h && h[0] == '#' && svg_root && depth < 8 ? find_id(svg_root, h + 1) : 0;
+        if (!tg) return;
+        struct xf m = { 65536, 0, 0, 65536, plen(b_attr(e, "x"), 0), plen(b_attr(e, "y"), 0) };
+        xf_mul(&xt, &m);
+        if (!strcmp(tg->name, "symbol")) draw_node(dc, tg, xt, ps, depth + 1);
+        else draw_one(dc, tg, xt, ps, depth + 1);
+        return;
+    }
+    npts = nsubs = 0;
+    fx x = plen(b_attr(e, "x"), 0), y = plen(b_attr(e, "y"), 0);
+    int is_line = 0;
+    if (!strcmp(nm, "text")) {
+        char buf[160];
+        size_t len = 0;
+        text_node(e, buf, sizeof buf, &len);
+        while (len && buf[len - 1] == ' ') len--;
+        if (!len || !ps.fill) return;
+        int64_t sc = xf_scale(&xt), fs = plen(prop(e, "font-size", (char[24]){0}, 24), 14 << 16) * sc >> 16;
+        const struct ntos_font *f = ntos_font_get(fs >> 16 <= 13 ? NTOS_FONT_UI_SMALL : fs >> 16 <= 17 ? NTOS_FONT_UI : NTOS_FONT_UI_LARGE);
+        if (!f) return;
+        int tw = ntos_font_width(f, buf, (int)len);
+        char an[16];
+        const char *anc = prop(e, "text-anchor", an, sizeof an);
+        int64_t px = (((int64_t)x * xt.a + (int64_t)y * xt.c) >> 16) + xt.e, py = (((int64_t)x * xt.b + (int64_t)y * xt.d) >> 16) + xt.f;
+        int ix = (int)(px >> 16) - (anc && !strncmp(anc, "middle", 6) ? tw / 2 : anc && !strncmp(anc, "end", 3) ? tw : 0), iy = (int)(py >> 16) - f->ascent;
+        ntos_font_draw(dc->gc, f, dc->ox + ix, dc->oy + iy, buf, (int)len, with_op(ps.fill, ps.op, ps.fop));
+        return;
+    }
+    if (!strcmp(nm, "rect")) {
+        fx rx = plen(b_attr(e, "rx"), -1), ry = plen(b_attr(e, "ry"), -1);
+        if (rx < 0) rx = ry < 0 ? 0 : ry;
+        if (ry < 0) ry = rx;
+        rrect(&xt, x, y, plen(b_attr(e, "width"), 0), plen(b_attr(e, "height"), 0), rx, ry);
+    } else if (!strcmp(nm, "circle")) { fx r = plen(b_attr(e, "r"), 0); ellipse(&xt, plen(b_attr(e, "cx"), 0), plen(b_attr(e, "cy"), 0), r, r); }
+    else if (!strcmp(nm, "ellipse")) ellipse(&xt, plen(b_attr(e, "cx"), 0), plen(b_attr(e, "cy"), 0), plen(b_attr(e, "rx"), 0), plen(b_attr(e, "ry"), 0));
+    else if (!strcmp(nm, "line")) {
+        sub_new();
+        add_user(&xt, plen(b_attr(e, "x1"), 0), plen(b_attr(e, "y1"), 0)); add_user(&xt, plen(b_attr(e, "x2"), 0), plen(b_attr(e, "y2"), 0));
+        is_line = 1;
+    } else if (!strcmp(nm, "polyline") || !strcmp(nm, "polygon")) { if ((v = b_attr(e, "points"))) points(&xt, v, nm[4] == 'g'); }
+    else if (!strcmp(nm, "path")) { if ((v = b_attr(e, "d"))) path(&xt, v); }
+    else return;
+    if (ps.fill && !is_line) fill_all(dc, with_op(ps.fill, ps.op, ps.fop));
+    if (ps.stroke && ps.sw > 0) stroke_all(dc, with_op(ps.stroke, ps.op, ps.sop), ps.sw, xf_scale(&xt));
+}
+
+static void draw_node(struct dctx *dc, const struct b_node *n, struct xf t, struct paint ps, int depth)
+{
+    for (const struct b_node *e = n->first; e; e = e->next)
+        if (e->type == B_NODE_ELEMENT && e->name) draw_one(dc, e, t, ps, depth);
+}
+
+/* ---- API ------------------------------------------------------------------------------------------------------ */
+static int viewbox(const struct b_node *svg, fx vb[4])
+{
+    const char *s = b_attr(svg, "viewbox");
+    if (!s) return 0;
+    for (int i = 0; i < 4; i++) if (!pnum(&s, &vb[i])) return 0;
+    return vb[2] > 0 && vb[3] > 0;
+}
+
+void b_svg_size(const struct b_node *svg, int *w, int *h)
+{
+    fx vb[4];
+    if (viewbox(svg, vb)) { *w = (vb[2] + 32768) >> 16; *h = (vb[3] + 32768) >> 16; if (*w < 1) *w = 1; if (*h < 1) *h = 1; }
+    else { *w = 300; *h = 150; }
+}
+
+void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0 || w > 2000 || h > 2000) return;
+    struct ntos_rect box = ntos_rect_make(x, y, w, h);
+    struct ntos_rect old = ntos_gc_push_clip(gc, &box);
+    fx vb[4] = { 0, 0, w << 16, h << 16 };
+    int have = viewbox(svg, vb);
+    int64_t sx = (int64_t)w * 65536 * 65536 / vb[2], sy = (int64_t)h * 65536 * 65536 / vb[3];
+    struct xf t;
+    if (have) {                                                         /* xMidYMid meet */
+        int64_t s = sx < sy ? sx : sy;
+        t.a = t.d = s; t.b = t.c = 0;
+        t.e = ((int64_t)w << 16) / 2 - (((int64_t)vb[2] * s >> 16) / 2) - ((int64_t)vb[0] * s >> 16);
+        t.f = ((int64_t)h << 16) / 2 - (((int64_t)vb[3] * s >> 16) / 2) - ((int64_t)vb[1] * s >> 16);
+    } else { t.a = t.d = 65536; t.b = t.c = 0; t.e = t.f = 0; }
+    struct paint ps = { NTOS_ARGB(255, 0, 0, 0), 0, cur, 65536, 255, 255, 255 };
+    struct dctx dc = { gc, x, y };
+    read_paint(svg, &ps);
+    svg_root = svg;
+    draw_node(&dc, svg, t, ps, 0);
+    svg_root = 0;
+    ntos_gc_restore_clip(gc, old);
+}

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "paint.h"
+#include "gradient.h"
+#include "svg.h"
 #include <string.h>
 
 #define PDEPTH 100
@@ -227,6 +229,7 @@ static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
     int sw, sh, stride;
     if (b->style && b->style->visibility != K_visible) return;
     if (b->w <= 0 || b->h <= 0) return;
+    if (b->node && b->node->tag == B_T_svg) { b_svg_paint(gc, b->node, b->style ? b->style->color : NTOS_ARGB(255, 0, 0, 0), ax, ay, b->w, b->h); return; }
     if (p->env && p->env->image_pixels && p->env->image_pixels(p->env->user, b->node, &px, &sw, &sh, &stride) && sw > 0 && sh > 0) {
         blit_scaled(gc, ax, ay, b->w, b->h, px, sw, sh, stride);
         return;
@@ -350,7 +353,7 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
                 ntos_round_rect(gc, &r, b->w / 2, s->bg, s->border_color[0]);
                 paint_check(p, b, ax, ay);
             } else {
-                if (s->bg >> 24) fill(gc, ax, ay, b->w, b->h, s->bg);
+                if (!(s->bg_grad && b_gradient_paint(gc, s->bg_grad, ax, ay, b->w, b->h)) && (s->bg >> 24)) fill(gc, ax, ay, b->w, b->h, s->bg);
                 paint_borders(gc, b, ax, ay);
                 if (is_input(b, "checkbox")) paint_check(p, b, ax, ay);
                 if (b->node && b->node->tag == B_T_select) {                 /* drop-down chevron */
