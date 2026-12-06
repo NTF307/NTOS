@@ -153,8 +153,60 @@ static int mount_pass(int match_only, int from)
     return 0;
 }
 
+/* ---- booting from a CD: the El Torito image (ntos.img as an emulated floppy, or the UEFI image) is a block device of its own ("cdb0"), read-only,
+ * a window into the disc; the boot volume search below then finds NTOS.SYS on it like on any floppy. /config and /home cannot be saved. ---- */
+struct cdboot { struct blkdev blk; struct blkdev *cd; uint64_t base; };
+static struct cdboot cdboots[2];
+static int ncdboot;
+
+static int cb_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)      /* blk.c's mutex is held: call the drive's own read */
+{
+    struct cdboot *c = b->drv;
+    if (c->cd->nomedia || c->base + lba + n > c->cd->nsect) return -1;
+    return c->cd->read(c->cd, c->base + lba, n, buf);
+}
+
+static void cdboot_probe(void)
+{
+    for (int i = 0; i < blk_count(); i++) {
+        struct blkdev *cd = blk_get(i);
+        if (!cd || !cd->optical || cd->nomedia || !cd->nsect || ncdboot >= 2) continue;
+        struct iso_vol v;
+        struct iso_io io = { cd, io_read, io_alloc, io_free };
+        struct iso_boot ib;
+        if (iso_mount(&v, &io, 0, cd->nsect) || iso_boot_info(&v, &ib)) continue;
+        for (int k = 0; k < ib.count && ncdboot < 2; k++) {
+            const struct iso_boot_entry *e = &ib.e[k];
+            uint32_t sectors = e->media == ISO_BOOT_FD12 ? 2400 : e->media == ISO_BOOT_FD144 ? 2880 : e->media == ISO_BOOT_FD288 ? 5760
+                             : (e->media == ISO_BOOT_NOEMU && e->platform == 0xEF && e->sectors >= 64) ? e->sectors : 0;      /* floppy emulation, or a UEFI system image */
+            uint64_t base = (uint64_t)e->image_block * 4;
+            int dup = 0;
+            for (int j = 0; j < ncdboot; j++) dup |= cdboots[j].base == base;                      /* the BIOS and UEFI entries may share one image */
+            if (!sectors || dup || base + sectors > cd->nsect) continue;
+            struct cdboot *c = &cdboots[ncdboot];
+            memset(c, 0, sizeof *c);
+            c->cd = cd; c->base = base;
+            c->blk.drv = c;
+            c->blk.nsect = sectors;
+            c->blk.ro = 1;
+            c->blk.read = cb_read;
+            strcpy(c->blk.name, "cdb0"); c->blk.name[3] = (char)('0' + ncdboot);
+            if (blk_register(&c->blk) == 0) ncdboot++;
+        }
+    }
+}
+
+/* the boot volume lives on this CD (its image): the disc cannot be ejected */
+int diskfs_cd_is_boot(struct blkdev *cd)
+{
+    for (int i = 0; i < ncdboot; i++)
+        if (cdboots[i].cd == cd && boot_vol && boot_vol->dev == &cdboots[i].blk) return 1;
+    return 0;
+}
+
 void diskfs_mount_boot(void)
 {
+    cdboot_probe();
     t_base = rtc_unix_time();
     t_ms0 = time_ms();
     int known = g_bi.vol_serial != 0;                  /* loader identified the volume: look for exactly that one first */
