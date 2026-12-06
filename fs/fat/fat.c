@@ -525,7 +525,7 @@ out:
  * anything is freed from that point on: a sweep must never free a cluster that might still be in use. */
 #define SWEEP_MAX_CLUSTERS 262144u       /* FAT12/16 (< 65525 clusters) always, FAT32 up to ~1 MiB of FAT to read */
 #define SWEEP_MAX_DEPTH 40
-struct sweep { struct fat_vol *v; uint8_t *bits; int bad; uint32_t depth; };
+struct sweep { struct fat_vol *v; uint8_t *bits; int bad; uint32_t depth, zero_files; };
 
 static int sw_test(const struct sweep *s, uint32_t c) { uint32_t i = c - 2; return (s->bits[i >> 3] >> (i & 7)) & 1; }
 
@@ -545,20 +545,38 @@ static int sw_mark(struct sweep *s, uint32_t first)
     return 0;
 }
 
-static int sw_cb(void *a, const struct fat_dirent *e)
+/* Marks everything the directory `dir` (0 = root) reaches, from its raw entries (not through fat_list, which hides some): long-name fragments and
+ * deleted entries are skipped, "." and ".." too; every other entry with a first cluster owns its chain, whatever its attribute bits (hidden, system,
+ * read-only, even a volume-label bit). A directory whose cluster is invalid can't be walked, so its contents are unknown: the sweep is abandoned. */
+static void sw_dir(struct sweep *s, uint32_t dir)
 {
-    struct sweep *s = a;
-    if (!e->cluster) return 0;
-    int seen = sw_mark(s, e->cluster);
-    if (s->bad) return 1;
-    if ((e->attr & FAT_ATTR_DIR) && !seen) {
-        if (s->depth >= SWEEP_MAX_DEPTH) { s->bad = 1; return 1; }
-        s->depth++;
-        int r = fat_list(s->v, e->cluster, sw_cb, s);
-        s->depth--;
-        if (r < 0) s->bad = 1;
+    struct fat_vol *v = s->v;
+    struct dwalk w;
+    dw_init(v, &w, dir);
+    for (uint32_t idx = 0; !s->bad; idx++) {
+        uint8_t *pe, e[32];
+        int r = dw_get(v, &w, idx, 0, &pe, 0);
+        if (r == FAT_EEND) return;
+        if (r) { s->bad = 1; return; }
+        memcpy(e, pe, 32);
+        if (e[0] == 0x00) return;                                        /* end of directory */
+        if (e[0] == 0xE5 || (e[11] & 0x3F) == 0x0F) continue;             /* deleted, long-name fragment */
+        if (e[0] == '.' && (e[1] == ' ' || (e[1] == '.' && e[2] == ' '))) continue;
+        uint8_t attr = e[11];
+        int isdir = (attr & FAT_ATTR_DIR) && !(attr & 0x08);
+        uint32_t cl = ((uint32_t)le16(e + 26) | (v->type == 32 ? (uint32_t)le16(e + 20) << 16 : 0)) & 0x0FFFFFFFu;
+        if (!cl) continue;                                               /* empty file, volume label */
+        if (cl < 2 || cl >= v->nclusters + 2) { if (isdir) s->bad = 1; continue; }   /* a file with a garbage cluster owns nothing we could free */
+        if (!isdir && !(attr & 0x08) && le32(e + 28) == 0) s->zero_files++;          /* size 0 yet a chain: kept, counted for the log */
+        int seen = sw_mark(s, cl);
+        if (s->bad) return;
+        if (isdir && !seen) {
+            if (s->depth >= SWEEP_MAX_DEPTH) { s->bad = 1; return; }
+            s->depth++;
+            sw_dir(s, cl);
+            s->depth--;
+        }
     }
-    return s->bad;
 }
 
 /* Copy 1 is the authority (it is written first, and mounted from): sectors of copy 2 that differ get copy 1's contents. Returns sectors repaired. */
@@ -584,14 +602,15 @@ static uint32_t fat_resync(struct fat_vol *v)
 int fat_sweep(struct fat_vol *v)
 {
     if (v->ro || v->nclusters > SWEEP_MAX_CLUSTERS) return 0;
-    struct sweep s = { v, 0, 0, 0 };
+    struct sweep s = { v, 0, 0, 0, 0 };
     size_t nb = (v->nclusters + 7) / 8;
     s.bits = v->io.alloc(nb);
     if (!s.bits) return FAT_ENOMEM;
     memset(s.bits, 0, nb);
     int r = 0;
     if (v->type == 32) sw_mark(&s, v->root_cluster);
-    if (!s.bad && fat_list(v, 0, sw_cb, &s) < 0) s.bad = 1;
+    if (!s.bad) sw_dir(&s, 0);
+    v->sweep_zero = s.zero_files;
     if (s.bad) { r = FAT_ECORRUPT; goto out; }
     uint32_t bad_mark = v->type == 12 ? 0xFF7 : v->type == 16 ? 0xFFF7 : 0x0FFFFFF7, freed = 0;
     for (uint32_t c = 2; c < v->nclusters + 2; c++) {

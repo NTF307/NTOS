@@ -82,6 +82,7 @@ struct fat_vol {
     uint32_t hint_first, hint_idx, hint_cl;
     uint32_t lost_freed;              /* clusters the mount-time sweep freed (allocated but reachable from no entry) */
     uint32_t fat2_fixed;              /* sectors of the second FAT copy that were different and were rewritten from copy 1 at mount */
+    uint32_t sweep_zero;              /* files of size 0 that still own a cluster chain (kept; the sweep counts them) */
     int8_t   sweep_err;               /* negative FAT_E*: the sweep was abandoned (nothing freed after the problem) */
 };
 

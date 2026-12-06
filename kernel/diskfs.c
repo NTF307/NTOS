@@ -136,6 +136,7 @@ static void sweep_volume(struct diskvol *dv)
     fat_sweep(&dv->fat);
     if (dv->fat.lost_freed) kprintf("NTOS: fat: freed %u lost cluster(s) (%u KiB) at mount\n", dv->fat.lost_freed, dv->fat.lost_freed * dv->fat.spc / 2);
     if (dv->fat.fat2_fixed) kprintf("NTOS: fat: second FAT copy differed in %u sector(s), rewritten from the first\n", dv->fat.fat2_fixed);
+    if (dv->fat.sweep_zero) kprintf("NTOS: fat: %u empty file(s) still own a cluster chain (kept)\n", dv->fat.sweep_zero);
     if (dv->fat.sweep_err) kprintf("NTOS: fat: lost-cluster sweep abandoned (%d), nothing more was freed\n", dv->fat.sweep_err);
 }
 

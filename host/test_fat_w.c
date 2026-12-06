@@ -444,21 +444,38 @@ static int sweep_test(const char *path, const char *outp)
     /* A */
     struct fat_ref a;
     if (fat_create(&V, 0, "LEAK.BIN", 0, &a) || fat_write(&V, &a, 0, buf, 5 * cs) != (int)(5 * cs)) { printf("setup failed\n"); return 1; }
+    /* chains the sweep must NOT free: a hidden+system file, an empty subdirectory (its own cluster), a size-0 file that still has a chain, an entry with the volume-label bit and a chain,
+     * and a file inside a subdirectory */
+    struct fat_ref x;
+    if (fat_create(&V, 0, "HID.DAT", 0, &x) || fat_write(&V, &x, 0, buf, 3 * cs) != (int)(3 * cs)) { printf("setup hid failed\n"); return 1; }
+    if (fat_create(&V, 0, "EMPTYD", 1, &x)) { printf("setup dir failed\n"); return 1; }
+    if (fat_create(&V, 0, "ZERO.BIN", 0, &x) || fat_write(&V, &x, 0, buf, 2 * cs) != (int)(2 * cs)) { printf("setup zero failed\n"); return 1; }
+    if (fat_create(&V, 0, "LBL.BIN", 0, &x) || fat_write(&V, &x, 0, buf, 2 * cs) != (int)(2 * cs)) { printf("setup lbl failed\n"); return 1; }
+    if (fat_create(&V, 0, "DEEP", 1, &x) || fat_create(&V, x.first, "IN.BIN", 0, &x) || fat_write(&V, &x, 0, buf, 2 * cs) != (int)(2 * cs)) { printf("setup deep failed\n"); return 1; }
+    uint32_t kept = 3 + 1 + 2 + 2 + 1 + 2;                    /* clusters of the files above (the two directories take one each) */
     fat_sync(&V);
     fat_unmount(&V);
-    int hit = 0;
-    for (size_t o = 0; o + 32 <= g_len; o += 32) if (!memcmp(g_img + o, "LEAK    BIN", 11) && (g_img[o + 11] & 0x18) == 0) { g_img[o] = 0xE5; hit++; }
-    if (hit != 1) { printf("FAIL: found %d LEAK.BIN entries\n", hit); return 1; }
+    int hit = 0, p1 = 0, p2 = 0, p3 = 0, p4 = 0;
+    for (size_t o = 0; o + 32 <= g_len; o += 32) {
+        if (g_img[o + 11] & 0x08) continue;
+        if (!memcmp(g_img + o, "LEAK    BIN", 11) && (g_img[o + 11] & 0x18) == 0) { g_img[o] = 0xE5; hit++; }
+        if (!memcmp(g_img + o, "HID     DAT", 11)) { g_img[o + 11] |= 0x06; p1++; }
+        if (!memcmp(g_img + o, "ZERO    BIN", 11)) { g_img[o + 28] = g_img[o + 29] = g_img[o + 30] = g_img[o + 31] = 0; p2++; }
+        if (!memcmp(g_img + o, "LBL     BIN", 11)) { g_img[o + 11] = 0x08; p3++; }
+        if (!memcmp(g_img + o, "EMPTYD     ", 11)) p4++;
+    }
+    if (hit != 1 || p1 != 1 || p2 != 1 || p3 != 1 || p4 != 1) { printf("FAIL: patch targets found %d %d %d %d %d\n", hit, p1, p2, p3, p4); return 1; }
     uint8_t *snap = malloc(g_len);
     memcpy(snap, g_img, g_len);
     if (mount_sweep(&V, &IO_RO)) { printf("read-only mount failed\n"); return 1; }
     if (V.lost_freed || memcmp(snap, g_img, g_len)) { printf("FAIL: a read-only mount swept or wrote\n"); bad = 1; }
     fat_unmount(&V);
     if (mount_sweep(&V, &IO)) { printf("mount failed\n"); return 1; }
-    if (V.lost_freed != 5 || V.free_clusters != free0) { printf("FAIL: A: freed %u (want 5), free %u (want %u)\n", V.lost_freed, V.free_clusters, free0); bad = 1; }
+    if (V.lost_freed != 5 || V.free_clusters != free0 - kept) { printf("FAIL: A: freed %u (want 5), free %u (want %u: hidden/system, empty dir, size-0 file, label-bit entry and nested file keep their chains)\n", V.lost_freed, V.free_clusters, free0 - kept); bad = 1; }
+    if (V.sweep_zero != 1 || V.sweep_err) { printf("FAIL: A: size-0 files with a chain counted %u (want 1), err %d\n", V.sweep_zero, V.sweep_err); bad = 1; }
     fat_unmount(&V);
     if (mount_sweep(&V, &IO)) return 1;
-    if (V.lost_freed || V.free_clusters != free0) { printf("FAIL: A: the second mount freed %u / free %u\n", V.lost_freed, V.free_clusters); bad = 1; }
+    if (V.lost_freed || V.free_clusters != free0 - kept) { printf("FAIL: A: the second mount freed %u / free %u\n", V.lost_freed, V.free_clusters); bad = 1; }
     fat_unmount(&V);
     free(snap);
     /* B */
