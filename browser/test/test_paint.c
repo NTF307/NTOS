@@ -105,6 +105,67 @@ static void test_stack(void)
 static void test_stack(void) {}
 #endif
 
+static void test_gradient(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    /* to right: red -> blue */
+    L = run("<div style='width:100px;height:20px;background:linear-gradient(to right, rgb(255,0,0), rgb(0,0,255))'></div>", "");
+    render(L, &v);
+    uint32_t l = pix[10 * SW + 1], m = pix[10 * SW + 50], r = pix[10 * SW + 98];
+    CHECK((l >> 16 & 255) > 240 && (l & 255) < 15);
+    CHECK((m >> 16 & 255) > 110 && (m >> 16 & 255) < 145 && (m & 255) > 110 && (m & 255) < 145);
+    CHECK((r >> 16 & 255) < 15 && (r & 255) > 240);
+    CHECK(pix[1 * SW + 50] == pix[18 * SW + 50]);
+    /* 180deg default: top to bottom; stop positions */
+    L = run("<div style='width:20px;height:100px;background:linear-gradient(rgb(255,0,0) 50%, rgb(0,255,0) 50%)'></div>", "");
+    render(L, &v);
+    CHECK((pix[10 * SW + 5] >> 16 & 255) > 240 && (pix[90 * SW + 5] >> 8 & 255) > 240);
+    /* 45deg: bottom-left darkest stop colour, top-right the last */
+    L = run("<div style='width:100px;height:100px;background:linear-gradient(45deg, rgb(0,0,0), rgb(255,255,255))'></div>", "");
+    render(L, &v);
+    CHECK((pix[97 * SW + 2] & 255) < 20 && (pix[2 * SW + 97] & 255) > 235);
+    /* radial: centre is the first stop, the corner the last */
+    L = run("<div style='width:100px;height:100px;background:radial-gradient(circle, rgb(255,255,255), rgb(0,0,0))'></div>", "");
+    render(L, &v);
+    CHECK((pix[50 * SW + 50] & 255) > 240 && (pix[1 * SW + 1] & 255) < 15);
+    /* shorthand and a nonsense gradient fall back to the flat colour */
+    L = run("<div style='width:40px;height:40px;background:linear-gradient(to bottom, rgb(0,0,255), rgb(0,255,0))'></div>", "");
+    render(L, &v);
+    CHECK((pix[1 * SW + 5] & 255) > 240);
+}
+
+static void test_svg(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    const uint32_t red = 0xffff0000u, blue = 0xff0000ffu;
+    /* rect + circle with viewBox scaling (2x) */
+    L = run("<svg width='100' height='50' viewBox='0 0 50 25'><rect x='0' y='0' width='10' height='10' fill='#f00'/>"
+            "<circle cx='40' cy='12' r='8' fill='blue'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == red && pix[25 * SW + 80] == blue);
+    CHECK(pix[10 * SW + 30] == 0xffffffffu && pix[45 * SW + 10] == 0xffffffffu);
+    /* box size: attributes; default fill is black; stroke only */
+    L = run("<svg width='40' height='40'><rect width='40' height='20'/><line x1='0' y1='30' x2='40' y2='30' stroke='red' stroke-width='4'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 20] == 0xff000000u && pix[30 * SW + 20] == red && pix[25 * SW + 20] == 0xffffffffu && pix[10 * SW + 50] == 0xffffffffu);
+    /* path: relative commands, close, curves; <g> transform, inherited fill, opacity */
+    L = run("<svg width='60' height='60'><g fill='red' transform='translate(10,10) scale(2)'><path d='M0 0 h10 v10 h-10 z'/></g></svg>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 20] == red && pix[35 * SW + 35] == 0xffffffffu && pix[5 * SW + 5] == 0xffffffffu);
+    L = run("<svg width='40' height='40'><path d='M0 0 C 0 40, 40 40, 40 0 Z' fill='blue'/><polygon points='0,0 10,0 10,10' fill='red' opacity='0.5'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 20] == blue && pix[38 * SW + 2] == 0xffffffffu);
+    CHECK((pix[3 * SW + 8] >> 16 & 255) > 100 && (pix[3 * SW + 8] >> 16 & 255) < 160 && (pix[3 * SW + 8] & 255) > 100);
+    /* style attribute, currentColor, rounded rect, no size -> 300x150 */
+    L = run("<div style='color:rgb(255,0,0)'><svg viewBox='0 0 20 20' width='20' height='20'><rect width='20' height='20' rx='10' style='fill:currentColor'/></svg></div>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == red && pix[0 * SW + 0] == 0xffffffffu);
+    L = run("<p>a</p><svg><rect width='10' height='10'/></svg><p id='z'>b</p>", "");
+    CHECK(L->height >= 150);
+}
+
 void test_paint(void)
 {
     /* form controls: document order, border and content rectangles in page coordinates */
@@ -331,6 +392,8 @@ void test_paint(void)
     }
     v.x = v.y = 0;
 
+    test_gradient();
+    test_svg();
     test_stack();
     if (have) { b_layout_free(&lay); have = 0; }
     if (doc) { b_doc_free(doc); doc = 0; }

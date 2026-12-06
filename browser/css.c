@@ -182,7 +182,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "border-right-color", P_BORDER_RIGHT_COLOR }, { "border-bottom-color", P_BORDER_BOTTOM_COLOR }, { "border-left-color", P_BORDER_LEFT_COLOR },
     { "width", P_WIDTH }, { "height", P_HEIGHT }, { "min-width", P_MIN_WIDTH }, { "max-width", P_MAX_WIDTH }, { "min-height", P_MIN_HEIGHT },
     { "max-height", P_MAX_HEIGHT }, { "box-sizing", P_BOX_SIZING }, { "color", P_COLOR }, { "background-color", P_BACKGROUND_COLOR },
-    { "background-image", P_BACKGROUND_IMAGE }, { "font-size", P_FONT_SIZE }, { "font-weight", P_FONT_WEIGHT }, { "font-style", P_FONT_STYLE },
+    { "background-image", P_BACKGROUND_IMAGE }, { "aspect-ratio", P_ASPECT_RATIO }, { "font-size", P_FONT_SIZE }, { "font-weight", P_FONT_WEIGHT }, { "font-style", P_FONT_STYLE },
     { "font-family", P_FONT_FAMILY }, { "line-height", P_LINE_HEIGHT }, { "text-align", P_TEXT_ALIGN }, { "text-decoration-line", P_TEXT_DECORATION },
     { "text-transform", P_TEXT_TRANSFORM }, { "text-indent", P_TEXT_INDENT }, { "white-space", P_WHITE_SPACE }, { "vertical-align", P_VERTICAL_ALIGN },
     { "letter-spacing", P_LETTER_SPACING }, { "list-style-type", P_LIST_STYLE_TYPE }, { "list-style-position", P_LIST_STYLE_POSITION },
@@ -447,7 +447,7 @@ static int parse_color_token(const struct tok *t, struct b_val *v)
     return 0;
 }
 
-/* No gradients are painted: the colour of the first stop stands in, so light text on a gradient does not land on white. */
+/* The first stop colour stands in as background-color (so light text on a gradient does not land on white); the gradient itself is painted by gradient.c. */
 static int gradient_color(const struct tok *t, struct b_val *v)
 {
     if (t->kind != T_FUNC || t->n < 15) return 0;
@@ -661,6 +661,22 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         }
         return;
     }
+    case P_ASPECT_RATIO: {                                  /* "16 / 9", "1.5", "auto 4/3", "auto" */
+        long num = 0, den = 1000;
+        int got = 0;
+        tok_next(&p, ve, &t);
+        if (t.kind == T_IDENT && b_strneq_ci(t.s, "auto", 4)) tok_next(&p, ve, &t);
+        if (t.kind == T_NUM) {
+            num = t.num; got = 1;
+            const char *q = p;
+            tok_next(&q, ve, &t);
+            if (t.kind == T_SLASH) { p = q; tok_next(&p, ve, &t); if (t.kind == T_NUM && t.num > 0) den = t.num; else got = 0; }
+        }
+        memset(&v, 0, sizeof v);
+        v.kind = V_NUM; v.n = got && num > 0 ? (int32_t)(num * 4096 / den) : 0;
+        emit(c, prop, v);
+        return;
+    }
     case P_FLEX_GROW: case P_FLEX_SHRINK: case P_ORDER: case P_OPACITY: case P_Z_INDEX:
         tok_next(&p, ve, &t);
         if (t.kind == T_NUM) { memset(&v, 0, sizeof v); v.kind = V_NUM; v.n = (int32_t)(t.num * V_FP / 1000); emit(c, prop, v); }
@@ -688,7 +704,13 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     }
     case P_BACKGROUND_IMAGE: {
         tok_next(&p, ve, &t);
-        if (gradient_color(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); return; }
+        if (gradient_color(&t, &v)) {
+            emit(c, P_BACKGROUND_COLOR, v);
+            memset(&v, 0, sizeof v);
+            v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + 1 - t.s));
+            emit(c, P_BACKGROUND_IMAGE, v);
+            return;
+        }
         if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
             const char *a = t.arg, *e = t.arg + t.argn;
             while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
@@ -747,7 +769,13 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             const char *q = p;
             tok_next(&q, ve, &t);
             if (t.kind == T_END) break;
-            if (parse_color_token(&t, &v) || gradient_color(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); got_color = 1; }
+            if (parse_color_token(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); got_color = 1; }
+            else if (gradient_color(&t, &v)) {
+                emit(c, P_BACKGROUND_COLOR, v); got_color = 1;
+                memset(&v, 0, sizeof v);
+                v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + 1 - t.s));
+                emit(c, P_BACKGROUND_IMAGE, v);
+            }
             else if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
                 const char *a = t.arg, *e = t.arg + t.argn;
                 while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;

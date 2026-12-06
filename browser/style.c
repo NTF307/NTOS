@@ -9,7 +9,7 @@
 static const char ua_css[] =
     "html,body,address,article,aside,blockquote,center,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,header,hgroup,"
     "main,menu,nav,ol,p,section,summary,ul,h1,h2,h3,h4,h5,h6,hr,pre,xmp,legend,optgroup,noscript,frameset,frame{display:block}"
-    "head,link,meta,script,style,title,base,template,area,param,source,track,datalist,noframes,svg,canvas,audio,video,iframe,object,embed,map{display:none}"
+    "head,link,meta,script,style,title,base,template,area,param,source,track,datalist,noframes,canvas,audio,video,iframe,object,embed,map{display:none}"
     "body{margin:8px}"
     "h1{font-size:2em;font-weight:bold;margin:.67em 0}h2{font-size:1.5em;font-weight:bold;margin:.83em 0}"
     "h3{font-size:1.17em;font-weight:bold;margin:1em 0}h4{font-weight:bold;margin:1.33em 0}"
@@ -211,7 +211,14 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     switch (p) {
     case P_COLOR: if (v->kind == V_COLOR) s->color = v->color == COLOR_CURRENT ? (par ? par->color : 0xFF000000u) : v->color; break;
     case P_BACKGROUND_COLOR: if (v->kind == V_COLOR) s->bg = v->color == COLOR_CURRENT ? s->color : v->color; break;
-    case P_BACKGROUND_IMAGE: if (v->kind == V_STR) s->bg_image = v->str && v->str[0] ? v->str : 0; break;
+    case P_BACKGROUND_IMAGE:
+        if (v->kind == V_STR) {
+            const char *t = v->str && v->str[0] ? v->str : 0;
+            int g = t && (b_strneq_ci(t, "linear-gradient(", 16) || b_strneq_ci(t, "radial-gradient(", 16));
+            s->bg_grad = g ? t : 0;
+            s->bg_image = g ? 0 : t;
+        }
+        break;
     case P_BORDER_TOP_COLOR: case P_BORDER_RIGHT_COLOR: case P_BORDER_BOTTOM_COLOR: case P_BORDER_LEFT_COLOR:
         if (v->kind == V_COLOR) s->border_color[p - P_BORDER_TOP_COLOR] = v->color;
         break;
@@ -237,6 +244,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_COLUMN_GAP: s->column_gap = v->kind == V_PCT ? 0 : px_of(c, v); break;
     case P_BORDER_SPACING: s->border_spacing = px_of(c, v); break;
     case P_FLEX_GROW: s->flex_grow = v->n; break;
+    case P_ASPECT_RATIO: s->aspect = v->n; break;
     case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
     case P_ORDER: s->order = v->n / V_FP; break;
     case P_Z_INDEX: s->z_index = v->n / V_FP; break;
@@ -339,7 +347,7 @@ static struct b_decl *presentational(struct b_arena *a, const struct b_node *n)
         }
         if ((v = b_attr(n, "face")) && (strstr(v, "mono") || strstr(v, "Courier") || strstr(v, "courier"))) hint_decl(a, &list, "font-family:monospace");
     }
-    if (t == B_T_img || t == B_T_table || t == B_T_td || t == B_T_th || t == B_T_hr || t == B_T_col || t == B_T_iframe) {
+    if (t == B_T_img || t == B_T_svg || t == B_T_table || t == B_T_td || t == B_T_th || t == B_T_hr || t == B_T_col || t == B_T_iframe) {
         if ((v = b_attr(n, "width"))) length_hint(a, &list, "width", v);
         if ((v = b_attr(n, "height"))) length_hint(a, &list, "height", v);
     }

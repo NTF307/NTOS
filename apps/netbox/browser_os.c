@@ -94,6 +94,7 @@ static int g_headers(void *u, const struct http_hdrs *h)
     for (int i = 0; i < h->count && g->r->nset < 6; i++)
         if (b_streq_ci(h->h[i].name, "set-cookie")) snprintf(g->r->set_cookie[g->r->nset++], sizeof g->r->set_cookie[0], "%s", h->h[i].value);
     if ((v = http_hdr_get(h, "content-type"))) snprintf(g->r->ctype, sizeof g->r->ctype, "%s", v);
+    if ((v = http_hdr_get(h, "content-disposition"))) snprintf(g->r->disp, sizeof g->r->disp, "%s", v);
     if ((v = http_hdr_get(h, "content-encoding"))) snprintf(g->r->encoding, sizeof g->r->encoding, "%s", v);
     if ((v = http_hdr_get(h, "location"))) snprintf(g->r->location, sizeof g->r->location, "%s", v);
     if (dl_active && (v = http_hdr_get(h, "content-length"))) {
@@ -230,20 +231,8 @@ static void w_publish(void *user, struct b_page *pg, struct b_layout *lay, int f
     qpush(&ev);
 }
 
-/* ---- downloads: fetch the address as a file into /disk, name taken from the URL ------------------- */
+/* ---- downloads: fetch the address as a file into /disk, named by Content-Disposition or the URL ---- */
 #define DL_MAX (16u << 20)
-
-static void dl_name(const char *url, char *out, size_t cap)
-{
-    const char *e = url;
-    while (*e && *e != '?' && *e != '#') e++;
-    const char *s = e;
-    while (s > url && s[-1] != '/') s--;
-    size_t n = 0;
-    for (; s < e && n + 1 < cap && n < 40; s++) out[n++] = ((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '.' || *s == '-' || *s == '_') ? *s : '_';
-    out[n] = 0;
-    if (!n || out[0] == '.') snprintf(out, cap, "download.bin");
-}
 
 static void dl_report(const char *fmt, const char *a1, unsigned long n)
 {
@@ -274,7 +263,7 @@ static void do_download2(const char *url)
     if (w_get(0, url, DL_MAX, &r) < 0) { dl_report("Not saved: %s", cancel_flag ? "cancelled" : r.err[0] ? r.err : "download failed", 0); return; }
     if (r.status < 200 || r.status >= 300) { free(r.data); dl_report("Not saved: the server answered %s %lu", "", (unsigned long)r.status); return; }
     char name[48], path[96];
-    dl_name(url, name, sizeof name);
+    b_download_name(r.disp, url, name, sizeof name);
     snprintf(path, sizeof path, "%s/%s", dir, name);
     for (int i = 1; i < 100 && sys_stat(path, &st) == 0; i++) snprintf(path, sizeof path, "%s/%d-%s", dir, i, name);
     int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);

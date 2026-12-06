@@ -82,4 +82,25 @@ void test_url(void)
     char u[64] = "http://x/y#z";
     b_url_strip_fragment(u);
     CHECK_STR(u, "http://x/y");
+
+    /* download file names */
+    char nm[64];
+#define DN(d, u) (b_download_name(d, u, nm, sizeof nm), nm)
+    CHECK_STR(DN("attachment; filename=report.pdf", "http://x/a/b.bin"), "report.pdf");
+    CHECK_STR(DN("attachment; filename=\"my file.txt\"; size=3", "http://x/"), "my file.txt");
+    CHECK_STR(DN("attachment; filename=\"../../etc/passwd\"", "http://x/"), "passwd");
+    CHECK_STR(DN("attachment; filename=\"C:\\Windows\\evil.exe\"", "http://x/"), "evil.exe");
+    CHECK_STR(DN("attachment; filename=\".hidden\"", "http://x/y.zip"), "hidden");
+    CHECK_STR(DN("attachment; filename=\"..\"", "http://x/y.zip"), "y.zip");
+    CHECK_STR(DN("attachment; filename=\"a\x01" "b\x7f.txt\"", "http://x/"), "ab.txt");
+    CHECK_STR(DN("attachment; filename=\"a?b*c|d.txt\"", "http://x/"), "a_b_c_d.txt");
+    CHECK_STR(DN("attachment; filename=plain.txt; filename*=UTF-8''na%C3%AFve%2Fdir%2Fok.txt", "http://x/"), "ok.txt");
+    CHECK_STR(DN("attachment; filename*=UTF-8''caf%C3%A9.txt", "http://x/"), "caf__.txt");
+    CHECK_STR(DN("inline", "http://x/dl/file%20one.zip?a=b#c"), "file one.zip");
+    CHECK_STR(DN(0, "http://x/"), "download.bin");
+    CHECK_STR(DN("attachment; filename=\"...\"", "http://x/"), "download.bin");
+    CHECK_STR(DN("attachment; filename=\"0123456789012345678901234567890123456789012345.tar.gz\"", "http://x/"), "0123456789012345678901234567890123456.gz");
+    CHECK_STR(DN("attachment; FILENAME=Up.TXT", "http://x/"), "Up.TXT");
+    CHECK_STR(DN("attachment; xfilename=bad.txt", "http://x/ok.txt"), "ok.txt");
+#undef DN
 }
