@@ -515,6 +515,23 @@ static void show_toast(struct shell *s)
     draw_toast(s);
 }
 
+/* The power button: unlocked, the first press opens "Shut down NTOS" and a second press while it is open shuts down;
+ * locked, it shuts down cleanly at once (anyone at the machine could hold the button anyway, and this way files are saved).
+ * The sleep button: NTOS has no sleep state, so it says so. */
+static void power_key(struct shell *s, uint32_t key)
+{
+    if (key == NTOS_KEY_SLEEP) {
+        memcpy(s->toast_text, "Sleep is not available", sizeof "Sleep is not available");
+        memcpy(s->toast_sub, "NTOS runs from RAM: use Shut down instead", sizeof "NTOS runs from RAM: use Shut down instead");
+        s->toast_path[0] = 0;
+        show_toast(s);
+        return;
+    }
+    if (s->power_action) return;                          /* already going down */
+    if (s->lock_win || (s->power_win && !s->power_error)) shell_power(s, NTOS_POWER_OFF);
+    else shell_show_power(s);
+}
+
 static void media_event(struct shell *s, const struct ntos_event *e)
 {
     if (!s->env.media_text) return;
@@ -993,6 +1010,7 @@ void shell_poll(struct shell *s)
         if (e.type == NTOS_EV_RESIZE) screen_resized(s);                  /* live display mode change */
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == NTOS_KEY_PRINTSCREEN && s->env.screenshot) screenshot(s, (e.mods & NTOS_MOD_ALT) != 0);
         else if (e.type == NTOS_EV_KEY_DOWN && e.key == 0x0F && (e.mods & NTOS_MOD_SUPER)) shell_lock(s);   /* Win+L */
+        else if (e.type == NTOS_EV_KEY_DOWN && (e.key == NTOS_KEY_POWER || e.key == NTOS_KEY_SLEEP)) power_key(s, e.key);
         else if (e.type == NTOS_EV_MEDIA) media_event(s, &e);
     if (s->toast_win && s->env.now_ms && s->env.now_ms(s->env.ctx) >= s->toast_until) close_toast(s);
     if (s->lock_idle_s > 0 && !s->lock_win && !s->power_action && s->env.idle_ms &&
