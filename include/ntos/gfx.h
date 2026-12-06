@@ -118,6 +118,8 @@ enum ntos_event_type {
 #define NTOS_KEY_PREV      0xEA
 #define NTOS_KEY_NEXT      0xEB
 #define NTOS_KEY_PRINTSCREEN 0x46   /* always sent to the desktop window (screenshot), whatever has the focus */
+#define NTOS_KEY_POWER     0x66     /* power button (ACPI fixed event, PS/2 E0 5E, USB keyboard page 0x66): always sent to the desktop */
+#define NTOS_KEY_SLEEP     0xEC     /* sleep button (ACPI fixed event, PS/2 E0 5F, USB consumer/system sleep): always sent to the desktop */
 
 struct ntos_event {
     uint32_t type;         /* enum ntos_event_type */
