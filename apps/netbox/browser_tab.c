@@ -191,14 +191,14 @@ int tab_mouse(struct app *a, const struct ntos_event *e)
 {
     struct br *b = B(a);
     if (b->ntabs < 2) return 0;
-    if (e->type != NTOS_EV_MOUSE_DOWN || (e->button != 1 && e->button != 2)) return 0;
+    if (e->type != NTOS_EV_MOUSE_DOWN || (e->button != NTOS_BTN_LEFT && e->button != NTOS_BTN_MIDDLE)) return 0;
     if (e->y < TB_H || e->y >= TB_H + TAB_H) return 0;
     struct ntos_rect p = tab_plus(a, b);
-    if (e->button == 1 && ntos_rect_contains(&p, e->x, e->y)) { tab_new(a, 0); return 1; }
+    if (e->button == NTOS_BTN_LEFT && ntos_rect_contains(&p, e->x, e->y)) { tab_new(a, 0); return 1; }
     for (int i = 0; i < b->ntabs; i++) {
         struct ntos_rect r = tab_rect(a, b, i);
         if (!ntos_rect_contains(&r, e->x, e->y)) continue;
-        if (e->button == 2 || e->x >= r.x + r.w - TAB_X_W) tab_close(a, i);          /* the x, or middle button */
+        if (e->button == NTOS_BTN_MIDDLE || e->x >= r.x + r.w - TAB_X_W) tab_close(a, i);          /* the x, or middle button */
         else tab_switch(a, i);
         return 1;
     }

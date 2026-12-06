@@ -46,6 +46,7 @@ static int zoom_step(int z, int dir)
     for (int i = n - 1; i >= 0; i--) if (zoom_levels[i] < z) return zoom_levels[i];
     return zoom_levels[0];
 }
+static void ctx_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
 static int zbuf_grow(struct app *a, size_t px)
 {
     struct br *b = B(a);
@@ -457,6 +458,7 @@ static void take_event(struct app *a, struct br_event *ev)
     if (new_doc || ev->final) apply_scroll(b);
     if (ev->final) {
         b->loading = 0;
+        if (!b->pg->posted) hs_record(a, b->url, b->pg->title);
         if (b->hpos >= 0 && b->hpos < b->nhist) b->hist[b->hpos].posted = b->pg->posted != 0;
         if (b->post_note) snprintf(b->status, sizeof b->status, "Done - this page came from a form: it was loaded again with GET, the form was not resent");
         else if (b->warn[0]) snprintf(b->status, sizeof b->status, "%s", b->warn);
@@ -726,6 +728,8 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     }
     ntos_gc_restore_clip(gc, old);
 
+    hs_paint(a, gc, th);
+
     /* status line */
     struct ntos_rect sr = ntos_rect_make(0, a->content.h - STATUS_H, a->content.w, STATUS_H);
     ntos_fill_rect(gc, &sr, th->surface_alt);
@@ -780,6 +784,8 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     ntos_gc_restore_clip(gc, sold);
     bm_paint(a, gc, th);
     dl_paint(a, gc, th);
+    hs_sug_paint(a, gc, th);
+    ctx_paint(a, gc, th);
 }
 
 /* ---- events ------------------------------------------------------------------------------------------------------ */
@@ -865,7 +871,18 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
             for (const struct b_node *n = h.box->node; n; n = n->parent)
                 if (n->tag == B_T_summary && n->parent && n->parent->tag == B_T_details) { b->down_sum = n->id; break; }
         struct b_pos p;
-        if (b_nearest_pos(b->lay, px, py, &p)) { b->sel_a = b->sel_b = p; b->selecting = 1; }
+        if (b_nearest_pos(b->lay, px, py, &p)) {
+            int dbl = b->last_click_ms && a->now - b->last_click_ms <= (uint64_t)a->dbl_ms && iabs(e->x - b->last_x) <= 4 && iabs(e->y - b->last_y) <= 4;
+            b->last_click_ms = dbl ? 0 : a->now; b->last_x = e->x; b->last_y = e->y;
+            if (dbl) {                                                          /* double-click: the word under the pointer */
+                b_word_at(p, &b->sel_a, &b->sel_b);
+                b->selecting = 0; b->down_link = 0;
+                log_msg("NTOS: browser select word");
+            } else if ((e->mods & NTOS_MOD_SHIFT) && b->sel_a.box) {            /* Shift+click: extend the selection to here */
+                b->sel_b = p; b->selecting = 1; b->moved = 1; b->down_link = 0;
+                log_msg("NTOS: browser select extend");
+            } else { b->sel_a = b->sel_b = p; b->selecting = 1; }
+        }
         app_invalidate(a);
         return 1;
     }
@@ -920,6 +937,78 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
     return 0;
 }
 
+/* ---- right-click menu: Copy, Select all, and for a link: open in a new tab, copy the address ------------------------------------ */
+enum { CX_COPY = 1, CX_ALL, CX_NEWTAB, CX_COPYLINK };
+#define CX_ROW 26
+#define CX_W 200
+static struct ntos_rect ctx_rect(const struct app *a, const struct br *b)
+{
+    int h = b->ctx_n * CX_ROW + 2, x = b->ctx_x, y = b->ctx_y;
+    if (x + CX_W > a->content.w) x = a->content.w - CX_W;
+    if (y + h > a->content.h) y = a->content.h - h;
+    return ntos_rect_make(x < 0 ? 0 : x, y < 0 ? 0 : y, CX_W, h);
+}
+static const char *ctx_label(int act)
+{
+    return act == CX_COPY ? "Copy" : act == CX_ALL ? "Select all" : act == CX_NEWTAB ? "Open link in new tab" : "Copy link address";
+}
+static void ctx_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
+{
+    struct br *b = B(a);
+    if (!b->ctx_open) return;
+    const struct ntos_font *fui = ntos_font_get(NTOS_FONT_UI);
+    struct ntos_rect p = ctx_rect(a, b);
+    ntos_fill_rect(gc, &p, th->menu_bg);
+    ntos_rect_outline(gc, &p, th->menu_border);
+    for (int i = 0; i < b->ctx_n; i++) {
+        struct ntos_rect r = ntos_rect_make(p.x + 1, p.y + 1 + i * CX_ROW, p.w - 2, CX_ROW);
+        int dis = b->ctx_act[i] == CX_COPY && !b->sel_a.box;
+        if (i == b->ctx_hover && !dis) ntos_fill_rect(gc, &r, th->surface_alt);
+        ntos_font_draw(gc, fui, r.x + 10, r.y + (r.h - fui->ascent - fui->descent) / 2, ctx_label(b->ctx_act[i]), -1, dis ? th->text_disabled : th->text);
+    }
+}
+/* Right button on the page (virt = the event in page px, raw = where it happened on screen). */
+static int ctx_open_at(struct app *a, const struct ntos_event *raw, const struct ntos_event *virt)
+{
+    struct br *b = B(a);
+    struct ntos_rect pr = r_vpage(a, b);
+    if (!b->lay || !ntos_rect_contains(&pr, virt->x, virt->y) || virt->x >= pr.x + pr.w - SB_W) return 0;
+    struct b_hit h;
+    b_layout_scroll(b->lay, 0, b->scroll);
+    const struct b_node *l = b_hit_test(b->lay, virt->x - pr.x, virt->y - pr.y + b->scroll, &h) ? h.link : 0;
+    b->ctx_n = 0;
+    b->ctx_act[b->ctx_n++] = CX_COPY;
+    b->ctx_act[b->ctx_n++] = CX_ALL;
+    b->ctx_url[0] = 0;
+    if (l) resolve_link(b, l, b->ctx_url, sizeof b->ctx_url);
+    if (b->ctx_url[0]) { b->ctx_act[b->ctx_n++] = CX_NEWTAB; b->ctx_act[b->ctx_n++] = CX_COPYLINK; }
+    b->ctx_x = raw->x; b->ctx_y = raw->y; b->ctx_hover = -1; b->ctx_open = 1;
+    log_msg("NTOS: browser context menu");
+    app_invalidate(a);
+    return 1;
+}
+static int ctx_mouse(struct app *a, const struct ntos_event *e)
+{
+    struct br *b = B(a);
+    if (!b->ctx_open) return 0;
+    struct ntos_rect p = ctx_rect(a, b);
+    int in = ntos_rect_contains(&p, e->x, e->y), i = in ? (e->y - p.y - 1) / CX_ROW : -1;
+    if (i >= b->ctx_n) i = -1;
+    if (e->type == NTOS_EV_MOUSE_MOVE) { if (i != b->ctx_hover) { b->ctx_hover = i; app_invalidate(a); } return in; }
+    if (e->type == NTOS_EV_MOUSE_UP || e->type == NTOS_EV_MOUSE_WHEEL) return in;
+    if (e->type != NTOS_EV_MOUSE_DOWN) return 0;
+    b->ctx_open = 0;
+    app_invalidate(a);
+    if (!in || i < 0) return in;                                     /* click elsewhere: close, and let it act */
+    switch (b->ctx_act[i]) {
+    case CX_COPY: copy_selection(a); break;
+    case CX_ALL: select_all(b); break;
+    case CX_NEWTAB: tab_new(a, b->ctx_url); break;
+    case CX_COPYLINK: if (a->env->clip) a->env->clip->set(a->env->clip->ctx, b->ctx_url, strlen(b->ctx_url)); break;
+    }
+    return 1;
+}
+
 static void dialog_done(struct app *a, int id, int result, const char *text) { bm_dialog_done(a, id, result, text); }
 
 static int event(struct app *a, const struct ntos_event *e)
@@ -927,6 +1016,8 @@ static int event(struct app *a, const struct ntos_event *e)
     struct br *b = B(a);
     struct ntos_rect rb = r_back(), rf = r_fwd(), rr = r_reload(), ra = r_addr(a);
 
+    if (ctx_mouse(a, e)) return 1;
+    if ((e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_UP) && hs_sug_mouse(a, e)) return 1;
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == 1) {
         struct ntos_rect dc = r_dl_cancel(a);
         if (b->dl_on && ntos_rect_contains(&dc, e->x, e->y)) { br_backend->cancel(br_backend->ctx); return 1; }
@@ -968,6 +1059,7 @@ static int event(struct app *a, const struct ntos_event *e)
     }
     if (dl_mouse(a, e)) return 1;
     if (bm_mouse(a, e)) return 1;
+    if (hs_mouse(a, e)) return 1;
     if (tab_mouse(a, e)) return 1;
     if (e->type == NTOS_EV_MOUSE_DOWN && (e->button == NTOS_BTN_BACK || e->button == NTOS_BTN_FORWARD)) {      /* mouse side buttons */
         go_hist(a, e->button == NTOS_BTN_BACK ? -1 : 1);
@@ -975,6 +1067,7 @@ static int event(struct app *a, const struct ntos_event *e)
     }
     if (e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_MOUSE_UP || e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_WHEEL) {
         struct ntos_event ze;
+        const struct ntos_event *raw = e;
         int z = zoom_of(b);
         if (z != 100 && b->lay) {                                       /* into page px: the page area is scaled around its top-left corner */
             struct ntos_rect pr = r_page(a, b);
@@ -984,6 +1077,7 @@ static int event(struct app *a, const struct ntos_event *e)
             else ze.x = pr.x + (ze.x - pr.x) * 100 / z;
             e = &ze;
         }
+        if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_RIGHT && !hs_open(a) && ctx_open_at(a, raw, e)) return 1;
         if (bf_mouse(a, e)) return 1;
         if (page_mouse(a, e)) return 1;
         return 0;
@@ -1000,9 +1094,12 @@ static int event(struct app *a, const struct ntos_event *e)
     int ctrl = (e->mods & NTOS_MOD_CTRL) != 0, alt = (e->mods & NTOS_MOD_ALT) != 0, shift = (e->mods & NTOS_MOD_SHIFT) != 0;
     int ch = (int)e->codepoint;
     /* global shortcuts */
+    if (b->ctx_open && e->key == KEY_ESC) { b->ctx_open = 0; app_invalidate(a); return 1; }
+    if (hs_key(a, e)) return 1;
     if (dl_key(a, e)) return 1;
     if (bm_key(a, e)) return 1;
     if (tab_key(a, e)) return 1;
+    if (ctrl && (e->key == 0x0B || ch == 'h' || ch == 'H')) { hs_toggle(a); return 1; }                                                 /* Ctrl+H: history */
     if (ctrl && (ch == '+' || ch == '=' || e->key == 0x2E || e->key == 0x57)) { set_zoom(a, zoom_step(zoom_of(b), 1)); return 1; }                                          /* Ctrl+plus */
     if (ctrl && (ch == '-' || ch == '_' || e->key == 0x2D || e->key == 0x56)) { set_zoom(a, zoom_step(zoom_of(b), -1)); return 1; }                                         /* Ctrl+minus */
     if (ctrl && (ch == '0' || e->key == 0x27 || e->key == 0x62)) { set_zoom(a, 100); return 1; }                                                                               /* Ctrl+0 */
@@ -1033,6 +1130,7 @@ static int key_default(struct app *a, const struct ntos_event *e)
 
     if ((b->focus == F_ADDR || b->focus == F_PAGE) && !b->lay && !b->loading && !b->have_err && !b->start_blank && bm_start_key(a, e)) return 1;
     if (b->focus == F_ADDR) {
+        if (hs_sug_key(a, e)) return 1;                                  /* a suggestion picked with the arrows opens; Enter without a pick goes to what was typed */
         if (e->key == KEY_ENTER || e->key == 0x58) { go_input(a); return 1; }
         if (e->key == KEY_ESC) { set_addr_text(a, b->url); b->focus = F_PAGE; app_invalidate(a); return 1; }
         te_event(&b->addr, e, a->now);
@@ -1113,6 +1211,7 @@ static void tick(struct app *a, uint64_t now)
     struct br_event ev;
     int guard = 0;
     while (guard++ < 8 && br_backend->poll(br_backend->ctx, &ev)) { take_event(a, &ev); free(ev.blob); ev.blob = 0; }
+    hs_tick(a, now);
     /* resize: lay the page out again (no fetch, no parse) 150 ms after the width stopped changing, and only between loads */
     int hq = b->pg && b->pg->st.sheet.nbph > 0;                         /* the page has (min/max-height) queries: the height counts too */
     int seen = b->view_w + (hq ? b->view_h << 16 : 0);
@@ -1212,6 +1311,7 @@ static void done(struct app *a)
     drop_page(a);
     if (b->zbuf) { app_free(a, b->zbuf); b->zbuf = 0; b->zcap = 0; }
     tab_free(a);
+    hs_free(a);
     bf_free(a);
     bm_free(a);
     dl_free(a);
