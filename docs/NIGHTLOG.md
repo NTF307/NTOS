@@ -11,17 +11,21 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 
 ## Read this first (summary for the owner, updated 2026-12-06 morning)
 **Your three goals, where they stand**
-- **Browser.** Merged since you left: CSS grid, gradients, inline SVG, SVG as images and backgrounds, background-image
-  with repeat/size/position, a JavaScript add-on (QuickJS, decision 33) up to milestone M6, streaming downloads with
-  resume (also across reboots), a Downloads panel (Ctrl+J), bookmark export/import, a start-page choice, and mouse
-  back/forward buttons. Being built (browser12): zoom, an HTTPS error page with a padlock, and tabs. Still missing for an
-  everyday browser: drag-select + copy, a history page (both next), print to PDF (idea).
+- **Browser.** Merged since you left: tabs, zoom, an HTTPS error page with "Secure"/"Not secure", a history page (Ctrl+H)
+  with address-bar suggestions, word/drag selection with a right-click menu, streaming downloads with resume (also
+  across reboots) and a Downloads panel (Ctrl+J), bookmark export/import, a start-page choice, mouse back/forward
+  buttons, CSS grid/gradients, inline SVG and SVG images, background images, and a JavaScript add-on (QuickJS, decision
+  33) up to milestone M6. Being built (browser14): links that open a new window open a new tab, per-site zoom, tab
+  icons. Still missing: print to PDF, saved passwords (your decision).
 - **Settings.** It has a page for each area: Appearance, Date & time, Keyboard, Mouse, Network, Sound, Display, Storage,
-  Devices, Lock screen (password, lock at start, lock after N minutes), Browser (start page), Add-ons, About. When NTOS
+  Devices (with a RAID-mode hint), Lock screen (password, lock at start, lock after N minutes), Browser (start page,
+  history on/off), Add-ons, About. The power button opens Shut down. When NTOS
   starts from a CD, Storage offers "Use USB stick for settings".
 - **Drivers.** Storage: virtio-blk and NVMe with interrupts, NVMe 4K blocks, CD media change/eject/tray lock, bootable
   and hybrid ISO, settings on a USB stick, a crash dump (PANIC.LOG) that is always contiguous and made in one locked step.
-  Input: 5-button mice (side buttons now reach apps). Earlier nights added the VMware SVGA II display and NICs.
+  Input: 5-button mice (side buttons now reach apps). Power: ACPI power and sleep buttons. Network: Intel I217/I218/I219
+  Ethernet (written fresh, not yet run on a real machine; the boot log shows each setup step). Earlier nights added the
+  VMware SVGA II display and other NICs.
 
 **Waiting for your decision** (nothing was built for these; safe defaults are in place)
 1. "Proceed anyway" on HTTPS certificate errors: not offered (decision 80).
@@ -31,7 +35,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 **Health.** Batches were merged only after the full suite passed, with two exceptions. Batch 3 had one audio test that
 failed once and then passed on a rerun (a flaky test). Batch 36's full run had 5 panic-dump failures. Their fix was
 in the same batch and passed a targeted rerun (72/0). Every full run since then has had 0 failures. Floppy free space went from 968,192 bytes
-(batch 2) to about 766 KB (batch 43). The main floppy still has more than half its space free, so no feature had to
+(batch 2) to 759,296 bytes (batch 46). The main floppy still has more than half its space free, so no feature had to
 move to an add-on disk.
 
 ## Ground rules I am following
