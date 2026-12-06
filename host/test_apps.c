@@ -2157,7 +2157,7 @@ static void test_settings(void)
     hostwm_settle(&H);
     CHECK(H.sh.clock24 == 1);
     /* keyboard layout page: click a row, then Left/Right cycle; the app asks the OS (here: the fake) and the page repaints */
-    hostwm_app_click(&H, a, 60, 12 + 2 * 38 + 19, NTOS_BTN_LEFT);                     /* "Keyboard" */
+    hostwm_app_click(&H, a, 60, 12 + 2 * 36 + 18, NTOS_BTN_LEFT);                     /* "Keyboard" */
     hostwm_settle(&H);
     CHECK(H.kbd_sets == 0);
     int kx = 184 + 20 + 50, ky = a->content.y + 20 + 74 + 16;
@@ -2176,7 +2176,7 @@ static void test_settings(void)
     CHECK(!strcmp(H.kbd, "us"));
     /* every page paints without trouble */
     for (int i = 0; i < 10; i++) {
-        hostwm_app_click(&H, a, 60, 12 + i * 38 + 19, NTOS_BTN_LEFT);
+        hostwm_app_click(&H, a, 60, 12 + i * 36 + 18, NTOS_BTN_LEFT);
         hostwm_settle(&H);
         CHECK(hostwm_verify_full(&H) == 0);
     }
@@ -2283,6 +2283,50 @@ static void test_wallpaper(void)
     hostwm_app_click(&H, a, m.x + 44, m.y + 74 + 128 + 144 + 25, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(H.sh.wall_style == NTOS_WALL_SHAPES);
+    finish();
+}
+
+/* Settings > Browser: the start page choice is start= in browser.conf ("" = automatic); an address is asked for and checked */
+static void test_browser_settings(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *a = hostwm_launch_app(&H, "settings", "Browser");
+    hostwm_settle(&H);
+    CHECK(a != NULL);
+    struct ntos_rect m = ntos_rect_make(184 + 20, a->content.y + 20, 0, 0);
+    char v[200] = "x";
+    int row = m.y + 104 + 15;
+#define BCLICK(i) hostwm_app_click(&H, a, m.x + 60, row + (i) * 34, NTOS_BTN_LEFT), hostwm_settle(&H)
+    BCLICK(3);                                                                        /* An empty page */
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "start", v, sizeof v) && !strcmp(v, "blank"));
+    CHECK(strstr(H.logs[H.nlog - 1], "browser start blank") != NULL);
+    BCLICK(1);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "start", v, sizeof v) && !strcmp(v, "bookmarks"));
+    BCLICK(2);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "start", v, sizeof v) && !strcmp(v, "duckduckgo"));
+    BCLICK(4);                                                                        /* This address: a prompt */
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_PROMPT);
+    hostwm_type(&H, "not an address\n"); hostwm_settle(&H);                         /* spaces: refused, nothing saved */
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MSG);
+    hostwm_press(&H, 0x28, 0); hostwm_settle(&H);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "start", v, sizeof v) && !strcmp(v, "duckduckgo"));
+    BCLICK(4);
+    hostwm_type(&H, "example.com/news\n"); hostwm_settle(&H);                       /* after the "https://" already there */
+    CHECK(a->nov == 0);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "start", v, sizeof v) && !strcmp(v, "example.com/news"));
+    CHECK(hostwm_verify_full(&H) == 0);
+    shot("settings-browser");
+    BCLICK(0);                                                                        /* Automatic: the key is emptied */
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "start", v, sizeof v) ? v[0] == 0 : 1);
+    /* the js= key in the same file is kept */
+    CHECK(!a->env->pref_set(a->env->ctx, "browser", "js", "0"));
+    BCLICK(3);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "js", v, sizeof v) && !strcmp(v, "0"));
+    /* a fresh window shows the saved address */
+    a->env->pref_set(a->env->ctx, "browser", "start", "https://ntos.example/");
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_UP, 0); hostwm_settle(&H);    /* Add-ons and back: the page reloads */
+    CHECK(hostwm_verify_full(&H) == 0);
+#undef BCLICK
     finish();
 }
 
@@ -3007,7 +3051,7 @@ static void test_settings_time_mouse(void)
     CHECK(hostwm_verify_full(&H) == 0);
     shot("settings-time");
     /* Mouse */
-    hostwm_app_click(&H, a, 60, 12 + 3 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 3 * 36 + 18, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
     hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);                                     /* Right: speed 6 */
@@ -3042,7 +3086,7 @@ static void test_settings_time_mouse(void)
     shot("settings-mouse");
     /* Storage: where settings go, Save now */
     H.persist.pending = 2;
-    hostwm_app_click(&H, a, 60, 12 + 7 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 7 * 36 + 18, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
     int sw = a->content.w - 184 - 40;
@@ -3184,7 +3228,7 @@ static void test_settings_net_sound(void)
     CHECK(H.net_sets == 1 && H.net_saved.mode == NTOS_NET_STATIC && H.net_saved.ip_be == 0x0200A8C0u);
     /* Sound */
     H.volume = 40;
-    hostwm_app_click(&H, a, 60, 12 + 5 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 5 * 36 + 18, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
     hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);                                     /* Right: +5 */
@@ -3202,8 +3246,8 @@ static void test_settings_net_sound(void)
     CHECK(hostwm_verify_full(&H) == 0);
     H.no_sound = 1;                                                                   /* no device: a note, keys do nothing */
     int sets = H.vol_sets;
-    hostwm_app_click(&H, a, 60, 12 + 4 * 38 + 19, NTOS_BTN_LEFT);
-    hostwm_app_click(&H, a, 60, 12 + 5 * 38 + 19, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 4 * 36 + 18, NTOS_BTN_LEFT);
+    hostwm_app_click(&H, a, 60, 12 + 5 * 36 + 18, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     hostwm_press(&H, 0x4F, 0); hostwm_settle(&H);
     CHECK(H.vol_sets == sets);
@@ -4387,6 +4431,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_screenshot();
     test_lock();
     test_lock_settings();
+    test_browser_settings();
     test_mic_settings();
     test_home_settings();
     test_taskmgr();

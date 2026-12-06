@@ -541,7 +541,7 @@ void wm_input(struct wm *wm, const struct wm_raw *in)
         mouse_moved(wm);
     }
     uint8_t changed = (uint8_t)(in->buttons ^ wm->buttons);
-    for (int b = 0; b < 3; b++) {
+    for (int b = 0; b < 5; b++) {                                   /* left, right, middle, side buttons 4 and 5 */
         uint8_t bit = (uint8_t)(1u << b);
         if (!(changed & bit)) continue;
         if (in->buttons & bit) { wm->buttons |= bit; button_down(wm, b + 1); }

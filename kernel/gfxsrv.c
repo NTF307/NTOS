@@ -218,7 +218,7 @@ static void route(const struct ntos_event *ev)
     case NTOS_EV_MOUSE_MOVE: case NTOS_EV_MOUSE_DOWN: case NTOS_EV_MOUSE_UP: case NTOS_EV_MOUSE_WHEEL:
         if (ev->type == NTOS_EV_MOUSE_DOWN || ev->type == NTOS_EV_MOUSE_UP) {
             uint8_t bit = (uint8_t)(1u << (ev->button - 1));
-            if (ev->button < 1 || ev->button > 3) return;
+            if (ev->button < 1 || ev->button > 5) return;                /* 4, 5: side buttons (back / forward) */
             if (ev->type == NTOS_EV_MOUSE_DOWN) mouse_buttons |= bit; else mouse_buttons &= (uint8_t)~bit;
         }
         r.kind = WM_RAW_MOUSE_ABS; r.x = ev->x; r.y = ev->y; r.buttons = mouse_buttons;

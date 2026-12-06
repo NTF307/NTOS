@@ -16,9 +16,9 @@
 #include "../../gui/app/addon.h"
 #include <ntos/syscall.h>
 
-enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_LOCK, P_ADDONS, P_ABOUT, P_COUNT };
+enum { P_APPEARANCE, P_TIME, P_KEYBOARD, P_MOUSE, P_NETWORK, P_SOUND, P_DISPLAY, P_STORAGE, P_DEVICES, P_LOCK, P_BROWSER, P_ADDONS, P_ABOUT, P_COUNT };
 static const char *const PAGES[P_COUNT] = { "Appearance", "Date & time", "Keyboard", "Mouse", "Network", "Sound", "Display", "Storage",
-                                            "Devices", "Lock screen", "Add-ons", "About" };
+                                            "Devices", "Lock screen", "Browser", "Add-ons", "About" };
 
 /* layout ids are the kernel's (kernel/keymap.c) */
 static const struct { const char *id, *label; } KB[] = {
@@ -28,10 +28,10 @@ static const struct { const char *id, *label; } KB[] = {
 };
 #define NKB ((int)(sizeof KB / sizeof KB[0]))
 #define KB_ROW 36
-enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_DKEEP, D_NET_FIELD /* + field index */ };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_DKEEP, D_BR_URL, D_BR_ERR, D_NET_FIELD /* + field index */ };
 
 #define SIDE_W 184
-#define SIDE_ROW 38
+#define SIDE_ROW 36
 
 #define ADD_MAX 8
 #define THUMB_W 88
@@ -68,6 +68,8 @@ struct st {
     /* add-ons: packages found on disks (and their paths), the installed ones, one install waiting for tick */
     struct addon_info ad[ADD_MAX], ai[ADD_MAX]; char adp[ADD_MAX][FS_PATH_MAX]; int nad, nai, a_keep, a_pending, aerr, a_js;   /* a_js: -1 = the JavaScript add-on is not installed */
     uint64_t a_scan_at; char amsg[128];
+    /* browser: start= in /config/browser.conf ("" = automatic, bookmarks, duckduckgo, blank or an address) */
+    char br_start[200]; const char *br_msg; int br_err;
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -842,6 +844,117 @@ static int addons_boot(const struct app_env *env, int argc, char **argv)
     }
     env->realloc(env->ctx, text, 0);
     if (env->log) { char line[48] = "NTOS: addons: at start: "; app_cat_u(line, sizeof line, (unsigned)n); app_cat(line, sizeof line, " installed"); env->log(env->ctx, line); }
+    return 0;
+}
+
+/* ---- Browser: the start page (the browser reads start= from /config/browser.conf when it opens) ---- */
+#define BR_N 5
+static const char *const br_val[BR_N - 1] = { "", "bookmarks", "duckduckgo", "blank" };
+static const char *const br_lbl[BR_N] = { "Automatic: your bookmarks if you have any, else DuckDuckGo", "Bookmarks", "DuckDuckGo search",
+                                          "An empty page (type an address)", "This address:" };
+
+static struct ntos_rect br_row(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 104 + i * 34, m.w > 500 ? 500 : m.w, 30); }
+static struct ntos_rect br_change(struct app *a) { struct ntos_rect r = br_row(a, BR_N - 1); return ntos_rect_make(r.x + 40, r.y + 38, 120, 30); }
+
+static int br_choice(const struct st *s)
+{
+    for (int i = 0; i < BR_N - 1; i++) if (!strcmp(s->br_start, br_val[i])) return i;
+    return BR_N - 1;
+}
+
+static void br_load(struct app *a)
+{
+    struct st *s = ST(a);
+    s->br_start[0] = 0; s->br_msg = 0; s->br_err = 0;
+    if (a->env->pref_get && a->env->pref_get(a->env->ctx, "browser", "start", s->br_start, sizeof s->br_start)) s->br_start[0] = 0;
+}
+
+static void br_set(struct app *a, const char *v)
+{
+    struct st *s = ST(a);
+    if (!a->env->pref_set || a->env->pref_set(a->env->ctx, "browser", "start", v)) { s->br_msg = "Could not save the setting."; s->br_err = 1; }
+    else {
+        app_copy(s->br_start, sizeof s->br_start, v);
+        s->br_msg = "Saved: the browser uses it the next time it opens."; s->br_err = 0;
+        if (a->env->log) {
+            char line[sizeof s->br_start + 40] = "NTOS: settings: browser start ";
+            app_cat(line, sizeof line, v[0] ? v : "auto");
+            a->env->log(a->env->ctx, line);
+        }
+    }
+    app_invalidate(a);
+}
+
+/* an address typed in the prompt: one line, no spaces, something like a host name; the browser adds https:// itself */
+static int br_url_ok(const char *u)
+{
+    size_t n = strlen(u);
+    if (n < 3 || n >= sizeof ((struct st *)0)->br_start) return 0;
+    int dot = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)u[i];
+        if (c <= ' ' || c == 127) return 0;
+        if (c == '.' || c == ':') dot = 1;
+    }
+    for (int i = 0; i < BR_N - 1; i++) if (!strcmp(u, br_val[i])) return 0;   /* a keyword is not an address */
+    return dot;
+}
+
+static void br_url_done(struct app *a, const char *text)
+{
+    char u[sizeof ST(a)->br_start];
+    const char *p = text;
+    while (*p == ' ') p++;
+    app_copy(u, sizeof u, p);
+    size_t n = strlen(u);
+    while (n && u[n - 1] == ' ') u[--n] = 0;
+    if (!br_url_ok(u)) { app_msgbox(a, D_BR_ERR, "Browser", "That is not a web address. Type one like example.com or https://example.com/page.", "OK", 0, 0); return; }
+    br_set(a, u);
+}
+
+static void br_ask_url(struct app *a)
+{
+    struct st *s = ST(a);
+    app_prompt(a, D_BR_URL, "Start page", "Web address", br_choice(s) == BR_N - 1 ? s->br_start : "");
+}
+
+static void paint_browser(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *m)
+{
+    struct st *s = ST(a);
+    const struct ntos_font *f = ntos_font_get(NTOS_FONT_BODY);
+    heading(gc, th, m, "Browser", "What the web browser shows when it opens.");
+    ntos_font_draw(gc, f, m->x, m->y + 78, "Start page", -1, th->text);
+    int ch = br_choice(s);
+    for (int i = 0; i < BR_N; i++) {
+        struct ntos_rect r = br_row(a, i);
+        int sel = ch == i;
+        if (app_hot(a, &r)) ntos_round_rect(gc, &r, 6, th->surface_alt, 0);
+        circle(gc, r.x + 20, r.y + r.h / 2, 7, sel ? th->accent : th->bg, sel ? 0 : th->border);
+        if (sel) circle(gc, r.x + 20, r.y + r.h / 2, 3, th->accent_text, 0);
+        int tx = r.x + 40, ty = r.y + (r.h - ntos_font_height(f)) / 2;
+        ntos_font_draw(gc, f, tx, ty, br_lbl[i], ntos_font_fit(f, br_lbl[i], -1, r.w - 48), th->text);
+        if (i == BR_N - 1 && sel) {
+            int lx = tx + ntos_font_width(f, br_lbl[i], -1) + 8;
+            ntos_font_draw_ellipsis(gc, f, lx, ty, s->br_start, -1, r.x + r.w - lx, th->text_dim);
+        }
+    }
+    struct ntos_rect cb = br_change(a);
+    app_button(a, gc, th, &cb, ch == BR_N - 1 ? "Change..." : "Choose...", 0);
+    if (s->br_msg) ntos_font_draw(gc, f, m->x, cb.y + cb.h + 16, s->br_msg, -1, s->br_err ? th->danger : th->text_dim);
+    note(gc, th, m->x, m->y + 400, m->w > 500 ? 500 : m->w,
+         "Alt+Home in the browser goes to the address chosen here. With Bookmarks or an empty page, Alt+Home opens DuckDuckGo.");
+}
+
+static int browser_click(struct app *a, int x, int y)
+{
+    for (int i = 0; i < BR_N; i++) {
+        struct ntos_rect r = br_row(a, i);
+        if (!ntos_rect_contains(&r, x, y)) continue;
+        if (i == BR_N - 1) br_ask_url(a); else br_set(a, br_val[i]);
+        return 1;
+    }
+    struct ntos_rect cb = br_change(a);
+    if (ntos_rect_contains(&cb, x, y)) { br_ask_url(a); return 1; }
     return 0;
 }
 
@@ -1819,6 +1932,8 @@ static void dialog_done(struct app *a, int id, int result, const char *text)
     } else if (id == D_DKEEP) {
         if (result == 0) { s->dk_deadline = 0; app_copy(s->dmsg, sizeof s->dmsg, "Saved: NTOS starts with this resolution next time."); }
         else dk_revert(a);
+    } else if (id == D_BR_URL) {
+        if (result == 1) br_url_done(a, text);
     } else if (id == D_TIME_SET) {
         if (result == 1) time_set_done(a, text);
     } else if (id >= D_NET_FIELD && id < D_NET_FIELD + NF_COUNT) {
@@ -1921,6 +2036,9 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     case P_LOCK:
         paint_lock(a, gc, th, &m);
         break;
+    case P_BROWSER:
+        paint_browser(a, gc, th, &m);
+        break;
     case P_ADDONS:
         paint_addons(a, gc, th, &m);
         break;
@@ -1942,6 +2060,7 @@ static void page_enter(struct app *a, int page)
     if (page == P_DEVICES) dev_load(a);
     if (page == P_LOCK) lock_load(a); else lk_wipe(s);
     if (page == P_ADDONS) addons_enter(a);
+    if (page == P_BROWSER) br_load(a);
     if (page == P_NETWORK) net_load(a);
     if (page == P_DISPLAY) disp_load(a);
     if (page == P_SOUND) s->vol = a->env->master_volume ? a->env->master_volume(a->env->ctx, -1) : -NTOS_ENOSYS;
@@ -2045,6 +2164,7 @@ static int event(struct app *a, const struct ntos_event *e)
         if (s->page == P_MOUSE && mouse_click(a, e->x, e->y)) return 1;
         if (s->page == P_LOCK && lock_click(a, e->x, e->y)) return 1;
         if (s->page == P_ADDONS && addons_click(a, e->x, e->y)) return 1;
+        if (s->page == P_BROWSER && browser_click(a, e->x, e->y)) return 1;
         if (s->page == P_DEVICES && s->ndev > 0) {
             struct ntos_rect sv = dsave_rect(a);
             if (ntos_rect_contains(&sv, e->x, e->y)) { dev_save(a); return 1; }
