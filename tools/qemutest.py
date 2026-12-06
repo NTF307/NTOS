@@ -1400,7 +1400,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3552,6 +3552,61 @@ def main():
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser tabs {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsertabpost"):                      # a form POST result in a tab: leaving the tab and coming back must not send the POST again
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsertabpost.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/login.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"browsertabpost-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browsertabpost-{kind}.log"
+                    posts0 = len(mock.posts)
+
+                    def ready(n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall("^NTOS: browser page ready", logp.read_text(errors="replace"), re.M)) >= n:
+                                time.sleep(0.8)
+                                return
+                            time.sleep(0.25)
+
+                    def drive(m, shot=shot, state=state):
+                        ready(1)
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("alice")
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("s3cret7")
+                        m.cmd("sendkey ret", 0.5)                         # POST /login
+                        ready(2)
+                        m.cmd("sendkey ctrl-t", 0.8)
+                        m.type(f"http://10.0.2.2:{mock.port}/tabs2.html")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(3)
+                        m.cmd("sendkey ctrl-tab", 0.5)                    # back to the POST result: loaded again with GET
+                        ready(4)
+                        m.screendump(shot)
+                        m.cmd("sendkey ctrl-tab", 0.5)
+                        ready(5)
+                        m.cmd("sendkey ctrl-tab", 0.5)
+                        ready(6)
+                        time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browsertabpost-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        sent = [p for p in mock.posts[posts0:] if p[0] == "/login"]
+                        if len(sent) != 1: ok, info = False, "the server should see exactly one POST /login, saw %d" % len(sent)
+                        elif "NTOS: browser tab switch" not in text: ok, info = False, "no tab switch happened"
+                        else: ok, info = True, "one POST /login in total: switching tabs away and back (three loads) loaded the result with GET"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser tab POST not resent {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

@@ -63,6 +63,7 @@ static void tab_load(struct app *a, int i)
     t->nhist = 0;
     b->zoom = t->zoom;
     b->find_open = 0;
+    if (b->hpos >= 0 && b->hist[b->hpos].posted) b->post_note = 1;                 /* a POST result is loaded again with GET, never resent */
     if (t->url[0]) { b->focus = F_PAGE; update_geometry(a); br_navigate(a, t->url, 0, 0, t->scroll, 0); }
     else { set_addr_text(a, ""); b->focus = F_ADDR; app_set_title(a, "New tab", 0); }
     app_invalidate(a);
