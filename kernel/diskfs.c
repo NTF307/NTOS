@@ -667,11 +667,12 @@ static int extent_cb(void *arg, const struct fat_dirent *e)
     return 0;
 }
 
-int diskfs_boot_reserve(uint32_t bytes)
+int diskfs_boot_create_contig(const char *name, uint32_t bytes)
 {
     if (!boot_vol || boot_vol->iso) return -1;
+    struct fat_ref ref;
     mutex_lock(&boot_vol->mx);
-    int r = fat_reserve_contig(&boot_vol->fat, bytes);
+    int r = fat_create_contig(&boot_vol->fat, 0, name, bytes, &ref);
     mutex_unlock(&boot_vol->mx);
     return r ? -1 : 0;
 }

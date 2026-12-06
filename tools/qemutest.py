@@ -1807,6 +1807,7 @@ def main():
             with scratch.open("wb") as fh:
                 fh.truncate(512 << 20)
             for dev, devarg in (("virtio-blk", "virtio-blk-pci,drive=sc"), ("nvme", "nvme,drive=sc,serial=bench"),
+                                ("nvme-4k", "nvme,drive=sc,serial=bench,logical_block_size=4096,physical_block_size=4096"),
                                 ("virtio-blk-4k", "virtio-blk-pci,drive=sc,logical_block_size=4096,physical_block_size=4096"),
                                 ("virtio-blk-legacy", "virtio-blk-pci,drive=sc,disable-modern=on,disable-legacy=off"),                  # I/O-port device, MSI-X
                                 ("virtio-blk-legacy-intx", "virtio-blk-pci,drive=sc,disable-modern=on,disable-legacy=off,vectors=0")):  # I/O-port device, INTx

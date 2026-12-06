@@ -586,18 +586,15 @@ void fat_unmount(struct fat_vol *v)
     v->cdata = 0;
 }
 
-/* Points the allocator at the first run of `bytes` worth of consecutive free clusters (FAT12 clusters whose entry straddles two FAT sectors are never
- * allocated, so they end a run), so that the next file written grows contiguously there. 0 = done; FAT_ENOSPC = no such run (the hint is unchanged). */
-int fat_reserve_contig(struct fat_vol *v, uint64_t bytes)
+/* The first run of `want` consecutive free clusters (FAT12 clusters whose entry straddles two FAT sectors are never allocated, so they end a run). */
+static int find_run(struct fat_vol *v, uint32_t want, uint32_t *start)
 {
-    if (v->ro) return FAT_ERO;
-    uint32_t csz = v->spc * 512u, want = (uint32_t)((bytes + csz - 1) / csz), run = 0;
-    if (!want) return FAT_EINVAL;
+    uint32_t run = 0;
     for (uint32_t c = 2; c < v->nclusters + 2; c++) {
         uint32_t e = fat_raw(v, c);
         if (e == RAW_ERR) return FAT_EIO;
         if (e || (v->type == 12 && (c + c / 2) % 512 == 511)) { run = 0; continue; }
-        if (++run == want) { v->next_free = c - want + 1; return 0; }
+        if (++run == want) { *start = c - want + 1; return 0; }
     }
     return FAT_ENOSPC;
 }
@@ -959,6 +956,29 @@ int fat_create(struct fat_vol *v, uint32_t dir, const char *name, int is_dir, st
         commit(v);
         return r;
     }
+    return commit(v);
+}
+
+/* Creates a zero-filled file of `bytes` on a run of consecutive clusters, in one step (the caller holds the volume lock): nothing can take the run in between. */
+int fat_create_contig(struct fat_vol *v, uint32_t dir, const char *name, uint32_t bytes, struct fat_ref *out)
+{
+    if (v->ro) return FAT_ERO;
+    uint32_t csz = v->spc * 512u, want = (bytes + csz - 1) / csz, first = 0;
+    if (!want) return FAT_EINVAL;
+    wr_begin(v);
+    int r = find_run(v, want, &first);
+    for (uint32_t i = 0; !r && i < want; i++) {
+        if ((r = fat_put(v, first + i, i + 1 == want ? eoc(v) : first + i + 1))) break;
+        if (v->free_clusters != 0xFFFFFFFFu && v->free_clusters) v->free_clusters--;
+        if ((r = zero_cluster(v, first + i))) { fat_put(v, first + i, eoc(v)); break; }
+    }
+    if (!r) r = put_entry(v, dir, name, 0x20, first, bytes, out);
+    if (r) {
+        if (first && fat_raw(v, first) != 0) free_chain(v, first);
+        commit(v);
+        return r;
+    }
+    v->next_free = first + want < v->nclusters + 2 ? first + want : 2;
     return commit(v);
 }
 
