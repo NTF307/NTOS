@@ -4,6 +4,7 @@
 #include "proc.h"
 #include "blk.h"
 #include "input.h"
+#include "power.h"
 
 struct ntos_bootinfo g_bi;
 struct ntos_mem_region g_mmap[1024];
@@ -126,6 +127,7 @@ static void kmain(void)
     else kprintf("NTOS: input FAIL\n");
     if (!gui) tty_start();
     proc_start_init(gui);
+    pwrbtn_start(gui);                                         /* ACPI power / sleep button (fixed events) */
     for (;;) sleep_ms(1000);
 }
 
