@@ -334,7 +334,8 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 | Branch | What | Status |
 |---|---|---|
 | feat/css1 (ntos-e1) | CSS grid, better floats, @media range/height queries | working |
-| feat/storage6 (ntos-51) | GET EVENT STATUS (CD tray button), then tray lock | working |
+| feat/storage8 (ntos-51) | hybrid ISO (USB stick boot), settings on a USB stick when booted from CD | working |
+| feat/css2 (ntos-e1) | gradients, inline SVG, aspect-ratio, Content-Disposition names | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
