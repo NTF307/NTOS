@@ -25,7 +25,22 @@ static int pix_cb(void *u, const struct b_node *n, const uint32_t **px, int *w, 
     *px = img_px; *w = 4; *h = 4; *stride = 4;
     return 1;
 }
-static const struct b_paint_env penv = { pix_cb, 0 };
+static struct b_doc *sdoc;
+static int svg_cb(void *u, const struct b_node *n, const struct b_node **sv)
+{
+    (void)u;
+    const char *src = b_attr(n, "src");
+    const struct b_style *st = b_node_style(n);
+    if (!src && st) src = st->bg_image;
+    if (!src || strcmp(src, "a.svg")) return 0;
+    if (!sdoc) {
+        static const char t[] = "<svg viewBox='0 0 10 10' width='10' height='10'><rect width='10' height='10' fill='#f00'/></svg>";
+        sdoc = b_html_parse(&bt_mem, (const uint8_t *)t, sizeof t - 1, 0, 0);
+    }
+    for (const struct b_node *c = sdoc->root->first; c; c = c->first) { if (c->tag == B_T_svg) { *sv = c; return 1; } if (!c->first) break; }
+    return 0;
+}
+static const struct b_paint_env penv = { pix_cb, 0, svg_cb };
 
 static struct b_layout *run(const char *body, const char *css)
 {
@@ -144,6 +159,36 @@ static void test_gradient(void)
     L = run("<div style='width:40px;height:40px;background:linear-gradient(to bottom, rgb(0,0,255), rgb(0,255,0))'></div>", "");
     render(L, &v);
     CHECK((pix[1 * SW + 5] & 255) > 240);
+}
+
+static void test_bg_image(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    const uint32_t red = 0xffff0000u;
+    /* an SVG <img> is drawn at the size the box has (the file says 10x10, the box 40x20): scaled up to 20x20 and centred (meet) */
+    L = run("<img src='a.svg' width='40' height='20'>", "");
+    render(L, &v);
+    CHECK(pix[2 * SW + 12] == red && pix[18 * SW + 28] == red && pix[10 * SW + 5] == 0xffffffffu && pix[10 * SW + 60] == 0xffffffffu);
+    /* a CSS background: repeats at its intrinsic size by default */
+    L = run("<div style='width:50px;height:30px;background:url(a.svg)'></div>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 5] == red && pix[25 * SW + 45] == red && pix[5 * SW + 60] == 0xffffffffu);
+    /* no-repeat, positioned at the right edge */
+    L = run("<div style='width:50px;height:30px;background:url(a.svg) no-repeat right top'></div>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 45] == red && pix[5 * SW + 5] == 0xffffffffu && pix[25 * SW + 45] == 0xffffffffu);
+    /* background-size: 100% 100% gives the SVG the whole box; its viewBox is fitted inside (30x30, centred) */
+    L = run("<div style='width:50px;height:30px;background-image:url(a.svg);background-repeat:no-repeat;background-size:100% 100%'></div>", "");
+    render(L, &v);
+    CHECK(pix[2 * SW + 12] == red && pix[28 * SW + 38] == red && pix[15 * SW + 3] == 0xffffffffu);
+    L = run("<div style='width:50px;height:30px;background:url(a.svg) no-repeat center / contain'></div>", "");
+    render(L, &v);
+    CHECK(pix[15 * SW + 25] == red && pix[15 * SW + 5] == 0xffffffffu && pix[2 * SW + 25] == red);
+    /* repeat-x: one row only */
+    L = run("<div style='width:50px;height:30px;background:url(a.svg) repeat-x'></div>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 45] == red && pix[20 * SW + 5] == 0xffffffffu);
 }
 
 static void test_svg_grad(void)
@@ -467,6 +512,7 @@ void test_paint(void)
     test_gradient();
     test_svg();
     test_svg_grad();
+    test_bg_image();
     test_stack();
     if (have) { b_layout_free(&lay); have = 0; }
     if (doc) { b_doc_free(doc); doc = 0; }

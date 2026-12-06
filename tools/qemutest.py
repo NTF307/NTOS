@@ -690,6 +690,8 @@ class MockWeb:
             "/img.html": ("text/html", b"<html><head><title>Image page</title></head><body><h2>Images</h2><p>A 96x64 magenta PNG:</p>"
                           b"<img src=\"/pic.png\" width=96 height=64><p>End of page.</p></body></html>", None),
             "/pic.png": ("image/png", self.png(96, 64, self.MAGENTA), None),
+            "/ic.svg": ("image/svg+xml", b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="rgb(255,0,0)"/></svg>', None),
+            "/bg.svg": ("image/svg+xml", b'<svg width="30" height="20"><rect width="30" height="20" fill="rgb(0,0,255)"/></svg>', None),
             "/style.css": ("text/css", b".box{width:120px;height:60px;float:left;margin:8px}#a{background:#ff8800}#b{background:#00aa44}"
                            b"#c{background:#2255dd;border:4px solid #222}.row{display:flex;gap:10px;padding:10px;background:#eeeeaa}"
                            b".row div{flex:1;height:40px;background:#aa0088;color:#fff}table{border-collapse:collapse}td{background:#ccddff;padding:6px;border:1px solid #003}"
@@ -862,6 +864,14 @@ class MockWeb:
                             b"<div class=a><div style=\"grid-area:h;background:rgb(255,255,0)\"></div><div style=\"grid-area:s;background:rgb(0,128,255)\"></div><div style=\"grid-area:m;background:rgb(255,128,0)\"></div></div>"
                             b"<div style=\"overflow:hidden\"><div class=f></div><div class=c></div><div style=\"clear:both;height:20px;background:rgb(0,160,0)\"></div></div>"
                             b"<div id=m></div></body></html>")
+                    return
+                if h.path == "/svgimg.html":                    # SVG files as <img> and CSS background, SVG gradient fills
+                    h.reply(b"<html><head><style>body{margin:0}.b{width:200px;height:30px;background:url(/bg.svg) no-repeat}</style></head><body>"
+                            b"<img src=\"/ic.svg\" width=160 height=80 style=\"display:block\">"
+                            b"<div class=b></div>"
+                            b"<svg width=\"120\" height=\"20\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"rgb(0,255,0)\"/><stop offset=\"0.5\" stop-color=\"rgb(0,255,0)\"/>"
+                            b"<stop offset=\"0.5\" stop-color=\"rgb(255,255,0)\"/><stop offset=\"1\" stop-color=\"rgb(255,255,0)\"/></linearGradient></defs><rect width=\"120\" height=\"20\" fill=\"url(#g)\"/></svg>"
+                            b"</body></html>")
                     return
                 if h.path == "/css2.html":                      # gradients (hard stops = exact colours), inline SVG, aspect-ratio
                     h.reply(b"<html><head><style>body{margin:0}.r{width:300px;height:30px}</style></head><body>"
@@ -1379,7 +1389,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3199,6 +3209,18 @@ def main():
                 if P[1] - A[1] != 100: return False, "aspect-ratio: 2/1 with width 200px should be 100px tall: blue at %r, next block at %r" % (A, P)
                 return True, "gradients (linear and radial), inline SVG (rect, circle, viewBox scaling) and aspect-ratio render as expected"
             js_case("browsercss2", "css2.html", None, "NTOS: browser page ready", 40, chk)
+
+        if want("browsersvgimg"):                      # <img src=x.svg>, background-image: url(x.svg), SVG gradient fills
+            def chk(text, img):
+                F = lambda c, run=20: find_color(img, c, min_run=run)
+                R, B, G, Y = F((255, 0, 0), 150), F((0, 0, 255), 25), F((0, 255, 0), 50), F((255, 255, 0), 50)
+                if not R: return False, "the SVG <img> (160x80, red) is missing"
+                if not B: return False, "the SVG background-image (blue 30x20) is missing"
+                if B[1] - R[1] < 70: return False, "the background div sits below the image: red at %r, blue at %r" % (R, B)
+                if not (G and Y): return False, "the gradient halves (green, yellow) are missing: %r %r" % (G, Y)
+                if Y[0] - G[0] < 55 or Y[0] - G[0] > 65 or G[1] != Y[1]: return False, "green then yellow side by side, 60px apart: %r %r" % (G, Y)
+                return True, "an SVG <img> and a background SVG render, and a linearGradient fill gives its two hard-stop halves"
+            js_case("browsersvgimg", "svgimg.html", None, "NTOS: browser page ready", 40, chk)
 
         if want("browserjsnav"):                       # M4: FormData/URLSearchParams, pushState and popstate (no reload), form.submit(), location.replace, a script cannot leave the site
             def chk(text, img):

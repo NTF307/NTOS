@@ -488,6 +488,15 @@ static int img_pixels(void *u, const struct b_node *n, const uint32_t **px, int 
     return 1;
 }
 
+static int img_svg(void *u, const struct b_node *n, const struct b_node **svg)
+{
+    const struct b_page *pg = u;
+    const struct b_pimg *p = pg ? b_page_image(pg, n) : 0;
+    if (!p || !p->svg) return 0;
+    *svg = p->svg;
+    return 1;
+}
+
 static struct ntos_rect r_dl_cancel(const struct app *a) { return ntos_rect_make(a->content.w - 78, a->content.h - STATUS_H + 2, 70, STATUS_H - 4); }
 
 static void centered(struct ntos_gc *gc, const struct ntos_rect *r, int dy, const struct ntos_font *f, const char *s, uint32_t col)
@@ -596,7 +605,7 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         if (b->find_open && b->find_text[0]) { v.find = b->find_text; v.find_cur = b->find_cur; }
         struct ntos_rect pc = ntos_rect_make(pr.x, pr.y, pr.w - SB_W, pr.h);
         struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
-        struct b_paint_env env = { img_pixels, b->pg };
+        struct b_paint_env env = { img_pixels, b->pg, img_svg };
         b_layout_scroll(b->lay, 0, b->scroll);
         b_paint(gc, b->lay, &v, &env);
         bf_paint(a, gc, th, &pr);

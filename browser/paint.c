@@ -222,6 +222,101 @@ static void paint_marker(struct pctx *p, const struct b_box *m, int ax, int ay)
     }
 }
 
+/* ---- background-image: url(...) -------------------------------------------------------------------------------- */
+static const char *bsp(const char *s) { while (*s == ' ') s++; return s; }
+/* one background-size / -position value: "auto", "50%", "12px" or a bare number; returns the end, kind 0 = auto/none, 1 = px, 2 = percent; v in px or percent */
+static const char *bg_val(const char *s, int *kind, int *v)
+{
+    s = bsp(s);
+    *kind = 0; *v = 0;
+    int neg = 0, n = 0, any = 0;
+    if (*s == '-') { neg = 1; s++; }
+    while (*s >= '0' && *s <= '9') { n = n * 10 + (*s++ - '0'); any = 1; }
+    if (*s == '.') { s++; while (*s >= '0' && *s <= '9') s++; }
+    if (any) {
+        *kind = 1;
+        if (*s == '%') { *kind = 2; s++; }
+        else while ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z')) s++;
+        *v = neg ? -n : n;
+        return s;
+    }
+    while (*s && *s != ' ') s++;                                       /* a word: auto */
+    return s;
+}
+
+static void paint_bg_image(struct pctx *p, const struct b_box *b, int ax, int ay)
+{
+    const struct b_style *s = b->style;
+    struct ntos_gc *gc = p->gc;
+    const uint32_t *px = 0;
+    const struct b_node *sv = 0;
+    int sw = 0, sh = 0, stride = 0;
+    if (!b->node || !p->env || b->w <= 0 || b->h <= 0) return;
+    if (p->env->image_svg && p->env->image_svg(p->env->user, b->node, &sv) && sv) b_svg_size(sv, &sw, &sh);
+    else if (!(p->env->image_pixels && p->env->image_pixels(p->env->user, b->node, &px, &sw, &sh, &stride) && sw > 0 && sh > 0)) return;
+    int bw = b->w, bh = b->h;
+    /* size */
+    int tw = sw, th = sh;
+    if (s->bg_size) {
+        if (b_strneq_ci(s->bg_size, "cover", 5) || b_strneq_ci(s->bg_size, "contain", 7)) {
+            int cover = s->bg_size[2] == 'v' || s->bg_size[2] == 'V';
+            int64_t kx = (int64_t)bw * 1024 / sw, ky = (int64_t)bh * 1024 / sh, k = cover ? (kx > ky ? kx : ky) : (kx < ky ? kx : ky);
+            tw = (int)((int64_t)sw * k / 1024); th = (int)((int64_t)sh * k / 1024);
+        } else {
+            int k1, v1, k2, v2;
+            const char *e = bg_val(s->bg_size, &k1, &v1);
+            bg_val(e, &k2, &v2);
+            int w1 = k1 == 1 ? v1 : k1 == 2 ? bw * v1 / 100 : -1, h1 = k2 == 1 ? v2 : k2 == 2 ? bh * v2 / 100 : (*bsp(e) ? -1 : -2);
+            if (w1 >= 0 && h1 >= 0) { tw = w1; th = h1; }
+            else if (w1 >= 0) { tw = w1; th = (int)((int64_t)sh * w1 / sw); }
+            else if (h1 >= 0) { th = h1; tw = (int)((int64_t)sw * h1 / sh); }
+        }
+    }
+    if (tw < 1 || th < 1) return;
+    /* repeat */
+    int rx = 1, ry = 1;
+    if (s->bg_repeat) {
+        if (b_strneq_ci(s->bg_repeat, "no-repeat", 9)) rx = ry = 0;
+        else if (b_strneq_ci(s->bg_repeat, "repeat-x", 8)) ry = 0;
+        else if (b_strneq_ci(s->bg_repeat, "repeat-y", 8)) rx = 0;
+    }
+    /* position: keywords and lengths; one value sets x and centres y */
+    int fx_ = 0, fy_ = 0, kx_ = 2, ky_ = 2, vx = 0, vy = 0;                   /* percent by default: 0% 0% */
+    kx_ = 2; ky_ = 2;
+    if (s->bg_pos) {
+        const char *q = s->bg_pos;
+        int idx = 0, got_x = 0;
+        while (*(q = bsp(q)) && idx < 2) {
+            int kind, v;
+            if (b_strneq_ci(q, "left", 4)) { kx_ = 2; vx = 0; got_x = 1; q += 4; }
+            else if (b_strneq_ci(q, "right", 5)) { kx_ = 2; vx = 100; got_x = 1; q += 5; }
+            else if (b_strneq_ci(q, "top", 3)) { ky_ = 2; vy = 0; q += 3; }
+            else if (b_strneq_ci(q, "bottom", 6)) { ky_ = 2; vy = 100; q += 6; }
+            else if (b_strneq_ci(q, "center", 6)) { if (!got_x && idx == 0) { kx_ = 2; vx = 50; got_x = 1; if (!*bsp(q + 6)) { ky_ = 2; vy = 50; } } else { ky_ = 2; vy = 50; } q += 6; }
+            else { q = bg_val(q, &kind, &v); if (!got_x) { kx_ = kind ? kind : 2; vx = v; got_x = 1; if (!*bsp(q)) { ky_ = 2; vy = 50; } } else { ky_ = kind ? kind : 2; vy = v; } }
+            idx++;
+        }
+    }
+    fx_ = kx_ == 1 ? vx : (bw - tw) * vx / 100;
+    fy_ = ky_ == 1 ? vy : (bh - th) * vy / 100;
+    struct ntos_rect box = ntos_rect_make(ax, ay, bw, bh), old = ntos_gc_push_clip(gc, &box);
+    int x0 = ax + fx_, y0 = ay + fy_;
+    if (rx) { x0 -= ((x0 - ax) + tw - 1) / tw * tw; if (x0 > ax) x0 -= tw; }
+    if (ry) { y0 -= ((y0 - ay) + th - 1) / th * th; if (y0 > ay) y0 -= th; }
+    int count = 0;
+    for (int y = y0; y < ay + bh; y += th) {
+        for (int x = x0; x < ax + bw; x += tw) {
+            if (x + tw > ax && y + th > ay) {
+                if (sv) b_svg_paint(gc, sv, s->color, x, y, tw, th);
+                else blit_scaled(gc, x, y, tw, th, px, sw, sh, stride);
+            }
+            if (!rx || ++count > 400) break;
+        }
+        if (!ry || count > 400) break;
+    }
+    ntos_gc_restore_clip(gc, old);
+}
+
 static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
 {
     struct ntos_gc *gc = p->gc;
@@ -230,6 +325,8 @@ static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
     if (b->style && b->style->visibility != K_visible) return;
     if (b->w <= 0 || b->h <= 0) return;
     if (b->node && b->node->tag == B_T_svg) { b_svg_paint(gc, b->node, b->style ? b->style->color : NTOS_ARGB(255, 0, 0, 0), ax, ay, b->w, b->h); return; }
+    const struct b_node *sv;
+    if (b->node && p->env && p->env->image_svg && p->env->image_svg(p->env->user, b->node, &sv) && sv) { b_svg_paint(gc, sv, b->style ? b->style->color : NTOS_ARGB(255, 0, 0, 0), ax, ay, b->w, b->h); return; }
     if (p->env && p->env->image_pixels && p->env->image_pixels(p->env->user, b->node, &px, &sw, &sh, &stride) && sw > 0 && sh > 0) {
         blit_scaled(gc, ax, ay, b->w, b->h, px, sw, sh, stride);
         return;
@@ -354,6 +451,7 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
                 paint_check(p, b, ax, ay);
             } else {
                 if (!(s->bg_grad && b_gradient_paint(gc, s->bg_grad, ax, ay, b->w, b->h)) && (s->bg >> 24)) fill(gc, ax, ay, b->w, b->h, s->bg);
+                if (s->bg_image) paint_bg_image(p, b, ax, ay);
                 paint_borders(gc, b, ax, ay);
                 if (is_input(b, "checkbox")) paint_check(p, b, ax, ay);
                 if (b->node && b->node->tag == B_T_select) {                 /* drop-down chevron */

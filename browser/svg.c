@@ -647,11 +647,27 @@ static int viewbox(const struct b_node *svg, fx vb[4])
     return vb[2] > 0 && vb[3] > 0;
 }
 
+/* width / height attributes in px (percentages and missing ones give 0) */
+static void attr_size(const struct b_node *svg, fx *aw, fx *ah)
+{
+    const char *ws = b_attr(svg, "width"), *hs = b_attr(svg, "height");
+    *aw = ws && !strchr(ws, '%') ? plen(ws, 0) : 0;
+    *ah = hs && !strchr(hs, '%') ? plen(hs, 0) : 0;
+}
+
 void b_svg_size(const struct b_node *svg, int *w, int *h)
 {
-    fx vb[4];
-    if (viewbox(svg, vb)) { *w = (vb[2] + 32768) >> 16; *h = (vb[3] + 32768) >> 16; if (*w < 1) *w = 1; if (*h < 1) *h = 1; }
-    else { *w = 300; *h = 150; }
+    fx vb[4], aw, ah;
+    int hv = viewbox(svg, vb);
+    attr_size(svg, &aw, &ah);
+    if (aw > 0 && ah > 0) { *w = (aw + 32768) >> 16; *h = (ah + 32768) >> 16; }
+    else if (hv) {
+        if (aw > 0) { *w = (aw + 32768) >> 16; *h = (int)(((int64_t)aw * vb[3] / vb[2] + 32768) >> 16); }
+        else if (ah > 0) { *h = (ah + 32768) >> 16; *w = (int)(((int64_t)ah * vb[2] / vb[3] + 32768) >> 16); }
+        else { *w = (vb[2] + 32768) >> 16; *h = (vb[3] + 32768) >> 16; }
+    } else { *w = aw > 0 ? (aw + 32768) >> 16 : 300; *h = ah > 0 ? (ah + 32768) >> 16 : 150; }
+    if (*w < 1) *w = 1;
+    if (*h < 1) *h = 1;
 }
 
 void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int x, int y, int w, int h)
@@ -661,6 +677,11 @@ void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int
     struct ntos_rect old = ntos_gc_push_clip(gc, &box);
     fx vb[4] = { 0, 0, w << 16, h << 16 };
     int have = viewbox(svg, vb);
+    if (!have) {                                                        /* no viewBox: width/height are the drawing's size, scaled to the box */
+        fx aw, ah;
+        attr_size(svg, &aw, &ah);
+        if (aw > 0 && ah > 0 && (aw >> 16 != w || ah >> 16 != h)) { vb[0] = vb[1] = 0; vb[2] = aw; vb[3] = ah; have = 1; }
+    }
     int64_t sx = (int64_t)w * 65536 * 65536 / vb[2], sy = (int64_t)h * 65536 * 65536 / vb[3];
     struct xf t;
     if (have) {                                                         /* xMidYMid meet */

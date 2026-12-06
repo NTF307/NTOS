@@ -5,6 +5,7 @@
 #include "url.h"
 #include "../gui/image/image.h"
 #include "gif.h"
+#include "svg.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -21,7 +22,11 @@ void b_page_unref(struct b_page *pg)
 {
     if (!pg || __atomic_sub_fetch(&pg->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
     const struct b_mem *m = pg->mem;
-    for (int i = 0; i < pg->nimg; i++) if (pg->imgs[i].px && !pg->imgs[i].shared) m->free(m->ctx, pg->imgs[i].px);
+    for (int i = 0; i < pg->nimg; i++) {
+        if (pg->imgs[i].shared) continue;
+        if (pg->imgs[i].px) m->free(m->ctx, pg->imgs[i].px);
+        if (pg->imgs[i].sdoc) b_doc_free(pg->imgs[i].sdoc);
+    }
     for (int i = 0; i < B_MAX_SHEETS; i++) if (pg->sheets[i]) m->free(m->ctx, pg->sheets[i]);
     if (pg->doc) b_doc_free(pg->doc);
     m->free(m->ctx, pg);
@@ -274,16 +279,49 @@ static uint32_t fnv(const char *s)
     return h;
 }
 
+/* what an element loads: an <img>'s src, or the url of its background-image */
+static const char *img_src(const struct b_node *n)
+{
+    if (n->tag == B_T_img) return b_attr(n, "src");
+    const struct b_style *s = b_node_style(n);
+    return s ? s->bg_image : 0;
+}
+
 static void collect_imgs(const struct b_node *root, const struct b_node **out, int *n, int max)
 {
     const struct b_node *c = root;
     while (c && *n < max) {
-        if (c->type == B_NODE_ELEMENT && c->tag == B_T_img) { const char *s = b_attr(c, "src"); if (s && *s) out[(*n)++] = c; }
+        if (c->type == B_NODE_ELEMENT && c->tag != B_T_svg) {
+            const char *s = img_src(c);
+            if (s && *s) out[(*n)++] = c;
+        }
         if (c->first) { c = c->first; continue; }
         while (c && !c->next) c = c->parent;
         if (!c) break;
         c = c->next;
     }
+}
+
+/* an SVG file: "<svg" among the first bytes (after a BOM, an XML declaration, comments or a doctype) */
+static int looks_svg(const uint8_t *d, size_t n)
+{
+    size_t lim = n < 1024 ? n : 1024;
+    for (size_t i = 0; i + 5 <= lim; i++) {
+        if (d[i] != '<' || !b_strneq_ci((const char *)d + i, "<svg", 4)) continue;
+        uint8_t q = d[i + 4];
+        if (q == ' ' || q == '>' || q == '/' || q == 9 || q == 10 || q == 13) return 1;
+    }
+    return 0;
+}
+static const struct b_node *find_svg(const struct b_node *n)
+{
+    for (const struct b_node *c = n->first; c; c = c->next) {
+        if (c->type != B_NODE_ELEMENT) continue;
+        if (c->tag == B_T_svg) return c;
+        const struct b_node *r = find_svg(c);
+        if (r) return r;
+    }
+    return 0;
 }
 
 static int load_image(struct b_load *ld, struct b_page *pg, const char *url, struct b_pimg *out)
@@ -294,7 +332,12 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
     int rc = -1;
     struct ntos_image_info info;
     int gw, gh;
-    if (r.status == 200 && r.data && b_gif_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
+    if (r.status == 200 && r.data && looks_svg(r.data, r.len)) {
+        struct b_doc *sd = b_html_parse(ld->mem, r.data, r.len, "utf-8", 2u << 20);
+        const struct b_node *sv = sd ? find_svg(sd->root) : 0;
+        if (sv) { b_svg_size(sv, &out->w, &out->h); out->sdoc = sd; out->svg = sv; rc = 0; }
+        else if (sd) b_doc_free(sd);
+    } else if (r.status == 200 && r.data && b_gif_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
         pg->img_bytes + (size_t)gw * (size_t)gh * 4 <= MAX_IMG_TOTAL) {
         size_t pxb = (size_t)gw * (size_t)gh * 4;
         uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
@@ -366,15 +409,15 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
         pg->img_tried[pg->ntried++] = imgs[i];
         char u[B_URL_MAX];
-        const char *src = b_attr(imgs[i], "src");
+        const char *src = img_src(imgs[i]);
         if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
         b_url_strip_fragment(u);
         struct b_pimg pi;
         memset(&pi, 0, sizeof pi);
         pi.node = imgs[i]; pi.uh = fnv(u);
         int dup = -1;
-        for (int k = 0; k < pg->nimg; k++) if (pg->imgs[k].uh == pi.uh && pg->imgs[k].px) { dup = k; break; }
-        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
+        for (int k = 0; k < pg->nimg; k++) if (pg->imgs[k].uh == pi.uh && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
+        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
         else if (load_image(ld, pg, u, &pi) < 0) continue;
         pg->imgs[pg->nimg] = pi;
         __atomic_store_n(&pg->nimg, pg->nimg + 1, __ATOMIC_RELEASE);
@@ -475,7 +518,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
     uint32_t seen[B_MAX_IMG];
     for (int i = 0; i < ni; i++) {
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
-        const char *src = b_attr(imgs[i], "src");
+        const char *src = img_src(imgs[i]);
         char u[B_URL_MAX];
         seen[i] = 0;
         if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
@@ -485,8 +528,8 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
         memset(&pi, 0, sizeof pi);
         pi.node = imgs[i]; pi.uh = seen[i];
         int dup = -1;
-        for (int k = 0; k < pg->nimg; k++) if (seen[k] == seen[i] && pg->imgs[k].px) { dup = k; break; }
-        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
+        for (int k = 0; k < pg->nimg; k++) if (seen[k] == seen[i] && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
+        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
         else if (load_image(ld, pg, u, &pi) < 0) continue;
         pg->imgs[pg->nimg] = pi;
         seen[pg->nimg] = seen[i];

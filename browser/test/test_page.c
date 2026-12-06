@@ -186,6 +186,29 @@ void test_page(void)
         b_page_unref(pg);
     }
 
+    /* SVG files: an <img> and a CSS background-image take the vector document, sized by width/height or the viewBox */
+    reset();
+    ld = mkload();
+    adds("http://t/v/", 200, "text/html", "<html><head><style>.bg{width:50px;height:20px;background:url(bg.svg) no-repeat}</style></head><body>"
+         "<img id=a src=ic.svg><img id=b src=ic.svg width=40><div class=bg id=c></div></body></html>");
+    adds("http://t/v/ic.svg", 200, "image/svg+xml", "<?xml version=\"1.0\"?><!-- x --><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 12\"><rect width=\"24\" height=\"12\"/></svg>");
+    adds("http://t/v/bg.svg", 200, "image/svg+xml", "<svg width=\"30\" height=\"10\"><circle cx=\"5\" cy=\"5\" r=\"5\"/></svg>");
+    pg = b_page_load(&ld, "http://t/v/");
+    CHECK(pg != 0);
+    if (pg) {
+        CHECK(pg->nimg == 3 && pg->imgs[0].svg && !pg->imgs[0].px && pg->imgs[0].w == 24 && pg->imgs[0].h == 12);
+        CHECK(pg->imgs[1].shared && pg->imgs[1].svg == pg->imgs[0].svg);                 /* the same file is fetched and parsed once */
+        CHECK(pg->imgs[2].svg && pg->imgs[2].w == 30 && pg->imgs[2].h == 10);          /* width/height attributes give the size */
+        if (last_lay) {
+            const struct b_box *a = find_img(last_lay->root, "a"), *b = find_img(last_lay->root, "b");
+            CHECK(a && a->w == 24 && a->h == 12);
+            CHECK(b && b->w == 40 && b->h == 20);                                       /* ratio from the viewBox */
+        }
+        const struct b_node *c = pg->imgs[2].node;
+        CHECK(c && b_page_image(pg, c) == &pg->imgs[2]);
+        b_page_unref(pg);
+    }
+
     /* 404 still displays; transport failure, unsupported type and bad URL fail with a message */
     reset();
     ld = mkload();

@@ -24,6 +24,8 @@ struct b_paint_env {
     /* Decoded pixels (ARGB, straight alpha) of an <img>, or 0 while it is not available. */
     int (*image_pixels)(void *user, const struct b_node *img, const uint32_t **px, int *w, int *h, int *stride);
     void *user;
+    /* The parsed <svg> of an <img> (or a CSS background-image) whose file is SVG: drawn by svg.c at the size it is shown at. Optional. */
+    int (*image_svg)(void *user, const struct b_node *img, const struct b_node **svg);
 };
 
 void b_paint(struct ntos_gc *gc, const struct b_layout *L, const struct b_view *v, const struct b_paint_env *env);

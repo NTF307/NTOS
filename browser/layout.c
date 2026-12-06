@@ -1290,7 +1290,7 @@ static const struct b_style *anon_style(struct b_arena *a, const struct b_style 
         s->margin[i].kind = L_PX; s->margin[i].v = 0; s->padding[i].kind = L_PX; s->padding[i].v = 0;
         s->border_w[i] = 0; s->border_style[i] = K_none;
     }
-    s->bg = 0; s->bg_image = 0; s->bg_grad = 0; s->aspect = 0; s->flex_grow = 0; s->flex_shrink = V_FP; s->order = 0; s->align_self = K_auto;
+    s->bg = 0; s->bg_image = 0; s->bg_repeat = s->bg_size = s->bg_pos = 0; s->bg_grad = 0; s->aspect = 0; s->flex_grow = 0; s->flex_shrink = V_FP; s->order = 0; s->align_self = K_auto;
     return s;
 }
 

@@ -245,6 +245,9 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_COLUMN_GAP: s->column_gap = v->kind == V_PCT ? 0 : px_of(c, v); break;
     case P_BORDER_SPACING: s->border_spacing = px_of(c, v); break;
     case P_FLEX_GROW: s->flex_grow = v->n; break;
+    case P_BG_REPEAT: if (v->kind == V_STR) s->bg_repeat = v->str && v->str[0] ? v->str : 0; break;
+    case P_BG_SIZE: if (v->kind == V_STR) s->bg_size = v->str && v->str[0] ? v->str : 0; break;
+    case P_BG_POS: if (v->kind == V_STR) s->bg_pos = v->str && v->str[0] ? v->str : 0; break;
     case P_ASPECT_RATIO: s->aspect = v->n; break;
     case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
     case P_ORDER: s->order = v->n / V_FP; break;

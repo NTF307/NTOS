@@ -21,6 +21,8 @@ struct b_pimg {
     int w, h;
     int shared;                             /* px belongs to an earlier entry (same URL) */
     uint32_t uh;                            /* hash of the URL it came from (images a script adds are matched against it) */
+    struct b_doc *sdoc;                     /* an SVG file: its parsed document (px is NULL), owned by the page unless shared */
+    const struct b_node *svg;               /* its <svg> element */
 };
 
 struct b_page {
@@ -106,7 +108,7 @@ int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id);   
 int b_page_set_base(struct b_page *pg, const char *url);
 void b_page_ref(struct b_page *pg);
 void b_page_unref(struct b_page *pg);
-/* The decoded pixels of an <img> element of the page (for paint), or 0. */
+/* The decoded image of an <img> element or of an element with a background-image url (for paint), or 0. */
 const struct b_pimg *b_page_image(const struct b_page *pg, const struct b_node *img);
 /* Page-coordinate top of the block with this id (or <a name>); 0 if absent. */
 int b_layout_anchor_y(const struct b_layout *L, const char *name, int *page_y);
