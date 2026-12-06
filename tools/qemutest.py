@@ -3172,7 +3172,12 @@ def main():
                         waitlog("NTOS: browser error", 1)
                         m.screendump(shots["errpage"])
                         m.cmd("sendkey ctrl-s", 0.5)                      # Save to /disk
-                        waitlog("NTOS: browser download", 1)
+                        waitlog("NTOS: browser download", 3)
+                        end = time.time() + 30                            # streamed to NAME.part and renamed: a floppy takes a few seconds
+                        while time.time() < end:
+                            t = logp.read_text(errors="replace")
+                            if "NTOS: browser download saved" in t or "NTOS: browser download Not saved" in t: break
+                            time.sleep(0.25)
                         time.sleep(1.0)
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
