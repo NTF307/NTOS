@@ -734,7 +734,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         if (gradient_color(&t, &v)) {
             emit(c, P_BACKGROUND_COLOR, v);
             memset(&v, 0, sizeof v);
-            v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + 1 - t.s));
+            v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + (t.arg + t.argn < ve ? 1 : 0) - t.s));
             emit(c, P_BACKGROUND_IMAGE, v);
             return;
         }
@@ -819,7 +819,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             else if (gradient_color(&t, &v)) {
                 emit(c, P_BACKGROUND_COLOR, v); got_color = 1;
                 memset(&v, 0, sizeof v);
-                v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + 1 - t.s));
+                v.kind = V_STR; v.str = b_strndup(c->a, t.s, (size_t)(t.arg + t.argn + (t.arg + t.argn < ve ? 1 : 0) - t.s));
                 emit(c, P_BACKGROUND_IMAGE, v);
             }
             else if (t.kind == T_FUNC && t.n == 3 && b_strneq_ci(t.s, "url", 3)) {
