@@ -368,7 +368,7 @@ void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int
         t.tx = ((int64_t)w << 16) / 2 - (((int64_t)vb[2] * s >> 16) / 2) - ((int64_t)vb[0] * s >> 16);
         t.ty = ((int64_t)h << 16) / 2 - (((int64_t)vb[3] * s >> 16) / 2) - ((int64_t)vb[1] * s >> 16);
     } else { t.sx = t.sy = 65536; t.tx = t.ty = 0; }
-    struct paint ps = { 0xff000000u, 0, cur, 65536, 255, 255, 255 };
+    struct paint ps = { NTOS_ARGB(255, 0, 0, 0), 0, cur, 65536, 255, 255, 255 };
     struct dctx dc = { gc, x, y };
     read_paint(svg, &ps);
     draw_node(&dc, svg, t, ps, 0);
