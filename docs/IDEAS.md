@@ -26,8 +26,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column.
 - **done** linear and radial gradients; inline SVG (rect, circle, ellipse, line, poly*, path M/L/H/V/C/Q/Z, fill/stroke/
   opacity, <g> translate/scale/matrix); aspect-ratio on blocks; download names from Content-Disposition, sanitised
-  (ntos-e1). **doing** SVG arcs/rotate/<use>/<text>, repeating gradients, aspect-ratio on images (ntos-e1).
-  **idea** <img src=x.svg>; conic gradients; SVG gradients and CSS rules for SVG children.
+  (ntos-e1). **done** SVG arcs, S/T curves, rotate/matrix, <use>, <text>; repeating-linear/radial and conic gradients;
+  aspect-ratio on img/svg (ntos-e1). **idea** <img src=x.svg>; SVG gradients and CSS rules for SVG children.
 - **done** Bookmarks listed on the start page; download progress bar + Cancel (button or Esc) (browser6).
 - **done** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (decision 60).
 - **idea** "Start page" option in Settings; keyboard navigation of start-page bookmarks; bookmark import/export;
