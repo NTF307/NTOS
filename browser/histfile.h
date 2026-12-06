@@ -24,4 +24,11 @@ size_t b_hf_format(const struct b_hf_entry *e, int n, char *out, size_t cap);
 /* Reads at most max entries from buf[0..len); returns how many. */
 int b_hf_parse(const char *buf, size_t len, struct b_hf_entry *out, int max);
 
+
+#define B_HF_ZHOST 64
+struct b_hf_zoom { char host[B_HF_ZHOST]; unsigned short z; };
+/* Reads the zoom file ("host<TAB>percent" lines, untrusted): at most max entries; hosts without control characters, '/' or spaces, percent in
+ * [zmin, zmax] and not 100, at most 5 digits. Returns how many. */
+int b_hf_zoom_parse(const char *buf, size_t len, struct b_hf_zoom *out, int max, int zmin, int zmax);
+
 #endif

@@ -27,7 +27,7 @@ static int bmp_parse(const uint8_t *d, size_t n, struct bmp *b)
     } else
         return -NTOS_EINVAL;
     b->pal_off = 14 + b->hdr;
-    uint32_t ah = b->h < 0 ? (uint32_t)-b->h : (uint32_t)b->h;
+    uint32_t ah = b->h < 0 ? 0u - (uint32_t)b->h : (uint32_t)b->h;
     if (!b->w || !ah || b->w > NTOS_IMAGE_MAX_DIM || ah > NTOS_IMAGE_MAX_DIM) return -NTOS_EINVAL;
     if (b->comp != 0 && b->comp != 3 && b->comp != 6) return -NTOS_ENOSYS;   /* no RLE */
     if (b->bpp != 1 && b->bpp != 4 && b->bpp != 8 && b->bpp != 16 && b->bpp != 24 && b->bpp != 32)

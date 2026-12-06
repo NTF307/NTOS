@@ -51,7 +51,7 @@ static int pnum(const char **pp, fx *out)
     if (*p == 'e' && (p[1] == '-' || (p[1] >= '0' && p[1] <= '9'))) {            /* e-5 style exponents: tiny numbers */
         int en = p[1] == '-'; p += 1 + en;
         int ev = 0;
-        while (*p >= '0' && *p <= '9') ev = ev * 10 + (*p++ - '0');
+        while (*p >= '0' && *p <= '9') { if (ev < 1000) ev = ev * 10 + (*p - '0'); p++; }
         for (; ev > 0 && ev < 8; ev--) r = en ? r / 10 : r * 10;
     }
     *out = (fx)(neg ? -r : r);
@@ -758,8 +758,11 @@ static int viewbox(const struct b_node *svg, fx vb[4])
 {
     const char *s = b_attr(svg, "viewbox");
     if (!s) return 0;
-    for (int i = 0; i < 4; i++) if (!pnum(&s, &vb[i])) return 0;
-    return vb[2] > 0 && vb[3] > 0;
+    fx t[4];                                                            /* vb keeps its default when the attribute is no good */
+    for (int i = 0; i < 4; i++) if (!pnum(&s, &t[i])) return 0;
+    if (t[2] <= 0 || t[3] <= 0) return 0;
+    for (int i = 0; i < 4; i++) vb[i] = t[i];
+    return 1;
 }
 
 /* width / height attributes in px (percentages and missing ones give 0) */

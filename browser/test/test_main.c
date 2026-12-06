@@ -21,12 +21,16 @@ void test_gif(void);
 void test_js(void);
 void test_bmfile(void);
 void test_histfile(void);
-const char *bt_fixdir;
+void test_fuzz(void);
+int bt_fuzz_run(unsigned long per_target, const char *only, unsigned long from, int one_t, unsigned long long one_seed, unsigned long one_i);
+int bt_fuzz_target(const char *name);
+const char *bt_fixdir, *bt_testdir;
 extern int bt_verbose;
 
 int main(int argc, char **argv)
 {
     if (argc > 2 && strcmp(argv[2], "-v")) bt_fixdir = argv[2];
+    if (argc > 1) bt_testdir = argv[1];
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "-v")) { bt_verbose = 1; setvbuf(stdout, 0, _IONBF, 0); }
     test_html();
     test_css();
@@ -41,6 +45,20 @@ int main(int argc, char **argv)
     test_js();
     test_bmfile();
     test_histfile();
+    {
+        unsigned long n = 0, from = 0, one_i = 0;
+        unsigned long long one_seed = 0;
+        const char *only = 0;
+        int one_t = -1, mode = 0;
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--fuzz")) { mode = 1; n = i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9' ? strtoul(argv[++i], 0, 10) : 20000; if (i + 1 < argc && argv[i + 1][0] != '-') only = argv[++i]; }
+            else if (!strcmp(argv[i], "--fuzz-from") && i + 1 < argc) from = strtoul(argv[++i], 0, 10);
+            else if (!strcmp(argv[i], "--fuzz-one") && i + 3 < argc) { mode = 2; one_t = bt_fuzz_target(argv[i + 1]); one_seed = strtoull(argv[i + 2], 0, 0); one_i = strtoul(argv[i + 3], 0, 10); i += 3; }
+        }
+        if (mode == 2) return bt_fuzz_run(0, 0, 0, one_t, one_seed, one_i);
+        if (mode == 1) { int rc = bt_fuzz_run(n, only, from, -1, 0, 0); printf("browser tests: %d checks, %d failures\n", bt_checks, bt_fails); return rc || bt_fails; }
+        test_fuzz();
+    }
     printf("browser tests: %d checks, %d failures\n", bt_checks, bt_fails);
     return bt_fails ? 1 : 0;
 }

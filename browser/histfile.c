@@ -67,3 +67,26 @@ int b_hf_parse(const char *buf, size_t len, struct b_hf_entry *out, int max)
     }
     return n;
 }
+
+int b_hf_zoom_parse(const char *buf, size_t zl, struct b_hf_zoom *out, int max, int zmin, int zmax)
+{
+    int nz = 0;
+    for (size_t i = 0; i < zl && nz < max;) {
+        size_t s0 = i;
+        while (i < zl && buf[i] != 10) i++;
+        size_t e1 = i++;
+        size_t tab = s0;
+        while (tab < e1 && buf[tab] != 9) tab++;
+        if (tab == e1 || tab - s0 < 1 || tab - s0 >= B_HF_ZHOST || e1 - tab > 6) continue;
+        int ok = 1, v = 0;
+        for (size_t k = s0; k < tab; k++) if ((unsigned char)buf[k] <= 32 || (unsigned char)buf[k] >= 127 || buf[k] == '/') ok = 0;
+        for (size_t k = tab + 1; k < e1; k++) { if (buf[k] < '0' || buf[k] > '9') { ok = 0; break; } v = v * 10 + (buf[k] - '0'); }
+        if (e1 - tab < 2) ok = 0;                                   /* no digits */
+        if (!ok || v < zmin || v > zmax || v == 100) continue;
+        memcpy(out[nz].host, buf + s0, tab - s0);
+        out[nz].host[tab - s0] = 0;
+        out[nz].z = (unsigned short)v;
+        nz++;
+    }
+    return nz;
+}
