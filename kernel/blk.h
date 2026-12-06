@@ -71,6 +71,10 @@ void diskfs_disk_changed(struct blkdev *b);  /* a floppy disk was swapped: remou
 int  diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);   /* /usb, /usb2, ...: 0 = mounted */
 void diskfs_media_unmount(struct blkdev *dev, int flush);
 struct blkdev *diskfs_boot_device(char *label, size_t lsz);   /* removable device of the boot volume, else NULL */
+int  diskfs_booted_from_cd(void);            /* NTOS started from a CD and no settings stick is /disk yet */
+int  diskfs_store_adopt(struct blkdev *dev); /* the mounted stick of dev becomes /disk (writes NTOSCFG.TXT); 0 = done, <0 = -NTOS_E* */
+int  diskfs_store_event(void);               /* NTOS_MEDIA_SETTINGS_* of the last stick that became the store (taken: returns it once), else 0 */
+int  media_store(const char *mount);         /* SYS_MEDIA_STORE */
 /* kernel/media.c: removable media table (SYS_MEDIA_LIST), mounts and the shell event */
 void ahci_sim_plug(int port, int plugged);   /* tests: pretend port `port` of the first AHCI controller lost (0) / got (1) its disk */
 void media_inserted(struct blkdev *b);       /* a removable blk was registered: mount it, tell the shell */
@@ -84,7 +88,7 @@ void diskfs_bootback_start(void);           /* disktest=bootback */
 void diskfs_home_test(int full);              /* disktest=home / homefull */
 void diskfs_floppytest_start(void);          /* disktest=floppy */
 void diskfs_floppy_start(void);              /* the disk-change poller, if there is a floppy drive */
-void persist_attach(void);                   /* a writable settings store (a USB stick with NTOSCFG.TXT) became /disk while booted from a CD: load /config from it, save to it from now on */
+int  persist_attach(void);                   /* a writable settings store (a USB stick with NTOSCFG.TXT) became /disk while booted from a CD: load /config from it, save to it from now on */
 void diskfs_cdstore_test(void);              /* disktest=cdstore */
 void persist_kick(void);                     /* the boot disk is back: queued /config saves go on */
 void diskfs_usbmedia_start(void);

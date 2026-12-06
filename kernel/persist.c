@@ -20,6 +20,7 @@
  * size (default 1 MiB on a floppy, 64 MiB elsewhere); a save that would pass the cap, or leave less than 128 KiB
  * free on the disk for /config, fails with "full" and the saved copy keeps its old state. */
 #include "vfs.h"
+#include "blk.h"
 
 /* ---- THE switch for what is NOT saved: names relative to /config, NULL terminated.
  * Empty: everything is saved, including claude.conf (the API key, in plain text: the user chose to keep it across
@@ -39,6 +40,8 @@ static struct mutex pmx = MUTEX_INIT;
 static int enabled;                     /* /disk is mounted read-write */
 static int last_err;                    /* the last /config mirror attempt failed */
 static int op_failed;                   /* the last mirror attempt (any root) failed: the worker re-queues it if the disk went away */
+static volatile int ram_track;           /* boot is over: a write under /config now is a change made in RAM (no store yet) */
+static volatile int ram_changed, cfg_restoring;
 static int async;                       /* write-behind thread in use (default; "persist-sync" turns it off) */
 
 /* /home saving */
@@ -347,7 +350,7 @@ static void apply_conf(void)
 }
 
 /* ---- write-behind queue ---- */
-enum { Q_FILE, Q_MKDIR, Q_REMOVED, Q_RENAMED, Q_TREE, Q_CONF };
+enum { Q_FILE, Q_MKDIR, Q_REMOVED, Q_RENAMED, Q_TREE, Q_CONF, Q_CTREE };
 #define QMAX 128                        /* /home operations only: /config ones never wait for room */
 struct qop { struct qop *next; int kind, home; char a[PBUF], b[PBUF]; };
 static struct waitq qwq = WAITQ_INIT;   /* guards the queue; the worker and flushers sleep here (everyone is woken, everyone re-checks) */
@@ -364,6 +367,13 @@ static void run_op(struct qop *o)
     else if (o->kind == Q_REMOVED) do_removed(o->a);
     else if (o->kind == Q_RENAMED) do_renamed(o->a, o->b);
     else if (o->kind == Q_CONF) apply_conf();
+    else if (o->kind == Q_CTREE) {                       /* a settings stick took over: what only exists in RAM (and the backup) goes to it too */
+        if (enabled && !diskfs_boot_away()) {
+            mutex_lock(&pmx);
+            result(R_CFG, mirror_dir("/config", "", R_CFG, 0, 1), "tree", "/config");
+            mutex_unlock(&pmx);
+        }
+    }
     else if (o->kind == Q_TREE) {
         tree_queued = 0;
         if (home_on && enabled && !diskfs_boot_away()) {
@@ -488,10 +498,21 @@ static int hook_ok(const char *abs, int *ri, const char **rel)
     return 1;
 }
 
+/* a change under /config while there is no store (read-only CD boot): persist_attach keeps those files */
+static void note_ram(const char *abs)
+{
+    int ri = 0;
+    const char *rel;
+    if (enabled || !ram_track || cfg_restoring) return;
+    rel = rel_of(abs, &ri);
+    if (rel && ri == R_CFG && strncmp(rel, "ram-backup", 10)) ram_changed = 1;
+}
+
 void persist_file_closed(const char *abs)
 {
     int ri = 0;
     const char *rel = rel_of(abs, &ri);
+    note_ram(abs);
     if (!rel) return;
     int conf = ri == R_CFG && enabled && async && ci_eq(rel, "storage.conf");
     if (hook_ok(abs, &ri, &rel)) {
@@ -504,6 +525,7 @@ void persist_mkdir(const char *abs)
 {
     int ri = 0;
     const char *rel;
+    note_ram(abs);
     if (!hook_ok(abs, &ri, &rel)) return;
     if (async) enqueue(Q_MKDIR, abs, 0, ri == R_HOME); else do_mkdir(abs);
 }
@@ -512,6 +534,7 @@ void persist_removed(const char *abs)
 {
     int ri = 0;
     const char *rel;
+    note_ram(abs);
     if (!hook_ok(abs, &ri, &rel)) return;
     if (ri == R_HOME) note_deleted(abs);
     if (async) enqueue(Q_REMOVED, abs, 0, ri == R_HOME); else do_removed(abs);
@@ -520,6 +543,7 @@ void persist_removed(const char *abs)
 void persist_renamed(const char *from, const char *to)
 {
     int a = 0, b = 0;
+    note_ram(from); note_ram(to);
     const char *ra = rel_of(from, &a), *rb = rel_of(to, &b);
     int use = ra ? a : rb ? b : -1;
     if (use < 0 || !active(use)) return;
@@ -638,7 +662,7 @@ void persist_restore(void)
     struct ntos_persist_status ps;
     diskfs_persist_status(&ps);
     vfs_mkdir(0, "/config");
-    if (ps.state == NTOS_PERSIST_NONE) { kprintf("NTOS: persist: no boot volume, /config is RAM only\n"); return; }
+    if (ps.state == NTOS_PERSIST_NONE) { kprintf("NTOS: persist: no boot volume, /config is RAM only\n"); ram_track = 1; return; }
     restore_dir(roots[R_CFG].disk, "/config", "", 0);
     enabled = ps.state == NTOS_PERSIST_OK;                 /* only now: the copies above must not be written back */
     if (enabled && !worker_thr && !cmdline_has("persist-sync")) {      /* write-behind everywhere (the worker may already run: persist_attach) (persist-sync on the command line: synchronous saves) */
@@ -655,23 +679,55 @@ void persist_restore(void)
         apply_conf();
         /* apply_conf started the restore with a tree mirror after it; at boot that is only needed for files created meanwhile */
     }
+    ram_track = 1;
 }
 
-/* Booted from a CD, /config was only restored: the first USB stick with NTOSCFG.TXT became /disk (diskfs_media_mount). Load its /config and save to it from now on. */
-void persist_attach(void)
+/* the RAM /config tree copied below /config/ram-backup (the backup itself and its own changes are not counted) */
+static void backup_dir(const char *src, const char *dst, int depth)
+{
+    struct file *f;
+    if (depth > 4 || vfs_open(0, src, NTOS_O_READ | NTOS_O_DIR, &f)) return;
+    struct ntos_dirent *ents = kmalloc(32 * sizeof *ents);
+    int n = ents ? file_readdir(f, ents, 32) : 0;
+    file_unref(f);
+    vfs_mkdir(0, dst);
+    for (int i = 0; i < n; i++) {
+        char s[PBUF], d[PBUF];
+        if (!depth && !strcmp(ents[i].name, "ram-backup")) continue;
+        ksnprintf(s, sizeof s, "%s/%s", src, ents[i].name);
+        ksnprintf(d, sizeof d, "%s/%s", dst, ents[i].name);
+        struct ntos_stat st;
+        if (vfs_stat(0, s, &st)) continue;
+        if (st.mode & NTOS_S_DIR) backup_dir(s, d, depth + 1);
+        else if (st.size <= roots[R_CFG].maxfile) copy_stream(s, d);
+    }
+    kfree(ents);
+}
+
+/* Booted from a CD, /config was only restored: a USB stick became /disk (diskfs_media_mount: NTOSCFG.TXT, or SYS_MEDIA_STORE). Load its /config and save to it
+ * from now on. Files changed in RAM meanwhile are first copied to /config/ram-backup (they are saved to the stick too). Returns NTOS_MEDIA_SETTINGS_LOADED / _KEPT, 0 = no store. */
+int persist_attach(void)
 {
     struct ntos_persist_status ps;
-    if (enabled) return;
+    if (enabled) return 0;
     diskfs_persist_status(&ps);
-    if (ps.state != NTOS_PERSIST_OK) return;
-    restore_dir(roots[R_CFG].disk, "/config", "", 0);       /* the stick's settings win over what was changed meanwhile; enabled is still 0: no write-back */
+    if (ps.state != NTOS_PERSIST_OK) return 0;
+    int kept = ram_changed;
+    cfg_restoring = 1;
+    if (kept) backup_dir("/config", "/config/ram-backup", 0);
+    restore_dir(roots[R_CFG].disk, "/config", "", 0);       /* the stick's settings win; enabled is still 0: no write-back */
+    cfg_restoring = 0;
+    ram_changed = 0;
     enabled = 1;
     if (!cmdline_has("persist-sync") && !worker_thr) {
         worker_thr = thread_create("persist", worker, 0);
         async = worker_thr != 0;
     }
     kprintf("NTOS: persist: /config is saved to the boot medium (%s), the settings store\n", ps.dev_name);
+    if (kept) kprintf("NTOS: persist: settings from the stick loaded; changes made before it was plugged in were kept in /config/ram-backup\n");
+    if (kept && async) enqueue(Q_CTREE, "", 0, 0);              /* the backup and files only RAM had go to the stick */
     apply_conf();
+    return kept ? NTOS_MEDIA_SETTINGS_KEPT : NTOS_MEDIA_SETTINGS_LOADED;
 }
 
 void persist_status(struct ntos_persist_status *out)
