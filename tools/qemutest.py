@@ -1298,7 +1298,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdchange,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1599,6 +1599,42 @@ def main():
                 ok = re.search(seq, text, re.S) is not None and ins >= 3 and rem >= 3 and "PANIC" not in text
                 report(f"cdchange {what}", ok, f"empty {what} CD drive: disc A inserted, ejected, B inserted, swapped for A, ejected: mounted at /cdrom each time ({ins}), unmounted ({rem})" if ok
                        else f"sequence not seen (inserted={ins} removed={rem})", text, err)
+        if want("cdeject"):                      # Eject from NTOS: the shell's `eject /cdrom` unmounts the disc and opens the tray; closing it mounts it again
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            disc = Path(tmp) / "discE.iso"
+            disc.write_bytes(mkiso.make({"id.txt": b"DISC-E\n"}, joliet=True, rock=False))
+            ejimg = Path(tmp) / "ntos-cdeject.img"
+            with_cmdline(IMG, "console=1", ejimg)
+            logp = Path(tmp) / "cdeject.log"
+
+            def waitfor(rx, n=30):
+                t_end = time.time() + n
+                while time.time() < t_end:
+                    if re.search(rx, logp.read_text(encoding="utf-8", errors="replace"), re.S):
+                        return True
+                    time.sleep(0.2)
+                return False
+
+            stayed_out = []
+
+            def drive(m):
+                if not waitfor(r"NTOS: media: cd0 inserted, mounted at /cdrom"):
+                    return
+                m.type("eject /cdrom\n")
+                if waitfor(r"NTOS: media: cd0 ejected, unmounted"):
+                    time.sleep(5)                                           # the poller looks every second: an open tray means no disc
+                    t = logp.read_text(encoding="utf-8", errors="replace")
+                    stayed_out.append(t.count("cd0 inserted, mounted at /cdrom") == 1)
+                    m.qmp("blockdev-close-tray", {"id": "cde"})            # push the tray back in: the same disc is seen again
+
+            seq = r"cd0 inserted, mounted at /cdrom.*cd0 ejected, unmounted.*eject /cdrom: done.*cd0 inserted, mounted at /cdrom"
+            text, err = boot("bios-hdd", ejimg, 2, a.timeout or 120, tmp, lambda t: re.search(seq, t, re.S) is not None or "PANIC" in t, a.verbose, "cdeject",
+                             script=(r"ntos:/> ", drive),
+                             extra=["-drive", f"if=none,id=cdrv,media=cdrom,readonly=on,format=raw,file={disc}", "-device", "ide-cd,drive=cdrv,bus=ide.1,id=cde"])
+            ok = re.search(seq, text, re.S) is not None and stayed_out == [True] and "PANIC" not in text
+            report("cdeject ide", ok, "shell `eject /cdrom`: unmounted, tray opened (no disc for 5 s); tray closed: mounted again" if ok
+                   else f"sequence not seen (mounted / ejected / eject done / mounted again; tray stayed open: {stayed_out})", text, err)
         if want("ahcihot"):                      # AHCI hot plug: a second SATA disk "unplugged"/"plugged in" through the driver's port-change path
             hot = Path(tmp) / "ntos-ahcihot.img"
             with_cmdline(IMG, "disktest=ahcihot", hot)

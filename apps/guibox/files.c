@@ -80,7 +80,7 @@ static int ejectable(struct app *a, int i)
 {
     struct fl *f = FL(a);
     if (!a->env->media_eject || !f->pc || i < 0 || i >= f->ndrv || !(f->drv[i].flags & FS_DRV_DISK)) return 0;
-    if (!strncmp(f->drv[i].path, "/usb", 4)) return 1;
+    if (!strncmp(f->drv[i].path, "/usb", 4) || !strncmp(f->drv[i].path, "/cdrom", 6)) return 1;   /* a CD: Eject opens the tray */
     if (strcmp(f->drv[i].path, "/disk") || !a->env->media_flags) return 0;
     int fl = a->env->media_flags(a->env->ctx, "/disk");
     return fl >= 0 && (fl & NTOS_MEDIA_BOOT) && !(fl & NTOS_MEDIA_BUSY);
@@ -109,11 +109,12 @@ static void eject(struct app *a, int i)
     if (!ejectable(a, i)) return;
     char name[16], msg[96];
     app_copy(name, sizeof name, f->drv[i].path);
-    int boot = !strcmp(name, "/disk");
+    int boot = !strcmp(name, "/disk"), cd = !strncmp(name, "/cdrom", 6);
     int r = a->env->media_eject(a->env->ctx, name);
     if (r == -NTOS_EBUSY) {
         app_copy(msg, sizeof msg, boot ? "The NTOS disk is busy: close the files you opened on it, or wait for it to finish ejecting."
-                                       : "A file on this disk is still open. Close it, then eject again.");
+                                       : cd ? "A file on this disc is still open. Close it, then eject again."
+                                            : "A file on this disk is still open. Close it, then eject again.");
         app_msgbox(a, 0, "Eject", msg, "OK", 0, 0);
     } else if (r < 0) {
         app_copy(msg, sizeof msg, "Could not eject ");

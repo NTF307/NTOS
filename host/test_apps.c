@@ -1579,6 +1579,23 @@ static void test_files_eject(void)
     hostwm_press(&H, KEY_ESC, 0); hostwm_settle(&H);
     H.boot_removable = H.boot_busy = 0;
     hostfs_remove_disk("/disk");
+    /* a CD at /cdrom: Eject is offered (the drive opens its tray); a file open on it gives the "disc" message */
+    H.fs.mkdir(H.fs.ctx, "/cdrom");
+    CHECK(hostfs_add_disk("cd0", "/cdrom", 600u << 20) == 0);
+    hostwm_press(&H, 0x3E, 0); hostwm_settle(&H);
+    files_info(a, dir, sizeof dir, &cnt, &sel, &ro);
+    int dcd = cnt - 1;
+    H.eject_rc = -NTOS_EBUSY;
+    hostwm_app_click(&H, a, 200, y0 + dcd * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    CHECK(a->nov == 1 && a->ov[0].kind == OV_MENU);
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(!strcmp(H.ejected, "/cdrom") && a->nov == 1 && a->ov[0].kind != OV_MENU);
+    hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    H.eject_rc = 0; H.ejected[0] = 0;
+    hostwm_app_click(&H, a, 200, y0 + dcd * 52 + 26, NTOS_BTN_RIGHT); hostwm_settle(&H);
+    hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_ENTER, 0); hostwm_settle(&H);
+    CHECK(!strcmp(H.ejected, "/cdrom") && a->nov == 0);                                   /* no message: the tray opens */
+    hostfs_remove_disk("/cdrom");
 }
 
 /* the calendar: click the clock; the month with today marked, < > and the keyboard change months, Esc / the clock again close it */

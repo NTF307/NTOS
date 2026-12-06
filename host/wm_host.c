@@ -273,7 +273,7 @@ static int env_media_eject(void *ctx, const char *mount)
     snprintf(h->ejected, sizeof h->ejected, "%s", mount);
     if (h->eject_rc) return h->eject_rc;
     if (!strcmp(mount, "/disk") && h->boot_removable) { h->boot_busy = 1; return 0; }   /* async: BUSY, the toast follows */
-    if (strcmp(mount, "/usb")) return -NTOS_ENOENT;
+    if (strcmp(mount, "/usb") && strncmp(mount, "/cdrom", 6)) return -NTOS_ENOENT;
     hostfs_remove_disk(mount);                       /* as the kernel unmounts it */
     return 0;
 }

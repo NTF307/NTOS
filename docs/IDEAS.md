@@ -135,7 +135,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   **done** CD media change on IDE, AHCI and USB CD drives (a disc put in mounts at /cdrom and the desktop says
   "CD is ready"; taken out or swapped: unmounted), AHCI error recovery (engine restart, COMRESET) (ntos-51).
   **idea** booting from a CD; audio/blank discs in the media table; GET EVENT STATUS for the tray button; tray lock
-  while files on /cdrom are open; Eject for a CD in Files (opens the tray). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
+  while files on /cdrom are open. **done** Eject for a CD in Files and the shell `eject MOUNT` command
+  (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
   tested with a simulated unplug only: QEMU cannot hot-plug AHCI, the interrupt path is untested on real hardware).
   **no** hot-plug for ATAPI drives and port multipliers. **done** "Saving N" counts save operations exactly (a /home
   mirror counts as 1). **idea** count files in "Saving N" (per-tree file count for the /home op).
