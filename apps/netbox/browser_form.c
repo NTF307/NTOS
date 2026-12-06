@@ -419,7 +419,7 @@ static struct ntos_rect popup_rect(struct app *a, int *nrows)
 {
     struct br *b = B(a);
     struct bf *f = BF(a);
-    struct ntos_rect pr = r_page(a, b), none = { 0, 0, 0, 0 };
+    struct ntos_rect pr = r_vpage(a, b), none = { 0, 0, 0, 0 };
     int i = cb_index(f, f->popup);
     const struct b_node *o[MAXOPT];
     if (i < 0) return none;
@@ -632,7 +632,7 @@ static int hit(struct app *a, const struct ntos_event *e)
 {
     struct br *b = B(a);
     struct bf *f = BF(a);
-    struct ntos_rect pr = r_page(a, b);
+    struct ntos_rect pr = r_vpage(a, b);
     int px = e->x - pr.x, py = e->y - pr.y + b->scroll;
     if (e->x >= pr.x + pr.w - SB_W || e->y < pr.y || e->y >= pr.y + pr.h) return -1;
     for (int i = f->ncb - 1; i >= 0; i--) {
@@ -646,7 +646,7 @@ static void set_view_of(struct app *a, struct field *fl, int i)
 {
     struct br *b = B(a);
     const struct b_ctlbox *c = &BF(a)->cb[i];
-    struct ntos_rect pr = r_page(a, b), r = ntos_rect_make(pr.x + c->cx, pr.y - b->scroll + c->cy, c->cw, c->ch);
+    struct ntos_rect pr = r_vpage(a, b), r = ntos_rect_make(pr.x + c->cx, pr.y - b->scroll + c->cy, c->cw, c->ch);
     te_set_view(&fl->te, &r);
 }
 

@@ -12,6 +12,8 @@
 #define TB_H 44
 #define BTN_H 32
 #define FIND_H 38
+#define TAB_H 28                                 /* tab strip under the toolbar (only with two tabs or more) */
+#define BR_MAX_TABS 8
 #define STATUS_H 24
 #define SB_W 14
 #define MAX_HIST 48
@@ -30,6 +32,9 @@ struct br {
     int focus, te_ok;
     struct hist hist[MAX_HIST];
     int nhist, hpos;
+    void *tabs; int ntabs, tab;                     /* tabs (browser_tab.c): the strip, and the slots of the tabs not on screen */
+    int zoom;                                       /* page zoom in percent; 0 = 100 */
+    uint32_t *zbuf; size_t zcap;                    /* offscreen page while zoomed (pixels) */
     struct b_page *pg;
     struct b_layout *lay;
     char url[URL_MAX];                      /* URL of the page on screen (final, no fragment) */
@@ -83,8 +88,22 @@ extern void br_log(const char *m);
 
 static inline struct ntos_rect r_page(const struct app *a, const struct br *b)
 {
-    int y0 = TB_H + (b->find_open ? FIND_H : 0);
+    int y0 = TB_H + (b->ntabs > 1 ? TAB_H : 0) + (b->find_open ? FIND_H : 0);
     return ntos_rect_make(0, y0, a->content.w, a->content.h - y0 - STATUS_H);
+}
+/* Zoom: the page is laid out and painted in page px (a virtual page rect of size screen*100/zoom, same origin) and scaled to the screen. */
+#define ZOOM_MIN 50
+#define ZOOM_MAX 300
+#define ZOOM_MAX_PX (4200000)                                                   /* offscreen page budget: 16 MB */
+static inline int zoom_of(const struct br *b) { return b->zoom ? b->zoom : 100; }
+static inline struct ntos_rect r_vpage(const struct app *a, const struct br *b)
+{
+    struct ntos_rect p = r_page(a, b);
+    int z = zoom_of(b);
+    if (z == 100) return p;
+    p.w = SB_W + (p.w - SB_W > 1 ? p.w - SB_W : 1) * 100 / z;
+    p.h = p.h * 100 / z;
+    return p;
 }
 static inline int max_scroll(const struct br *b) { int m = b->content_h - b->view_h; return m > 0 ? m : 0; }
 static inline void set_scroll(struct br *b, int s)
@@ -92,6 +111,18 @@ static inline void set_scroll(struct br *b, int s)
     int m = max_scroll(b);
     b->scroll = s < 0 ? 0 : s > m ? m : s;
 }
+
+/* tabs (browser_tab.c) */
+void tab_new(struct app *a, const char *url);
+void tab_switch(struct app *a, int i);
+void tab_close(struct app *a, int i);
+void tab_free(struct app *a);
+void tab_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
+int tab_mouse(struct app *a, const struct ntos_event *e);
+int tab_key(struct app *a, const struct ntos_event *e);
+void drop_page(struct app *a);
+void set_addr_text(struct app *a, const char *s);
+void update_geometry(struct app *a);
 
 /* navigation (browser.c) */
 void br_navigate(struct app *a, const char *url, const struct b_req *post, int push, int restore, int redact);

@@ -867,6 +867,14 @@ class MockWeb:
                             b"<div style=\"overflow:hidden\"><div class=f></div><div class=c></div><div style=\"clear:both;height:20px;background:rgb(0,160,0)\"></div></div>"
                             b"<div id=m></div></body></html>")
                     return
+                if h.path in ("/tabs1.html", "/tabs2.html"):    # one red page, one blue page (tabs)
+                    col = b"255,0,0" if h.path == "/tabs1.html" else b"0,0,255"
+                    h.reply(b"<html><head><title>" + h.path[1:5].encode() + h.path[5:6].encode() + b"</title></head><body style=\"margin:0\"><div style=\"width:120px;height:60px;background:rgb(" + col + b")\"></div></body></html>")
+                    return
+                if h.path == "/zoom.html":                      # a 100x30 red box and a 60x20 blue box: zoom scales both
+                    h.reply(b"<html><body style=\"margin:0\"><div style=\"width:100px;height:30px;background:rgb(255,0,0)\"></div>"
+                            b"<div style=\"width:60px;height:20px;background:rgb(0,0,255);overflow:hidden;white-space:nowrap\"><a href=\"/zoomed.html\" style=\"color:rgb(0,0,255)\">WWWWWWWWWWWW</a></div></body></html>")
+                    return
                 if h.path == "/svgimg.html":                    # SVG files as <img> and CSS background, SVG gradient fills
                     h.reply(b"<html><head><style>body{margin:0}.b{width:200px;height:30px;background:url(/bg.svg) no-repeat}</style><link rel=stylesheet href=\"/css/bgx.css\"></head><body>"
                             b"<img src=\"/ic.svg\" width=160 height=80 style=\"display:block\">"
@@ -1392,7 +1400,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browsertabpost,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3432,6 +3440,243 @@ def main():
                 ok = state["done"] and "NTOS: js" not in text and "NTOS: browser scripts off" in text and find_color(read_ppm(shot), (255, 0, 0), min_run=40) is not None                     and find_color(read_ppm(shot), (0, 255, 0), min_run=40) is None
                 report("browser without the JavaScript add-on: scripts are ignored, nothing starts", ok,
                        "page with scripts loaded, no script process, box still red" if ok else "unexpected: %r" % [l for l in text.splitlines() if "js" in l][:4], text, err)
+            finally:
+                mock.close()
+
+        if want("browsertls"):                          # a self-signed HTTPS site: the "connection not private" page, nothing sent to the site
+            import socket, ssl, threading
+            crt, key = Path(tmp) / "bad.crt", Path(tmp) / "bad.key"
+            openssl = shutil.which("openssl") or "C:/Program Files/Git/usr/bin/openssl.exe"
+            gen = subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(crt), "-days", "2", "-subj", "/CN=10.0.2.2"],
+                                 capture_output=True)
+            if gen.returncode != 0:
+                report("browser tls error page", False, "openssl could not make a test certificate: %s" % gen.stderr.decode(errors="replace")[-200:], "", "")
+            else:
+                sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                sctx.load_cert_chain(str(crt), str(key))
+                srv = socket.socket()
+                srv.bind(("0.0.0.0", 0))
+                srv.listen(5)
+                srv.settimeout(0.5)
+                tls_state = {"hello": 0, "request": 0, "stop": False}
+
+                def serve():
+                    while not tls_state["stop"]:
+                        try:
+                            c, _ = srv.accept()
+                        except OSError:
+                            continue
+                        tls_state["hello"] += 1
+                        try:
+                            c.settimeout(3)
+                            t = sctx.wrap_socket(c, server_side=True)
+                            if t.recv(1):
+                                tls_state["request"] += 1
+                            t.close()
+                        except Exception:
+                            pass
+                        c.close()
+                th = threading.Thread(target=serve, daemon=True)
+                th.start()
+                try:
+                    bimg = Path(tmp) / "ntos-browsertls.img"
+                    with_cmdline(IMG, f"browsertest=https://10.0.2.2:{srv.getsockname()[1]}/", bimg)
+                    for kind in ("bios-floppy", "uefi"):
+                        shot = ROOT / "build" / "qemu" / f"browsertls-{kind}.ppm"
+                        state = {"done": False}
+                        logp = Path(tmp) / f"browsertls-{kind}.log"
+
+                        def drive(m, shot=shot, state=state):
+                            end = time.time() + 45
+                            while time.time() < end and "NTOS: browser error" not in logp.read_text(errors="replace"):
+                                time.sleep(0.25)
+                            time.sleep(1.5)
+                            m.screendump(shot)
+                            state["done"] = True
+                        text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                         lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browsertls-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                        ok, info = False, "the test script did not finish"
+                        if state["done"]:
+                            if "NTOS: browser error TLS: " not in text: ok, info = False, "the failed handshake should give a TLS error: %r" % [l for l in text.splitlines() if "browser error" in l]
+                            elif tls_state["hello"] == 0: ok, info = False, "the site never saw the connection"
+                            elif tls_state["request"]: ok, info = False, "the browser sent a request over the untrusted connection"
+                            else: ok, info = True, "an untrusted certificate stops the load (TLS error reported, no request sent to the site)"
+                        if ok and ("FAIL" in text or "PANIC" in text):
+                            ok, info = False, "error line in serial output"
+                        report(f"browser tls error page {kind} smp=2", ok, info, text, err)
+                finally:
+                    tls_state["stop"] = True
+                    srv.close()
+
+        if want("browsertabs"):                         # Ctrl+T, typing a second page, Ctrl+Tab back (the first reloads), Ctrl+W
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsertabs.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/tabs1.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    names = ("t1", "t2", "t1b", "t2b")
+                    shots = {k: ROOT / "build" / "qemu" / f"browsertabs-{k}-{kind}.ppm" for k in names}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browsertabs-{kind}.log"
+
+                    def drive(m, shots=shots, state=state, mock=mock):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.screendump(shots["t1"])
+                        m.cmd("sendkey ctrl-t", 1.0)
+                        m.type(f"http://10.0.2.2:{mock.port}/tabs2.html")
+                        m.cmd("sendkey ret", 3.0)
+                        m.screendump(shots["t2"])
+                        m.cmd("sendkey ctrl-tab", 3.0)
+                        m.screendump(shots["t1b"])
+                        m.cmd("sendkey ctrl-w", 3.0)
+                        m.screendump(shots["t2b"])
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browsertabs-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        R = lambda k: find_color(read_ppm(shots[k]), (255, 0, 0), min_run=100)
+                        B = lambda k: find_color(read_ppm(shots[k]), (0, 0, 255), min_run=100)
+                        if not R("t1") or B("t1"): ok, info = False, "the first tab should show only the red page: red %r blue %r" % (R("t1"), B("t1"))
+                        elif not B("t2") or R("t2"): ok, info = False, "Ctrl+T and the typed address should show only the blue page: red %r blue %r" % (R("t2"), B("t2"))
+                        elif not R("t1b") or B("t1b"): ok, info = False, "Ctrl+Tab should bring back the red page: red %r blue %r" % (R("t1b"), B("t1b"))
+                        elif not B("t2b") or R("t2b"): ok, info = False, "Ctrl+W should close the red tab and leave the blue one: red %r blue %r" % (R("t2b"), B("t2b"))
+                        elif mock.hits.count("/tabs1.html") < 2 and kind == "bios-floppy": ok, info = False, "the first tab should be loaded again when switched back to: %r" % mock.hits
+                        elif "NTOS: browser tab new" not in text or "NTOS: browser tab switch" not in text or "NTOS: browser tab closed" not in text: ok, info = False, "tab log markers missing"
+                        else: ok, info = True, "Ctrl+T opened a tab and loaded a second page, Ctrl+Tab went back to the first (reloaded), Ctrl+W closed it"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser tabs {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browsertabpost"):                      # a form POST result in a tab: leaving the tab and coming back must not send the POST again
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browsertabpost.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/login.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"browsertabpost-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browsertabpost-{kind}.log"
+                    posts0 = len(mock.posts)
+
+                    def ready(n, secs=45):
+                        end = time.time() + secs
+                        while time.time() < end:
+                            if len(re.findall("^NTOS: browser page ready", logp.read_text(errors="replace"), re.M)) >= n:
+                                time.sleep(0.8)
+                                return
+                            time.sleep(0.25)
+
+                    def drive(m, shot=shot, state=state):
+                        ready(1)
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("alice")
+                        m.cmd("sendkey tab", 0.3)
+                        m.type("s3cret7")
+                        m.cmd("sendkey ret", 0.5)                         # POST /login
+                        ready(2)
+                        m.cmd("sendkey ctrl-t", 0.8)
+                        m.type(f"http://10.0.2.2:{mock.port}/tabs2.html")
+                        m.cmd("sendkey ret", 0.5)
+                        ready(3)
+                        m.cmd("sendkey ctrl-tab", 0.5)                    # back to the POST result: loaded again with GET
+                        ready(4)
+                        m.screendump(shot)
+                        m.cmd("sendkey ctrl-tab", 0.5)
+                        ready(5)
+                        m.cmd("sendkey ctrl-tab", 0.5)
+                        ready(6)
+                        time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browsertabpost-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        sent = [p for p in mock.posts[posts0:] if p[0] == "/login"]
+                        if len(sent) != 1: ok, info = False, "the server should see exactly one POST /login, saw %d" % len(sent)
+                        elif "NTOS: browser tab switch" not in text: ok, info = False, "no tab switch happened"
+                        else: ok, info = True, "one POST /login in total: switching tabs away and back (three loads) loaded the result with GET"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser tab POST not resent {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserzoom"):                         # Ctrl+plus / Ctrl+minus / Ctrl+0 scale the page
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserzoom.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/zoom.html", bimg)
+                for kind in ("bios-floppy", "uefi"):
+                    names = ("z100", "zin", "zout", "zreset", "zhover")
+                    shots = {k: ROOT / "build" / "qemu" / f"browserzoom-{k}-{kind}.ppm" for k in names}
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserzoom-{kind}.log"
+
+                    def drive(m, shots=shots, state=state):
+                        end = time.time() + 45
+                        while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
+                            time.sleep(0.25)
+                        time.sleep(1.0)
+                        m.screendump(shots["z100"])
+                        for _ in range(4): m.cmd("sendkey ctrl-equal", 0.5)           # 110 125 150 175
+                        time.sleep(1.5)
+                        m.screendump(shots["zin"])
+                        m.cmd("sendkey ctrl-0", 1.0)
+                        for _ in range(4): m.cmd("sendkey ctrl-minus", 0.5)           # 90 80 67 50
+                        time.sleep(1.5)
+                        m.screendump(shots["zout"])
+                        m.cmd("sendkey ctrl-0", 1.0)
+                        time.sleep(1.5)
+                        m.screendump(shots["zreset"])
+                        for _ in range(4): m.cmd("sendkey ctrl-equal", 0.5)
+                        time.sleep(1.5)
+                        m.screendump(shots["zhover"])
+                        blue = find_color(read_ppm(shots["zhover"]), (0, 0, 255), min_run=40)
+                        if blue:
+                            m.move_abs(blue[0] + 70, blue[1] + 5)                 # inside the zoomed link (105 px wide), outside the unzoomed one
+                            time.sleep(0.5)
+                            m.click()
+                            time.sleep(1.0)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserzoom-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        def width(path, rgb):
+                            img = read_ppm(path)
+                            w, h, px = img
+                            best = 0
+                            for y in range(h - 60):
+                                run = 0
+                                for x in range(w):
+                                    o = (y * w + x) * 3
+                                    if abs(px[o] - rgb[0]) <= 24 and abs(px[o + 1] - rgb[1]) <= 24 and abs(px[o + 2] - rgb[2]) <= 24:
+                                        run += 1
+                                        best = max(best, run)
+                                    else:
+                                        run = 0
+                            return best
+                        w0, w1, w2, w3 = (width(shots[k], (255, 0, 0)) for k in names[:4])
+                        if w0 < 98 or w0 > 102: ok, info = False, "unzoomed red box should be 100 px wide, got %d" % w0
+                        elif abs(w1 - 175) > 4: ok, info = False, "after four Ctrl+plus (175%%) the box should be ~175 px, got %d" % w1
+                        elif abs(w2 - 50) > 3: ok, info = False, "after four Ctrl+minus (50%%) the box should be ~50 px, got %d" % w2
+                        elif abs(w3 - 100) > 2: ok, info = False, "Ctrl+0 should return to 100 px, got %d" % w3
+                        elif "/zoomed.html" not in mock.hits: ok, info = False, "a click on the zoomed link (right of its unzoomed edge) did not follow it: %r" % mock.hits
+                        elif "NTOS: browser zoom in" not in text or "NTOS: browser zoom out" not in text: ok, info = False, "zoom log markers missing"
+                        else: ok, info = True, "red box 100 px, 175 px after 4x Ctrl+plus (a click on the scaled link hit it), 50 px after 4x Ctrl+minus, 100 px after Ctrl+0"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser zoom {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

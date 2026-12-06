@@ -22,8 +22,9 @@ static struct ntos_rect r_addr(const struct app *a)
     int x = PAD + 234;
     return ntos_rect_make(x, 6, a->content.w - x - 2 * PAD - 96, BTN_H);          /* leaves room for the Bookmarks button */
 }
-static struct ntos_rect r_find_field(void) { return ntos_rect_make(PAD, TB_H + 5, 240, 28); }
-static struct ntos_rect r_find_btn(int i) { return ntos_rect_make(PAD + 248 + i * 74, TB_H + 5, 68, 28); }
+static int find_y(const struct br *b) { return TB_H + (b->ntabs > 1 ? TAB_H : 0) + 5; }
+static struct ntos_rect r_find_field(const struct br *b) { return ntos_rect_make(PAD, find_y(b), 240, 28); }
+static struct ntos_rect r_find_btn(const struct br *b, int i) { return ntos_rect_make(PAD + 248 + i * 74, find_y(b), 68, 28); }
 static struct ntos_rect r_track(const struct ntos_rect *p) { return ntos_rect_make(p->x + p->w - SB_W, p->y, SB_W, p->h); }
 
 static void thumb(const struct br *b, const struct ntos_rect *tr, int *ty, int *th_h)
@@ -37,10 +38,51 @@ static void thumb(const struct br *b, const struct ntos_rect *tr, int *ty, int *
 }
 
 
-static void update_geometry(struct app *a)
+static const uint16_t zoom_levels[] = { 50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300 };
+static int zoom_step(int z, int dir)
+{
+    int n = (int)(sizeof zoom_levels / sizeof zoom_levels[0]);
+    if (dir > 0) { for (int i = 0; i < n; i++) if (zoom_levels[i] > z) return zoom_levels[i]; return zoom_levels[n - 1]; }
+    for (int i = n - 1; i >= 0; i--) if (zoom_levels[i] < z) return zoom_levels[i];
+    return zoom_levels[0];
+}
+static int zbuf_grow(struct app *a, size_t px)
 {
     struct br *b = B(a);
+    uint32_t *n = app_alloc(a, px * 4);
+    if (!n) return 0;
+    if (b->zbuf) app_free(a, b->zbuf);
+    b->zbuf = n; b->zcap = px;
+    return 1;
+}
+
+/* Zoom to `z` percent (clamped; 0 = back to 100). The page is laid out again for the new width. */
+static void set_zoom(struct app *a, int z)
+{
+    struct br *b = B(a);
+    if (z <= 0) z = 100;
+    if (z < ZOOM_MIN) z = ZOOM_MIN;
+    if (z > ZOOM_MAX) z = ZOOM_MAX;
     struct ntos_rect p = r_page(a, b);
+    if (z < 100 && (size_t)(p.w * 100 / z) * (size_t)(p.h * 100 / z) > ZOOM_MAX_PX) return;     /* would not fit the offscreen budget */
+    int old = zoom_of(b);
+    b->zoom = z == 100 ? 0 : z;
+    if (z != old) {
+        int top = b->scroll;
+        b->scroll = top * old / z;
+        update_geometry(a);
+        char m[48];
+        snprintf(m, sizeof m, "Zoom %d%%", z);
+        br_say(a, m);
+        log_msg(z > 100 ? "NTOS: browser zoom in" : "NTOS: browser zoom out");
+    }
+    app_invalidate(a);
+}
+
+void update_geometry(struct app *a)
+{
+    struct br *b = B(a);
+    struct ntos_rect p = r_vpage(a, b);
     b->view_w = p.w - SB_W > 0 ? p.w - SB_W : 1;
     b->view_h = p.h > 0 ? p.h : 1;
     b->content_h = b->lay ? b->lay->height : 0;
@@ -48,7 +90,7 @@ static void update_geometry(struct app *a)
 }
 
 /* ---- history and navigation -------------------------------------------------------------------------------------- */
-static void set_addr_text(struct app *a, const char *s)
+void set_addr_text(struct app *a, const char *s)
 {
     struct br *b = B(a);
     te_set_text(&b->addr, s, strlen(s));
@@ -61,7 +103,7 @@ static void clear_selection(struct br *b)
     memset(&b->find_cur, 0, sizeof b->find_cur);
 }
 
-static void drop_page(struct app *a)
+void drop_page(struct app *a)
 {
     struct br *b = B(a);
     b->in_drag = 0; b->kb_sc = 0;
@@ -506,6 +548,18 @@ static void centered(struct ntos_gc *gc, const struct ntos_rect *r, int dy, cons
 }
 
 /* One line of advice for the usual failures (the message itself comes from the fetch layer). */
+/* A failed secure handshake ("TLS: <reason>" from the fetch layer): the plain-words cause and what it means. No way around it from here. */
+static int is_tls_err(const char *e) { return !strncmp(e, "TLS: ", 5); }
+static const char *tls_cause(const char *e)
+{
+    e += 5;
+    if (strstr(e, "trusted root") || strstr(e, "not a CA") || strstr(e, "issuer")) return "The certificate was issued by an authority this browser does not trust (or is self-signed).";
+    if (strstr(e, "expired")) return "The site's certificate has expired or is not valid yet. Check that the clock is right.";
+    if (strstr(e, "time unknown")) return "The clock is not set, so the certificate dates cannot be checked.";
+    if (strstr(e, "host name") || strstr(e, "server name")) return "The certificate belongs to a different site than the one you asked for.";
+    if (strstr(e, "certificate")) return "The site's certificate is damaged or not acceptable.";
+    return "The secure handshake with the site failed.";
+}
 static const char *err_hint(const char *e)
 {
     if (strstr(e, "resolve") || strstr(e, "DNS") || strstr(e, "dns")) return "Check the address for typing mistakes.";
@@ -578,13 +632,15 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
     te_paint(&b->addr, gc, th, b->focus == F_ADDR && !a->nov, a->blink_on);
     ntos_rect_outline(gc, &ra, b->focus == F_ADDR ? th->accent : th->border);
 
+    tab_paint(a, gc, th);
+
     /* find bar */
     if (b->find_open) {
-        struct ntos_rect fr = r_find_field(), fin = ntos_rect_inset(fr, 2);
+        struct ntos_rect fr = r_find_field(b), fin = ntos_rect_inset(fr, 2);
         te_set_view(&b->find, &fin);
         te_paint(&b->find, gc, th, b->focus == F_FIND && !a->nov, a->blink_on);
         ntos_rect_outline(gc, &fr, b->focus == F_FIND ? th->accent : th->border);
-        struct ntos_rect p = r_find_btn(0), n = r_find_btn(1), c = r_find_btn(2);
+        struct ntos_rect p = r_find_btn(b, 0), n = r_find_btn(b, 1), c = r_find_btn(b, 2);
         app_button(a, gc, th, &p, "Prev", 0);
         app_button(a, gc, th, &n, "Next", 0);
         app_button(a, gc, th, &c, "Close", 0);
@@ -607,15 +663,51 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
         struct b_paint_env env = { img_pixels, b->pg, img_svg };
         b_layout_scroll(b->lay, 0, b->scroll);
-        b_paint(gc, b->lay, &v, &env);
-        bf_paint(a, gc, th, &pr);
+        int z = zoom_of(b);
+        if (z == 100) {
+            b_paint(gc, b->lay, &v, &env);
+            bf_paint(a, gc, th, &pr);
+        } else {                                                        /* zoomed: paint the page at its own size, then scale it to the window */
+            struct ntos_rect vp = r_vpage(a, b);
+            int vw = vp.w, vh = vp.h;
+            size_t need = (size_t)vw * (size_t)vh;
+            if (need > ZOOM_MAX_PX || (need > b->zcap && !zbuf_grow(a, need))) { b->zoom = 100; app_invalidate(a); }
+            else {
+                struct ntos_surface zs = { b->zbuf, vw, vh, vw, 0 };
+                struct ntos_gc zg;
+                ntos_gc_init(&zg, &zs);
+                struct ntos_rect all = ntos_rect_make(0, 0, vw, vh), zp = all;
+                ntos_fill_rect(&zg, &all, th->surface);
+                v.x = 0; v.y = -b->scroll;
+                b_paint(&zg, b->lay, &v, &env);
+                bf_paint(a, &zg, th, &zp);
+                struct ntos_rect src = ntos_rect_make(0, 0, vw - SB_W, vh);
+                ntos_blit_scaled(gc, &pc, &zs, &src);
+            }
+        }
         ntos_gc_restore_clip(gc, o2);
         struct ntos_rect tr = r_track(&pr);
         ntos_fill_rect(gc, &tr, th->bg);
         ntos_ui_scrollbar(gc, th, &tr, b->scroll, b->view_h, b->content_h);
     } else {
         ntos_fill_rect(gc, &pr, th->surface);
-        if (b->have_err) {
+        if (b->have_err && is_tls_err(b->err)) {
+            char host[128];
+            const char *u = b->url[0] ? b->url : b->want, *h = strstr(u, "://");
+            h = h ? h + 3 : u;
+            size_t n = 0;
+            while (h[n] && h[n] != 47 && h[n] != 63 && h[n] != 35) n++;      /* up to the first / ? # */
+            if (n >= sizeof host) n = sizeof host - 1;
+            memcpy(host, h, n); host[n] = 0;
+            centered(gc, &pr, -92, fh, "Your connection is not private", th->danger);
+            centered(gc, &pr, -56, fui, host, th->text);
+            centered(gc, &pr, -30, fui, tls_cause(b->err), th->text);
+            centered(gc, &pr, -8, fui, b->err + 5, th->text_dim);
+            centered(gc, &pr, 14, fui, "Nothing was sent to the site. Someone may be pretending to be it.", th->text_dim);
+            struct ntos_rect bk = err_btn(&pr, 0), rt = err_btn(&pr, 1);
+            app_button(a, gc, th, &bk, "Go back", b->hpos > 0 ? NTOS_UI_DEFAULT : NTOS_UI_DEFAULT | NTOS_UI_DISABLED);
+            app_button(a, gc, th, &rt, "Try again", 0);
+        } else if (b->have_err) {
             centered(gc, &pr, -62, fh, "This page can't be loaded", th->text);
             centered(gc, &pr, -26, fui, b->url, th->text_dim);
             centered(gc, &pr, -4, fui, b->err, th->danger);
@@ -666,6 +758,24 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         ntos_font_draw(gc, fsm, sr.w - hw - 10, sr.y + 5, h, -1, th->accent);
         stw = sr.w - hw - 40;
     }
+    if (!b->dl_on && !b->dl_failed && b->lay) {                      /* right end: the connection and the zoom */
+        int rx = (b->nojs ? stw : sr.w) - 10;
+        int z = zoom_of(b);
+        char zt[16];
+        const char *sec = !strncmp(b->url, "https://", 8) ? "Secure (HTTPS)" : !strncmp(b->url, "http://", 7) ? "Not secure" : "";
+        if (z != 100) {
+            snprintf(zt, sizeof zt, "%d%%", z);
+            rx -= ntos_font_width(fsm, zt, (int)strlen(zt));
+            ntos_font_draw(gc, fsm, rx, sr.y + 5, zt, -1, th->text);
+            rx -= 16;
+        }
+        if (*sec) {
+            rx -= ntos_font_width(fsm, sec, (int)strlen(sec));
+            ntos_font_draw(gc, fsm, rx, sr.y + 5, sec, -1, sec[0] == 'N' ? th->danger : th->text_dim);
+            rx -= 16;
+        }
+        if (rx - 20 < stw) stw = rx - 20;
+    }
     ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, stw, th->text_dim);
     ntos_gc_restore_clip(gc, sold);
     bm_paint(a, gc, th);
@@ -694,7 +804,7 @@ static void copy_selection(struct app *a)
 static void hover_at(struct app *a, int x, int y)
 {
     struct br *b = B(a);
-    struct ntos_rect pr = r_page(a, b);
+    struct ntos_rect pr = r_vpage(a, b);
     const struct b_node *l = 0;
     if (b->lay && x >= pr.x && x < pr.x + pr.w - SB_W && y >= pr.y && y < pr.y + pr.h) {
         struct b_hit h;
@@ -711,11 +821,12 @@ static void hover_at(struct app *a, int x, int y)
 static int page_mouse(struct app *a, const struct ntos_event *e)
 {
     struct br *b = B(a);
-    struct ntos_rect pr = r_page(a, b), tr = r_track(&pr);
+    struct ntos_rect pr = r_vpage(a, b), tr = r_track(&pr);
     int inside = ntos_rect_contains(&pr, e->x, e->y);
-    if (!b->lay && !b->loading && !b->have_err && !b->start_blank && bm_start_mouse(a, e, &pr)) return 1;
+    if (!b->lay && !b->loading && !b->have_err && !b->start_blank) { struct ntos_rect rp = r_page(a, b); if (bm_start_mouse(a, e, &rp)) return 1; }
     if (e->type == NTOS_EV_MOUSE_WHEEL) {
         if (!inside) return 0;
+        if (e->mods & NTOS_MOD_CTRL) { set_zoom(a, zoom_step(zoom_of(b), e->wheel > 0 ? 1 : -1)); return 1; }          /* Ctrl+wheel */
         if (b->lay && e->x < pr.x + pr.w - SB_W) {                               /* an inner scroll box under the pointer takes it first */
             b_layout_scroll(b->lay, 0, b->scroll);
             int wd = -e->wheel * LINE_STEP, horiz = (e->mods & NTOS_MOD_SHIFT) != 0;                 /* shift + wheel scrolls sideways */
@@ -794,6 +905,10 @@ static int page_mouse(struct app *a, const struct ntos_event *e)
                 if ((b->js_mask & 1) && br_backend->click && b->down_el) {          /* the page's scripts see the click first */
                     br_backend->click(br_backend->ctx, b->down_el);
                     if (l) { b->pend_link = l; b->pend_at = a->now; }
+                } else if (l && (e->mods & NTOS_MOD_CTRL)) {                        /* Ctrl+click: the link in a new tab */
+                    char lu[URL_MAX];
+                    resolve_link(b, l, lu, sizeof lu);
+                    if (b_url_is_http(lu)) tab_new(a, lu); else follow_link(a, l);
                 } else if (l) follow_link(a, l);
                 if (!l && b->down_sum && br_backend->toggle) { b->sum_id = b->down_sum; br_backend->toggle(br_backend->ctx, b->sum_id, b->view_w, b->view_h); }
                 b->down_sum = 0;
@@ -829,7 +944,7 @@ static int event(struct app *a, const struct ntos_event *e)
             return 1;
         }
         if (b->find_open) {
-            struct ntos_rect ff = r_find_field(), p = r_find_btn(0), n = r_find_btn(1), c = r_find_btn(2);
+            struct ntos_rect ff = r_find_field(b), p = r_find_btn(b, 0), n = r_find_btn(b, 1), c = r_find_btn(b, 2);
             if (ntos_rect_contains(&ff, e->x, e->y)) { b->focus = F_FIND; te_event(&b->find, e, a->now); app_invalidate(a); return 1; }
             if (ntos_rect_contains(&p, e->x, e->y)) { find_step(a, 1); return 1; }
             if (ntos_rect_contains(&n, e->x, e->y)) { find_step(a, 0); return 1; }
@@ -838,6 +953,11 @@ static int event(struct app *a, const struct ntos_event *e)
         if (b->have_err && !b->lay) {
             struct ntos_rect pr = r_page(a, b);
             struct ntos_rect tr = err_btn(&pr, 0), sv = err_btn(&pr, 1);
+            if (is_tls_err(b->err)) {                                   /* "Go back" and "Try again"; there is no way to open the page anyway */
+                if (ntos_rect_contains(&tr, e->x, e->y)) { if (b->hpos > 0) go_hist(a, -1); return 1; }
+                if (ntos_rect_contains(&sv, e->x, e->y) && b->want[0]) { start_nav(a, b->want, 0, -1); return 1; }
+                return 0;
+            }
             if (ntos_rect_contains(&tr, e->x, e->y) && b->want[0]) { start_nav(a, b->want, 0, -1); return 1; }
             if (ntos_rect_contains(&sv, e->x, e->y) && can_save(b)) { save_download(a); return 1; }
         }
@@ -848,11 +968,22 @@ static int event(struct app *a, const struct ntos_event *e)
     }
     if (dl_mouse(a, e)) return 1;
     if (bm_mouse(a, e)) return 1;
+    if (tab_mouse(a, e)) return 1;
     if (e->type == NTOS_EV_MOUSE_DOWN && (e->button == NTOS_BTN_BACK || e->button == NTOS_BTN_FORWARD)) {      /* mouse side buttons */
         go_hist(a, e->button == NTOS_BTN_BACK ? -1 : 1);
         return 1;
     }
     if (e->type == NTOS_EV_MOUSE_DOWN || e->type == NTOS_EV_MOUSE_UP || e->type == NTOS_EV_MOUSE_MOVE || e->type == NTOS_EV_MOUSE_WHEEL) {
+        struct ntos_event ze;
+        int z = zoom_of(b);
+        if (z != 100 && b->lay) {                                       /* into page px: the page area is scaled around its top-left corner */
+            struct ntos_rect pr = r_page(a, b);
+            ze = *e;
+            if (ze.y >= pr.y) ze.y = pr.y + (ze.y - pr.y) * 100 / z;
+            if (ze.x >= pr.x + pr.w - SB_W) { struct ntos_rect vp = r_vpage(a, b); ze.x = vp.x + vp.w - SB_W + (ze.x - (pr.x + pr.w - SB_W)); }
+            else ze.x = pr.x + (ze.x - pr.x) * 100 / z;
+            e = &ze;
+        }
         if (bf_mouse(a, e)) return 1;
         if (page_mouse(a, e)) return 1;
         return 0;
@@ -871,6 +1002,10 @@ static int event(struct app *a, const struct ntos_event *e)
     /* global shortcuts */
     if (dl_key(a, e)) return 1;
     if (bm_key(a, e)) return 1;
+    if (tab_key(a, e)) return 1;
+    if (ctrl && (ch == '+' || ch == '=' || e->key == 0x2E || e->key == 0x57)) { set_zoom(a, zoom_step(zoom_of(b), 1)); return 1; }                                          /* Ctrl+plus */
+    if (ctrl && (ch == '-' || ch == '_' || e->key == 0x2D || e->key == 0x56)) { set_zoom(a, zoom_step(zoom_of(b), -1)); return 1; }                                         /* Ctrl+minus */
+    if (ctrl && (ch == '0' || e->key == 0x27 || e->key == 0x62)) { set_zoom(a, 100); return 1; }                                                                               /* Ctrl+0 */
     if (ctrl && (ch == 's' || ch == 'S' || e->key == 0x16)) { save_download(a); return 1; }                                             /* Ctrl+S */
     if (ctrl && (ch == 'd' || ch == 'D' || e->key == 0x07)) { bm_toggle_page(a); return 1; }                                          /* Ctrl+D */
     if (ctrl && (ch == 'j' || ch == 'J' || e->key == 0x0D)) { dl_toggle(a); return 1; }                                                                  /* Ctrl+J: downloads */
@@ -1075,6 +1210,8 @@ static void done(struct app *a)
     struct br *b = B(a);
     if (br_backend) br_backend->cancel(br_backend->ctx);
     drop_page(a);
+    if (b->zbuf) { app_free(a, b->zbuf); b->zbuf = 0; b->zcap = 0; }
+    tab_free(a);
     bf_free(a);
     bm_free(a);
     dl_free(a);
