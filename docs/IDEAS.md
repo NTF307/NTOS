@@ -157,7 +157,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   stick boots on BIOS and UEFI) and settings on a USB stick with NTOSCFG.TXT when booted from CD; Settings > Storage says
   where they go (ntos-51, ntos-f1). **done** "Use USB stick for settings" in Settings > Storage and the shell `usestick MOUNT`
   (SYS_MEDIA_STORE); changes made before the stick took over are kept in /config/ram-backup (ntos-51, ntos-f1).
-  **idea** several backup generations or "restore from backup" in Settings. **idea** GPT hybrid. **done** PANIC.LOG always contiguous, created in one step under the volume lock (fat_create_contig; ntos-51). **idea** fat_create_contig for other sector-addressed files.
+  **idea** several backup generations or "restore from backup" in Settings. **idea** GPT hybrid. **done** PANIC.LOG always contiguous, created in one step under the volume lock (fat_create_contig; ntos-51). **done** fat_create_contig refuses duplicates and rolls back exactly on a failed write (failure-injection host test on FAT12/16/32; commit() failures deliberately not injected; ntos-51). **idea** fat_create_contig for other sector-addressed files.
   **idea** reserve + first allocation under one lock (a boot-time save cannot take the run). **idea** boot from a USB CD drive; audio/blank
   discs in the media table. **done** Eject for a CD in Files and the shell `eject MOUNT` command
   (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
