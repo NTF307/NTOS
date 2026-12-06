@@ -107,6 +107,7 @@ static void kmain(void)
     else if (dt && !strncmp(dt, "blkbench", 8)) diskfs_blkbench_start();
     else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
     else if (dt && !strcmp(dt, "cdchange")) diskfs_cdchange_start();
+    else if (dt && !strcmp(dt, "cdstore")) diskfs_cdstore_test();
     else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
     else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();
     else if (dt && !strncmp(dt, "churn", 5)) diskfs_churn();

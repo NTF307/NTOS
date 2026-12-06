@@ -641,7 +641,7 @@ void persist_restore(void)
     if (ps.state == NTOS_PERSIST_NONE) { kprintf("NTOS: persist: no boot volume, /config is RAM only\n"); return; }
     restore_dir(roots[R_CFG].disk, "/config", "", 0);
     enabled = ps.state == NTOS_PERSIST_OK;                 /* only now: the copies above must not be written back */
-    if (enabled && !cmdline_has("persist-sync")) {      /* write-behind everywhere (persist-sync on the command line: synchronous saves) */
+    if (enabled && !worker_thr && !cmdline_has("persist-sync")) {      /* write-behind everywhere (the worker may already run: persist_attach) (persist-sync on the command line: synchronous saves) */
         worker_thr = thread_create("persist", worker, 0);
         async = worker_thr != 0;
     }
@@ -655,6 +655,23 @@ void persist_restore(void)
         apply_conf();
         /* apply_conf started the restore with a tree mirror after it; at boot that is only needed for files created meanwhile */
     }
+}
+
+/* Booted from a CD, /config was only restored: the first USB stick with NTOSCFG.TXT became /disk (diskfs_media_mount). Load its /config and save to it from now on. */
+void persist_attach(void)
+{
+    struct ntos_persist_status ps;
+    if (enabled) return;
+    diskfs_persist_status(&ps);
+    if (ps.state != NTOS_PERSIST_OK) return;
+    restore_dir(roots[R_CFG].disk, "/config", "", 0);       /* the stick's settings win over what was changed meanwhile; enabled is still 0: no write-back */
+    enabled = 1;
+    if (!cmdline_has("persist-sync") && !worker_thr) {
+        worker_thr = thread_create("persist", worker, 0);
+        async = worker_thr != 0;
+    }
+    kprintf("NTOS: persist: /config is saved to the boot medium (%s), the settings store\n", ps.dev_name);
+    apply_conf();
 }
 
 void persist_status(struct ntos_persist_status *out)

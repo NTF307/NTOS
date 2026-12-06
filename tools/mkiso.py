@@ -54,11 +54,13 @@ def nm(real):
     return out
 
 
-def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock=True, multi=None, boot=None):
+def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock=True, multi=None, boot=None, hybrid=None):
     """files: {"dir/sub/name.ext": bytes}. joliet: add a Joliet tree (UCS-2BE names, SVD with escape %/E); rock: Rock Ridge NM names.
     multi: {"leaf name": (part_bytes, scatter)}: the file is stored as several extents of part_bytes (a multiple of 2048); scatter=True puts
     the parts in reverse order on the disc (not contiguous). boot: El Torito catalog entries [{"file": "boot/x.img", "platform": 0 (BIOS) or
-    0xEF (UEFI), "media": 0 (no emulation), "sectors": 4}] (the first one is the default entry). Returns the image."""
+    0xEF (UEFI), "media": 0 (no emulation), "sectors": 4}] (the first one is the default entry).
+    hybrid: {"file": "boot/x.img", "mbr": 440 bytes of boot code}: the ISO's system area gets an MBR whose only partition (type 0xEF, active) is that file (a
+    FAT volume): the ISO written to a USB stick / disk boots on BIOS (the MBR code) and UEFI (the ESP). Returns the image."""
     multi = multi or {}
     boot = boot or []
     tree = {}
@@ -247,6 +249,17 @@ def make(files, label="NTOSISO", mtime=1767225600, hidden=(), joliet=False, rock
     term[1:6] = b"CD001"
     term[6] = 1
     img[vdn * BLK:(vdn + 1) * BLK] = term
+    if hybrid:
+        bi, bn = locate(hybrid["file"])
+        first = file_ext[(bi, bn)][0] * (BLK // 512)                    # the file's first 512-byte sector
+        count = len(nodes[bi]["node"][bn]) // 512
+        mbr = bytearray(512)
+        code = hybrid["mbr"]
+        mbr[:len(code)] = code
+        mbr[440:444] = b"NTOS"                                          # disk signature
+        mbr[446:462] = bytes([0x80, 0xFE, 0xFF, 0xFF, 0xEF, 0xFE, 0xFF, 0xFF]) + struct.pack("<II", first, count)
+        mbr[510], mbr[511] = 0x55, 0xAA
+        img[0:512] = mbr
     return bytes(img)
 
 

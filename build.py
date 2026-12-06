@@ -275,7 +275,9 @@ def cmd_iso(_a=None):
     img = IMG.read_bytes()
     readme = (b"NTOS boot CD\r\n\r\nBoots on BIOS (as a 1.44 MB floppy) and on UEFI. NTOS runs from RAM; this disc is read-only,\r\n"
               b"so settings are not saved (use the floppy or a USB stick for that).\r\n")
-    iso = mkiso.make({"boot/ntos.img": img, "readme.txt": readme}, label="NTOS", joliet=True, rock=False,
+    mbr = BUILD / "isombr.bin"
+    run([toolchain.tool("nasm"), "-f", "bin", ROOT / "tools/isombr.asm", "-o", mbr])
+    iso = mkiso.make({"boot/ntos.img": img, "readme.txt": readme}, label="NTOS", joliet=True, rock=False, hybrid={"file": "boot/ntos.img", "mbr": mbr.read_bytes()},
                      boot=[{"file": "boot/ntos.img", "platform": 0, "media": 2, "sectors": 1},
                            {"file": "boot/ntos.img", "platform": 0xEF, "media": 0, "sectors": 2880}])
     out = BUILD / "ntos.iso"

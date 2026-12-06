@@ -318,6 +318,7 @@ get_e820:
 ; read_sectors: EAX = LBA, CX = count, ES:BX = destination (must not cross 64 KiB)
 read_sectors:
         pusha
+        add eax, [BPB + 0x1C]           ; the volume's first sector: BPB hidden sectors (0 on a floppy or a superfloppy; set by the hybrid ISO's MBR)
         mov [rs_lba], eax
         mov [rs_cnt], cx
         mov byte [tries], 3

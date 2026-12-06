@@ -1308,7 +1308,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdchange,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstore,hybrid,cdchange,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1562,6 +1562,52 @@ def main():
                 if not ok and "NTOS: cdtest ok" not in text:
                     info = "no 'NTOS: cdtest ok' / no /cdrom mount"
                 report(f"cdrom {kind}", ok, info, text, err)
+        if want("cdstore"):                      # booted from the CD: a USB stick with NTOSCFG.TXT becomes the settings store (/disk)
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            simg = Path(tmp) / "ntos-cdstore.img"
+            with_cmdline(IMG, "disktest=cdstore", simg)
+            mbr = Path(tmp) / "isombr2.bin"
+            subprocess.run([toolchain.tool("nasm"), "-f", "bin", str(ROOT / "tools" / "isombr.asm"), "-o", str(mbr)], check=True)
+            iso = Path(tmp) / "ntos-cdstore.iso"
+            iso.write_bytes(mkiso.make({"boot/ntos.img": simg.read_bytes()}, label="NTOS", joliet=True, rock=False,
+                                       boot=[{"file": "boot/ntos.img", "platform": 0, "media": 2, "sectors": 1}, {"file": "boot/ntos.img", "platform": 0xEF, "media": 0, "sectors": 2880}]))
+            raw = IMG.read_bytes()
+            for kind, src, hot in (("bios-cd", "bios", 0), ("uefi-cd", "uefi", 0), ("bios-cd", "bios", 1)):          # hot: the stick is plugged in after the desktop is up
+                b = mkfloppy.Builder()
+                b.add_file("NTOSCFG.TXT", b"settings store\r\n")
+                b.add_file("CONFIG/ptest.txt", b"from the stick")
+                stick = Path(tmp) / f"settings-{src}{hot}.img"
+                stick.write_bytes(b.build(raw[:512], raw[512:64 * 512]))
+                text, err = boot(kind, iso, 2, a.timeout or 120, tmp, lambda t: "NTOS: cdstore ok" in t or "NTOS: cdstore FAIL" in t or "PANIC" in t, a.verbose, f"cdstore-{src}{hot}",
+                                 script=(r"NTOS: desktop ok", lambda m: m.qmp("device_add", {"driver": "usb-storage", "bus": "sx.0", "drive": "stk"})) if hot else None,
+                                 extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=stk,format=raw,file={stick}"] + ([] if hot else ["-device", "usb-storage,bus=sx.0,drive=stk"]))
+                need = [("NTOS: disk: /disk = cdb0 FAT12", "booted from the CD image"), ("(NTOSCFG.TXT: the settings store", "the stick took over as /disk"),
+                        ("NTOS: cdstore restored from the stick", "the stick's /CONFIG was loaded"), ("NTOS: cdstore ok pending=0 dev=usb0", "a new setting was saved to the stick")]
+                missing = [w for s, w in need if s not in text]
+                files = {}
+                try:
+                    files = {k.lower(): v for k, v in mkfloppy.read_fat12(stick.read_bytes()).items()}
+                except AssertionError as e:
+                    missing.append(f"stick image unreadable: {e}")
+                if files.get("config/saved.txt") != b"saved from the CD session":
+                    missing.append("CONFIG/saved.txt not on the stick")
+                report(f"cdstore {kind}{' hot-plugged' if hot else ''}", not missing and "PANIC" not in text, "NTOS booted from the CD: a stick with NTOSCFG.TXT became /disk, its settings were loaded and a new one was written to it" if not missing else "missing: " + ", ".join(missing), text, err)
+        if want("hybrid"):                       # the ISO written to a USB stick / disk (dd): BIOS (MBR code) and UEFI (ESP in the MBR)
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            mbr = Path(tmp) / "isombr.bin"
+            subprocess.run([toolchain.tool("nasm"), "-f", "bin", str(ROOT / "tools" / "isombr.asm"), "-o", str(mbr)], check=True)
+            iso = Path(tmp) / "ntos-hybrid.iso"
+            iso.write_bytes(mkiso.make({"boot/ntos.img": IMG.read_bytes(), "readme.txt": b"NTOS hybrid ISO"}, label="NTOS", joliet=True, rock=False,
+                                       boot=[{"file": "boot/ntos.img", "platform": 0, "media": 2, "sectors": 1}, {"file": "boot/ntos.img", "platform": 0xEF, "media": 0, "sectors": 2880}],
+                                       hybrid={"file": "boot/ntos.img", "mbr": mbr.read_bytes()}))
+            for kind, src, what in (("bios-hdd", "bios", "IDE hard disk"), ("bios-usb", "bios", "USB stick"), ("uefi-sata", "uefi", "SATA hard disk"), ("uefi", "uefi", "USB stick")):
+                text, err = boot(kind, iso, 2, a.timeout or 120, tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, f"hybrid-{kind}")
+                need = [(f"NTOS: kernel ok source={src}", f"booted by {src.upper()}"), ("FAT12 label='NTOS'", "/disk is the FAT12 volume inside the ISO"),
+                        ("is saved to the boot medium", "/config is saved to it"), ("NTOS: desktop ok", "desktop reached")]
+                missing = [w for s, w in need if s not in text]
+                report(f"hybrid {kind}", not missing and "PANIC" not in text, f"ntos.iso as a {what} boots on {src.upper()}: the FAT12 image in the ISO is /disk, writable" if not missing else "missing: " + ", ".join(missing), text, err)
         if want("cdboot"):                       # the NTOS boot CD (build.py iso): BIOS (floppy emulation) and UEFI; read-only boot medium
             sys.path.insert(0, str(ROOT / "tools"))
             import mkiso

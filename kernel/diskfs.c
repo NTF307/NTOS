@@ -397,6 +397,7 @@ static int floppy_writable(void)
 /* Mounts the first FAT volume of `dev` (no NTOS.SYS needed). 0 = mounted (mnt, label filled), -1 none, 1 = the boot volume on a hard disk (not
  * listed), 2 = the boot volume on removable media, 3 = the boot volume, plugged in again (label filled). */
 static int cd_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);
+static int cd_store(struct blkdev *dev, struct diskvol *dv);
 
 int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
 {
@@ -411,6 +412,7 @@ int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, s
     }
     if (!dv) { blk_unpin(dev); return -1; }
     if (boot_away && boot_return(dev, dv)) return 3;                      /* the boot stick, plugged in again */
+    if (cd_store(dev, dv)) return 3;                                      /* booted from a CD: a stick with NTOSCFG.TXT is the settings store */
     if (floppy && !floppy_writable()) dv->fat.ro = 1;                    /* floppyrw=1 on the command line: add-on disks can be written */
     mutex_lock(&rv_mx);
     int slot = -1;
@@ -433,6 +435,62 @@ int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, s
     *ro = dev->ro || dv->fat.ro;
     return 0;
 }
+
+/* ---- booted from a CD: /disk is the read-only image, settings are RAM only. A FAT stick with NTOSCFG.TXT in its root takes over as /disk
+ * (the NTOS disk: /config and /home are saved to it, as to a boot floppy that was taken out and put back). ---- */
+static int marker_cb(void *arg, const struct fat_dirent *e)
+{
+    if (!(e->attr & FAT_ATTR_DIR) && fat_name_eq(e->name, "NTOSCFG.TXT")) { *(int *)arg = 1; return 1; }
+    return 0;
+}
+
+static int cd_store(struct blkdev *dev, struct diskvol *dv)
+{
+    if (!boot_vol || !boot_vol->dev || boot_vol->dev->name[0] != 'c' || boot_vol->dev->name[1] != 'd' || boot_vol->dev->name[2] != 'b') return 0;   /* not booted from a CD */
+    if (dev->optical || dev->ro || dv->fat.ro) return 0;
+    int found = 0;
+    fat_list(&dv->fat, 0, marker_cb, &found);
+    if (!found) return 0;
+    struct diskvol *old = boot_vol;
+    boot_vol = 0;
+    old->gone = 1;
+    void *fs = 0;
+    if (vfs_disk_unmount("disk", &fs) == 1) diskfs_release(fs);
+    if (!vfs_disk_mount("disk", dv, 0)) { kprintf("NTOS: disk: the settings stick %s could not be mounted as /disk\n", dev->name); return 0; }
+    boot_vol = dv;
+    boot_dev = dev;
+    boot_serial = dv->fat.serial;
+    strncpy(boot_label, dv->fat.label, sizeof boot_label - 1);
+    boot_away = 0;
+    dv->dev = dev;
+    kprintf("NTOS: disk: /disk = %s FAT%u label='%s' (NTOSCFG.TXT: the settings store; the CD no longer is /disk)\n", dev->name, dv->fat.type, dv->fat.label);
+    persist_attach();
+    return 1;
+}
+
+/* disktest=cdstore (booted from the NTOS CD with a settings stick attached): the stick's /CONFIG must show up in /config, and a new file must reach the stick */
+static void cdstore_thread(void *arg)
+{
+    (void)arg;
+    int ok = 0;
+    for (int i = 0; i < 600 && !ok; i++) {
+        size_t n = 0;
+        uint8_t *b = vfs_read_all(0, "/config/ptest.txt", &n);
+        if (b) { kprintf("NTOS: cdstore restored %.*s\n", (int)(n < 40 ? n : 40), (const char *)b); kfree(b); ok = 1; }
+        else sleep_ms(100);
+    }
+    if (!ok) { kprintf("NTOS: cdstore FAIL no settings arrived\n"); return; }
+    struct file *f;
+    static const char msg[] = "saved from the CD session";
+    if (vfs_open(0, "/config/saved.txt", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, &f) == 0) { file_write(f, msg, sizeof msg - 1, 0); file_unref(f); }
+    vfs_sync();
+    struct ntos_persist_status ps;
+    for (int i = 0; i < 300; i++) { persist_status(&ps); if (!ps.pending) break; sleep_ms(100); }
+    persist_status(&ps);
+    kprintf("NTOS: cdstore %s pending=%u dev=%s\n", ps.pending ? "FAIL" : "ok", ps.pending, ps.dev_name);
+}
+
+void diskfs_cdstore_test(void) { thread_create("cdstore", cdstore_thread, 0); }
 
 /* Unmounts the removable volume of `dev` (if any): flush=1 for an orderly eject, 0 when the medium is already gone. */
 void diskfs_media_unmount(struct blkdev *dev, int flush)
