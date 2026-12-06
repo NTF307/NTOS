@@ -100,6 +100,7 @@ move to an add-on disk.
 | 44 | feat/browser11 (ntos-e1) + include/ntos (ntos-f1) | SVG: **paint budget shared per page**, spreadMethod/gradientTransform, **gradient strokes**, **clipPath** (fixed 2x256 KB scratch); NTOS_KEY_POWER/SLEEP codes | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 48/0, ntlz 76/0, iso 16/0 | 764,928 |
 | 45 | feat/storage12 (ntos-51) | **FAT write-failure injection for every operation found and fixed 6 holes** (directory before FAT, links to unflushed clusters, lost evictions, entry after a failed commit, rename duplicates, free-count drift); mkfat writes FAT32 FSInfo | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 764,416 |
 | 46 | feat/browser12 (ntos-e1) + feat/apps13 (ntos-f1) + feat/storage13 (ntos-51) | **browser zoom, HTTPS error page + Secure/Not secure, tabs**; **ACPI power and sleep buttons** (power: Shut down, second press or locked = clean shutdown); **RAID-mode disk hint**; Settings history checkbox | qemutest 265/0, usbtest 38/0 (rerun alone: the suite log merged its line with vmware's), vmware 7 total 0 failed, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 759,296 |
+| 47 | feat/browser13 (ntos-e1) + feat/storage14 (ntos-51) | **history page (Ctrl+H) + address suggestions**, word select, right-click menu; **Intel I217/I218/I219 Ethernet** (45 IDs, logged init, not yet run on hardware) | qemutest 271/0, usbtest 38/0, vmware 7/0, host 358/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 753,664 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -402,8 +403,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/browser14 (ntos-e1) | target=_blank tabs, per-site zoom, tab icons, history hardening + tests | working |
+| feat/apps14 (ntos-f1; holds browser14) | target=_blank/window.open tabs (click-gated), per-site zoom, tab icons, history hardening | approved, batch 48 |
 | feat/storage15 (ntos-51) | RTL8125 2.5 GbE, FAT lost-cluster sweep | working |
+| feat/browser15 (ntos-e1) | fuzzing of parsers/decoders under ASan, large-page check | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
