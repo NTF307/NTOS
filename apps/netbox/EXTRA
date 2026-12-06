@@ -40,3 +40,4 @@ gui/image/jpeg.c
 browser/jsbridge.c
 browser/gradient.c
 browser/svg.c
+browser/bmfile.c

@@ -245,6 +245,9 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_COLUMN_GAP: s->column_gap = v->kind == V_PCT ? 0 : px_of(c, v); break;
     case P_BORDER_SPACING: s->border_spacing = px_of(c, v); break;
     case P_FLEX_GROW: s->flex_grow = v->n; break;
+    case P_BG_REPEAT: if (v->kind == V_STR) s->bg_repeat = v->str && v->str[0] ? v->str : 0; break;
+    case P_BG_SIZE: if (v->kind == V_STR) s->bg_size = v->str && v->str[0] ? v->str : 0; break;
+    case P_BG_POS: if (v->kind == V_STR) s->bg_pos = v->str && v->str[0] ? v->str : 0; break;
     case P_ASPECT_RATIO: s->aspect = v->n; break;
     case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
     case P_ORDER: s->order = v->n / V_FP; break;
@@ -453,7 +456,7 @@ static void compute(struct b_styles *st, struct b_node *n, const struct b_style 
     if (n->tag == B_T_td || n->tag == B_T_th) table_cell_hints(&st->doc->arena, n, &hints);
     add_pairs(hints, KEY(1, 0, 0));
     const char *sa = b_attr(n, "style");
-    if (sa) add_pairs(b_css_parse_decls(&st->doc->arena, sa, strlen(sa)), KEY(3, 0, 0));
+    if (sa) add_pairs(b_css_parse_decls_base(&st->doc->arena, sa, strlen(sa), st->doc_base), KEY(3, 0, 0));
     sort_pairs();
     /* pass 1: font-size (so em units resolve against the final size) */
     struct vctx c = { st, s->font_px };
@@ -502,9 +505,11 @@ static void walk_sheets(struct b_styles *st, struct b_node *n, const char *const
         if (c->tag == B_T_style) {
             const char *media = b_attr(c, "media");
             if (media && (b_streq_ci(media, "print") || b_streq_ci(media, "speech"))) continue;
+            st->sheet.base = st->doc_base;
             for (struct b_node *t = c->first; t; t = t->next) if (t->type == B_NODE_TEXT) b_css_parse(&st->sheet, t->text, t->len, 1);
         } else if (link_is_stylesheet(c)) {
             int i = (*ei)++;
+            st->sheet.base = st->sheet_base && st->sheet_base[i] && st->sheet_base[i][0] ? st->sheet_base[i] : st->doc_base;
             if (i < next && ext && ext[i]) b_css_parse(&st->sheet, ext[i], ext_len ? ext_len[i] : strlen(ext[i]), 1);
         } else if (c->tag == B_T_head || c->tag == B_T_html || c->tag == B_T_body) walk_sheets(st, c, ext, ext_len, next, ei);
         else if (c->first && c->tag != B_T_script) walk_sheets(st, c, ext, ext_len, next, ei);
@@ -529,12 +534,20 @@ static struct b_style defaults_style;
 
 int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next)
 {
+    return b_style_document_base(st, d, viewport_w, viewport_h, ext_css, ext_len, next, 0, 0);
+}
+
+int b_style_document_base(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next,
+                          const char *doc_base, const char *const *sheet_base)
+{
     memset(st, 0, sizeof *st);
+    st->doc_base = doc_base; st->sheet_base = sheet_base;
     st->doc = d;
     st->viewport_w = viewport_w;
     st->viewport_h = viewport_h;
     b_sheet_init(&st->sheet, &d->arena, viewport_w);
     st->sheet.viewport_h = viewport_h;
+    st->sheet.base = 0;
     b_css_parse(&st->sheet, ua_css, sizeof ua_css - 1, 0);
     int ei = 0;
     walk_sheets(st, d->root, ext_css, ext_len, next, &ei);

@@ -70,7 +70,7 @@ enum {
     P_BORDER_TOP_STYLE, P_BORDER_RIGHT_STYLE, P_BORDER_BOTTOM_STYLE, P_BORDER_LEFT_STYLE,
     P_BORDER_TOP_COLOR, P_BORDER_RIGHT_COLOR, P_BORDER_BOTTOM_COLOR, P_BORDER_LEFT_COLOR,
     P_WIDTH, P_HEIGHT, P_MIN_WIDTH, P_MAX_WIDTH, P_MIN_HEIGHT, P_MAX_HEIGHT, P_BOX_SIZING,
-    P_COLOR, P_BACKGROUND_COLOR, P_BACKGROUND_IMAGE, P_ASPECT_RATIO,
+    P_COLOR, P_BACKGROUND_COLOR, P_BACKGROUND_IMAGE, P_BG_REPEAT, P_BG_SIZE, P_BG_POS, P_ASPECT_RATIO,
     P_FONT_SIZE, P_FONT_WEIGHT, P_FONT_STYLE, P_FONT_FAMILY, P_LINE_HEIGHT,
     P_TEXT_ALIGN, P_TEXT_DECORATION, P_TEXT_TRANSFORM, P_TEXT_INDENT, P_WHITE_SPACE, P_VERTICAL_ALIGN, P_LETTER_SPACING,
     P_LIST_STYLE_TYPE, P_LIST_STYLE_POSITION,
@@ -119,6 +119,7 @@ struct b_sheet {
     uint32_t next_order;
     int viewport_w;                                     /* for @media (min/max-width) */
     int viewport_h;                                     /* for @media (min/max-height) */
+    const char *base;                                   /* what relative url()s in the text being parsed resolve against (NULL = leave them as written) */
     int bp[16], nbp;                                    /* widths where some @media result flips: it depends on (viewport_w >= bp[i]) */
     int bph[16], nbph;                                  /* the same for heights */
     /* lookup buckets built by b_sheet_index() */
@@ -133,6 +134,8 @@ void b_css_parse(struct b_sheet *s, const char *css, size_t len, int origin);
 void b_sheet_index(struct b_sheet *s);
 /* Parse a style="..." attribute into a declaration list. */
 struct b_decl *b_css_parse_decls(struct b_arena *a, const char *css, size_t len);
+/* the same with a base address for url() values (a style="" attribute resolves against the document) */
+struct b_decl *b_css_parse_decls_base(struct b_arena *a, const char *css, size_t len, const char *base);
 
 struct b_hover { const struct b_node *node; };
 int b_sel_match(const struct b_sel *sel, const struct b_node *n, const struct b_node *hover);
@@ -162,6 +165,7 @@ struct b_style {
     int32_t order;
     int32_t z_index;                                    /* integer; 0 when auto */
     const char *bg_image;
+    const char *bg_repeat, *bg_size, *bg_pos;           /* background-repeat / -size / -position: the value text, read when painted */
     int32_t aspect;                                     /* aspect-ratio width/height x4096; 0 = auto */
     const char *bg_grad;                                /* "linear-gradient(...)" / "radial-gradient(...)" text, painted by gradient.c */
     const char *grid_cols, *grid_rows, *grid_areas, *grid_auto_rows;   /* grid-template-columns / -rows / -areas, grid-auto-rows: text, parsed at layout against the container */
@@ -176,11 +180,17 @@ struct b_styles {                                       /* per-document style co
     struct b_sheet sheet;
     int viewport_w, viewport_h;
     const struct b_node *hover;
+    const char *doc_base;                               /* set by the caller before b_style_document: the document address (after <base>), for <style> and style="" url()s */
+    const char *const *sheet_base;                      /* the same per <link>ed sheet: its own final address (entries may be NULL) */
 };
 
 /* Build the UA sheet, collect <style> elements (and the caller-supplied external sheets) and compute every element's style.
  * ext_css[i] are the texts of external stylesheets in document order of their <link>s (may be NULL). */
 int b_style_document(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next);
+/* The same, telling where each piece of CSS came from so url() values resolve against it: doc_base for <style> and style="" (the document's
+ * address after <base>), sheet_base[i] for the i-th <link>ed sheet (its final address). Both must stay valid as long as the styles are used. */
+int b_style_document_base(struct b_styles *st, struct b_doc *d, int viewport_w, int viewport_h, const char *const *ext_css, const size_t *ext_len, int next,
+                          const char *doc_base, const char *const *sheet_base);
 /* Recompute styles after hover changes (cheap enough for pages of this size). */
 void b_style_recompute(struct b_styles *st);
 /* 1 if moving the viewport to new_w x new_h changes the outcome of an @media query the sheets contained (so styles must be redone). */

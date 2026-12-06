@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "css.h"
+#include "url.h"
 #include <string.h>
 
 /* ---- keyword table ----------------------------------------------------------------------------------------- */
@@ -182,7 +183,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "border-right-color", P_BORDER_RIGHT_COLOR }, { "border-bottom-color", P_BORDER_BOTTOM_COLOR }, { "border-left-color", P_BORDER_LEFT_COLOR },
     { "width", P_WIDTH }, { "height", P_HEIGHT }, { "min-width", P_MIN_WIDTH }, { "max-width", P_MAX_WIDTH }, { "min-height", P_MIN_HEIGHT },
     { "max-height", P_MAX_HEIGHT }, { "box-sizing", P_BOX_SIZING }, { "color", P_COLOR }, { "background-color", P_BACKGROUND_COLOR },
-    { "background-image", P_BACKGROUND_IMAGE }, { "aspect-ratio", P_ASPECT_RATIO }, { "font-size", P_FONT_SIZE }, { "font-weight", P_FONT_WEIGHT }, { "font-style", P_FONT_STYLE },
+    { "background-image", P_BACKGROUND_IMAGE }, { "background-repeat", P_BG_REPEAT }, { "background-size", P_BG_SIZE }, { "background-position", P_BG_POS }, { "aspect-ratio", P_ASPECT_RATIO }, { "font-size", P_FONT_SIZE }, { "font-weight", P_FONT_WEIGHT }, { "font-style", P_FONT_STYLE },
     { "font-family", P_FONT_FAMILY }, { "line-height", P_LINE_HEIGHT }, { "text-align", P_TEXT_ALIGN }, { "text-decoration-line", P_TEXT_DECORATION },
     { "text-transform", P_TEXT_TRANSFORM }, { "text-indent", P_TEXT_INDENT }, { "white-space", P_WHITE_SPACE }, { "vertical-align", P_VERTICAL_ALIGN },
     { "letter-spacing", P_LETTER_SPACING }, { "list-style-type", P_LIST_STYLE_TYPE }, { "list-style-position", P_LIST_STYLE_POSITION },
@@ -288,7 +289,19 @@ static void tok_next(const char **pp, const char *end, struct tok *t)
 }
 
 /* ---- declarations ------------------------------------------------------------------------------------------ */
-struct dctx { struct b_arena *a; struct b_decl *head, **tail; int important; };
+struct dctx { struct b_arena *a; struct b_decl *head, **tail; int important; const char *base; };
+
+/* the text of a url(...) value: resolved against the address the declaration came from when there is one */
+static const char *url_text(struct dctx *c, const char *a, size_t n)
+{
+    char in[1024], out[1024];
+    if (c->base && c->base[0] && n > 0 && n < sizeof in) {
+        memcpy(in, a, n);
+        in[n] = 0;
+        if (b_url_resolve(c->base, in, out, sizeof out) == 0) return b_strndup(c->a, out, strlen(out));
+    }
+    return b_strndup(c->a, a, n);
+}
 
 static void emit(struct dctx *c, int prop, struct b_val v)
 {
@@ -707,6 +720,15 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         emit(c, col ? P_GRID_COL_END : P_GRID_ROW_END, v);
         return;
     }
+    case P_BG_REPEAT: case P_BG_SIZE: case P_BG_POS: {
+        const char *a = p, *e = ve;
+        while (a < e && b_isspace((unsigned char)*a)) a++;
+        while (e > a && b_isspace((unsigned char)e[-1])) e--;
+        memset(&v, 0, sizeof v);
+        v.kind = V_STR; v.str = b_strndup(c->a, a, (size_t)(e - a));
+        emit(c, prop, v);
+        return;
+    }
     case P_BACKGROUND_IMAGE: {
         tok_next(&p, ve, &t);
         if (gradient_color(&t, &v)) {
@@ -721,7 +743,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
             while (e > a && (b_isspace((unsigned char)e[-1]) || e[-1] == '"' || e[-1] == '\'')) e--;
             memset(&v, 0, sizeof v);
-            v.kind = V_STR; v.str = b_strndup(c->a, a, (size_t)(e - a));
+            v.kind = V_STR; v.str = url_text(c, a, (size_t)(e - a));
             emit(c, prop, v);
         } else { memset(&v, 0, sizeof v); v.kind = V_STR; emit(c, prop, v); }
         return;
@@ -769,11 +791,30 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     case SH_BORDER_BOTTOM: border_side(c, vs, ve, 4); return;
     case SH_BORDER_LEFT: border_side(c, vs, ve, 8); return;
     case SH_BACKGROUND: {
-        int got_color = 0;
+        int got_color = 0, insize = 0, rep_seen = 0;
+        char posb[48], sizeb[48], repb[24];
+        posb[0] = sizeb[0] = repb[0] = 0;
         for (;;) {
             const char *q = p;
             tok_next(&q, ve, &t);
             if (t.kind == T_END) break;
+            {   /* background-repeat / -position / -size words and numbers: kept as text */
+                const char *ts = p;
+                while (ts < q && b_isspace((unsigned char)*ts)) ts++;
+                size_t tl = (size_t)(q - ts);
+                if (t.kind == T_SLASH) { insize = 1; p = q; continue; }
+                if (t.kind == T_IDENT && (b_strneq_ci(ts, "repeat", 6) || b_strneq_ci(ts, "no-repeat", 9) || b_strneq_ci(ts, "space", 5) || b_strneq_ci(ts, "round", 5))) {
+                    if (tl + 1 + strlen(repb) < sizeof repb) { if (repb[0]) strcat(repb, " "); strncat(repb, ts, tl); }
+                    rep_seen = 1; insize = 0; p = q; continue;
+                }
+                int word = t.kind == T_IDENT && (b_strneq_ci(ts, "left", 4) || b_strneq_ci(ts, "right", 5) || b_strneq_ci(ts, "top", 3) || b_strneq_ci(ts, "bottom", 6) ||
+                           b_strneq_ci(ts, "center", 6) || b_strneq_ci(ts, "cover", 5) || b_strneq_ci(ts, "contain", 7) || b_strneq_ci(ts, "auto", 4));
+                if (word || t.kind == T_NUM) {
+                    char *dst = insize ? sizeb : posb;
+                    if (strlen(dst) + 1 + tl < sizeof posb) { if (dst[0]) strcat(dst, " "); strncat(dst, ts, tl); }
+                    p = q; continue;
+                }
+            }
             if (parse_color_token(&t, &v)) { emit(c, P_BACKGROUND_COLOR, v); got_color = 1; }
             else if (gradient_color(&t, &v)) {
                 emit(c, P_BACKGROUND_COLOR, v); got_color = 1;
@@ -786,12 +827,18 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
                 while (a < e && (b_isspace((unsigned char)*a) || *a == '"' || *a == '\'')) a++;
                 while (e > a && (b_isspace((unsigned char)e[-1]) || e[-1] == '"' || e[-1] == '\'')) e--;
                 memset(&v, 0, sizeof v);
-                v.kind = V_STR; v.str = b_strndup(c->a, a, (size_t)(e - a));
+                v.kind = V_STR; v.str = url_text(c, a, (size_t)(e - a));
                 emit(c, P_BACKGROUND_IMAGE, v);
             }
             p = q;
         }
         if (!got_color) { memset(&v, 0, sizeof v); v.kind = V_COLOR; v.color = 0; emit(c, P_BACKGROUND_COLOR, v); }
+        (void)rep_seen;
+        memset(&v, 0, sizeof v);
+        v.kind = V_STR;
+        v.str = b_strndup(c->a, repb, strlen(repb)); emit(c, P_BG_REPEAT, v);                     /* the shorthand resets them */
+        v.str = b_strndup(c->a, sizeb, strlen(sizeb)); emit(c, P_BG_SIZE, v);
+        v.str = b_strndup(c->a, posb, strlen(posb)); emit(c, P_BG_POS, v);
         return;
     }
     case SH_FONT: {
@@ -958,13 +1005,15 @@ static size_t parse_decl_block(struct dctx *c, const char *s, size_t len, int st
     return i;
 }
 
-struct b_decl *b_css_parse_decls(struct b_arena *a, const char *css, size_t len)
+struct b_decl *b_css_parse_decls_base(struct b_arena *a, const char *css, size_t len, const char *base)
 {
-    struct dctx c = { a, 0, 0, 0 };
+    struct dctx c = { a, 0, 0, 0, base };
     c.tail = &c.head;
     parse_decl_block(&c, css, len, 0);
     return c.head;
 }
+
+struct b_decl *b_css_parse_decls(struct b_arena *a, const char *css, size_t len) { return b_css_parse_decls_base(a, css, len, 0); }
 
 /* ---- selectors --------------------------------------------------------------------------------------------- */
 struct sp { const char *s; size_t i, n; struct b_arena *a; int bad; uint32_t spec; };
@@ -1507,7 +1556,7 @@ static void parse_rules(struct b_sheet *sh, const char *s, size_t i, size_t n, i
             break;
         }
         if (!bad && nsel) {
-            struct dctx c = { sh->arena, 0, 0, 0 };
+            struct dctx c = { sh->arena, 0, 0, 0, sh->base };
             c.tail = &c.head;
             parse_decl_block(&c, s + se + 1, be - se - 2 > 0 && be - se >= 2 ? be - se - 2 : 0, 0);
             for (int k = 0; k < nsel; k++) add_rule(sh, &sels[k], c.head, origin);

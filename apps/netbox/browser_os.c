@@ -624,6 +624,38 @@ static int be_clean_parts(void *ctx)
     return gone;
 }
 
+static int be_bm_export(void *ctx, const char *buf, size_t len)
+{
+    (void)ctx;
+    int fd = sys_open("/disk/bookmarks.html", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < len) {
+        long w = sys_write(fd, buf + off, len - off);
+        if (w <= 0) { sys_close(fd); return -1; }
+        off += (size_t)w;
+    }
+    sys_close(fd);
+    return 0;
+}
+
+static long be_file_read(void *ctx, const char *path, char *buf, size_t cap)
+{
+    (void)ctx;
+    struct ntos_stat st;
+    if (!path || path[0] != '/' || sys_stat(path, &st) != 0 || !(st.mode & NTOS_S_FILE)) return -1;
+    int fd = sys_open(path, NTOS_O_READ);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    while (off < cap) {
+        long r = sys_read(fd, buf + off, cap - off);
+        if (r <= 0) break;
+        off += (size_t)r;
+    }
+    sys_close(fd);
+    return (long)off;
+}
+
 static int be_dl_progress(void *ctx, unsigned long *got, unsigned long *total)
 {
     (void)ctx;
@@ -715,7 +747,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event, be_clean_parts };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event, be_clean_parts, be_bm_export, be_file_read };
 
 int browser_main(int argc, char **argv)
 {

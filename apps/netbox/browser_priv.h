@@ -113,6 +113,9 @@ void bm_paint_button(struct app *a, struct ntos_gc *gc, const struct ntos_theme 
 void bm_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
 int  bm_mouse(struct app *a, const struct ntos_event *e);
 int  bm_key(struct app *a, const struct ntos_event *e);
+void bm_export(struct app *a);
+void bm_import(struct app *a);
+int  bm_dialog_done(struct app *a, int id, int result, const char *path);
 void bm_start_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);   /* bookmarks on the empty start page */
 int  bm_start_mouse(struct app *a, const struct ntos_event *e, const struct ntos_rect *pr);
 int  bm_start_key(struct app *a, const struct ntos_event *e);

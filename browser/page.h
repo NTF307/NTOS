@@ -21,6 +21,8 @@ struct b_pimg {
     int w, h;
     int shared;                             /* px belongs to an earlier entry (same URL) */
     uint32_t uh;                            /* hash of the URL it came from (images a script adds are matched against it) */
+    struct b_doc *sdoc;                     /* an SVG file: its parsed document (px is NULL), owned by the page unless shared */
+    const struct b_node *svg;               /* its <svg> element */
 };
 
 struct b_page {
@@ -40,6 +42,9 @@ struct b_page {
     const struct b_node *img_tried[B_MAX_IMG];   /* <img> elements already fetched (or given up on): a restyle loads the ones not in here */
     int ntried;
     int nlinks;                             /* stylesheet <link>s (slots of sheets[]), for restyling */
+    char doc_base[B_URL_MAX];               /* what url() in <style> and style="" resolves against: the document address after <base> */
+    char sheet_base[B_MAX_SHEETS][B_URL_MAX];   /* the final address of each loaded sheet ("" = unknown): its url()s resolve against it */
+    const char *sheet_bp[B_MAX_SHEETS];     /* pointers into sheet_base for b_style_document_base (NULL = unknown) */
     char base_url[B_URL_MAX];               /* the document's address after history.pushState / replaceState ("" = url): relative URLs resolve against it */
     int posted;                             /* the document is the response to a POST (history must not resend it) */
 };
@@ -106,7 +111,7 @@ int b_page_toggle_details(struct b_load *ld, struct b_page *pg, uint32_t id);   
 int b_page_set_base(struct b_page *pg, const char *url);
 void b_page_ref(struct b_page *pg);
 void b_page_unref(struct b_page *pg);
-/* The decoded pixels of an <img> element of the page (for paint), or 0. */
+/* The decoded image of an <img> element or of an element with a background-image url (for paint), or 0. */
 const struct b_pimg *b_page_image(const struct b_page *pg, const struct b_node *img);
 /* Page-coordinate top of the block with this id (or <a name>); 0 if absent. */
 int b_layout_anchor_y(const struct b_layout *L, const char *name, int *page_y);

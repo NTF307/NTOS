@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "btest.h"
+#include <time.h>
 #include "../paint.h"
 #include "../form.h"
 
@@ -25,13 +26,28 @@ static int pix_cb(void *u, const struct b_node *n, const uint32_t **px, int *w, 
     *px = img_px; *w = 4; *h = 4; *stride = 4;
     return 1;
 }
-static const struct b_paint_env penv = { pix_cb, 0 };
+static struct b_doc *sdoc;
+static int svg_cb(void *u, const struct b_node *n, const struct b_node **sv)
+{
+    (void)u;
+    const char *src = b_attr(n, "src");
+    const struct b_style *st = b_node_style(n);
+    if (!src && st) src = st->bg_image;
+    if (!src || strcmp(src, "a.svg")) return 0;
+    if (!sdoc) {
+        static const char t[] = "<svg viewBox='0 0 10 10' width='10' height='10'><rect width='10' height='10' fill='#f00'/></svg>";
+        sdoc = b_html_parse(&bt_mem, (const uint8_t *)t, sizeof t - 1, 0, 0);
+    }
+    for (const struct b_node *c = sdoc->root->first; c; c = c->first) { if (c->tag == B_T_svg) { *sv = c; return 1; } if (!c->first) break; }
+    return 0;
+}
+static const struct b_paint_env penv = { pix_cb, 0, svg_cb };
 
 static struct b_layout *run(const char *body, const char *css)
 {
     if (have) b_layout_free(&lay);
     if (doc) b_doc_free(doc);
-    static char buf[8192];
+    static char buf[600000];
     snprintf(buf, sizeof buf, "<html><head><style>body{margin:0}%s</style></head><body>%s</body></html>", css, body);
     doc = b_html_parse(&bt_mem, (const uint8_t *)buf, strlen(buf), 0, 0);
     b_style_document(&st, doc, SW, SH, 0, 0, 0);
@@ -144,6 +160,93 @@ static void test_gradient(void)
     L = run("<div style='width:40px;height:40px;background:linear-gradient(to bottom, rgb(0,0,255), rgb(0,255,0))'></div>", "");
     render(L, &v);
     CHECK((pix[1 * SW + 5] & 255) > 240);
+}
+
+/* a hostile SVG draws what its budget allows and returns: huge element counts, <use> chains that fan out, screen-sized gradient rects */
+static void test_svg_hostile(void)
+{
+    struct b_view v = view();
+    static char big[500000];
+    size_t k = (size_t)snprintf(big, sizeof big, "<svg width='200' height='100'><defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient>"
+                                "<g id='a'><rect width='1' height='1'/><rect width='1' height='1'/><rect width='1' height='1'/><rect width='1' height='1'/></g>"
+                                "<g id='b'><use href='#a'/><use href='#a'/><use href='#a'/><use href='#a'/></g><g id='c'><use href='#b'/><use href='#b'/><use href='#b'/><use href='#b'/></g>"
+                                "<g id='d'><use href='#c'/><use href='#c'/><use href='#c'/><use href='#c'/></g></defs>");
+    for (int i = 0; i < 4000 && k + 200 < sizeof big; i++) k += (size_t)snprintf(big + k, sizeof big - k, "<rect width='200' height='100' fill='url(#g)'/><use href='#d'/><path d='M0 0 L200 100 L0 100 Z M10 10 L190 90 L10 90 Z' stroke='red' stroke-width='3'/>");
+    snprintf(big + k, sizeof big - k, "</svg>");
+    clock_t t0 = clock();
+    struct b_layout *L = run(big, "");
+    render(L, &v);
+    double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    CHECK(secs < 5.0);                                                        /* under the sanitizer builds this is the loose bound; plain builds take well under a second */
+    /* a use that refers to itself or to its ancestor terminates */
+    L = run("<svg width='40' height='40'><g id='x'><use href='#x'/><rect width='10' height='10' fill='red'/></g><use href='#x'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 5] == 0xffff0000u);
+}
+
+static void test_bg_image(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    const uint32_t red = 0xffff0000u;
+    /* an SVG <img> is drawn at the size the box has (the file says 10x10, the box 40x20): scaled up to 20x20 and centred (meet) */
+    L = run("<img src='a.svg' width='40' height='20'>", "");
+    render(L, &v);
+    CHECK(pix[2 * SW + 12] == red && pix[18 * SW + 28] == red && pix[10 * SW + 5] == 0xffffffffu && pix[10 * SW + 60] == 0xffffffffu);
+    /* a CSS background: repeats at its intrinsic size by default */
+    L = run("<div style='width:50px;height:30px;background:url(a.svg)'></div>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 5] == red && pix[25 * SW + 45] == red && pix[5 * SW + 60] == 0xffffffffu);
+    /* no-repeat, positioned at the right edge */
+    L = run("<div style='width:50px;height:30px;background:url(a.svg) no-repeat right top'></div>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 45] == red && pix[5 * SW + 5] == 0xffffffffu && pix[25 * SW + 45] == 0xffffffffu);
+    /* background-size: 100% 100% gives the SVG the whole box; its viewBox is fitted inside (30x30, centred) */
+    L = run("<div style='width:50px;height:30px;background-image:url(a.svg);background-repeat:no-repeat;background-size:100% 100%'></div>", "");
+    render(L, &v);
+    CHECK(pix[2 * SW + 12] == red && pix[28 * SW + 38] == red && pix[15 * SW + 3] == 0xffffffffu);
+    L = run("<div style='width:50px;height:30px;background:url(a.svg) no-repeat center / contain'></div>", "");
+    render(L, &v);
+    CHECK(pix[15 * SW + 25] == red && pix[15 * SW + 5] == 0xffffffffu && pix[2 * SW + 25] == red);
+    /* repeat-x: one row only */
+    L = run("<div style='width:50px;height:30px;background:url(a.svg) repeat-x'></div>", "");
+    render(L, &v);
+    CHECK(pix[5 * SW + 45] == red && pix[20 * SW + 5] == 0xffffffffu);
+}
+
+static void test_svg_grad(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    /* linear, objectBoundingBox default: red at the left edge to blue at the right edge of a 100x20 rect */
+    L = run("<svg width='100' height='20'><defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/></linearGradient></defs>"
+            "<rect width='100' height='20' fill='url(#g)'/></svg>", "");
+    render(L, &v);
+    uint32_t l = pix[10 * SW + 2], m = pix[10 * SW + 50], r = pix[10 * SW + 97];
+    CHECK((l >> 16 & 255) > 230 && (l & 255) < 25);
+    CHECK((r & 255) > 230 && (r >> 16 & 255) < 25);
+    CHECK((m >> 16 & 255) > 100 && (m >> 16 & 255) < 155 && (m & 255) > 100 && (m & 255) < 155);
+    /* the gradient is clipped to the shape: the corners of a circle's box stay white */
+    L = run("<svg width='40' height='40'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#fff'/></linearGradient></defs>"
+            "<circle cx='20' cy='20' r='20' fill='url(#g)'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[1 * SW + 1] == 0xffffffffu && pix[38 * SW + 38] == 0xffffffffu);
+    CHECK((pix[5 * SW + 20] & 255) < 80 && (pix[34 * SW + 20] & 255) > 175);                 /* top dark, bottom light */
+    /* radial: the centre takes the first stop, near the edge the last */
+    L = run("<svg width='60' height='60'><defs><radialGradient id='r'><stop offset='0' stop-color='#fff'/><stop offset='1' stop-color='#000'/></radialGradient></defs>"
+            "<rect width='60' height='60' fill='url(#r)'/></svg>", "");
+    render(L, &v);
+    CHECK((pix[30 * SW + 30] & 255) > 235 && (pix[30 * SW + 2] & 255) < 40 && (pix[2 * SW + 30] & 255) < 40);
+    /* stops inherited through href, userSpaceOnUse coordinates, stop-opacity over the white page */
+    L = run("<svg width='80' height='10'><defs><linearGradient id='a'><stop offset='0' stop-color='#00f'/><stop offset='1' stop-color='#00f' stop-opacity='0'/></linearGradient>"
+            "<linearGradient id='b' href='#a' gradientUnits='userSpaceOnUse' x1='0' y1='0' x2='80' y2='0'/></defs><rect width='80' height='10' fill='url(#b)'/></svg>", "");
+    render(L, &v);
+    CHECK((pix[5 * SW + 2] & 255) == 255 && (pix[5 * SW + 2] >> 16 & 255) < 20);               /* opaque blue */
+    CHECK((pix[5 * SW + 77] >> 16 & 255) > 225);                                                /* nearly transparent: white page shows */
+    /* a missing id paints nothing */
+    L = run("<svg width='20' height='20'><rect width='20' height='20' fill='url(#nope)'/></svg>", "");
+    render(L, &v);
+    CHECK(pix[10 * SW + 10] == 0xffffffffu);
 }
 
 static void test_svg(void)
@@ -431,6 +534,9 @@ void test_paint(void)
 
     test_gradient();
     test_svg();
+    test_svg_grad();
+    test_bg_image();
+    test_svg_hostile();
     test_stack();
     if (have) { b_layout_free(&lay); have = 0; }
     if (doc) { b_doc_free(doc); doc = 0; }

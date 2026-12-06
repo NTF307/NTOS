@@ -19,6 +19,7 @@ void test_cookie(void);
 void test_form(void);
 void test_gif(void);
 void test_js(void);
+void test_bmfile(void);
 const char *bt_fixdir;
 extern int bt_verbose;
 
@@ -37,6 +38,7 @@ int main(int argc, char **argv)
     test_form();
     test_gif();
     test_js();
+    test_bmfile();
     printf("browser tests: %d checks, %d failures\n", bt_checks, bt_fails);
     return bt_fails ? 1 : 0;
 }
