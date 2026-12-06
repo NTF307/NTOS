@@ -97,7 +97,7 @@ static void apply(char *line)
         break;
     case B_JS_LOG: case B_JS_ERROR: {
         char t[300];
-        for (char *q = m.text; *q; q++) if (*q == 10 || *q == 13) *q = 32;     /* one serial line per message */
+        for (char *q = m.text; *q; q++) if ((unsigned char)*q < 32 || *q == 127) *q = 32;     /* one serial line per message, no control bytes in the log */
         snprintf(t, sizeof t, "NTOS: js %s", m.text);
         br_log(t);
         break;

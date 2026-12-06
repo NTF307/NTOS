@@ -1,0 +1,38 @@
+u http://h.test/a/b?q=1#f
+e 1 0 html
+e 2 1 head
+e 3 1 body
+e 4 3 div id box class a%20b style color:red
+t 5 4 hello%20world
+e 6 3 ul id list
+e 7 6 li class it
+t 8 7 one
+e 9 6 li class it%20sel
+t 10 9 two
+e 11 3 a id lnk href /x
+t 12 11 go
+e 13 3 form id f action /go
+e 14 13 input id inp type text name q value v
+e 15 13 input id ck type checkbox name c
+e 16 13 select id sel name s
+e 17 16 option value 1
+t 18 17 one
+nulle 1¹ 3 tExta
+ 20 1™ 
+e
+e 21 3 button id btn
+t 22 21 ok
+e 23 3 table id t
+e 24 23 tr
+e 25 24 td
+t 26 25 cell
+e 27 3 img id im src a.png alt x
+x 90 console.log(document.title,%20document.body.children.length,%20document.getElementById('box').className);
+x 91 var%20d=document.getElemÏ´³¸entById('box');%20d.dataset.fooBar='1';%20d.setAttribute('onclick','x');%20d.addEventListener('click',%20function%20f(){%20d.removeEventListener('click',%20f);%20d.click();%20});%20d.click();%20d.dispatchEvent(neñL%13îw%20Event('x'));%20d.dispatchEvent(new%20CustomEvent('y',{detail:1}));
+x 92 var%20t=0;%20var%20id=setInterval(function(){%20t++;%20console.loN('tick',%20t);%20if%20(t>3)%20clearInterval(id);%20},%2010);%20setTimeout(function(){%20document.title='x';%20},%205);%20requestAnimationFrame(function(){%20console.log('raf');%20});
+L
+c 3
+b 4 10 300 200 40
+g 15 undefined 15 undefined0
+g 15 1
+s 13

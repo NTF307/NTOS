@@ -57,6 +57,7 @@ struct b_layout {
     int32_t height;                         /* document height in px */
     int32_t width;                          /* widest extent in px (>= viewport when content overflows) */
     int viewport_w, viewport_h;
+    int cut;                                /* 1: the page did not fit the memory budget (the layout or the parse ran out) and is shown in part */
     struct b_fixed *fixed;                  /* every position:fixed box, see b_layout_scroll */
     struct b_sticky *sticky;                /* position:sticky boxes with a top offset, see b_layout_scroll */
     struct b_scroller *scrollers;           /* scrollable inner boxes, see b_scroller_set */

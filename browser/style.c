@@ -424,11 +424,32 @@ static uint32_t hash_ci(const char *s)
     return h;
 }
 
+/* Computed styles are shared: a page of 20000 <p> has a handful of distinct styles, not 20000 x 480 bytes. */
+#define NIBUCK 1024
+struct b_snode { struct b_snode *next; uint32_t h; struct b_style s; };
+static const struct b_style *intern_style(struct b_styles *st, const struct b_style *t)
+{
+    uint32_t h = 2166136261u;
+    const uint8_t *p = (const uint8_t *)t;
+    for (size_t i = 0; i < sizeof *t; i++) { h ^= p[i]; h *= 16777619u; }
+    if (!st->ibuck) {
+        st->ibuck = b_alloc(&st->doc->arena, sizeof(struct b_snode *) * NIBUCK);
+        if (!st->ibuck) return 0;
+    }
+    struct b_snode **head = &st->ibuck[h % NIBUCK];
+    for (struct b_snode *q = *head; q; q = q->next) if (q->h == h && !memcmp(&q->s, t, sizeof *t)) return &q->s;
+    struct b_snode *q = b_alloc(&st->doc->arena, sizeof *q);
+    if (!q) return 0;
+    q->h = h; q->s = *t;
+    q->next = *head; *head = q;
+    st->nintern++;
+    return &q->s;
+}
+
 static void compute(struct b_styles *st, struct b_node *n, const struct b_style *par, struct b_style *defaults)
 {
     struct b_sheet *sh = &st->sheet;
-    struct b_style *s = n->style ? n->style : b_alloc(&st->doc->arena, sizeof *s);
-    if (!s) return;
+    struct b_style *s = st->tmp;
     style_defaults(s);
     if (par) inherit_from(s, par);
     npairs = 0;
@@ -478,9 +499,11 @@ static void compute(struct b_styles *st, struct b_node *n, const struct b_style 
     if (s->display == K_inline && (s->float_ == K_left || s->float_ == K_right)) s->display = K_block;
     if (s->float_ != K_none && (s->display == K_inline_block || s->display == K_inline)) s->display = K_block;
     if (s->position == K_absolute || s->position == K_fixed) { if (s->display == K_inline) s->display = K_block; }
-    n->style = s;
+    const struct b_style *shared = intern_style(st, s);          /* s is the scratch copy: the children get the shared one */
+    if (!shared) return;
+    n->style = shared;
     for (struct b_node *ch = n->first; ch; ch = ch->next)
-        if (ch->type == B_NODE_ELEMENT) compute(st, ch, s, defaults);
+        if (ch->type == B_NODE_ELEMENT) compute(st, ch, shared, defaults);
 }
 
 /* ---- document ---------------------------------------------------------------------------------------------- */
@@ -545,6 +568,8 @@ int b_style_document_base(struct b_styles *st, struct b_doc *d, int viewport_w, 
     st->doc = d;
     st->viewport_w = viewport_w;
     st->viewport_h = viewport_h;
+    st->tmp = b_alloc(&d->arena, sizeof *st->tmp);
+    if (!st->tmp) return -1;
     b_sheet_init(&st->sheet, &d->arena, viewport_w);
     st->sheet.viewport_h = viewport_h;
     st->sheet.base = 0;
