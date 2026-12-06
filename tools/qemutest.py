@@ -2065,10 +2065,14 @@ def main():
                 m.type("dmesg\n")                                           # to the console: every boot line shows up a second time on the serial log
                 time.sleep(3.0)
                 m.type("dmesg > /config/dm.txt\n")
+                time.sleep(2.0)
+                m.type("dmesg\n")                                           # a second console run, then a second saved copy
+                time.sleep(3.0)
+                m.type("dmesg > /config/dm2.txt\n")
                 time.sleep(8.0)                                            # the /config save to the disk is debounced
             SNAPSHOT = "off"
             try:
-                text, err = boot("bios-hdd", dm_img, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos:/> ") >= 3, a.verbose, "dmesg",
+                text, err = boot("bios-hdd", dm_img, 2, a.timeout or 120, tmp, lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos:/> ") >= 5, a.verbose, "dmesg",
                                  script=(r"ntos:/> ", dm_keys), cpu="max")
                 time.sleep(2.0)
             finally:
@@ -2077,11 +2081,14 @@ def main():
             saved = next((v for k, v in tree.items() if k.upper().replace(chr(92), "/") == "CONFIG/DM.TXT"), b"").decode("latin-1")
             miss = []
             if text.count("NTOS: acpi ok") < 2: miss.append("dmesg printed nothing to the console")
-            for what, marker in (("first kernel line", "NTOS: kernel ok"), ("late boot line", "NTOS: utest ok"), ("shell banner", "NTOS shell - type help")):
+            for what, marker in (("first kernel line", "NTOS: kernel ok"), ("late boot line", "NTOS: utest ok")):
                 if marker not in saved: miss.append(f"the saved log lacks the {what}")
             if len(saved) < 1500: miss.append(f"saved log only {len(saved)} bytes")
+            saved2 = next((v for k, v in tree.items() if k.upper().replace(chr(92), "/") == "CONFIG/DM2.TXT"), b"")
+            if not saved2 or len(saved2) - len(saved) > len(saved) // 2:        # a user program's console output must not be recorded: the log may grow by a few kernel lines only
+                miss.append(f"dmesg doubles the log: {len(saved)} bytes after one console run, {len(saved2)} after two")
             if errs: miss.append(f"fatcheck {errs[:2]}")
-            report("dmesg (SYS_KLOG_READ)", not miss and "PANIC" not in text, f"dmesg printed the boot log to the console; `dmesg > /config/dm.txt` saved {len(saved)} bytes, from the first kernel line to the shell banner; fatcheck clean" if not miss else "; ".join(miss), text, err)
+            report("dmesg (SYS_KLOG_READ)", not miss and "PANIC" not in text, f"dmesg printed the boot log to the console; `dmesg > /config/dm.txt` saved {len(saved)} bytes, from the first kernel line to the last boot marker; a second console run grew the log by only {len(saved2) - len(saved)} bytes; fatcheck clean" if not miss else "; ".join(miss), text, err)
         if want("shellnet"):
             sn_img = Path(tmp) / "ntos-shellnet.img"
             with_cmdline(IMG, "console=1", sn_img)
