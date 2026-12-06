@@ -1288,7 +1288,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdchange,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -1542,6 +1542,53 @@ def main():
                 if not ok and "NTOS: cdtest ok" not in text:
                     info = "no 'NTOS: cdtest ok' / no /cdrom mount"
                 report(f"cdrom {kind}", ok, info, text, err)
+        if want("cdchange"):                     # CD media change: a disc put into / taken out of an empty drive while the system runs
+            sys.path.insert(0, str(ROOT / "tools"))
+            import mkiso
+            discs = {}
+            for tag in ("A", "B"):
+                p = Path(tmp) / f"disc{tag}.iso"
+                p.write_bytes(mkiso.make({"id.txt": f"DISC-{tag}\n".encode(), "readme.txt": f"disc {tag}\n".encode() * 100}, joliet=True, rock=False))
+                discs[tag] = p
+            chimg = Path(tmp) / "ntos-cdchange.img"
+            with_cmdline(IMG, "disktest=cdchange", chimg)
+            variants = [("bios-hdd", "ide", "cdd", ["-device", "ide-cd,bus=ide.1,id=cdd"], "cd0"),
+                        ("bios-q35", "ahci", "cdd", ["-device", "ide-cd,bus=ide.1,id=cdd"], "cd0"),
+                        ("bios-hdd", "usb", "ucd", ["-device", "qemu-xhci,id=cxhci", "-drive", "if=none,id=ucdrv,media=cdrom,readonly=on",
+                                                    "-device", "usb-bot,bus=cxhci.0,id=bot", "-device", "scsi-cd,bus=bot.0,drive=ucdrv,id=ucd"], "usb0")]
+            for kind, what, qid, extra, dev in variants:
+                label = f"cdchange-{what}"
+                logp = Path(tmp) / f"{label}.log"
+
+                def waitfor(rx, n=30):
+                    t_end = time.time() + n
+                    while time.time() < t_end:
+                        if re.search(rx, logp.read_text(encoding="utf-8", errors="replace"), re.S):
+                            return True
+                        time.sleep(0.2)
+                    return False
+
+                def drive(m, qid=qid):
+                    ok = waitfor(r"NTOS: cdchange start")                 # the drive starts empty
+                    m.qmp("blockdev-change-medium", {"id": qid, "filename": str(discs["A"]), "format": "raw"})
+                    ok = ok and waitfor(r"cdchange disc DISC-A")
+                    m.qmp("eject", {"id": qid, "force": True})
+                    ok = ok and waitfor(r"disc DISC-A.*cdchange gone")
+                    m.qmp("blockdev-change-medium", {"id": qid, "filename": str(discs["B"]), "format": "raw"})
+                    ok = ok and waitfor(r"cdchange gone.*disc DISC-B")
+                    m.qmp("blockdev-change-medium", {"id": qid, "filename": str(discs["A"]), "format": "raw"})      # swapped without ejecting first
+                    ok = ok and waitfor(r"disc DISC-B.*disc DISC-A")
+                    m.qmp("eject", {"id": qid, "force": True})
+                    waitfor(r"disc DISC-B.*disc DISC-A.*cdchange gone")
+
+                seq = r"disc DISC-A.*cdchange gone.*disc DISC-B.*disc DISC-A.*cdchange gone"
+                text, err = boot(kind, chimg, 2, a.timeout or 120, tmp, lambda t: (re.search(seq, t, re.S) is not None and t.count(f"NTOS: media: {dev} removed, unmounted") >= 3) or "PANIC" in t, a.verbose, label,
+                                 script=(r"NTOS: cdchange start", drive), extra=extra)
+                ins = text.count(f"NTOS: media: {dev} inserted, mounted at /cdrom")
+                rem = text.count(f"NTOS: media: {dev} removed, unmounted")
+                ok = re.search(seq, text, re.S) is not None and ins >= 3 and rem >= 3 and "PANIC" not in text
+                report(f"cdchange {what}", ok, f"empty {what} CD drive: disc A inserted, ejected, B inserted, swapped for A, ejected: mounted at /cdrom each time ({ins}), unmounted ({rem})" if ok
+                       else f"sequence not seen (inserted={ins} removed={rem})", text, err)
         if want("ahcihot"):                      # AHCI hot plug: a second SATA disk "unplugged"/"plugged in" through the driver's port-change path
             hot = Path(tmp) / "ntos-ahcihot.img"
             with_cmdline(IMG, "disktest=ahcihot", hot)
@@ -1559,8 +1606,10 @@ def main():
             with scratch.open("wb") as fh:
                 fh.truncate(512 << 20)
             for dev, devarg in (("virtio-blk", "virtio-blk-pci,drive=sc"), ("nvme", "nvme,drive=sc,serial=bench"),
-                                ("virtio-blk-4k", "virtio-blk-pci,drive=sc,logical_block_size=4096,physical_block_size=4096")):
-                for mode in (("irq",) if dev.endswith("4k") else ("irq", "poll")):
+                                ("virtio-blk-4k", "virtio-blk-pci,drive=sc,logical_block_size=4096,physical_block_size=4096"),
+                                ("virtio-blk-legacy", "virtio-blk-pci,drive=sc,disable-modern=on,disable-legacy=off"),                  # I/O-port device, MSI-X
+                                ("virtio-blk-legacy-intx", "virtio-blk-pci,drive=sc,disable-modern=on,disable-legacy=off,vectors=0")):  # I/O-port device, INTx
+                for mode in (("irq",) if dev.endswith("4k") or dev.endswith("intx") else ("irq", "poll")):
                     bimg = Path(tmp) / f"ntos-blkbench-{dev}-{mode}.img"
                     with_cmdline(IMG, "disktest=blkbench benchmb=" + os.environ.get("BENCHMB", "256") + (" blkpoll" if mode == "poll" else ""), bimg)
                     text, err = boot("bios-hdd", bimg, 1, a.timeout or 120, tmp, lambda t: "NTOS: blkbench ok" in t or "NTOS: blkbench FAIL" in t or "PANIC" in t, a.verbose, f"blkbench-{dev}-{mode}",

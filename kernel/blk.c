@@ -83,6 +83,18 @@ void blk_ack_change(struct blkdev *d)
     mutex_unlock(&blk_mx);
 }
 
+int blk_poll_media(struct blkdev *d)
+{
+    if (!d->poll_media) return 0;
+    mutex_lock(&blk_mx);
+    int r = d->poll_media(d);
+    mutex_unlock(&blk_mx);
+    return r;
+}
+
+void blk_lock(void) { mutex_lock(&blk_mx); }
+void blk_unlock(void) { mutex_unlock(&blk_mx); }
+
 int blk_flush(struct blkdev *d)
 {
     if (!d->flush) return 0;
