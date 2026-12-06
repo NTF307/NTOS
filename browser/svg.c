@@ -19,6 +19,12 @@ static struct pt pts[MAXPTS];
 static struct { int first, n, closed; } subs[MAXSUB];
 static int npts, nsubs;
 
+/* Work limits for one b_svg_paint call: a hostile file (a million paths, a <use> chain that fans out, huge gradient rects) draws what fits and no more. */
+#define SVG_MAX_ELEMS 2500
+#define SVG_MAX_POLYS 5000
+#define SVG_MAX_PIXELS (6 << 20)                                  /* polygon bounding-box pixels filled, summed */
+static int elem_budget, poly_budget, px_budget;
+
 static int isqrt64(uint64_t v)
 {
     uint64_t r = 0, bit = 1ull << 62;
@@ -294,6 +300,20 @@ struct dctx { struct ntos_gc *gc; int ox, oy; };
 
 static void fill_pts(struct dctx *dc, const int16_t *p, const uint16_t *counts, int nc, uint32_t c)
 {
+    int tot = 0;
+    for (int i = 0; i < nc; i++) tot += counts[i];
+    if (poly_budget <= 0 || px_budget <= 0 || !tot) return;
+    poly_budget--;
+    int mnx = 32767, mny = 32767, mxx = -32768, mxy = -32768;
+    for (int i = 0; i < tot; i++) {
+        if (p[2 * i] < mnx) mnx = p[2 * i];
+        if (p[2 * i] > mxx) mxx = p[2 * i];
+        if (p[2 * i + 1] < mny) mny = p[2 * i + 1];
+        if (p[2 * i + 1] > mxy) mxy = p[2 * i + 1];
+    }
+    struct ntos_rect bb = ntos_rect_make(dc->ox + (mnx >> 4), dc->oy + (mny >> 4), ((mxx - mnx) >> 4) + 2, ((mxy - mny) >> 4) + 2), cl;
+    if (!ntos_rect_intersect(&bb, &dc->gc->clip, &cl)) return;           /* off screen: free */
+    px_budget -= cl.w * cl.h;
     struct ntos_poly poly = { p, counts, nc };
     ntos_fill_polygon(dc->gc, &poly, dc->ox * 256, dc->oy * 256, 4096, c);
 }
@@ -549,13 +569,15 @@ static int fill_grad(struct dctx *dc, const struct b_node *g, const struct xf *x
     if (bw < 1) bw = 1;
     if (bh < 1) bh = 1;
     char text[700];
-    if (!grad_text(g, bx, by, bw, bh, xt, text, sizeof text)) return 0;
+    if (px_budget <= 0 || !grad_text(g, bx, by, bw, bh, xt, text, sizeof text)) return 0;
     struct ntos_rect bb = ntos_rect_make(dc->ox + bx, dc->oy + by, bw, bh), r;
     if (!ntos_rect_intersect(&bb, &dc->gc->clip, &r)) return 1;
     if (r.w > GS) return 1;
     int rh = GS / r.w;
     for (int y0 = r.y; y0 < r.y + r.h; y0 += rh) {
         int h = r.y + r.h - y0 < rh ? r.y + r.h - y0 : rh;
+        px_budget -= r.w * h * 2;                                         /* the coverage pass and the gradient pass */
+        if (px_budget <= 0) break;
         struct ntos_surface s1 = { gmask, r.w, h, r.w, 0 }, s2 = { gcol, r.w, h, r.w, 0 };
         struct ntos_gc g1, g2;
         memset(gmask, 0, (size_t)r.w * (size_t)h * 4);
@@ -579,7 +601,7 @@ static void draw_one(struct dctx *dc, const struct b_node *e, struct xf t, struc
 {
     struct xf xt = t;
     const char *nm = e->name, *v;
-    if (!nm) return;
+    if (!nm || --elem_budget < 0) return;
     if ((v = b_attr(e, "transform"))) parse_xform(v, &xt);
     read_paint(e, &ps);
     if (!strcmp(nm, "g") || !strcmp(nm, "a") || !strcmp(nm, "svg")) { if (depth < 8) draw_node(dc, e, xt, ps, depth + 1); return; }
@@ -694,6 +716,7 @@ void b_svg_paint(struct ntos_gc *gc, const struct b_node *svg, uint32_t cur, int
     struct dctx dc = { gc, x, y };
     read_paint(svg, &ps);
     svg_root = svg;
+    elem_budget = SVG_MAX_ELEMS; poly_budget = SVG_MAX_POLYS; px_budget = SVG_MAX_PIXELS;
     draw_node(&dc, svg, t, ps, 0);
     svg_root = 0;
     ntos_gc_restore_clip(gc, old);
