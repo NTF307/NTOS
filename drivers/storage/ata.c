@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /* ATA PIO (IDE) disks on the legacy channels 0x1F0/0x170: polled, interrupts masked (nIEN),
- * LBA28 and LBA48. Serialised by blk.c's mutex. ATAPI and non-512-byte sectors are ignored. */
+ * LBA28 and LBA48. Serialised by blk.c's mutex. Non-512-byte sectors are ignored. ATAPI drives (CD/DVD) are "cdN": the drive is registered
+ * with or without a disc, poll_media (about once a second, kernel/diskfs.c) notices discs coming and going. */
 #include <ntos/driver.h>
 #include <string.h>
 #include "../../kernel/blk.h"
@@ -23,6 +24,7 @@ struct ata_dev {
     struct blkdev blk;
     uint16_t io, ctl;
     uint8_t slave, lba48, atapi;
+    uint8_t known, lost;                /* ATAPI: poll_media has reported the disc / a read found it gone */
     uint32_t sectors28;
     uint32_t cd_blocks;                 /* ATAPI: 2048-byte blocks on the medium */
     uint8_t *cd_buf;                    /* ATAPI: 64 KiB bounce buffer */
@@ -196,6 +198,8 @@ static int atapi_cmd(struct ata_dev *d, const uint8_t *cdb, void *buf, uint32_t 
     return 0;
 }
 
+static int atapi_lost(struct ata_dev *d);
+
 static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
 {
     struct ata_dev *d = b->drv;
@@ -209,7 +213,10 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
                             (uint8_t)(nb >> 8), (uint8_t)nb, 0, 0, 0 };
         uint32_t got = 0;
         int r = -1;
-        for (int tries = 0; tries < 3 && r; tries++) r = atapi_cmd(d, cdb, d->cd_buf, nb * 2048, &got);
+        for (int tries = 0; tries < 3 && r; tries++) {
+            r = atapi_cmd(d, cdb, d->cd_buf, nb * 2048, &got);
+            if (r && atapi_lost(d)) return -1;
+        }
         if (r || got != nb * 2048) return -1;
         uint32_t avail = nb * 2048 - skip;
         uint32_t take = avail < n * 512 ? avail : n * 512;
@@ -217,6 +224,76 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
         o += take; lba += take / 512; n -= take / 512;
     }
     return 0;
+}
+
+/* 0 = ready, 1 = no medium, 2 = ready after a change (unit attention), -1 = not ready (yet) or anything else */
+static int atapi_state(struct ata_dev *d)
+{
+    static const uint8_t tur[12] = { 0 };
+    if (atapi_cmd(d, tur, 0, 0, 0) == 0) return 0;
+    uint8_t sense[18] = { 0 }, rs[12] = { 0x03, 0, 0, 0, 18, 0 };
+    uint32_t got = 0;
+    if (atapi_cmd(d, rs, sense, 18, &got) || got < 14) return -1;    /* this also clears the unit attention */
+    uint8_t key = sense[2] & 15, asc = sense[12];
+    if (key == 2 && asc == 0x3A) return 1;                           /* NOT READY, medium not present */
+    if (key == 6) return 2;                                          /* UNIT ATTENTION: medium may have changed */
+    return -1;
+}
+
+/* READ CAPACITY of the disc in the drive: 0 = a disc with 2048-byte blocks, now described by blk.nsect */
+static int atapi_load(struct ata_dev *d)
+{
+    uint8_t cap[8], rc[12] = { 0x25 };
+    uint32_t got = 0;
+    if (atapi_cmd(d, rc, cap, 8, &got) || got != 8) return -1;
+    uint32_t last = (uint32_t)cap[0] << 24 | cap[1] << 16 | cap[2] << 8 | cap[3];
+    uint32_t bsz = (uint32_t)cap[4] << 24 | cap[5] << 16 | cap[6] << 8 | cap[7];
+    if (bsz != 2048 || last >= 0x3FFFFFFFu) return -1;
+    d->cd_blocks = last + 1;
+    d->blk.nsect = (uint64_t)d->cd_blocks * 4;
+    d->blk.nomedia = 0;
+    return 0;
+}
+
+/* A command failed: was it the disc (taken out, or swapped: unit attention)? Then nothing may be read from the new one under the old volume. */
+static int atapi_lost(struct ata_dev *d)
+{
+    uint8_t rs[12] = { 0x03, 0, 0, 0, 18, 0 };
+    uint32_t got = 0;
+    uint8_t sense[18] = { 0 };
+    if (atapi_cmd(d, rs, sense, 18, &got) || got < 14) return 0;
+    uint8_t key = sense[2] & 15, asc = sense[12];
+    if (key == 6 || (key == 2 && asc == 0x3A)) { d->lost = 1; d->blk.nomedia = 1; d->blk.nsect = 0; return 1; }
+    return 0;
+}
+
+/* blkdev.poll_media (blk.c's mutex held). The old disc is "gone" before the new one is looked at, so a volume of the old one never reads the new. */
+static int atapi_poll(struct blkdev *b)
+{
+    struct ata_dev *d = b->drv;
+    if (d->known && d->lost) { d->known = d->lost = 0; return 2; }       /* a read ran into the change first */
+    int s = atapi_state(d);
+    if (s == 1 || (s == 2 && d->known)) {
+        b->nomedia = 1; b->nsect = 0; d->lost = 0;
+        if (!d->known) return 0;
+        d->known = 0;
+        return 2;
+    }
+    if (s < 0 || (s == 0 && d->known)) return 0;
+    if (atapi_load(d)) return 0;
+    d->known = 1; d->lost = 0;
+    return 1;
+}
+
+/* blkdev.eject: after an orderly eject from the desktop: open the tray */
+static void atapi_eject(struct blkdev *b)
+{
+    struct ata_dev *d = b->drv;
+    static const uint8_t ss[12] = { 0x1B, 0, 0, 0, 0x02, 0 };        /* START STOP UNIT: LoEj, no start */
+    blk_lock();
+    atapi_cmd(d, ss, 0, 0, 0);
+    b->nomedia = 1; b->nsect = 0; d->known = d->lost = 0;
+    blk_unlock();
 }
 
 static int atapi_init(struct ata_dev *d)
@@ -232,26 +309,24 @@ static int atapi_init(struct ata_dev *d)
     if ((id[0] & 3) != 0) return -1;                                 /* 12-byte packets only */
     d->cd_buf = kmalloc(65536);
     if (!d->cd_buf) return -1;
-    static const uint8_t tur[12] = { 0 };
+    d->blk.nomedia = 1; d->blk.nsect = 0;
     int ready = 0;
     for (int i = 0; i < 10 && !ready; i++) {
-        if (atapi_cmd(d, tur, 0, 0, 0) == 0) { ready = 1; break; }
-        uint8_t sense[18], rs[12] = { 0x03, 0, 0, 0, 18, 0 };
-        atapi_cmd(d, rs, sense, 18, 0);                              /* clears the unit attention (media change) */
-        sleep_ms(100);
+        int s = atapi_state(d);
+        if (s == 1) break;                                           /* empty tray: a disc may come later (poll_media) */
+        if (s == 0) { ready = 1; break; }
+        sleep_ms(100);                                               /* unit attention cleared by the sense, or still spinning up */
     }
-    if (!ready) return -1;                                           /* no medium: hot insertion is not supported */
-    uint8_t cap[8], rc[12] = { 0x25 };
-    uint32_t got = 0;
-    if (atapi_cmd(d, rc, cap, 8, &got) || got != 8) return -1;
-    uint32_t last = (uint32_t)cap[0] << 24 | cap[1] << 16 | cap[2] << 8 | cap[3];
-    uint32_t bsz = (uint32_t)cap[4] << 24 | cap[5] << 16 | cap[6] << 8 | cap[7];
-    if (bsz != 2048 || last >= 0x3FFFFFFFu) return -1;
-    d->cd_blocks = last + 1;
+    if (ready) {
+        if (atapi_load(d)) kprintf("NTOS: ata: %s: the disc cannot be used (no 2048-byte blocks)\n", d->blk.name);
+        else d->known = 1;
+    }
     d->atapi = 1;
-    d->blk.nsect = (uint64_t)d->cd_blocks * 4;
     d->blk.ro = 1;
     d->blk.removable = 1;
+    d->blk.optical = 1;
+    d->blk.poll_media = atapi_poll;
+    d->blk.eject = atapi_eject;
     return 0;
 }
 

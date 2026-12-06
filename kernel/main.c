@@ -90,8 +90,8 @@ static void kmain(void)
     kprintf(vfs_sys_files() > 0 ? "NTOS: vfs ok files=%d\n" : "NTOS: vfs FAIL files=%d\n", vfs_sys_files());
     blk_init();
     diskfs_mount_boot();
-    diskfs_mount_cdrom();
     media_start();
+    diskfs_cdpoll_start();
     persist_restore();                                         /* /config comes back before the first process starts */
     logdisk_start();                                           /* log=disk: boot log to /disk/LOG.TXT */
     const char *dt = cmdline_get("disktest");
@@ -106,6 +106,7 @@ static void kmain(void)
     else if (dt && !strcmp(dt, "ahcihot")) diskfs_ahcihot_start();
     else if (dt && !strncmp(dt, "blkbench", 8)) diskfs_blkbench_start();
     else if (dt && !strcmp(dt, "cdrom")) diskfs_cdtest();
+    else if (dt && !strcmp(dt, "cdchange")) diskfs_cdchange_start();
     else if (dt && !strncmp(dt, "configq", 7)) diskfs_configq_test();
     else if (dt && !strncmp(dt, "config", 6)) diskfs_config_test();
     else if (dt && !strncmp(dt, "churn", 5)) diskfs_churn();

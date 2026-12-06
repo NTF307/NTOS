@@ -344,9 +344,12 @@ static int floppy_writable(void)
 
 /* Mounts the first FAT volume of `dev` (no NTOS.SYS needed). 0 = mounted (mnt, label filled), -1 none, 1 = the boot volume on a hard disk (not
  * listed), 2 = the boot volume on removable media, 3 = the boot volume, plugged in again (label filled). */
+static int cd_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro);
+
 int diskfs_media_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
 {
     if (boot_vol && boot_vol->dev == dev) return boot_dev == dev ? 2 : 1;   /* the boot stick is /disk (2: listed in the media table, 1: not) */
+    if (dev->optical) return cd_mount(dev, mnt, msz, label, lsz, ro);       /* CD/DVD: ISO 9660 at /cdrom */
     int floppy = dev->changed != 0;                                      /* floppy drive: /floppy, read-only, one at a time */
     struct diskvol *dv;
     if (prescan_dev == dev && prescan) { dv = prescan; prescan = 0; }
@@ -387,7 +390,7 @@ void diskfs_media_unmount(struct blkdev *dev, int flush)
     for (int i = 0; i < MAX_RVOLS; i++) if (rvols[i] && rvols[i]->dev == dev && !rvols[i]->gone) { dv = rvols[i]; break; }
     mutex_unlock(&rv_mx);
     if (!dv) return;
-    if (flush && !dv->fat.ro) {
+    if (flush && !dv->iso && !dv->fat.ro) {
         mutex_lock(&dv->mx);
         int e = fat_sync(&dv->fat);
         if (!e) blk_flush(dev);
@@ -1293,31 +1296,85 @@ void diskfs_usbmulti_start(void) { thread_create("usbmulti", usbmulti_thread, 0)
 void diskfs_usbio_start(void) { thread_create("usbio", usbio_thread, "usb"); }
 void diskfs_mmcio_start(void) { thread_create("mmcio", usbio_thread, "mmc"); }
 
-/* ---- CD-ROM: the first ATAPI drive with an ISO 9660 disc is mounted read-only at /cdrom ---- */
-void diskfs_mount_cdrom(void)
+/* ---- CD/DVD: an ISO 9660 disc is mounted read-only at /cdrom (/cdrom2, ... for further drives); discs come and go while the system runs ---- */
+static int cd_mount(struct blkdev *dev, char *mnt, size_t msz, char *label, size_t lsz, int *ro)
 {
-    for (int i = 0; i < blk_count(); i++) {
-        struct blkdev *dev = blk_get(i);
-        if (!dev || dev->name[0] != 'c' || dev->name[1] != 'd') continue;
-        struct diskvol *dv = kzalloc(sizeof *dv);
-        if (!dv) return;
-        dv->mx = (struct mutex)MUTEX_INIT;
-        dv->iso = 1;
-        struct iso_io io = { dev, io_read, io_alloc, io_free };
-        int r = iso_mount(&dv->isov, &io, 0, dev->nsect);
-        if (r) { kprintf("NTOS: disk: %s is not an ISO 9660 volume (%d)\n", dev->name, r); kfree(dv); continue; }
-        if (blk_pin(dev)) { kfree(dv); continue; }
-        dv->dev = dev;
-        struct vnode *root = vfs_disk_mount("cdrom", dv, NTOS_FS_RO);
-        if (!root) { blk_unpin(dev); kfree(dv); return; }
-        root->fcl = dv->isov.root_extent;                    /* the root directory's extent and length */
-        root->size = dv->isov.root_size;
-        kprintf("NTOS: disk: /cdrom = %s ISO9660 label='%s' %u MiB\n", dev->name, dv->isov.label, dv->isov.blocks / 512);
-        struct iso_boot ib;
-        if (iso_boot_info(&dv->isov, &ib) == 0)                  /* El Torito: information only, nothing is booted from the disc */
-            for (int k = 0; k < ib.count; k++)
-                kprintf("NTOS: disk: /cdrom is bootable (El Torito): %s, %s, image at block %u, %u sectors\n", ib.e[k].platform == 0xEF ? "UEFI" : ib.e[k].platform == 0 ? "BIOS" : "other",
-                        ib.e[k].media == ISO_BOOT_NOEMU ? "no emulation" : ib.e[k].media == ISO_BOOT_HD ? "hard disk" : "floppy", ib.e[k].image_block, ib.e[k].sectors);
-        return;
+    if (dev->nomedia || !dev->nsect || blk_pin(dev)) return -1;
+    struct diskvol *dv = kzalloc(sizeof *dv);
+    if (!dv) { blk_unpin(dev); return -1; }
+    dv->mx = (struct mutex)MUTEX_INIT;
+    dv->iso = 1;
+    struct iso_io io = { dev, io_read, io_alloc, io_free };
+    int r = iso_mount(&dv->isov, &io, 0, dev->nsect);
+    if (r) { kprintf("NTOS: disk: %s: the disc is not an ISO 9660 volume (%d)\n", dev->name, r); kfree(dv); blk_unpin(dev); return -1; }
+    mutex_lock(&rv_mx);
+    int slot = -1;
+    for (int i = 0; i < MAX_RVOLS && slot < 0; i++) if (!rvols[i]) slot = i;
+    struct vnode *root = 0;
+    if (slot >= 0) {
+        for (int k = 1; k <= 4 && !root; k++) {
+            char name[8] = "cdrom";
+            if (k > 1) { name[5] = (char)('0' + k); name[6] = 0; }
+            root = vfs_disk_mount(name, dv, NTOS_FS_RO);
+            if (root) strncpy(dv->mnt, name, sizeof dv->mnt - 1);
+        }
+    }
+    if (root) { dv->dev = dev; rvols[slot] = dv; }
+    mutex_unlock(&rv_mx);
+    if (!root) { kfree(dv); blk_unpin(dev); return -1; }
+    root->fcl = dv->isov.root_extent;                    /* the root directory's extent and length */
+    root->size = dv->isov.root_size;
+    strncpy(mnt, dv->mnt, msz - 1); mnt[msz - 1] = 0;
+    strncpy(label, dv->isov.label, lsz - 1); label[lsz - 1] = 0;
+    *ro = 1;
+    kprintf("NTOS: disk: /%s = %s ISO9660 label='%s' %u MiB\n", dv->mnt, dev->name, dv->isov.label, dv->isov.blocks / 512);
+    struct iso_boot ib;
+    if (iso_boot_info(&dv->isov, &ib) == 0)                  /* El Torito: information only, nothing is booted from the disc */
+        for (int k = 0; k < ib.count; k++)
+            kprintf("NTOS: disk: /%s is bootable (El Torito): %s, %s, image at block %u, %u sectors\n", dv->mnt, ib.e[k].platform == 0xEF ? "UEFI" : ib.e[k].platform == 0 ? "BIOS" : "other",
+                    ib.e[k].media == ISO_BOOT_NOEMU ? "no emulation" : ib.e[k].media == ISO_BOOT_HD ? "hard disk" : "floppy", ib.e[k].image_block, ib.e[k].sectors);
+    return 0;
+}
+
+/* Once a second while a drive has no disc, every fourth second while one is in: poll_media of each optical drive. A disc that appears is
+ * mounted (media_inserted: /cdrom, NTOS_MEDIA_INSERTED), one that goes is unmounted first (media_removed: REMOVED). A swap is both. */
+static void cd_poller(void *arg)
+{
+    (void)arg;
+    for (unsigned tick = 0;; tick++) {
+        sleep_ms(1000);
+        for (int i = 0; i < blk_count(); i++) {
+            struct blkdev *b = blk_get(i);
+            if (!b || !b->optical || !b->poll_media) continue;
+            if (!b->nomedia && (tick & 3)) continue;
+            int r = blk_poll_media(b);
+            if (r == 2) { media_removed(b); r = blk_poll_media(b); }
+            if (r == 1) media_inserted(b);
+        }
     }
 }
+
+void diskfs_cdpoll_start(void) { thread_create("cd-poll", cd_poller, 0); }
+
+/* disktest=cdchange: tools/qemutest.py puts discs in and takes them out; each disc has /cdrom/id.txt. One line per change. */
+static void cdchange_thread(void *arg)
+{
+    (void)arg;
+    char last[40] = "";
+    kprintf("NTOS: cdchange start\n");
+    for (int i = 0; i < 1500; i++) {
+        size_t n = 0;
+        uint8_t *b = vfs_read_all(0, "/cdrom/id.txt", &n);
+        char cur[40] = "";
+        if (b) { for (size_t k = 0; k < n && k < sizeof cur - 1 && b[k] >= ' '; k++) cur[k] = (char)b[k]; kfree(b); }
+        if (strcmp(cur, last)) {
+            if (cur[0]) kprintf("NTOS: cdchange disc %s\n", cur);
+            else kprintf("NTOS: cdchange gone\n");
+            strcpy(last, cur);
+        }
+        sleep_ms(100);
+    }
+    kprintf("NTOS: cdchange end\n");
+}
+
+void diskfs_cdchange_start(void) { thread_create("cdchange", cdchange_thread, 0); }

@@ -948,14 +948,14 @@ struct vnode *vfs_disk_mount(const char *name, void *fs, uint32_t flags)
     return m;
 }
 
-/* Unmounts a removable-medium volume (/usb, /usb2, ...): the name is free at once and lookups fail. 1 = the tree is freed (*fs is
+/* Unmounts a removable-medium volume (/usb, /usb2, ..., /cdrom, /cdrom2, ...): the name is free at once and lookups fail. 1 = the tree is freed (*fs is
  * the volume to release), 0 = files are still open: the tree is freed when the last one closes (diskfs_release then), -ENOENT. */
 int vfs_disk_unmount(const char *name, void **fs)
 {
     int r = -NTOS_ENOENT;
     mutex_lock(&vfs_mx);
     int i = vol_find(name);
-    if (i >= 0 && (vols[i].flags & NTOS_FS_DISK) && (!strncmp(name, "usb", 3) || !strcmp(name, "floppy") || !strcmp(name, "disk"))) {
+    if (i >= 0 && (vols[i].flags & NTOS_FS_DISK) && (!strncmp(name, "usb", 3) || !strcmp(name, "floppy") || !strcmp(name, "disk") || !strncmp(name, "cdrom", 5))) {
         struct volume *d = &vols[i];
         struct vnode *mnt = d->root;
         *fs = mnt->fs;

@@ -80,6 +80,7 @@ struct msc_lun {
     struct msc  *m;
     uint8_t      state;                 /* 0 free, 1 registered, 2 dead (medium gone while a volume still points at it: never reused) */
     volatile uint8_t absent;            /* medium removed: I/O fails at once */
+    uint8_t      optical;               /* INQUIRY device type 5: CD/DVD, read-only, mounted as ISO 9660 at /cdrom */
     uint8_t      rmb;                   /* INQUIRY: removable medium (card reader slot, CD): polled every second; fixed media every 5 s */
     uint64_t     next_poll;             /* time_ms() of the next media check */
     uint8_t      lun;
@@ -215,7 +216,12 @@ static int msc_blocks(struct msc_lun *lu, uint64_t blk, uint32_t blocks, uint32_
         uint32_t got = 0;
         r = msc_cmd(m, lu->lun, cdb, len, !write, blocks * bsz, &got);
         if (r == 0 && got != blocks * bsz) r = -1;
-        if (r == 1) { msc_request_sense(m, lu->lun, 0, 0); r = -1; }            /* clear the condition, then try again */
+        if (r == 1) {                                                            /* clear the condition, then try again */
+            uint8_t key = 0, asc = 0;
+            msc_request_sense(m, lu->lun, &key, &asc);
+            r = -1;
+            if (lu->optical && (key == 6 || (key == 2 && asc == 0x3A))) { lu->absent = 1; return -1; }   /* the disc was taken out or swapped: never read the new one under the old volume (the poller remounts) */
+        }
         if (r == -2) return -1;
     }
     return r ? -1 : 0;
@@ -300,14 +306,14 @@ static int msc_probe(struct usb_dev *d, const struct usb_iface *ifc, void **priv
  * Called with m->mx NOT held. Returns 1 when a block device was registered. */
 static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
 {
-    uint8_t key = 0, asc = 0, rmb = 1;                                           /* unknown: treat as removable */
+    uint8_t key = 0, asc = 0, rmb = 1, optical = 0;                              /* unknown: treat as removable */
     int ready = 0;
     mutex_lock(&m->mx);
     if (!m->gone) {
         static const uint8_t inq[6] = { 0x12, 0, 0, 0, 36, 0 };
         uint32_t n = 0;
         int r = msc_cmd(m, lun, inq, 6, 1, 36, &n);
-        if (r == 0 && n >= 2) rmb = (m->buf[MSC_DATA_OFF + 1] & 0x80) != 0;
+        if (r == 0 && n >= 2) { rmb = (m->buf[MSC_DATA_OFF + 1] & 0x80) != 0; optical = (m->buf[MSC_DATA_OFF] & 0x1F) == 5; }
         else if (r == 1) msc_request_sense(m, lun, 0, 0);
     }
     for (int i = 0; i < (quick ? 1 : lun ? 3 : 15) && !ready && !m->gone; i++) {
@@ -354,6 +360,7 @@ static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
     memset(lu, 0, sizeof *lu);
     lu->m = m; lu->lun = (uint8_t)lun;
     lu->rmb = rmb;
+    lu->optical = optical;
     lu->next_poll = time_ms() + (rmb ? 1000 : 5000);
     for (lu->shift = 0; (512u << lu->shift) < bsz; lu->shift++) {}
     lu->blk.drv = lu;
@@ -361,6 +368,7 @@ static int msc_lun_start(struct usb_dev *d, struct msc *m, int lun, int quick)
     lu->blk.removable = 1;
     lu->blk.read = msc_read; lu->blk.write = msc_write; lu->blk.flush = msc_flush; lu->blk.eject = msc_eject;
     lu->blk.panic_ok = 1; lu->blk.panic_prep = msc_panic_prep;
+    if (optical) { lu->blk.write = 0; lu->blk.ro = 1; lu->blk.optical = 1; lu->blk.panic_ok = 0; lu->blk.panic_prep = 0; }   /* a CD: the volume is ISO 9660 */
     int idx = (int)(m - msc_pool);
     int k = 0;
     lu->blk.name[k++] = 'u'; lu->blk.name[k++] = 's'; lu->blk.name[k++] = 'b'; lu->blk.name[k++] = (char)('0' + idx);
@@ -397,6 +405,12 @@ static void msc_eject(struct blkdev *b)
     struct msc *m = lu->m;
     mutex_lock(&pool_mx);
     if (lu->state == 1) {
+        if (lu->optical && !m->gone) {                                           /* open the tray */
+            static const uint8_t ss[6] = { 0x1B, 0, 0, 0, 0x02, 0 };
+            mutex_lock(&m->mx);
+            msc_cmd(m, lu->lun, ss, 6, 0, 0, 0);
+            mutex_unlock(&m->mx);
+        }
         m->ejected |= (uint8_t)(1u << lu->lun);
         lu->absent = 1;
         blk_unregister(&lu->blk);
@@ -433,6 +447,7 @@ static void msc_poller(void *arg)
                 if (!lu && st == 1) m->ejected &= (uint8_t)~(1u << lun);          /* the card was pulled: a new one may be mounted */
                 if (!lu && (m->ejected >> lun & 1)) continue;                    /* ejected: quiet until re-plug */
                 if (lu) lu->next_poll = time_ms() + (lu->rmb ? 1000 : 5000);
+                if (lu && lu->optical && lu->absent) st = 2;                      /* a read found the disc gone / swapped */
                 if (st == -2 || st == -1) continue;
                 if (lu && st != 0) {                                             /* removed, or swapped for another card */
                     msc_lun_remove(lu);

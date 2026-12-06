@@ -89,6 +89,7 @@ static void gone(struct blkdev *b, int what, int flush)
     m->i.flags = (m->i.flags & ~NTOS_MEDIA_MOUNTED) | NTOS_MEDIA_GONE;
     uint32_t id = m->i.id;
     mutex_unlock(&mx);
+    kprintf("NTOS: media: %s %s\n", b->name, what == NTOS_MEDIA_EJECTED ? "ejected, unmounted" : "removed, unmounted");
     post(what, id);
 }
 

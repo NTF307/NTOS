@@ -4,7 +4,7 @@
  * buffers need not be physically contiguous). 512-byte sectors; LBA48 when the drive has it. Commands are polled; the only interrupts
  * are the port-change ones (PxIS.PCS / PRCS): a disk plugged into or pulled out of a hot-plug capable port appears as a removable
  * "sataN" (in the media table like a USB stick) or goes away. Every wait has a timeout. Serialised by blk.c's mutex. ATAPI drives (CD/DVD, PACKET command, PIO
- * data phase) show up as read-only "cdN" with 512-byte sectors; port multipliers are ignored. */
+ * data phase) show up as read-only "cdN" with 512-byte sectors (the drive stays registered without a disc: poll_media notices discs coming and going); port multipliers are ignored. */
 #include <ntos/driver.h>
 #include <string.h>
 #include "../../kernel/blk.h"
@@ -25,6 +25,7 @@
 #define PX_TFD    0x20
 #define PX_SIG    0x24
 #define PX_SSTS   0x28
+#define PX_SCTL   0x2C
 #define PX_SERR   0x30
 #define PX_SACT   0x34
 #define PX_CI     0x38
@@ -60,6 +61,7 @@ struct ahci_port {
     paddr_t clb_p, fis_p, ct_p, buf_p;
     uint8_t lba48, atapi;
     uint32_t cd_blocks;                /* ATAPI: 2048-byte blocks on the medium */
+    uint8_t known, lost;               /* ATAPI: poll_media has reported the disc / a read found it gone */
 };
 
 static struct ahci_port ports[NPORTS];
@@ -94,6 +96,25 @@ static void engine_start(volatile uint8_t *r)
 }
 
 static int issue(struct ahci_port *p, uint32_t flags, uint32_t bytes);
+
+/* After a task-file error (or a command that never finishes) the port is stalled until the engine is restarted (AHCI 1.3.1, 6.2.2.1). A CD drive
+ * whose disc was just taken out answers like this, and the next command (TEST UNIT READY, REQUEST SENSE) must find a working port. */
+static void recover(struct ahci_port *p)
+{
+    volatile uint8_t *r = p->regs;
+    if (p->gone || engine_stop(r)) return;
+    if (prd(r, PX_TFD) & (TFD_BSY | TFD_DRQ)) {                    /* the device is stuck in a data phase: COMRESET (a CD drive that lost its disc under a read) */
+        uint32_t sctl = prd(r, PX_SCTL);
+        mmio_write32(r, PX_SCTL, (sctl & ~0xFu) | 1);
+        for (uint64_t t0 = time_ms(); time_ms() - t0 < 2; ) __asm__ volatile("pause");
+        mmio_write32(r, PX_SCTL, sctl & ~0xFu);
+        for (uint64_t t0 = time_ms(); (prd(r, PX_SSTS) & 0xF) != 3 && time_ms() - t0 < 1000; ) __asm__ volatile("pause");
+        wait_clear(r, PX_TFD, TFD_BSY | TFD_DRQ, 3000);
+    }
+    mmio_write32(r, PX_SERR, 0xFFFFFFFFu);
+    mmio_write32(r, PX_IS, ~(IS_PCS | IS_PRCS));
+    engine_start(r);
+}
 
 /* one command: FIS in the command table, optional data through the bounce buffer. 0 = ok */
 static int run(struct ahci_port *p, uint8_t cmd, uint64_t lba, uint32_t n, int write, uint32_t bytes)
@@ -137,10 +158,10 @@ static int issue(struct ahci_port *p, uint32_t flags, uint32_t bytes)
     for (;;) {
         if (!(prd(r, PX_CI) & 1)) break;
         if (p->gone) return -4;
-        if (prd(r, PX_IS) & IS_TFES) return -2;
-        if (time_ms() - t0 > 8000) return -3;
+        if (prd(r, PX_IS) & IS_TFES) { recover(p); return -2; }
+        if (time_ms() - t0 > 8000) { recover(p); return -3; }
     }
-    if (prd(r, PX_IS) & IS_TFES) return -2;
+    if (prd(r, PX_IS) & IS_TFES) { recover(p); return -2; }
     if (prd(r, PX_TFD) & (TFD_ERR | 0x20)) return -2;
     return 0;
 }
@@ -196,6 +217,8 @@ static int packet(struct ahci_port *p, const uint8_t *cdb, uint32_t bytes, uint3
     return rc;
 }
 
+static int atapi_lost(struct ahci_port *d);
+
 static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
 {
     struct ahci_port *p = b->drv;
@@ -209,7 +232,10 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
                             (uint8_t)(nb >> 8), (uint8_t)nb, 0, 0, 0 };
         uint32_t got = 0;
         int r = -1;
-        for (int tries = 0; tries < 3 && r; tries++) r = packet(p, cdb, nb * 2048, &got);
+        for (int tries = 0; tries < 3 && r; tries++) {
+            r = packet(p, cdb, nb * 2048, &got);
+            if (r && atapi_lost(p)) return -1;
+        }
         if (r || got != nb * 2048) return -1;
         uint32_t avail = nb * 2048 - skip;
         uint32_t take = avail < n * 512 ? avail : n * 512;
@@ -219,20 +245,23 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t n, void *buf)
     return 0;
 }
 
-static int atapi_identify(struct ahci_port *p)
+/* 0 = ready, 1 = no medium, 2 = ready after a change (unit attention), -1 = not ready (yet) or anything else */
+static int atapi_state(struct ahci_port *p)
 {
-    if (run(p, 0xA1, 0, 0, 0, 512)) return -1;                     /* IDENTIFY PACKET DEVICE */
-    const uint16_t *id = (const uint16_t *)p->buf;
-    if (((id[0] >> 8) & 0x1F) != 5 || (id[0] & 3)) return -1;      /* CD/DVD with 12-byte packets only */
     static const uint8_t tur[12] = { 0 };
-    int ready = 0;
-    for (int i = 0; i < 10 && !ready; i++) {
-        if (packet(p, tur, 0, 0) == 0) { ready = 1; break; }
-        uint8_t rs[12] = { 0x03, 0, 0, 0, 18, 0 };
-        packet(p, rs, 18, 0);                                      /* clears the unit attention (media change) */
-        sleep_ms(100);
-    }
-    if (!ready) return -1;                                         /* no medium: hot insertion is not supported */
+    if (packet(p, tur, 0, 0) == 0) return 0;
+    uint8_t rs[12] = { 0x03, 0, 0, 0, 18, 0 };
+    uint32_t got = 0;
+    if (packet(p, rs, 18, &got) || got < 14) return -1;              /* this also clears the unit attention */
+    uint8_t key = p->buf[2] & 15, asc = p->buf[12];
+    if (key == 2 && asc == 0x3A) return 1;                           /* NOT READY, medium not present */
+    if (key == 6) return 2;                                          /* UNIT ATTENTION: medium may have changed */
+    return -1;
+}
+
+/* READ CAPACITY of the disc in the drive: 0 = a disc with 2048-byte blocks, now described by blk.nsect */
+static int atapi_load(struct ahci_port *p)
+{
     uint8_t rc[12] = { 0x25 };
     uint32_t got = 0;
     if (packet(p, rc, 8, &got) || got != 8) return -1;
@@ -242,6 +271,69 @@ static int atapi_identify(struct ahci_port *p)
     if (bsz != 2048 || last >= 0x3FFFFFFFu) return -1;
     p->cd_blocks = last + 1;
     p->blk.nsect = (uint64_t)p->cd_blocks * 4;
+    p->blk.nomedia = 0;
+    return 0;
+}
+
+/* A command failed: was it the disc (taken out, or swapped: unit attention)? Then nothing may be read from the new one under the old volume. */
+static int atapi_lost(struct ahci_port *d)
+{
+    uint8_t rs[12] = { 0x03, 0, 0, 0, 18, 0 };
+    uint32_t got = 0;
+    if (packet(d, rs, 18, &got) || got < 14) return 0;
+    const uint8_t *sense = d->buf;
+    uint8_t key = sense[2] & 15, asc = sense[12];
+    if (key == 6 || (key == 2 && asc == 0x3A)) { d->lost = 1; d->blk.nomedia = 1; d->blk.nsect = 0; return 1; }
+    return 0;
+}
+
+/* blkdev.poll_media (blk.c's mutex held); see ata.c */
+static int atapi_poll(struct blkdev *b)
+{
+    struct ahci_port *d = b->drv;
+    if (d->gone) return 0;
+    if (d->known && d->lost) { d->known = d->lost = 0; return 2; }       /* a read ran into the change first */
+    int s = atapi_state(d);
+    if (s == 1 || (s == 2 && d->known)) {
+        b->nomedia = 1; b->nsect = 0; d->lost = 0;
+        if (!d->known) return 0;
+        d->known = 0;
+        return 2;
+    }
+    if (s < 0 || (s == 0 && d->known)) return 0;
+    if (atapi_load(d)) return 0;
+    d->known = 1; d->lost = 0;
+    return 1;
+}
+
+/* blkdev.eject: after an orderly eject from the desktop: open the tray */
+static void atapi_eject(struct blkdev *b)
+{
+    struct ahci_port *p = b->drv;
+    static const uint8_t ss[12] = { 0x1B, 0, 0, 0, 0x02, 0 };        /* START STOP UNIT: LoEj, no start */
+    blk_lock();
+    if (!p->gone) packet(p, ss, 0, 0);
+    b->nomedia = 1; b->nsect = 0; p->known = p->lost = 0;
+    blk_unlock();
+}
+
+static int atapi_identify(struct ahci_port *p)
+{
+    if (run(p, 0xA1, 0, 0, 0, 512)) return -1;                     /* IDENTIFY PACKET DEVICE */
+    const uint16_t *id = (const uint16_t *)p->buf;
+    if (((id[0] >> 8) & 0x1F) != 5 || (id[0] & 3)) return -1;      /* CD/DVD with 12-byte packets only */
+    p->blk.nomedia = 1; p->blk.nsect = 0;
+    int ready = 0;
+    for (int i = 0; i < 10 && !ready; i++) {
+        int s = atapi_state(p);
+        if (s == 1) break;                                         /* empty tray: a disc may come later (poll_media) */
+        if (s == 0) { ready = 1; break; }
+        sleep_ms(100);
+    }
+    if (ready) {
+        if (atapi_load(p)) kprintf("NTOS: ahci: the disc cannot be used (no 2048-byte blocks)\n");
+        else p->known = 1;
+    }
     return 0;
 }
 
@@ -322,6 +414,9 @@ static int setup_port(struct ahci_hba *h, int idx, int slot, int atapi, int hot)
         p->blk.read = atapi_read;
         p->blk.ro = 1;
         p->blk.removable = 1;
+        p->blk.optical = 1;
+        p->blk.poll_media = atapi_poll;
+        p->blk.eject = atapi_eject;
         nm[0] = 'c'; nm[1] = 'd'; nm[2] = (char)('0' + cd); nm[3] = 0;
     } else {
         if (identify(p)) { engine_stop(r); return -1; }
@@ -379,7 +474,7 @@ static void scan_all(void)
                     if (setup_port(h, i, slot, -1, 1) == 0) {
                         struct ahci_port *p = &ports[slot];
                         kprintf("NTOS: ahci: %s plugged in (port %d)\n", p->blk.name, i);
-                        if (!p->atapi) media_inserted(&p->blk);
+                        if (!p->atapi || !p->blk.nomedia) media_inserted(&p->blk);
                         break;
                     }
                     sleep_ms(500);

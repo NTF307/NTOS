@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* virtio-blk over PCI, modern (virtio 1.0 capabilities) and legacy/transitional (I/O-port BAR 0). Polled: one split virtqueue,
+/* virtio-blk over PCI, modern (virtio 1.0 capabilities) and legacy/transitional (I/O-port BAR 0). One split virtqueue,
  * one request in flight (blk.c serialises), data through a 64 KiB bounce buffer. 512-byte sectors; flush when
  * the device has it; read-only when the device says so. Registers "vblkN".
  * Completion: a modern device raises an interrupt (MSI-X, MSI or INTx, whichever irq_register finds) and the requesting thread sleeps
  * until then; with interrupts off (panic dump), before the scheduler, if irq_register fails, with "blkpoll" on the command line, or if
- * the interrupt turns out not to arrive, the used ring is polled instead. Legacy (I/O-port) devices are always polled.
+ * the interrupt turns out not to arrive, the used ring is polled instead. Legacy (I/O-port) devices work the same way: INTx
+ * (the ISR status byte at port +19 is read to acknowledge) or MSI-X with the queue vector set in the legacy header.
  * Logical sectors larger than 512 bytes (modern devices, VIRTIO_BLK_F_BLK_SIZE: QEMU logical_block_size=4096) are served by whole-block
  * transfers: reads copy the wanted part out, writes that do not cover whole blocks read the block first (read-modify-write). */
 #include <ntos/driver.h>
@@ -33,7 +34,7 @@
 struct vblk {
     struct blkdev blk;
     int legacy;
-    uint16_t io;                        /* legacy: I/O port base */
+    uint16_t io;                        /* legacy: I/O port base (ISR status at +19) */
     volatile uint8_t *common;           /* modern */
     volatile uint16_t *notify;
     uint16_t qs;
@@ -68,7 +69,8 @@ static void desc_set(struct vblk *v, int i, uint64_t addr, uint32_t len, uint16_
 static void vb_irq(void *ctx)
 {
     struct vblk *v = ctx;
-    if (v->isr) (void)rd8(v->isr, 0);                                 /* INTx: reading acknowledges */
+    if (v->legacy) (void)inb((uint16_t)(v->io + 19));                 /* INTx: reading the ISR status acknowledges */
+    else if (v->isr) (void)rd8(v->isr, 0);
     spin_lock(&v->wq.lock);
     v->irqs++;
     waitq_wake_all(&v->wq);
@@ -185,6 +187,18 @@ static int finish(struct vblk *v, uint64_t sectors, uint32_t feat)
     return blk_register(&v->blk);
 }
 
+/* is MSI-X enabled on the device (irq_register chose it)? The legacy header then has two more registers and the device config moves from 20 to 24 */
+static int msix_on(struct ntos_pci_dev *pd)
+{
+    uint8_t ptr = (uint8_t)(pci_read32(pd, 0x34) & 0xFC);
+    for (int guard = 0; ptr >= 0x40 && guard < 48; guard++) {
+        uint32_t h = pci_read32(pd, ptr);
+        if ((uint8_t)h == 0x11) return (h >> 16) & 0x8000 ? 1 : 0;
+        ptr = (uint8_t)((h >> 8) & 0xFC);
+    }
+    return 0;
+}
+
 static int probe_legacy(struct ntos_pci_dev *pd, struct vblk *v)
 {
     if (!pd->bar_is_io[0] || !pd->bar[0]) return -1;
@@ -200,9 +214,18 @@ static int probe_legacy(struct ntos_pci_dev *pd, struct vblk *v)
     v->qs = inw((uint16_t)(io + 12));
     if (v->qs < 4 || v->qs > 1024) { outb((uint16_t)(io + 18), S_FAILED); return -1; }
     if (queue_mem(v)) return -1;
+    uint16_t cfg = 20;                                                /* device config offset: 24 once MSI-X is on */
+    if (!cmdline_has("blkpoll") && irq_register(pd, vb_irq, v) == 0) {
+        v->irq = 1;
+        if (msix_on(pd)) {
+            cfg = 24;
+            outw((uint16_t)(io + 22), 0);                             /* queue_msix_vector (queue 0 is selected): table entry 0 */
+            if (inw((uint16_t)(io + 22)) == 0xFFFF) v->irq = 0;       /* the device could not map it: polled */
+        }
+    }
     outl((uint16_t)(io + 8), (uint32_t)(v->qphys >> 12));
     outb((uint16_t)(io + 18), S_ACK | S_DRIVER | S_DRIVER_OK);
-    uint64_t sectors = (uint64_t)inl((uint16_t)(io + 20)) | (uint64_t)inl((uint16_t)(io + 24)) << 32;    /* device config, no MSI-X */
+    uint64_t sectors = (uint64_t)inl((uint16_t)(io + cfg)) | (uint64_t)inl((uint16_t)(io + cfg + 4)) << 32;
     return finish(v, sectors, feat);
 }
 

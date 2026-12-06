@@ -17,6 +17,7 @@ struct blkdev {
     uint8_t  panic_ok;                  /* write() is polled and takes no lock: usable with interrupts off after a panic */
     uint8_t  nomedia;                   /* removable drive with no medium in it right now (floppy) */
     uint8_t  slow;                      /* about a second per write (floppy): /config is saved by a background thread */
+    uint8_t  optical;                   /* CD/DVD drive: the drive stays registered, nomedia/nsect follow the disc (poll_media); mounted ISO 9660 at /cdrom */
     void    *drv;                       /* driver private */
     int  (*read)(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);          /* 0 = ok, <0 = error */
     int  (*write)(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);   /* NULL if ro */
@@ -24,6 +25,8 @@ struct blkdev {
     int  (*panic_prep)(struct blkdev *d);                                         /* panic_ok drivers: get the controller into a known state before the panic dump (may be NULL); <0 = cannot write */
     int  (*changed)(struct blkdev *d);                                            /* floppy: 1 = the disk was swapped or removed since the last call; I/O fails until ack_change */
     void (*ack_change)(struct blkdev *d);                                         /* the new disk has been looked at: I/O may go on */
+    int  (*poll_media)(struct blkdev *d);                                         /* optical: look at the drive (blk_poll_media): 0 = nothing new, 1 = a disc appeared (nsect set, nomedia 0),
+                                                                                     2 = the disc is gone or was swapped (nomedia 1, nsect 0: poll again for the new one) */
     void (*eject)(struct blkdev *d);                                              /* removable media: release after an orderly eject (may be NULL) */
 };
 
@@ -41,6 +44,9 @@ struct blkdev *blk_get(int i);
 int  blk_read(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);
 int  blk_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);
 int  blk_flush(struct blkdev *d);
+int  blk_poll_media(struct blkdev *d);          /* serialised poll_media (0 if the driver has none) */
+void blk_lock(void);                            /* drivers: commands outside read/write (eject) must not overlap other I/O */
+void blk_unlock(void);
 
 void blk_init(void);                    /* after PCI: probes every built-in storage driver */
 
@@ -77,7 +83,8 @@ void diskfs_floppytest_start(void);          /* disktest=floppy */
 void diskfs_floppy_start(void);              /* the disk-change poller, if there is a floppy drive */
 void persist_kick(void);                     /* the boot disk is back: queued /config saves go on */
 void diskfs_usbmedia_start(void);
-void diskfs_mount_cdrom(void);          /* /cdrom: the first CD-ROM with an ISO 9660 disc, read only */
+void diskfs_cdpoll_start(void);         /* the optical drive poller: discs inserted / removed while the system runs (/cdrom, media events) */
+void diskfs_cdchange_start(void);       /* disktest=cdchange: log every disc that shows up at /cdrom and every time it goes */
 void diskfs_mount_boot(void);
 void diskfs_persist_test(int do_sync); /* disktest=persist[-nosync] */
 void diskfs_config_test(void);        /* disktest=config: /config survives a reboot */
