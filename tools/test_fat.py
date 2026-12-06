@@ -144,6 +144,27 @@ def main():
                     ok, detail = False, "fatcheck: " + "; ".join(errs[:5])
             check(ok, f"fat_create_contig FAT{fat}: EEXIST, failure injection, free count, fatcheck", detail)
 
+        # ---- mount-time lost-cluster sweep: a removed-behind-its-back file is freed, a failed truncate leaves nothing lost (strict fsck of every run), read-only mounts are untouched ----
+        for fat in (12, 16, 32):
+            simg = td / f"sweep{fat}.img"
+            data = bytearray(mkfat.make({"KEEP.TXT": b"x" * 3000, "dir/two.bin": bytes(range(256)) * 9}, fat=fat, seed=7))
+            simg.write_bytes(bytes(data))
+            res = runw("sweep", simg, td / f"sweepout{fat}")
+            ok = res.returncode == 0 and res.stdout.startswith("OK")
+            detail = res.stdout + res.stderr
+            if ok:
+                runs = sorted(td.glob(f"sweepout{fat}.*.img"))
+                for im in runs:
+                    errs, _tree, _info = fatcheck.check(im.read_bytes(), strict=True)
+                    if errs:
+                        ok, detail = False, f"{im.name} fatcheck: " + "; ".join(errs[:4])
+                        break
+                else:
+                    detail = f"{len(runs)} dumped runs strict-clean; " + res.stdout.strip()
+            check(ok, f"mount-time lost-cluster sweep FAT{fat}", detail)
+            if ok:
+                print(f"FAT{fat}: {detail}")
+
         # ---- power loss at every Nth sector write: structural invariants + untouched files intact ----
         base_files = {"KEEP1.TXT": b"keep me" * 100, "dir/keep two.bin": bytes(range(256)) * 12, "Another Long Name.dat": b"z" * 5000}
         # 1.44 MB geometry, 1 sector per cluster: chains span several FAT sectors (341 FAT12 entries each), so a chain link and the

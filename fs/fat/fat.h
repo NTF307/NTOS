@@ -80,6 +80,9 @@ struct fat_vol {
     uint8_t  marked_dirty;            /* "volume not cleanly unmounted" bit set on disk */
     uint8_t *cdata;                   /* FAT_CACHE_SECTORS * 512 */
     uint32_t hint_first, hint_idx, hint_cl;
+    uint32_t lost_freed;              /* clusters the mount-time sweep freed (allocated but reachable from no entry) */
+    uint32_t fat2_fixed;              /* sectors of the second FAT copy that were different and were rewritten from copy 1 at mount */
+    int8_t   sweep_err;               /* negative FAT_E*: the sweep was abandoned (nothing freed after the problem) */
 };
 
 /* base/nsect: where the volume sits on the device (nsect bounds the BPB's own sector count). */
@@ -101,6 +104,8 @@ int  fat_write(struct fat_vol *v, struct fat_ref *f, uint64_t off, const void *b
 int  fat_truncate(struct fat_vol *v, struct fat_ref *f, uint64_t size);
 int  fat_remove(struct fat_vol *v, const struct fat_ref *f);          /* file, or an empty directory */
 int  fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const char *newname);
+/* Frees allocated clusters that no directory entry reaches (run by fat_mount on a writable volume of <= 256K clusters, i.e. every FAT12/16 and FAT32 up to a ~1 MiB FAT): count freed, or negative if abandoned. */
+int  fat_sweep(struct fat_vol *v);
 int  fat_sync(struct fat_vol *v);                                     /* commit + FSInfo + clean flag + barrier */
 
 /* A file whose clusters are consecutive on the device: *lba = device sector of its first byte. 0 = contiguous; <0 = not (or an error) */
