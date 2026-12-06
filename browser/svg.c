@@ -51,7 +51,7 @@ static int pnum(const char **pp, fx *out)
     if (*p == 'e' && (p[1] == '-' || (p[1] >= '0' && p[1] <= '9'))) {            /* e-5 style exponents: tiny numbers */
         int en = p[1] == '-'; p += 1 + en;
         int ev = 0;
-        while (*p >= '0' && *p <= '9') ev = ev * 10 + (*p++ - '0');
+        while (*p >= '0' && *p <= '9') { if (ev < 1000) ev = ev * 10 + (*p - '0'); p++; }
         for (; ev > 0 && ev < 8; ev--) r = en ? r / 10 : r * 10;
     }
     *out = (fx)(neg ? -r : r);
