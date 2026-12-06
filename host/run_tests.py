@@ -46,6 +46,17 @@ def main():
     else:
         passed += 1
 
+    sys.path.insert(0, str(ROOT / "tools"))
+    from toolchain import tool
+    exe = ROOT / "build" / "host" / "test_e1000.exe"           # Intel PCH NIC id table (drivers/net/e1000_ids.h)
+    c = subprocess.run([str(tool("clang")), "-O1", "-std=c11", "-Wall", "-Wextra", str(HERE / "test_e1000.c"), "-o", str(exe)], capture_output=True, text=True)
+    r = subprocess.run([str(exe)], capture_output=True, text=True) if c.returncode == 0 else c
+    print((r.stdout or r.stderr).strip())
+    if r.returncode:
+        failed += 1; fails.append("e1000 id table")
+    else:
+        passed += 1
+
     import mkfixtures
     with tempfile.TemporaryDirectory() as td:
         extra = mkfixtures.make(Path(td) / "extra")

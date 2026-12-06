@@ -6,9 +6,6 @@
 #include <ntos/sysconf.h>
 
 #define MAX_PCI 512
-#ifndef NTOS_DEVF_RAIDMODE
-#define NTOS_DEVF_RAIDMODE 0x4              /* ntos_dev_info.flags: a storage controller in RAID mode hides its disks (proposed for sysconf.h) */
-#endif
 struct pci_node {
     struct ntos_pci_dev dev;
     const struct ntos_driver *drv;           /* the driver that bound it (SYS_DEV_LIST) */
