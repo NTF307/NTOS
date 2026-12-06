@@ -337,6 +337,7 @@ static void take_event(struct app *a, struct br_event *ev)
             char m[200];
             snprintf(m, sizeof m, "NTOS: browser download %s", ev->err[0] == 'S' ? "saved" : ev->err);
             log_msg(m);
+            if (ev->err[0] == 'S') { snprintf(m, sizeof m, "NTOS: browser download %s", ev->err); log_msg(m); }       /* "Saved <file> (<n> bytes)" */
         }
         app_invalidate(a);
         return;

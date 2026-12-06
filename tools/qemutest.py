@@ -679,6 +679,7 @@ class MockWeb:
         import socketserver
         import threading
         self.hits = []
+        self.ranges = []                                # (path, Range header, If-Range header) of requests that had a Range
         self.cookies = []                               # (path, Cookie header) of every request
         self.posts = []                                 # (path, body, Cookie header) of every POST
         pages = {
@@ -753,15 +754,28 @@ class MockWeb:
                             b"</select><input type=submit value=Go></form><details><summary>More</summary>"
                             b"<div style=\"height:60px;background:rgb(0,0,255)\"></div></details></body></html>")
                     return
-                if h.path == "/slow.bin":                       # 400 KB trickling out over ~5 s: download progress and Cancel
-                    h.send_response(200)
+                if h.path == "/slow.bin":                       # 400 KB trickling out over ~5 s: download progress, Cancel and resume (Range / If-Range / ETag)
+                    start, rng = 0, h.headers.get("Range")
+                    if rng:
+                        mock.ranges.append((h.path, rng, h.headers.get("If-Range")))
+                        m = re.match(r"bytes=(\d+)-$", rng)
+                        if m and h.headers.get("If-Range") in (None, '"slow1"'): start = int(m.group(1))
+                    if start >= 400000:
+                        h.send_response(416); h.send_header("Content-Range", "bytes */400000"); h.send_header("Content-Length", "0"); h.end_headers()
+                        return
+                    h.send_response(206 if start else 200)
                     h.send_header("Content-Type", "application/octet-stream")
-                    h.send_header("Content-Length", "400000")
+                    h.send_header("ETag", '"slow1"')
+                    h.send_header("Content-Length", str(400000 - start))
+                    if start: h.send_header("Content-Range", "bytes %d-399999/400000" % start)
                     h.end_headers()
                     try:
-                        for _ in range(8):
-                            h.wfile.write(b"x" * 50000)
+                        left = 400000 - start
+                        while left > 0:
+                            n = min(50000, left)
+                            h.wfile.write(bytes((start + i) & 255 for i in range(n)))
                             h.wfile.flush()
+                            start += n; left -= n
                             time.sleep(0.6)
                     except OSError:
                         pass
@@ -2512,17 +2526,31 @@ def main():
                                             m.click()
                                             if waitlog("NTOS: browser download Not saved: cancelled", 20, 2):
                                                 state["seen"] = 4
+                                                time.sleep(0.5)
+                                                m.move_abs(897, 697)              # the same spot now holds Retry
+                                                time.sleep(0.4)
+                                                m.click()
+                                                if waitlog("NTOS: browser download progress", 30, 4):
+                                                    state["seen"] = 5
+                                                    m.cmd("sendkey esc", 0.5)
+                                                    waitlog("NTOS: browser download Not saved: cancelled", 20, 3)
                         state["done"] = True
                     text, err = boot(kind, bimg, 2, a.timeout or 180, tmp,
                                      lambda t: "FAIL" in t or "PANIC" in t or state["done"],
                                      a.verbose, f"browserdl-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
                     ok, info = False, "the test script did not finish"
                     if state["done"]:
-                        info = {0: "the error page / download did not start", 1: "no download progress or Esc did not cancel it", 2: "the download after the cancel did not complete", 3: "the Cancel button did not cancel"}.get(state["seen"], "")
-                        ok = state["seen"] == 4
-                        if ok: info = "progress shown while downloading, Esc cancelled it, a second download completed, the Cancel button cancelled a third"
+                        info = {0: "the error page / download did not start", 1: "no download progress or Esc did not cancel it", 2: "the download after the cancel did not complete", 3: "the Cancel button did not cancel", 4: "the Retry button did not restart the download"}.get(state["seen"], "")
+                        ok = state["seen"] == 5
+                        if ok: info = "progress shown while downloading, Esc cancelled it, a second download completed, the Cancel button cancelled a third, the Retry button started it again"
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
+                    rs = [r for r in mock.ranges if r[0] == "/slow.bin"]
+                    if ok and not any(re.match(r"bytes=[1-9]\d*-$", r[1]) and r[2] == '"slow1"' for r in rs):
+                        ok, info = False, "the download after the cancel should resume with Range: bytes=N- and If-Range: the ETag; saw %r" % rs
+                    if ok and not re.search(r"^NTOS: browser download Saved /disk/slow\.bin \(400000 bytes\)$", text, re.M):
+                        ok, info = False, "the resumed download should end with a complete slow.bin of 400000 bytes (Saved /disk/slow.bin (400000 bytes))"
+                    if ok: info += "; the second one resumed with Range/If-Range"
                     report(f"browser download cancel {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()

@@ -96,6 +96,20 @@ struct dlstate {
     char dir[8], fin[96], part[104], etag[96];
 };
 static struct dlstate dls;
+static uint8_t dlbuf[32768];                            /* writes go out in big pieces: a floppy or USB stick is slow per call */
+static size_t dlfill;
+
+static int dl_flush(void)
+{
+    size_t put = 0;
+    while (put < dlfill && dls.fd >= 0) {
+        long w = sys_write(dls.fd, dlbuf + put, dlfill - put);
+        if (w <= 0) { dls.werr = w < 0 ? (int)w : -NTOS_ENOSPC; dlfill = 0; return 1; }
+        put += (size_t)w;
+    }
+    dlfill = 0;
+    return 0;
+}
 static struct { char url[B_URL_MAX]; char fin[96], part[104], etag[96]; } lastdl;       /* a download to resume */
 
 static int dl_open(struct b_resp *r, const struct http_hdrs *h)
@@ -165,11 +179,12 @@ static int g_body(void *u, const void *d, size_t n)
     struct b_resp *r = g->r;
     if (dls.on) {
         if (dls.discard || dls.fd < 0) return 0;
-        size_t put = 0;
-        while (put < n) {
-            long w = sys_write(dls.fd, (const char *)d + put, n - put);
-            if (w <= 0) { dls.werr = w < 0 ? (int)w : -NTOS_ENOSPC; return 1; }
-            put += (size_t)w;
+        const uint8_t *p = d;
+        for (size_t left = n; left;) {
+            size_t c = sizeof dlbuf - dlfill < left ? sizeof dlbuf - dlfill : left;
+            memcpy(dlbuf + dlfill, p, c);
+            dlfill += c; p += c; left -= c;
+            if (dlfill == sizeof dlbuf && dl_flush()) return 1;
         }
         dl_got += (unsigned long)n;
         return 0;
@@ -350,7 +365,8 @@ static void do_download2(const char *url)
         dls.on = 1; dls.fd = -1; dls.discard = 0; dls.werr = 0; dls.resumed = 0;
         dl_got = dls.offset;
         rc = w_get(0, cur, (size_t)-1, &r);
-        if (dls.fd >= 0) { sys_close(dls.fd); dls.fd = -1; }
+        if (dls.fd >= 0) { dl_flush(); sys_close(dls.fd); dls.fd = -1; }
+        dlfill = 0;
         free(r.data); r.data = 0;
         if (rc == 0 && r.status >= 300 && r.status < 400 && r.location[0] && hops++ < 5) {       /* follow redirects like page loads do */
             char nx[B_URL_MAX];
@@ -368,6 +384,7 @@ static void do_download2(const char *url)
     dls.on = 0;
     unsigned long got = dl_got;
     int have_part = dls.part[0] && sys_stat(dls.part, &st) == 0;
+    if (have_part) got = (unsigned long)st.size;                         /* what is really in the file */
     int remember = have_part && st.size > 0;
     char m[160];
     if (dls.werr) {
