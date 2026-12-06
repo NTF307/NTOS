@@ -501,7 +501,7 @@ static void compute(struct b_styles *st, struct b_node *n, const struct b_style 
     if (s->position == K_absolute || s->position == K_fixed) { if (s->display == K_inline) s->display = K_block; }
     const struct b_style *shared = intern_style(st, s);          /* s is the scratch copy: the children get the shared one */
     if (!shared) return;
-    n->style = shared;
+    n->style = (void *)shared;                                 /* shared styles are read-only after this */
     for (struct b_node *ch = n->first; ch; ch = ch->next)
         if (ch->type == B_NODE_ELEMENT) compute(st, ch, shared, defaults);
 }

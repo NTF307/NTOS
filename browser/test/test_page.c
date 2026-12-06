@@ -242,6 +242,57 @@ void test_page(void)
         pg = b_page_load(&ld, "http://t/g/");
         CHECK(pg != 0);
         if (pg) { CHECK(pg->nimg == 0); b_page_unref(pg); }
+
+        /* no <link rel=icon>: the host's /favicon.ico, once per host when it has none, 64 KB at most, only when the caller keeps a cache */
+        static struct b_favcache fc;
+        int n1;
+        memset(&fc, 0, sizeof fc);
+        reset();
+        ld = mkload(); ld.fav = &fc;
+        adds("http://t/h1/", 200, "text/html", "<html><body>no link</body></html>");
+        add("http://t/favicon.ico", 200, "image/x-icon", 0, 0, ico, 22 + pn);
+        pg = b_page_load(&ld, "http://t/h1/");
+        CHECK(pg && pg->has_fav && pg->fav.px && pg->fav.w > 0 && pg->nimg == 0 && fc.n == 0);
+        if (pg) b_page_unref(pg);
+        reset();
+        ld = mkload(); ld.fav = &fc;
+        adds("http://u/h2/", 200, "text/html", "<html><body>x</body></html>");
+        adds("http://u/h3/", 200, "text/html", "<html><body>y</body></html>");
+        pg = b_page_load(&ld, "http://u/h2/");                                       /* the host has no icon: asked, remembered */
+        CHECK(pg && !pg->has_fav && fc.n == 1);
+        if (pg) b_page_unref(pg);
+        n1 = 0; for (int i = 0; i < nfetched; i++) if (strstr(fetched[i], "http://u/favicon.ico")) n1++;
+        CHECK(n1 == 1);
+        pg = b_page_load(&ld, "http://u/h3/");                                       /* a second page of the host: not asked again */
+        CHECK(pg && !pg->has_fav && fc.n == 1);
+        if (pg) b_page_unref(pg);
+        n1 = 0; for (int i = 0; i < nfetched; i++) if (strstr(fetched[i], "http://u/favicon.ico")) n1++;
+        CHECK(n1 == 1);
+        reset();                                                                      /* over 64 KB: a miss, not shown */
+        ld = mkload(); ld.fav = &fc;
+        adds("http://v/h/", 200, "text/html", "<html><body>x</body></html>");
+        add("http://v/favicon.ico", 200, "image/png", 0, 0, bigico, sizeof bigico);
+        pg = b_page_load(&ld, "http://v/h/");
+        CHECK(pg && !pg->has_fav && fc.n == 2);
+        if (pg) b_page_unref(pg);
+        reset();                                                                      /* a linked icon: no fallback; no cache: no fallback */
+        ld = mkload(); ld.fav = &fc;
+        adds("http://w/h/", 200, "text/html", "<html><head><link rel=icon href=i.ico></head><body>x</body></html>");
+        add("http://w/h/i.ico", 200, "image/x-icon", 0, 0, ico, 22 + pn);
+        pg = b_page_load(&ld, "http://w/h/");
+        CHECK(pg && !pg->has_fav && pg->nimg == 1);
+        if (pg) b_page_unref(pg);
+        n1 = 0; for (int i = 0; i < nfetched; i++) if (strstr(fetched[i], "favicon.ico")) n1++;
+        CHECK(n1 == 0);
+        reset();
+        ld = mkload();
+        adds("http://x/h/", 200, "text/html", "<html><body>x</body></html>");
+        add("http://x/favicon.ico", 200, "image/x-icon", 0, 0, ico, 22 + pn);
+        pg = b_page_load(&ld, "http://x/h/");
+        CHECK(pg && !pg->has_fav);
+        if (pg) b_page_unref(pg);
+        n1 = 0; for (int i = 0; i < nfetched; i++) if (strstr(fetched[i], "favicon.ico")) n1++;
+        CHECK(n1 == 0);
     }
 
     /* an SVG used as an image fetches nothing it names: <image>, <use href=file>, url(file) fills, @import, <link>, <script src> */

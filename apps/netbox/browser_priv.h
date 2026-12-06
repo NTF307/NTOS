@@ -32,7 +32,7 @@ struct br {
     int focus, te_ok;
     struct hist hist[MAX_HIST];
     int nhist, hpos;
-    void *tabs; int ntabs, tab;                     /* tabs (browser_tab.c): the strip, and the slots of the tabs not on screen */
+    void *tabs; int ntabs, tab, nclosed;            /* tabs (browser_tab.c): the strip, the slots of the tabs not on screen, and the last closed tabs (Ctrl+Shift+T) */
     int zoom;                                       /* page zoom in percent; 0 = 100 */
     uint32_t *zbuf; size_t zcap;                    /* offscreen page while zoomed (pixels) */
     struct b_page *pg;
@@ -124,6 +124,10 @@ void hs_set_title(struct app *a, const char *url, const char *title);
 void hs_toggle(struct app *a);
 int hs_open(struct app *a);
 void hs_clear(struct app *a);
+void hs_session_save(struct app *a);                             /* /config/session.txt: the open tabs (not with history=0) */
+int hs_session_restore(struct app *a);                           /* open the tabs of the last session; 0 = nothing offered or not on the start page */
+void hs_session_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr);   /* "Restore last session (N tabs)" */
+int hs_session_mouse(struct app *a, const struct ntos_event *e, const struct ntos_rect *pr);
 int hs_zoom_get(struct app *a, const char *url);
 void hs_zoom_set(struct app *a, const char *url, int z);
 int hs_count(struct app *a);
@@ -146,6 +150,10 @@ void tab_free(struct app *a);
 void tab_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th);
 int tab_mouse(struct app *a, const struct ntos_event *e);
 int tab_key(struct app *a, const struct ntos_event *e);
+int tab_reopen(struct app *a);                                   /* Ctrl+Shift+T: the last closed tab comes back (URL and history); 0 = none */
+struct b_hf_entry;
+int tab_snapshot(struct app *a, struct b_hf_entry *out, int max);  /* url and title of every tab that has a page (for the session file) */
+void tab_restore(struct app *a, const struct b_hf_entry *e, int n); /* session restore: e[0] loads in this tab, the others become background tabs */
 void drop_page(struct app *a);
 void set_addr_text(struct app *a, const char *s);
 void update_geometry(struct app *a);

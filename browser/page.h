@@ -25,6 +25,10 @@ struct b_pimg {
     const struct b_node *svg;               /* its <svg> element */
 };
 
+/* Hosts whose /favicon.ico was asked for and was not there: not asked again this session (the caller keeps one for all loads). */
+#define B_FAV_MAX 64
+struct b_favcache { uint32_t miss[B_FAV_MAX]; int n; };
+
 struct b_page {
     int refs;
     const struct b_mem *mem;
@@ -35,6 +39,8 @@ struct b_page {
     int status;
     struct b_pimg imgs[B_MAX_IMG];
     int nimg;                               /* complete entries; see the threading contract above */
+    struct b_pimg fav;                      /* the host's /favicon.ico, for a page without <link rel=icon>; valid when has_fav (set once, before the page is published final) */
+    int has_fav;
     int nimg_wanted;                        /* images the loader will try */
     char *sheets[B_MAX_SHEETS]; size_t sheet_len[B_MAX_SHEETS];
     size_t img_bytes;
@@ -87,6 +93,7 @@ struct b_load {
      * the callee takes its own reference on pg with b_page_ref if it keeps it. final = nothing more will arrive. */
     void (*publish)(void *user, struct b_page *pg, struct b_layout *lay, int final);
     void *user;
+    struct b_favcache *fav;                 /* optional: with it a page without <link rel=icon> asks for /favicon.ico once per host (misses are remembered) */
     struct b_jar *jar;                      /* optional session cookie jar (kept by the caller across loads) */
     char err[128];                          /* set when b_page_load fails */
 };

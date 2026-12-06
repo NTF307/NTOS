@@ -368,6 +368,7 @@ static uint64_t w_now(void *ctx) { (void)ctx; return sys_time_ms(); }
 static uint64_t w_now_s(void *ctx) { (void)ctx; return sys_rtc_time(); }
 static const struct b_fetcher FETCH = { 0, w_get, w_cancelled, w_now, w_now_s };
 static struct b_jar jar;                                /* session cookies: in memory, gone when the browser closes */
+static struct b_favcache favc;                          /* hosts without a /favicon.ico (not asked again this session) */
 
 static uint32_t run_gen;                                /* worker only: the navigation being served */
 static struct b_page *cur_page;                         /* worker only: page of the last successful load */
@@ -513,7 +514,7 @@ static void worker(void *arg)
         seen = wake;
         struct b_load ld;
         memset(&ld, 0, sizeof ld);
-        ld.mem = &MEM; ld.fetch = &FETCH; ld.viewport_w = j.w; ld.viewport_h = j.h; ld.publish = w_publish; ld.jar = &jar;
+        ld.mem = &MEM; ld.fetch = &FETCH; ld.viewport_w = j.w; ld.viewport_h = j.h; ld.publish = w_publish; ld.jar = &jar; ld.fav = &favc;
         if (j.w) { jld.viewport_w = j.w; jld.viewport_h = j.h; }
         if (j.kind == J_NAV) js_stop();                         /* a new page: its scripts start when it has loaded */
         if (j.kind == J_RELAYOUT) {

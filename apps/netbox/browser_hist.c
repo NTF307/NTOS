@@ -18,6 +18,8 @@
 #define HS_FLUSH_MS 15000
 #define HS_ZMAX 64
 #define HS_ZSTORE "zoom.txt"
+#define HS_SESSION "session.txt"
+#define HS_SESSION_MS 30000
 #define SG_MAX 6
 #define SG_ROW 26
 
@@ -27,6 +29,9 @@ struct sug { char url[HS_URL], title[HS_TITLE]; int from_bm; };
 struct hs {
     int nz, zdirty;                                  /* per-site zoom (host -> percent) */
     struct { char host[64]; uint16_t z; } zs[HS_ZMAX];
+    struct hent sess[BR_MAX_TABS];                   /* the last session's tabs, offered on the start page when there were two or more */
+    int sess_n, sess_off;                            /* sess_off: history was cleared; no session file until a page is shown again */
+    uint32_t sess_hash; uint64_t sess_at;            /* what was written last, and when it was last looked at */
     int n, open, sel, top, hover, keep, dirty;
     uint64_t last_flush;
     struct hent e[HS_MAX];
@@ -63,6 +68,8 @@ static struct hs *get(struct app *a, int create)
             static char buf[HS_MAX * (HS_URL + HS_TITLE + 2) + 1];
             long len = br_backend->load(br_backend->ctx, HS_STORE, buf, sizeof buf - 1);
             if (len > 0) h->n = b_hf_parse(buf, (size_t)len, h->e, HS_MAX);          /* untrusted text: histfile.c checks every line */
+            long sl = br_backend->load(br_backend->ctx, HS_SESSION, buf, sizeof buf - 1);   /* same file rules as the history: untrusted */
+            if (sl > 0) { h->sess_n = b_hf_parse(buf, (size_t)sl, h->sess, BR_MAX_TABS); if (h->sess_n < 2) h->sess_n = 0; }
             long zl = br_backend->load(br_backend->ctx, HS_ZSTORE, buf, sizeof buf - 1);   /* "host<TAB>percent" lines, also untrusted */
             if (zl > 0) {
                 struct b_hf_zoom zz[HS_ZMAX];
@@ -93,9 +100,70 @@ static void flush(struct app *a, int force)
     h->last_flush = a->now;
 }
 
+/* ---- session: the open tabs, written every 30 s and when the browser closes; offered once on the next start page ---- */
+void hs_session_save(struct app *a)
+{
+    struct hs *h = get(a, 1);
+    if (!h || !h->keep || h->sess_off || !br_backend->save) return;
+    struct hent t[BR_MAX_TABS];
+    int n = tab_snapshot(a, t, BR_MAX_TABS);
+    if (!n) return;                                                        /* the start page only (maybe with the old session still on offer): nothing to write */
+    static char buf[BR_MAX_TABS * (HS_URL + HS_TITLE + 2) + 1];
+    size_t len = b_hf_format(t, n, buf, sizeof buf);
+    uint32_t hh = 2166136261u;
+    for (size_t i = 0; i < len; i++) hh = (hh ^ (unsigned char)buf[i]) * 16777619u;
+    if (hh == h->sess_hash && h->sess_hash) return;
+    h->sess_hash = hh;
+    br_backend->save(br_backend->ctx, HS_SESSION, buf, len);
+}
+
+static struct ntos_rect sess_row(const struct ntos_rect *pr)
+{
+    int w = pr->w - 40 < 480 ? pr->w - 40 : 480;
+    return ntos_rect_make(pr->x + (pr->w - w) / 2, pr->y + 64, w, 22);
+}
+
+static int sess_offered(struct app *a, struct hs *h)
+{
+    struct br *b = B(a);
+    return h && h->sess_n > 1 && !b->lay && !b->loading && !b->have_err && !b->start_blank;
+}
+
+void hs_session_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, const struct ntos_rect *pr)
+{
+    struct hs *h = get(a, 1);
+    if (!sess_offered(a, h)) return;
+    struct ntos_rect r = sess_row(pr);
+    char t[64];
+    snprintf(t, sizeof t, "Restore last session (%d tabs)", h->sess_n);
+    ntos_font_draw(gc, ntos_font_get(NTOS_FONT_UI), r.x + 8, r.y + 3, t, -1, th->accent);
+}
+
+int hs_session_restore(struct app *a)
+{
+    struct hs *h = get(a, 1);
+    if (!sess_offered(a, h)) return 0;
+    struct hent t[BR_MAX_TABS];
+    int n = h->sess_n;
+    memcpy(t, h->sess, sizeof t);
+    h->sess_n = 0;
+    br_log("NTOS: browser session restored");
+    tab_restore(a, t, n);
+    return 1;
+}
+
+int hs_session_mouse(struct app *a, const struct ntos_event *e, const struct ntos_rect *pr)
+{
+    struct hs *h = get(a, 1);
+    if (!sess_offered(a, h) || e->type != NTOS_EV_MOUSE_DOWN || e->button != NTOS_BTN_LEFT) return 0;
+    struct ntos_rect r = sess_row(pr);
+    return ntos_rect_contains(&r, e->x, e->y) && hs_session_restore(a);
+}
+
 void hs_tick(struct app *a, uint64_t now)
 {
-    struct hs *h = get(a, 0);
+    struct hs *h = get(a, 1);
+    if (h && now - h->sess_at >= HS_SESSION_MS) { h->sess_at = now; hs_session_save(a); }
     if (h && (h->dirty || h->zdirty) && now - h->last_flush >= HS_FLUSH_MS) flush(a, 0);
 }
 
@@ -110,6 +178,7 @@ void hs_free(struct app *a)
 void hs_record(struct app *a, const char *url, const char *title)
 {
     struct hs *h = get(a, 1);
+    if (h) { h->sess_n = 0; h->sess_off = 0; }                             /* a page was shown: the offer is over, and the session is written again */
     if (!h || !h->keep || strlen(url) >= HS_URL) return;
     if (!b_hf_url_ok(url)) return;
     int at = h->n < HS_MAX ? h->n : HS_MAX - 1;
@@ -140,6 +209,8 @@ void hs_clear(struct app *a)
     if (!h) return;
     h->n = 0; h->sel = -1; h->top = 0; h->sn = 0; h->ssel = -1; h->nz = 0;
     h->dirty = 1; h->zdirty = 1;
+    h->sess_n = 0; h->sess_off = 1; h->sess_hash = 0;                       /* the session goes too (also with history=0: wiping is always allowed) */
+    if (br_backend->save) br_backend->save(br_backend->ctx, HS_SESSION, "", 0);
     flush(a, 1);                                                          /* also with history=0: wiping is always allowed */
     br_log("NTOS: browser history cleared");
     app_invalidate(a);
