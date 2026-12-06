@@ -356,7 +356,7 @@ static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
     if (rc != HTTP_OK) {
         http_close(&client);
         if (r->data) { free(r->data); r->data = 0; r->len = 0; }
-        snprintf(r->err, sizeof r->err, "%s", http_error(&client) ? http_error(&client) : "connection failed");
+        snprintf(r->err, sizeof r->err, "%s%s", rc == HTTP_E_TLS ? "TLS: " : "", http_error(&client) ? http_error(&client) : "connection failed");       /* "TLS: " marks a failed secure handshake: the page shows the connection-not-private screen */
         return -1;
     }
     if (!r->data) { r->data = malloc(1); if (r->data) r->data[0] = 0; }

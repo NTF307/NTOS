@@ -548,6 +548,18 @@ static void centered(struct ntos_gc *gc, const struct ntos_rect *r, int dy, cons
 }
 
 /* One line of advice for the usual failures (the message itself comes from the fetch layer). */
+/* A failed secure handshake ("TLS: <reason>" from the fetch layer): the plain-words cause and what it means. No way around it from here. */
+static int is_tls_err(const char *e) { return !strncmp(e, "TLS: ", 5); }
+static const char *tls_cause(const char *e)
+{
+    e += 5;
+    if (strstr(e, "trusted root") || strstr(e, "not a CA") || strstr(e, "issuer")) return "The certificate was issued by an authority this browser does not trust (or is self-signed).";
+    if (strstr(e, "expired")) return "The site's certificate has expired or is not valid yet. Check that the clock is right.";
+    if (strstr(e, "time unknown")) return "The clock is not set, so the certificate dates cannot be checked.";
+    if (strstr(e, "host name") || strstr(e, "server name")) return "The certificate belongs to a different site than the one you asked for.";
+    if (strstr(e, "certificate")) return "The site's certificate is damaged or not acceptable.";
+    return "The secure handshake with the site failed.";
+}
 static const char *err_hint(const char *e)
 {
     if (strstr(e, "resolve") || strstr(e, "DNS") || strstr(e, "dns")) return "Check the address for typing mistakes.";
@@ -677,7 +689,23 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         ntos_ui_scrollbar(gc, th, &tr, b->scroll, b->view_h, b->content_h);
     } else {
         ntos_fill_rect(gc, &pr, th->surface);
-        if (b->have_err) {
+        if (b->have_err && is_tls_err(b->err)) {
+            char host[128];
+            const char *u = b->url[0] ? b->url : b->want, *h = strstr(u, "://");
+            h = h ? h + 3 : u;
+            size_t n = 0;
+            while (h[n] && h[n] != 47 && h[n] != 63 && h[n] != 35) n++;      /* up to the first / ? # */
+            if (n >= sizeof host) n = sizeof host - 1;
+            memcpy(host, h, n); host[n] = 0;
+            centered(gc, &pr, -92, fh, "Your connection is not private", th->danger);
+            centered(gc, &pr, -56, fui, host, th->text);
+            centered(gc, &pr, -30, fui, tls_cause(b->err), th->text);
+            centered(gc, &pr, -8, fui, b->err + 5, th->text_dim);
+            centered(gc, &pr, 14, fui, "Nothing was sent to the site. Someone may be pretending to be it.", th->text_dim);
+            struct ntos_rect bk = err_btn(&pr, 0), rt = err_btn(&pr, 1);
+            app_button(a, gc, th, &bk, "Go back", b->hpos > 0 ? NTOS_UI_DEFAULT : NTOS_UI_DEFAULT | NTOS_UI_DISABLED);
+            app_button(a, gc, th, &rt, "Try again", 0);
+        } else if (b->have_err) {
             centered(gc, &pr, -62, fh, "This page can't be loaded", th->text);
             centered(gc, &pr, -26, fui, b->url, th->text_dim);
             centered(gc, &pr, -4, fui, b->err, th->danger);
@@ -727,6 +755,24 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         int hw = ntos_font_width(fsm, h, (int)strlen(h));
         ntos_font_draw(gc, fsm, sr.w - hw - 10, sr.y + 5, h, -1, th->accent);
         stw = sr.w - hw - 40;
+    }
+    if (!b->dl_on && !b->dl_failed && b->lay) {                      /* right end: the connection and the zoom */
+        int rx = (b->nojs ? stw : sr.w) - 10;
+        int z = zoom_of(b);
+        char zt[16];
+        const char *sec = !strncmp(b->url, "https://", 8) ? "Secure (HTTPS)" : !strncmp(b->url, "http://", 7) ? "Not secure" : "";
+        if (z != 100) {
+            snprintf(zt, sizeof zt, "%d%%", z);
+            rx -= ntos_font_width(fsm, zt, (int)strlen(zt));
+            ntos_font_draw(gc, fsm, rx, sr.y + 5, zt, -1, th->text);
+            rx -= 16;
+        }
+        if (*sec) {
+            rx -= ntos_font_width(fsm, sec, (int)strlen(sec));
+            ntos_font_draw(gc, fsm, rx, sr.y + 5, sec, -1, sec[0] == 'N' ? th->danger : th->text_dim);
+            rx -= 16;
+        }
+        if (rx - 20 < stw) stw = rx - 20;
     }
     ntos_font_draw_ellipsis(gc, fsm, 10, sr.y + 5, st, -1, stw, th->text_dim);
     ntos_gc_restore_clip(gc, sold);
@@ -901,6 +947,11 @@ static int event(struct app *a, const struct ntos_event *e)
         if (b->have_err && !b->lay) {
             struct ntos_rect pr = r_page(a, b);
             struct ntos_rect tr = err_btn(&pr, 0), sv = err_btn(&pr, 1);
+            if (is_tls_err(b->err)) {                                   /* "Go back" and "Try again"; there is no way to open the page anyway */
+                if (ntos_rect_contains(&tr, e->x, e->y)) { if (b->hpos > 0) go_hist(a, -1); return 1; }
+                if (ntos_rect_contains(&sv, e->x, e->y) && b->want[0]) { start_nav(a, b->want, 0, -1); return 1; }
+                return 0;
+            }
             if (ntos_rect_contains(&tr, e->x, e->y) && b->want[0]) { start_nav(a, b->want, 0, -1); return 1; }
             if (ntos_rect_contains(&sv, e->x, e->y) && can_save(b)) { save_download(a); return 1; }
         }

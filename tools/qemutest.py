@@ -1396,7 +1396,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertls,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3438,6 +3438,72 @@ def main():
                        "page with scripts loaded, no script process, box still red" if ok else "unexpected: %r" % [l for l in text.splitlines() if "js" in l][:4], text, err)
             finally:
                 mock.close()
+
+        if want("browsertls"):                          # a self-signed HTTPS site: the "connection not private" page, nothing sent to the site
+            import socket, ssl, threading
+            crt, key = Path(tmp) / "bad.crt", Path(tmp) / "bad.key"
+            openssl = shutil.which("openssl") or "C:/Program Files/Git/usr/bin/openssl.exe"
+            gen = subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(crt), "-days", "2", "-subj", "/CN=10.0.2.2"],
+                                 capture_output=True)
+            if gen.returncode != 0:
+                report("browser tls error page", False, "openssl could not make a test certificate: %s" % gen.stderr.decode(errors="replace")[-200:], "", "")
+            else:
+                sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                sctx.load_cert_chain(str(crt), str(key))
+                srv = socket.socket()
+                srv.bind(("0.0.0.0", 0))
+                srv.listen(5)
+                srv.settimeout(0.5)
+                tls_state = {"hello": 0, "request": 0, "stop": False}
+
+                def serve():
+                    while not tls_state["stop"]:
+                        try:
+                            c, _ = srv.accept()
+                        except OSError:
+                            continue
+                        tls_state["hello"] += 1
+                        try:
+                            c.settimeout(3)
+                            t = sctx.wrap_socket(c, server_side=True)
+                            if t.recv(1):
+                                tls_state["request"] += 1
+                            t.close()
+                        except Exception:
+                            pass
+                        c.close()
+                th = threading.Thread(target=serve, daemon=True)
+                th.start()
+                try:
+                    bimg = Path(tmp) / "ntos-browsertls.img"
+                    with_cmdline(IMG, f"browsertest=https://10.0.2.2:{srv.getsockname()[1]}/", bimg)
+                    for kind in ("bios-floppy", "uefi"):
+                        shot = ROOT / "build" / "qemu" / f"browsertls-{kind}.ppm"
+                        state = {"done": False}
+                        logp = Path(tmp) / f"browsertls-{kind}.log"
+
+                        def drive(m, shot=shot, state=state):
+                            end = time.time() + 45
+                            while time.time() < end and "NTOS: browser error" not in logp.read_text(errors="replace"):
+                                time.sleep(0.25)
+                            time.sleep(1.5)
+                            m.screendump(shot)
+                            state["done"] = True
+                        text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                         lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                         a.verbose, f"browsertls-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                        ok, info = False, "the test script did not finish"
+                        if state["done"]:
+                            if "NTOS: browser error TLS: " not in text: ok, info = False, "the failed handshake should give a TLS error: %r" % [l for l in text.splitlines() if "browser error" in l]
+                            elif tls_state["hello"] == 0: ok, info = False, "the site never saw the connection"
+                            elif tls_state["request"]: ok, info = False, "the browser sent a request over the untrusted connection"
+                            else: ok, info = True, "an untrusted certificate stops the load (TLS error reported, no request sent to the site)"
+                        if ok and ("FAIL" in text or "PANIC" in text):
+                            ok, info = False, "error line in serial output"
+                        report(f"browser tls error page {kind} smp=2", ok, info, text, err)
+                finally:
+                    tls_state["stop"] = True
+                    srv.close()
 
         if want("browserzoom"):                         # Ctrl+plus / Ctrl+minus / Ctrl+0 scale the page
             mock = MockWeb()
