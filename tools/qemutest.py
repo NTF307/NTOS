@@ -799,6 +799,31 @@ class MockWeb:
                             b"setTimeout(function(){document.getElementById('t').value='x'.repeat(5000);document.getElementById('r2').checked=true;history.pushState(null,'','/dir/x/p');document.getElementById('g').submit();},1400);"
                             b"</script></body></html>")
                     return
+                if h.path == "/jskeys.html":                    # M6: a keydown handler cancels x, a beforeinput handler cancels z: typing a x b z c leaves "abc" in the field
+                    h.reply(b"<html><body style=\"margin:0\"><div id=echo style=\"width:300px;height:40px;background:rgb(255,0,0)\">e</div>"
+                            b"<form action=\"/go\" method=get><input id=q name=q type=text></form>"
+                            b"<script>var q=document.getElementById('q');"
+                            b"q.addEventListener('keydown',function(e){if(e.key==='x')e.preventDefault();});"
+                            b"q.addEventListener('keypress',function(e){console.log('press '+e.key+' '+e.charCode);});"
+                            b"q.addEventListener('beforeinput',function(e){if(e.data==='z')e.preventDefault();});"
+                            b"q.addEventListener('input',function(e){console.log('input '+q.value);});"
+                            b"</script></body></html>")
+                    return
+                if h.path == "/jsm6.html":                      # M6: layout reads (first read stale, later exact), document.cookie (HttpOnly hidden and untouchable), an image added after pushState
+                    h.reply(b"<html><body style=\"margin:0\"><div id=box style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
+                            b"<div id=ck style=\"width:300px;height:40px;background:rgb(255,0,0)\">b</div>"
+                            b"<script>var box=document.getElementById('box'),ck=document.getElementById('ck');"
+                            b"console.log('first '+box.offsetWidth+' '+box.offsetHeight+' '+(window.innerWidth>300));"
+                            b"setTimeout(function(){var r=box.getBoundingClientRect();console.log('box '+box.offsetWidth+'x'+box.offsetHeight+' '+r.width+' '+r.top+' '+(window.innerWidth>300)+' '+(document.documentElement.clientWidth>300));"
+                            b"if(box.offsetWidth===300&&box.offsetHeight===40)box.style.backgroundColor='rgb(0,255,0)';},900);"
+                            b"console.log('cookie '+document.cookie);document.cookie='w=7; Path=/';console.log('cookie2 '+document.cookie);"
+                            b"if(document.cookie==='pub=1; w=7')ck.style.backgroundColor='rgb(0,255,255)';document.cookie='sid=evil; Path=/';"
+                            b"setTimeout(function(){fetch('/api/cookie').then(function(){console.log('cookie fetched');});"
+                            b"history.pushState(null,'','/sub/dir/p');var i=document.createElement('img');i.src='pic.png';document.body.appendChild(i);},1500);"
+                            b"setTimeout(function(){console.log('m6 done');},2600);"
+                            b"</script></body></html>",
+                            [("Set-Cookie", "pub=1; Path=/"), ("Set-Cookie", "sid=abc; Path=/; HttpOnly")])
+                    return
                 if h.path == "/jsnav.html":                     # M4: pushState + history.back() = popstate without a reload (green), then form.submit() leaves for /jsnav2.html
                     h.reply(b"<html><body style=\"margin:0\"><div id=a style=\"width:300px;height:40px;background:rgb(255,0,0)\">a</div>"
                             b"<form id=f action=\"/jsnav2.html\" method=get><input name=q value=hi><input type=checkbox name=c checked><select name=s><option value=x><option value=y selected></select></form>"
@@ -1298,7 +1323,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2539,6 +2564,22 @@ def main():
                 return True, "script submit to another site blocked, hashchange fired, 5000-byte value sent, only the ticked radio sent, relative action followed pushState"
             js_case("browserjsm5", "jsm5.html", None, "NTOS: browser form post", 60, chk)
 
+        if want("browserjsm6"):                        # M6: layout reads, document.cookie through the jar (HttpOnly hidden), relative URLs after pushState
+            def chk(text, img, mock):
+                C = lambda c: find_color(img, c, min_run=40)
+                L = [l.split("NTOS: js ", 1)[1] for l in text.splitlines() if "NTOS: js " in l]
+                if "first 0 0 true" not in L: return False, "the first layout read should be 0 0 (no box yet) with a real innerWidth: %r" % L
+                if "box 300x40 300 0 true true" not in L: return False, "later reads should give the box (300x40, top 0, innerWidth/clientWidth > 300): %r" % L
+                if not C((0, 255, 0)): return False, "the script saw the box size and should have turned it green"
+                if "cookie pub=1" not in L: return False, "document.cookie should list pub=1 only (sid is HttpOnly): %r" % L
+                if "cookie2 pub=1; w=7" not in L: return False, "the written cookie should show at once and the HttpOnly one stay untouched: %r" % L
+                if not C((0, 255, 255)): return False, "document.cookie did not read pub=1; w=7"
+                sent = [c for p, c in mock.cookies if p == "/api/cookie"]
+                if not sent or "sid=abc" not in sent[-1] or "w=7" not in sent[-1] or "pub=1" not in sent[-1] or "evil" in sent[-1]: return False, "the fetch should carry sid=abc (untouched), pub=1 and w=7: %r" % sent
+                if "/sub/dir/pic.png" not in mock.hits: return False, "an image added after pushState should be fetched from /sub/dir/pic.png: %r" % [x for x in mock.hits if "pic" in x]
+                return True, "layout reads (stale first, exact later), document.cookie via the jar with HttpOnly protected, an image after pushState fetched relative to the new URL"
+            js_case("browserjsm6", "jsm6.html", None, "NTOS: js m6 done", 60, chk)
+
         if want("browserjsnav"):                       # M4: FormData/URLSearchParams, pushState and popstate (no reload), form.submit(), location.replace, a script cannot leave the site
             def chk(text, img):
                 C = lambda c: find_color(img, c, min_run=40)
@@ -2556,6 +2597,55 @@ def main():
                 if not C((255, 0, 255)) or C((0, 255, 255)): return False, "the last page (magenta) should be on screen"
                 return True, "FormData, urlencoded bodies, pushState + back (popstate, no reload), form.submit(), location.replace; cross-site navigation blocked"
             js_case("browserjsnav", "jsnav.html", None, "NTOS: browser blocked script navigation", 60, chk)
+
+        if want("browserjskeys"):                       # M6: keydown preventDefault stops the key, so does beforeinput; keypress fires for the keys that got through
+            subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)
+            npk = (ROOT / "build" / "addons" / "JAVASCRI.NPK").read_bytes()
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserjskeys.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/jskeys.html", bimg,
+                             {"ADDONS/JAVASCRI.NPK": npk, "CONFIG/addons.conf": b"javascript=/disk/ADDONS/JAVASCRI.NPK" + bytes([10])})
+                for kind in ("bios-floppy", "uefi"):
+                    shot = ROOT / "build" / "qemu" / f"browserjskeys-{kind}.ppm"
+                    state = {"done": False}
+                    logp = Path(tmp) / f"browserjskeys-{kind}.log"
+
+                    def drive(m, shot=shot, state=state, logp=logp, kind=kind):
+                        def waitlog(s, secs):
+                            end = time.time() + secs * (2 if kind == "uefi" else 1)
+                            while time.time() < end and s not in logp.read_text(errors="replace"):
+                                time.sleep(0.25)
+                        waitlog("NTOS: js start", 40)
+                        time.sleep(3.0)
+                        m.screendump(shot)
+                        red = find_color(read_ppm(shot), (255, 0, 0), min_run=40)
+                        if red:
+                            m.move_abs(red[0] + 20, red[1] + 10)
+                            time.sleep(0.4)
+                            m.click()
+                            time.sleep(0.5)
+                            m.cmd("sendkey tab", 0.4)               # the text field
+                            m.type("axbzc")
+                            waitlog("NTOS: js input abc", 20)
+                            time.sleep(1.5)
+                        state["done"] = True
+                    text, err = boot(kind, bimg, 2, a.timeout or 200, tmp,
+                                     lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, f"browserjskeys-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                    ok, info = False, "the test script did not finish"
+                    if state["done"]:
+                        L = [l.split("NTOS: js ", 1)[1] for l in text.splitlines() if "NTOS: js " in l]
+                        inputs = [l for l in L if l.startswith("input ")]
+                        if "NTOS: js start" not in text: ok, info = False, "the script process did not start"
+                        elif inputs != ["input a", "input ab", "input abc"]: ok, info = False, "keydown/beforeinput cancelling: the field should have gone a, ab, abc: %r" % inputs
+                        elif [l for l in L if l.startswith("press ")] != ["press a 97", "press b 98", "press z 122", "press c 99"]: ok, info = False, "keypress should fire for a, b, z, c (x was cancelled at keydown): %r" % [l for l in L if l.startswith("press ")]
+                        else: ok, info = True, "keydown preventDefault stopped x, beforeinput preventDefault stopped z, keypress fired for the rest"
+                    if ok and ("FAIL" in text or "PANIC" in text):
+                        ok, info = False, "error line in serial output"
+                    report(f"browser JavaScript cancelable keys {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
 
         if want("browserjsform"):                       # M3: typing fires input events, keys fire keydown, Enter fires submit and preventDefault holds the form back
             subprocess.run([sys.executable, str(ROOT / "build.py"), "addons"], check=True, capture_output=True)

@@ -68,5 +68,9 @@ struct b_ctlbox {
     int cx, cy, cw, ch;
 };
 int b_layout_controls(const struct b_layout *L, struct b_ctlbox *out, int max);
+/* Page-coordinate border boxes {x, y, w, h} of the elements with these node ids (the union of their boxes; r[i] stays 0 for an element
+ * without a box, e.g. display:none). Returns how many were found. At most B_RECT_MAX ids. */
+#define B_RECT_MAX 64
+int b_layout_node_rects(const struct b_layout *L, const uint32_t *ids, int n, int (*r)[4]);
 
 #endif

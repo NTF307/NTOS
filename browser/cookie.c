@@ -122,7 +122,7 @@ static void trim(const char **b, const char **e)
     while (*e > *b && b_isspace((unsigned char)(*e)[-1])) (*e)--;
 }
 
-int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s, const char *top_url)
+static int jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s, const char *top_url, int script)
 {
     char host[96], rpath[256];
     int https;
@@ -163,6 +163,7 @@ int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s, 
         if (vl >= sizeof val) vl = sizeof val - 1;
         memcpy(val, av, vl); val[vl] = 0;
         if (kl == 6 && b_strneq_ci(kb, "secure", 6)) c.secure = 1;
+        else if (kl == 8 && b_strneq_ci(kb, "httponly", 8)) { if (script) return 0; c.httponly = 1; }
         else if (kl == 8 && b_strneq_ci(kb, "samesite", 8)) c.samesite = b_streq_ci(val, "strict") ? 1 : b_streq_ci(val, "lax") ? 2 : b_streq_ci(val, "none") ? 3 : 0;
         else if (kl == 6 && b_strneq_ci(kb, "domain", 6)) {
             const char *d = val;
@@ -202,6 +203,7 @@ int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s, 
         struct b_cookie *o = &j->c[i];
         if (o->used && !strcmp(o->name, c.name) && !strcmp(o->domain, c.domain) && !strcmp(o->path, c.path) && o->hostonly == c.hostonly) { slot = i; break; }
     }
+    if (script && slot >= 0 && j->c[slot].httponly) return 0;           /* a script cannot touch an HttpOnly cookie */
     if (delete_now) {
         if (slot >= 0) { j->c[slot].used = 0; changed = 1; }
         return changed;
@@ -219,7 +221,10 @@ int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s, 
     return 1;
 }
 
-size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, const char *top_url, char *out, size_t cap)
+int b_jar_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s, const char *top_url) { return jar_set(j, url, sc, now_s, top_url, 0); }
+int b_jar_script_set(struct b_jar *j, const char *url, const char *sc, uint64_t now_s) { return jar_set(j, url, sc, now_s, 0, 1); }
+
+static size_t jar_header(struct b_jar *j, const char *url, uint64_t now_s, const char *top_url, char *out, size_t cap, int script)
 {
     char host[96], rpath[256];
     int https;
@@ -233,6 +238,7 @@ size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, const char
         if (!c->used) continue;
         if (expired(c, now_s)) { c->used = 0; continue; }
         if (c->secure && !https) continue;
+        if (script && c->httponly) continue;
         if (cross && c->samesite != 3) continue;                          /* Lax (the default) and Strict stay home in third-party requests */
         if (c->hostonly ? !b_streq_ci(host, c->domain) : !domain_match(host, c->domain)) continue;
         if (!path_match(rpath, c->path)) continue;
@@ -255,3 +261,6 @@ size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, const char
     }
     return n;
 }
+
+size_t b_jar_header(struct b_jar *j, const char *url, uint64_t now_s, const char *top_url, char *out, size_t cap) { return jar_header(j, url, now_s, top_url, out, cap, 0); }
+size_t b_jar_script_header(struct b_jar *j, const char *url, uint64_t now_s, char *out, size_t cap) { return jar_header(j, url, now_s, 0, out, cap, 1); }

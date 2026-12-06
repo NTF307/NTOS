@@ -661,6 +661,37 @@ int b_layout_controls(const struct b_layout *L, struct b_ctlbox *out, int max)
     return n;
 }
 
+/* ---- element rectangles for scripts (getBoundingClientRect and friends) ------------------------------------------- */
+static void rect_rec(const struct b_box *b, int ox, int oy, int depth, const uint32_t *ids, int n, int (*r)[4], uint8_t *got)
+{
+    int ax = ox + b->x, ay = oy + b->y;
+    int cx = b->kind == BK_BLOCK ? ax + b->bor[3] + b->pad[3] : ax, cy = b->kind == BK_BLOCK ? ay + b->bor[0] + b->pad[0] : ay;
+    if (b->node && b->kind != BK_TEXT && b->kind != BK_MARKER)
+        for (int i = 0; i < n; i++) {
+            if (ids[i] != b->node->id) continue;
+            if (!got[i]) { r[i][0] = ax; r[i][1] = ay; r[i][2] = b->w; r[i][3] = b->h; got[i] = 1; }
+            else {                                                     /* more boxes (a wrapped inline): the union */
+                int x1 = r[i][0] + r[i][2], y1 = r[i][1] + r[i][3], bx1 = ax + b->w, by1 = ay + b->h;
+                if (ax < r[i][0]) r[i][0] = ax;
+                if (ay < r[i][1]) r[i][1] = ay;
+                r[i][2] = (bx1 > x1 ? bx1 : x1) - r[i][0]; r[i][3] = (by1 > y1 ? by1 : y1) - r[i][1];
+            }
+        }
+    if (depth >= PDEPTH) return;
+    for (const struct b_box *c = b->first; c; c = c->next) rect_rec(c, cx, cy, depth + 1, ids, n, r, got);
+}
+
+int b_layout_node_rects(const struct b_layout *L, const uint32_t *ids, int n, int (*r)[4])
+{
+    uint8_t got[B_RECT_MAX];
+    int found = 0;
+    if (n > B_RECT_MAX) n = B_RECT_MAX;
+    for (int i = 0; i < n; i++) { got[i] = 0; r[i][0] = r[i][1] = r[i][2] = r[i][3] = 0; }
+    if (L && L->root && n > 0) rect_rec(L->root, 0, 0, 0, ids, n, r, got);
+    for (int i = 0; i < n; i++) found += got[i];
+    return found;
+}
+
 /* ---- inner scrolling (wheel, bar clicks, thumb drags) ---------------------------------------------------------- */
 static void box_origin(const struct b_box *b, int *x, int *y)
 {
