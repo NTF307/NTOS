@@ -533,7 +533,7 @@ static struct ntos_rect fd_panel(struct app *a)
     return ntos_rect_make((s.width - pw) / 2, (s.height - ph) / 2, pw, ph);
 }
 
-struct fd_lay { struct ntos_rect up, path, list, name, cancel, ok; };
+struct fd_lay { struct ntos_rect up, path, list, name, cancel, ok, all; };
 
 static struct fd_lay fd_layout(struct app *a)
 {
@@ -545,6 +545,7 @@ static struct fd_lay fd_layout(struct app *a)
     int bottom = p.y + p.h - NTOS_SPACE_L - NTOS_CTRL_H;
     l.ok = ntos_rect_make(p.x + p.w - NTOS_SPACE_L - 96, bottom, 96, NTOS_CTRL_H);
     l.cancel = ntos_rect_make(l.ok.x - NTOS_SPACE_S - 96, bottom, 96, NTOS_CTRL_H);
+    l.all = ntos_rect_make(x, bottom + (NTOS_CTRL_H - 20) / 2, 110, 20);       /* "All files" (only with a filter) */
     l.name = ntos_rect_make(x + 56, bottom - NTOS_SPACE_M - NTOS_CTRL_H, w - 56, NTOS_CTRL_H);
     l.list = ntos_rect_make(x, p.y + 84, w, l.name.y - NTOS_SPACE_M - (p.y + 84));
     return l;
@@ -557,7 +558,7 @@ static int fd_load(struct app *a, struct app_ov *o)
     int r = fs_list_dir(a->env->fs, a->env->realloc, a->env->ctx, o->dir, &v, &n);
     o->scroll = 0; o->nsel = -1;
     if (r < 0) { o->label[0] = 0; scpy(o->label, sizeof o->label, "Cannot read this folder"); return r; }
-    if (o->filter[0]) {
+    if (o->filter[0] && !o->all_files) {
         int k = 0;
         for (int i = 0; i < n; i++) if (v[i].st.is_dir || fs_ext_is(v[i].name, o->filter)) v[k++] = v[i];
         n = k;
@@ -574,6 +575,7 @@ void app_file_dialog(struct app *a, int id, int save, const char *title, const c
     scpy(o->title, sizeof o->title, title);
     scpy(o->dir, sizeof o->dir, dir && dir[0] ? dir : "/");
     scpy(o->filter, sizeof o->filter, filter ? filter : "");
+    o->all_files = 0;
     o->save = save; o->focus_name = save;
     o->btn[0] = save ? "Save" : "Open"; o->btn[1] = "Cancel"; o->nbtn = 2;
     te_init(&o->te, te_mem, a, a->env->clip, TE_SINGLE);
@@ -678,6 +680,7 @@ static void file_event(struct app *a, const struct ntos_event *e)
     if (e->type == NTOS_EV_MOUSE_DOWN && e->button == NTOS_BTN_LEFT) {
         if (ntos_rect_contains(&l.up, e->x, e->y)) { fd_up(a, o); return; }
         if (ntos_rect_contains(&l.cancel, e->x, e->y)) { ov_done(a, 0, NULL); return; }
+        if (o->filter[0] && ntos_rect_contains(&l.all, e->x, e->y)) { o->all_files = !o->all_files; fd_load(a, o); a->dirty = 1; return; }
         if (ntos_rect_contains(&l.ok, e->x, e->y)) {
             if (!o->save && o->nsel >= 0 && !o->focus_name) fd_activate(a, o, o->nsel);
             else fd_accept(a, o);
@@ -757,8 +760,15 @@ static void paint_file(struct app *a, struct ntos_gc *gc, const struct ntos_them
     te_set_view(&o->te, &l.name);
     te_paint(&o->te, gc, th, o->focus_name, a->blink_on);
     if (o->label[0]) ntos_font_draw(gc, c, l.name.x, l.name.y - NTOS_SPACE_M + 1, o->label, -1, th->link);
+    if (o->filter[0]) ntos_ui_checkbox(gc, th, l.all.x, l.all.y, "All files", o->all_files ? NTOS_UI_CHECKED : 0);
     dbtn(a, gc, th, &l.cancel, "Cancel", 0);
     dbtn(a, gc, th, &l.ok, o->btn[0], NTOS_UI_DEFAULT);
+}
+
+struct ntos_rect app_file_dialog_all_rect(struct app *a)
+{
+    if (!a->nov || a->ov[a->nov - 1].kind != OV_FILE || !a->ov[a->nov - 1].filter[0]) return ntos_rect_make(0, 0, 0, 0);
+    return fd_layout(a).all;
 }
 
 /* ------------------------------------------------------------------ overlay dispatch */

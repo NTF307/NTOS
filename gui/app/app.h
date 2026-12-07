@@ -183,6 +183,7 @@ struct app_ov {
     /* file dialog */
     int save, focus_name, scroll, nsel;
     char dir[FS_PATH_MAX], filter[48];
+    int all_files;                  /* "All files" ticked: the filter is ignored */
     struct fd_entry_list ents;
     uint64_t last_click_ms; int last_click_row;
 };
@@ -251,5 +252,7 @@ void app_dialog_close(struct app *a, int id, int result);
 void app_prompt(struct app *a, int id, const char *title, const char *label, const char *initial);
 /* result 1 + path in text, or 0. filter: "png,jpg" or "" for all files. */
 void app_file_dialog(struct app *a, int id, int save, const char *title, const char *dir, const char *name, const char *filter);
+/* tests: the top file dialog's "All files" box (a zero rect when the dialog has no filter) */
+struct ntos_rect app_file_dialog_all_rect(struct app *a);
 
 #endif
