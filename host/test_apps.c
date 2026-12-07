@@ -4408,6 +4408,24 @@ static void test_power_button(void)
     finish();
 }
 
+/* A background save that keeps failing: one toast after two polls in a row, not again until a save works */
+static void test_save_failed(void)
+{
+    fresh(&ntos_theme_light);
+    hostwm_settle(&H);
+    H.save_failed = 1;
+    H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win == 0);                                                       /* one failed poll: the kernel's retry may still fix it */
+    H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0 && strstr(H.sh.toast_text, "could not be saved") && strstr(H.sh.toast_sub, "Settings > Storage"));
+    for (int i = 0; i < 10; i++) { H.now_ms += 2100; hostwm_step(&H); }           /* the toast times out and is not shown again */
+    CHECK(H.sh.toast_win == 0);
+    H.save_failed = 0; H.now_ms += 2100; hostwm_step(&H);
+    H.save_failed = 1; H.now_ms += 2100; hostwm_step(&H); H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0);                                                       /* a new failure after a good save: told again */
+    finish();
+}
+
 static void test_power_aml(void)
 {
     uint8_t a = 99, b = 99;
@@ -4513,6 +4531,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     video_fuzz();
     test_power_aml();
     test_power_button();
+    test_save_failed();
     test_keymap();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);

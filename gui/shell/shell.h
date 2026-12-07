@@ -49,6 +49,9 @@ struct shell_env {
     /* optional: ms since the last key or mouse input anywhere (SYS_INPUT_IDLE); with shell_set_idle_lock the screen
      * locks after that long */
     uint64_t (*idle_ms)(void *ctx);
+    /* optional: 1 if the last save of the settings to the disk failed (SYS_PERSIST_STATUS save_failed); polled every 2 s,
+     * a failure seen on two polls in a row (the kernel retries once) shows a toast, once until a save works again */
+    int  (*save_failed)(void *ctx);
 };
 #define SHELL_PW_MAX 63
 
@@ -76,6 +79,7 @@ struct shell {
     char lock_pw[SHELL_PW_MAX + 1]; int lock_len, lock_err, lock_haspw;
     int lock_idle_s;                       /* lock after this many seconds without input (0 = never) */
     int locked_idle;                       /* the last lock came from the idle timer */
+    uint64_t save_poll_at; int save_bad, save_told;   /* the failed-save notice: next poll, polls in a row that failed, toast shown */
     int lock_pic;                          /* the lock screen shows the wallpaper picture (tests) */
     int cal_win, cal_year, cal_mon, cal_hover;       /* the calendar (click the clock): month shown */
     struct ntos_rect clock_r;                        /* the clock in the taskbar */

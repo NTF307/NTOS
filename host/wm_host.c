@@ -211,6 +211,7 @@ static int env_media_text(void *ctx, uint32_t id, int event, char *text, size_t 
 static void env_open_path(void *ctx, const char *path) { struct hostwm *h = ctx; snprintf(h->opened_path, sizeof h->opened_path, "%s", path); }
 
 static uint64_t env_idle(void *ctx) { return ((struct hostwm *)ctx)->idle_ms; }
+static int env_save_failed(void *ctx) { return ((struct hostwm *)ctx)->save_failed; }
 static int env_lock_has_password(void *ctx) { return ((struct hostwm *)ctx)->lock_pw[0] != 0; }
 static int env_lock_check(void *ctx, const char *pw) { struct hostwm *h = ctx; h->lock_checks++; return !strcmp(pw, h->lock_pw); }
 
@@ -401,7 +402,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path, env_idle };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path, env_idle, env_save_failed };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;

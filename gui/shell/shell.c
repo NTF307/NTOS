@@ -532,6 +532,22 @@ static void power_key(struct shell *s, uint32_t key)
     else shell_show_power(s);
 }
 
+/* A background save of the settings failed and the retry did not fix it: say so once (the changes are still in RAM) */
+static void save_check(struct shell *s)
+{
+    if (!s->env.save_failed || !s->env.now_ms) return;
+    uint64_t now = s->env.now_ms(s->env.ctx);
+    if (now < s->save_poll_at) return;
+    s->save_poll_at = now + 2000;
+    if (!s->env.save_failed(s->env.ctx)) { s->save_bad = s->save_told = 0; return; }
+    if (++s->save_bad < 2 || s->save_told || s->lock_win) return;
+    s->save_told = 1;
+    memcpy(s->toast_text, "Settings could not be saved to the disk", sizeof "Settings could not be saved to the disk");
+    memcpy(s->toast_sub, "Changes are kept in RAM. See Settings > Storage", sizeof "Changes are kept in RAM. See Settings > Storage");
+    s->toast_path[0] = 0;
+    show_toast(s);
+}
+
 static void media_event(struct shell *s, const struct ntos_event *e)
 {
     if (!s->env.media_text) return;
@@ -1013,6 +1029,7 @@ void shell_poll(struct shell *s)
         else if (e.type == NTOS_EV_KEY_DOWN && (e.key == NTOS_KEY_POWER || e.key == NTOS_KEY_SLEEP)) power_key(s, e.key);
         else if (e.type == NTOS_EV_MEDIA) media_event(s, &e);
     if (s->toast_win && s->env.now_ms && s->env.now_ms(s->env.ctx) >= s->toast_until) close_toast(s);
+    save_check(s);
     if (s->lock_idle_s > 0 && !s->lock_win && !s->power_action && s->env.idle_ms &&
         s->env.idle_ms(s->env.ctx) >= (uint64_t)s->lock_idle_s * 1000) { shell_lock(s); s->locked_idle = 1; }
 

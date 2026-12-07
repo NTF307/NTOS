@@ -232,6 +232,13 @@ static int read_lock_idle(void)
     return ntos_pref_int(b, "idle", 0, 86400, 0);
 }
 static uint64_t idle_ms(void *ctx) { (void)ctx; return sys_input_idle(0); }
+static int save_failed(void *ctx)
+{
+    (void)ctx;
+    struct ntos_persist_status ps;
+    memset(&ps, 0, sizeof ps);
+    return sys_persist_status(&ps) == 0 && ps.save_failed;
+}
 
 static int read_clock24(void)
 {
@@ -358,7 +365,7 @@ int main(int argc, char **argv)
     struct ntos_wm_client wm;
     ntos_wm_client_sys(&wm);
     wm.get_theme = wm_get_theme;                    /* the shell follows the system theme (NTOS_WINP_THEME) */
-    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps, media_text, open_path, idle_ms };
+    struct shell_env env = { 0, launch, get_time, now_ms, power, wall_image, screenshot, lock_has_password, lock_check, extra_apps, media_text, open_path, idle_ms, save_failed };
     afs_ok = ntos_fs_backend_init(&afs) == 0;
     if (shell_init(&shell, &wm, &env, dark ? &ntos_theme_dark : &ntos_theme_light) != 0) {
         sys_debug_log("NTOS: desktop FAIL (shell_init)");
