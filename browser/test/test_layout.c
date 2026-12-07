@@ -461,6 +461,22 @@ void test_layout(void)
     CHECK(find(L->root, "a")->h == 25 && find(L->root, "c")->y == 25 && find(L->root, "c")->h == 75);        /* fr rows share a definite height */
     L = run("<div><span id=s style='display:inline-grid;grid-template-columns:30px 30px'><span id=a style='display:block;height:5px'></span><span id=b style='display:block;height:5px'></span></span>text</div>", "", 800);
     CHECK(find(L->root, "b")->x == 30 && sane(L->root, 0));
+    /* ---- a float met mid-line goes to the line's top; list markers sit beside floats ---- */
+    L = run("<p style='margin:0;font:16px/20px monospace'>abc<span id=f style='float:left;width:30px;height:10px;display:block'></span> def</p>", "", 300);
+    CHECK(find(L->root, "f")->y == 0 && find(L->root, "f")->x == 0);                       /* the float is at the top of the line it was met in, not below it */
+    L = run("<p style='margin:0;font:16px/20px monospace'>abc<span id=f style='float:right;width:30px;height:10px;display:block'></span> def</p>", "", 300);
+    CHECK(find(L->root, "f")->y == 0 && find(L->root, "f")->x == 270);
+    L = run("<p style='margin:0;font:16px/20px monospace;width:100px'>abcde fghij<span id=f style='float:left;width:60px;height:10px;display:block'></span> kl</p>", "", 300);
+    CHECK(find(L->root, "f")->y >= 20 && sane(L->root, 0));                                /* too wide for the rest of the line: below it, as before */
+    L = run("<p style='margin:0;font:16px/20px monospace'>abc<span id=f style='float:left;clear:left;width:30px;height:10px;display:block'></span></p>", "", 300);
+    CHECK(sane(L->root, 0));
+    L = run("<div style='float:left;width:50px;height:50px'></div><ul style='margin:0;padding:0 0 0 40px'><li id=i>item</li></ul>", "", 300);
+    {
+        const struct b_box *li = find(L->root, "i"), *mk = li->first;
+        CHECK(mk->kind == BK_MARKER && 40 + li->x + b_box_content_x(li) + mk->x + mk->w == 50 - 6);       /* the marker sits 6 px before the text, which starts after the float (not at the ul's own edge) */
+    }
+    L = run("<ul style='margin:0;padding:0 0 0 40px'><li id=i>item</li></ul>", "", 300);
+    CHECK(find(L->root, "i")->first->x < 0 && find(L->root, "i")->first->x > -20);          /* without a float: just left of the text */
     /* ---- grid shorthands, grid-auto-columns, grid-auto-flow ---- */
     L = run("<div style='display:grid;grid-template:40px auto / 100px 1fr;width:300px'><div id=a></div><div id=b></div><div id=c style='height:10px'></div></div>", "", 800);
     CHECK(find(L->root, "a")->h == 40 && find(L->root, "a")->w == 100 && find(L->root, "b")->x == 100 && find(L->root, "b")->w == 200 && find(L->root, "c")->y == 40);     /* rows / columns */

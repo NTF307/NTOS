@@ -603,7 +603,22 @@ static void flush_inline(struct flow *f)
         case IT_FLOAT: {
             struct b_box *b = c->items[i].box;
             b->aux = c->items[i].len;                           /* side */
-            if (ln.open && ln.nfrag) { if (f->ndefer < 8) f->defer[f->ndefer++] = b; else float_place(f, b, b->aux, clear_target(f, b->style)); }
+            if (ln.open && ln.nfrag) {
+                /* met mid-line: it goes to the line's top when it fits beside what the line already holds (the line narrows around it), else below the line */
+                int fw_ = b->w + nz(b->mar[3]) + nz(b->mar[1]);
+                if (b->style->clear == K_none && ln.cur + ln.pend + fw_ <= ln.avail) {
+                    int top = f->y + f->pend_mb;
+                    float_place(f, b, b->aux, 0);
+                    if (b->y - nz(b->mar[0]) == top) {             /* it landed at the line's top: re-measure the line around it */
+                        int L, R, nb;
+                        band(f, ln.y0, ln.above + ln.below, &L, &R, &nb);
+                        if (R < L) R = L;
+                        ln.x0 = L; ln.avail = R - L;
+                    }
+                }
+                else if (f->ndefer < 8) f->defer[f->ndefer++] = b;
+                else float_place(f, b, b->aux, clear_target(f, b->style));
+            }
             else {
                 float_place(f, b, b->aux, clear_target(f, b->style));
                 if (ln.open) {                                  /* line is open but empty: re-measure it beside the float */
@@ -893,14 +908,14 @@ static int marker_text(const struct b_style *s, int n, char *o)
 }
 
 /* ---- block-level children ---------------------------------------------------------------------------------------- */
-static int first_line_pos(const struct b_box *b, int *y, int *h)
+static int first_line_pos(const struct b_box *b, int *x, int *y, int *h)
 {
-    /* y is relative to b's content origin */
+    /* x and y are relative to b's content origin; x is where the line starts (beside a float it is not 0) */
     for (const struct b_box *q = b->first; q; q = q->next) {
-        if (q->kind == BK_LINE) { *y = q->y; *h = q->h; return 1; }
+        if (q->kind == BK_LINE) { *x = q->x; *y = q->y; *h = q->h; return 1; }
         if (q->kind == BK_BLOCK && !(q->flags & BF_FLOAT)) {
-            int yy, hh;
-            if (first_line_pos(q, &yy, &hh)) { *y = q->y + b_box_content_y(q) + yy; *h = hh; return 1; }
+            int xx, yy, hh;
+            if (first_line_pos(q, &xx, &yy, &hh)) { *x = q->x + b_box_content_x(q) + xx; *y = q->y + b_box_content_y(q) + yy; *h = hh; return 1; }
         }
     }
     return 0;
@@ -915,8 +930,8 @@ static void add_marker(struct flow *f, struct b_box *li, int num)
     struct b_box *m = newbox(c, BK_MARKER);
     int lh = style_lh(s, fnt), fh = fnt->ascent + fnt->descent;
     int y = 0, h = lh, w;
-    int fy, fh2;
-    if (first_line_pos(li, &fy, &fh2)) { y = fy; h = fh2; }
+    int fx = 0, fy, fh2;
+    if (first_line_pos(li, &fx, &fy, &fh2)) { y = fy; h = fh2; }
     switch (s->list_style_type) {
     case K_disc: m->marker = MK_DISC; break;
     case K_circle: m->marker = MK_CIRCLE; break;
@@ -933,7 +948,7 @@ static void add_marker(struct flow *f, struct b_box *li, int num)
         w = fw(fnt, tmp, (size_t)l);
     } else w = imax(m->marker >= MK_TRI_R ? 7 : 5, fnt->ascent * (m->marker >= MK_TRI_R ? 2 : 1) / 2 + (m->marker >= MK_TRI_R));
     m->font = fnt; m->style = s; m->color = s->color; m->w = w; m->h = h; m->y = y;
-    m->x = -(w + 6);
+    m->x = fx - (w + 6);                                                   /* beside the first line, which a float may have pushed right */
     m->base = (int16_t)(((h - fh) >> 1) + fnt->ascent);
     if (m != &c->sink && li->first) { m->parent = li; m->next = li->first; li->first = m; }
     else if (m != &c->sink) { li->first = li->last = m; m->parent = li; }
