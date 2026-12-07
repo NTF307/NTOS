@@ -190,7 +190,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "flex-direction", P_FLEX_DIRECTION }, { "flex-wrap", P_FLEX_WRAP }, { "justify-content", P_JUSTIFY_CONTENT }, { "align-items", P_ALIGN_ITEMS },
     { "align-self", P_ALIGN_SELF }, { "flex-grow", P_FLEX_GROW }, { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
     { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN }, { "grid-row", P_GRID_ROW },
-    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-area", P_GRID_AREA },
+    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-auto-columns", P_GRID_AUTO_COLS }, { "grid-auto-flow", P_GRID_FLOW }, { "grid-template", P_GRID_TEMPLATE }, { "grid", P_GRID }, { "grid-area", P_GRID_AREA },
     { "grid-column-start", P_GRID_COL_START }, { "grid-column-end", P_GRID_COL_END }, { "grid-row-start", P_GRID_ROW_START }, { "grid-row-end", P_GRID_ROW_END },
     { "justify-items", P_JUSTIFY_ITEMS }, { "justify-self", P_JUSTIFY_SELF },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
@@ -596,6 +596,100 @@ static void emit_weight(struct dctx *c, const struct tok *t)
     emit(c, P_FONT_WEIGHT, v);
 }
 
+/* grid-template / grid: "<rows> / <columns>", rows possibly as "area" strings each followed by a size; grid also takes "<rows> / auto-flow [dense] <auto columns>"
+ * and "auto-flow [dense] <auto rows> / <columns>". Every longhand the shorthand covers is emitted, the ones it does not mention as empty (the initial value). */
+static void gs_emit(struct dctx *c, int prop, const char *a, const char *e)
+{
+    struct b_val v;
+    while (a < e && b_isspace((unsigned char)*a)) a++;
+    while (e > a && b_isspace((unsigned char)e[-1])) e--;
+    if (e - a == 4 && b_strneq_ci(a, "none", 4)) e = a;
+    memset(&v, 0, sizeof v);
+    v.kind = V_STR; v.str = sdup(c->a, a, (size_t)(e - a));
+    emit(c, prop, v);
+}
+
+static int gs_autoflow(const char **a, const char *e, int *dense)           /* "auto-flow [dense]" / "dense auto-flow" at the start: 1 and *a moved past it */
+{
+    const char *p = *a;
+    int d = 0;
+    while (p < e && b_isspace((unsigned char)*p)) p++;
+    if (e - p >= 5 && b_strneq_ci(p, "dense", 5) && (e - p == 5 || b_isspace((unsigned char)p[5]))) { d = 1; p += 5; while (p < e && b_isspace((unsigned char)*p)) p++; }
+    if (e - p < 9 || !b_strneq_ci(p, "auto-flow", 9) || (e - p > 9 && !b_isspace((unsigned char)p[9]))) return 0;
+    p += 9;
+    while (p < e && b_isspace((unsigned char)*p)) p++;
+    if (!d && e - p >= 5 && b_strneq_ci(p, "dense", 5) && (e - p == 5 || b_isspace((unsigned char)p[5]))) { d = 1; p += 5; }
+    *a = p; *dense = d;
+    return 1;
+}
+
+static void grid_shorthand(struct dctx *c, int full, const char *vs, const char *ve)
+{
+    const char *sl = 0, *p;
+    int depth = 0;
+    char q = 0;
+    for (p = vs; p < ve; p++) {
+        if (q) { if (*p == q) q = 0; }
+        else if (*p == '"' || *p == '\'') q = *p;
+        else if (*p == '(') depth++;
+        else if (*p == ')' && depth) depth--;
+        else if (*p == '/' && !depth) { sl = p; break; }
+    }
+    const char *le = sl ? sl : ve, *ra = sl ? sl + 1 : ve, *la = vs;
+    int dense = 0;
+    struct b_val v;
+    memset(&v, 0, sizeof v);
+    v.kind = V_STR;
+    if (full && sl && gs_autoflow(&ra, ve, &dense)) {                           /* rows / auto-flow [dense] auto-columns */
+        gs_emit(c, P_GRID_ROWS, la, le); gs_emit(c, P_GRID_COLS, la, la); gs_emit(c, P_GRID_AREAS, la, la);
+        gs_emit(c, P_GRID_AUTO_COLS, ra, ve); gs_emit(c, P_GRID_AUTO_ROWS, la, la);
+        v.str = dense ? "column dense" : "column"; emit(c, P_GRID_FLOW, v);
+        return;
+    }
+    if (full && sl && gs_autoflow(&la, le, &dense)) {                           /* auto-flow [dense] auto-rows / columns */
+        gs_emit(c, P_GRID_AUTO_ROWS, la, le); gs_emit(c, P_GRID_COLS, ra, ve); gs_emit(c, P_GRID_ROWS, la, la); gs_emit(c, P_GRID_AREAS, la, la);
+        gs_emit(c, P_GRID_AUTO_COLS, la, la);
+        v.str = dense ? "dense" : "row"; emit(c, P_GRID_FLOW, v);
+        return;
+    }
+    size_t cap = (size_t)(le - la) + 1;
+    char *areas = b_alloc(c->a, cap), *rows = b_alloc(c->a, cap + 8 * cap);          /* a missing size becomes " auto": at most 5 bytes per string of 3+ */
+    if (!areas || !rows) return;
+    size_t na = 0, nr = 0;
+    int any = 0;
+    for (p = la; p < le; ) {
+        while (p < le && b_isspace((unsigned char)*p)) p++;
+        if (p >= le) break;
+        if (*p == '"' || *p == '\'') {                                          /* an area row, then its size up to the next string */
+            const char *e = memchr(p + 1, *p, (size_t)(le - p - 1));
+            if (!e) break;
+            if (na) areas[na++] = ' ';
+            memcpy(areas + na, p, (size_t)(e - p + 1)); na += (size_t)(e - p + 1);
+            any = 1;
+            p = e + 1;
+            const char *s0 = p;
+            while (p < le && *p != '"' && *p != '\'') p++;
+            const char *s1 = p;
+            while (s0 < s1 && b_isspace((unsigned char)*s0)) s0++;
+            while (s1 > s0 && b_isspace((unsigned char)s1[-1])) s1--;
+            if (nr) rows[nr++] = ' ';
+            if (s1 > s0) { memcpy(rows + nr, s0, (size_t)(s1 - s0)); nr += (size_t)(s1 - s0); }
+            else { memcpy(rows + nr, "auto", 4); nr += 4; }
+        } else {                                                                   /* plain track sizes: "auto 1fr" */
+            const char *s0 = p;
+            while (p < le && *p != '"' && *p != '\'') p++;
+            if (nr) rows[nr++] = ' ';
+            memcpy(rows + nr, s0, (size_t)(p - s0)); nr += (size_t)(p - s0);
+        }
+    }
+    areas[na] = 0; rows[nr] = 0;
+    gs_emit(c, P_GRID_AREAS, areas, areas + na);
+    gs_emit(c, P_GRID_ROWS, rows, rows + nr);
+    gs_emit(c, P_GRID_COLS, ra, ve);
+    (void)any;
+    if (full) { gs_emit(c, P_GRID_AUTO_ROWS, la, la); gs_emit(c, P_GRID_AUTO_COLS, la, la); v.str = "row"; emit(c, P_GRID_FLOW, v); }
+}
+
 static void parse_declaration(struct dctx *c, int prop, const char *vs, const char *ve)
 {
     struct b_val v;
@@ -713,13 +807,14 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
     case P_BORDER_SPACING:
         if (parse_length_value(&p, ve, &v, 0, 0)) emit(c, prop, v);
         return;
-    case P_GRID_COLS: case P_GRID_ROWS: case P_GRID_AREAS: case P_GRID_AUTO_ROWS: case P_GRID_AREA:
+    case P_GRID_COLS: case P_GRID_ROWS: case P_GRID_AREAS: case P_GRID_AUTO_ROWS: case P_GRID_AUTO_COLS: case P_GRID_FLOW: case P_GRID_AREA:
     case P_GRID_COL_START: case P_GRID_COL_END: case P_GRID_ROW_START: case P_GRID_ROW_END:
         memset(&v, 0, sizeof v);
         v.kind = V_STR;
         v.str = sdup(c->a, vs, (size_t)(ve - vs));
         emit(c, prop, v);
         return;
+    case P_GRID_TEMPLATE: case P_GRID: grid_shorthand(c, prop == P_GRID, vs, ve); return;
     case P_GRID_COLUMN: case P_GRID_ROW: {                                 /* "a / b": the start and the end line, as text */
         const char *sl = memchr(vs, '/', (size_t)(ve - vs));
         int col = prop == P_GRID_COLUMN;

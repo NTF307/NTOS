@@ -1059,7 +1059,7 @@ static int ctx_mouse(struct app *a, const struct ntos_event *e)
     return 1;
 }
 
-static void dialog_done(struct app *a, int id, int result, const char *text) { bm_dialog_done(a, id, result, text); }
+static void dialog_done(struct app *a, int id, int result, const char *text) { if (!bf_dialog_done(a, id, result, text)) bm_dialog_done(a, id, result, text); }
 
 static int event(struct app *a, const struct ntos_event *e)
 {

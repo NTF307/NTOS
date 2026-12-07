@@ -10,6 +10,7 @@
 #define MAXCTL 128
 #define POP_ROWS 8
 #define MAXOPT 256
+#define D_FILE_PICK 7102                       /* the system file dialog of an <input type=file> */
 
 struct field {
     const struct b_node *node;
@@ -17,6 +18,8 @@ struct field {
     int maxlen;
     const struct b_node *opt;               /* select: the option the user picked (NULL = the document's choice) */
     struct textedit te;
+    char path[400];                         /* file input: the file the user picked ("" = none) */
+    uint8_t *data; size_t dlen;             /* file input: its contents, loaded only while a submission is built */
 };
 
 struct bf {
@@ -30,6 +33,8 @@ struct bf {
     const struct b_node *popup;             /* open <select> */
     int popup_hot, popup_top;
     char find[24]; int find_n; uint64_t find_at;   /* type-to-find in the open popup */
+    const struct b_node *pick;              /* the file input whose dialog is open */
+    char lastdir[256];                      /* where the file dialog opens next */
 };
 
 static struct bf *BF(const struct app *a) { return B(a)->bf; }
@@ -61,6 +66,12 @@ static void notify(struct app *a, struct field *fl, int kind)                 /*
         js_emit(a, kind, fl->node->id, big);
     } else if (fl->kind == B_CK_CHECK || fl->kind == B_CK_RADIO) js_emit(a, 'g', fl->node->id, fl->checked ? "1" : "0");
     else if (fl->kind == B_CK_SELECT) { sel_value(fl, big, 512); js_emit(a, 'g', fl->node->id, big); }
+    else if (fl->kind == B_CK_FILE) {                                          /* the script sees C:\\fakepath\\name, never the folder */
+        const char *base = fl->path;
+        for (const char *p = fl->path; *p; p++) if (*p == '/') base = p + 1;
+        if (fl->path[0]) snprintf(big, sizeof big, "C:\\fakepath\\%s", base); else big[0] = 0;
+        js_emit(a, 'g', fl->node->id, big);
+    }
 }
 
 static void flush_change(struct app *a)                                        /* the focused field loses focus: its "change" event */
@@ -123,6 +134,7 @@ static void load_defaults(struct app *a, struct field *fl)
 {
     const struct b_node *n = fl->node;
     if (fl->kind == B_CK_CHECK || fl->kind == B_CK_RADIO) { fl->checked = b_attr(n, "checked") != 0; return; }
+    if (fl->kind == B_CK_FILE) { fl->path[0] = 0; return; }
     if (fl->kind == B_CK_AREA) {
         char t[4096];
         size_t k = b_text_content(n, t, sizeof t);
@@ -189,7 +201,7 @@ void bf_new_doc(struct app *a)
     struct bf *f = BF(a);
     if (!f) return;
     free_fields(a);
-    f->cur = 0; f->popup = 0; f->pressed = -1; f->drag = 0; f->ncb = 0;
+    f->cur = 0; f->popup = 0; f->pressed = -1; f->drag = 0; f->ncb = 0; f->pick = 0;
     if (b->focus == F_CTL) b->focus = F_PAGE;
 }
 
@@ -257,6 +269,14 @@ static int st_text(void *u, const struct b_node *n, const char **v, size_t *len)
     *v = te_flatten(&fl->te, len);
     return *v != 0;
 }
+static int st_file(void *u, const struct b_node *n, const char **name, const uint8_t **data, size_t *len)
+{
+    struct bf *f = BF(u);
+    struct field *fl = f ? find_field(f, n) : 0;
+    if (!fl || fl->kind != B_CK_FILE || !fl->path[0] || !fl->data) return 0;
+    *name = fl->path; *data = fl->data; *len = fl->dlen;
+    return 1;
+}
 static int st_checked(void *u, const struct b_node *n)
 {
     struct bf *f = BF(u);
@@ -283,15 +303,52 @@ static void reset_form(struct app *a, const struct b_node *form)
     app_invalidate(a);
 }
 
+/* ---- file inputs ---------------------------------------------------------------------------------------------------- */
+static void free_uploads(struct app *a)
+{
+    struct bf *f = BF(a);
+    for (int i = 0; f && i < f->nf; i++) if (f->f[i].data) { br_backend->mem->free(br_backend->mem->ctx, f->f[i].data); f->f[i].data = 0; f->f[i].dlen = 0; }
+}
+
+/* Reads the files picked in the form's file inputs. 0 (with a status message) when one cannot be read or they are over 16 MB together. */
+static int load_uploads(struct app *a, const struct b_node *form)
+{
+    struct bf *f = BF(a);
+    if (!f || !br_backend->file_size || !br_backend->file_read) return 1;
+    size_t total = 0;
+    for (int i = 0; i < f->nf; i++) {
+        struct field *fl = &f->f[i];
+        if (fl->kind != B_CK_FILE || !fl->path[0] || b_form_owner(fl->node) != form || b_ctl_disabled(fl->node)) continue;
+        long sz = br_backend->file_size(br_backend->ctx, fl->path);
+        if (sz < 0) { br_say(a, "Cannot read the file you picked: it may have been moved or removed"); free_uploads(a); return 0; }
+        total += (size_t)sz;
+        if (total > B_FORM_UPLOAD_MAX) { br_say(a, "Not sent: the files are bigger than 16 MB, the most a form can upload"); free_uploads(a); return 0; }
+        fl->data = br_backend->mem->alloc(br_backend->mem->ctx, sz ? (size_t)sz : 1);
+        if (!fl->data) { br_say(a, "Out of memory: the file is too big to send"); free_uploads(a); return 0; }
+        long got = sz ? br_backend->file_read(br_backend->ctx, fl->path, (char *)fl->data, (size_t)sz) : 0;
+        if (got != sz) { br_say(a, "Cannot read the file you picked: it changed while it was being read"); free_uploads(a); return 0; }
+        fl->dlen = (size_t)sz;
+    }
+    return 1;
+}
+
 static void do_submit(struct app *a, const struct b_node *form, const struct b_node *submitter, int script)
 {
     struct br *b = B(a);
     static struct b_formreq rq;                                     /* 16 KB: not on the stack */
-    struct b_form_state st = { a, st_text, st_checked, st_option };
+    struct b_form_state st = { a, st_text, st_checked, st_option, st_file };
     char base[URL_MAX];
     snprintf(base, sizeof base, "%s", b->url[0] ? b->url : b->pg ? b->pg->url : "");
     if (b->pg && b->pg->doc->base_href && *b->pg->doc->base_href) { char t[URL_MAX]; if (b_url_resolve(base, b->pg->doc->base_href, t, sizeof t) == 0) snprintf(base, sizeof base, "%s", t); }
-    if (b_form_request(form, submitter, &st, base, (uint32_t)a->now, &rq) != 0) { br_say(a, "This form cannot be sent (bad action address or too much data)"); return; }
+    char *big = 0;
+    int ok = load_uploads(a, form);                                 /* the picked files, read into memory (at most 16 MB together) */
+    if (ok) {
+        size_t extra = b_form_upload_size(form, &st);
+        size_t cap = B_FORM_BODY_MAX + (extra == (size_t)-1 ? 0 : extra);
+        if (extra && extra != (size_t)-1 && (big = br_backend->mem->alloc(br_backend->mem->ctx, cap)) == 0) { br_say(a, "Out of memory: the files are too big to send"); ok = 0; }
+        else if (b_form_request_big(form, submitter, &st, base, (uint32_t)a->now, &rq, big ? big : rq.body, big ? cap : sizeof rq.body) != 0) { br_say(a, "This form cannot be sent (bad action address or too much data)"); ok = 0; }
+    }
+    if (!ok) { free_uploads(a); if (big) br_backend->mem->free(br_backend->mem->ctx, big); return; }
     if (script && (!b_url_is_http(b->url) || !b_url_is_http(rq.url) || !br_same_origin(rq.url, b->url))) {      /* form.submit() / requestSubmit() stay on the page's site, like location does */
         br_say(a, "Blocked: a script tried to leave this site");
         br_log("NTOS: browser blocked script form");
@@ -311,10 +368,12 @@ static void do_submit(struct app *a, const struct b_node *form, const struct b_n
         br_log("NTOS: browser form from file");
     }
     br_log(rq.post ? "NTOS: browser form post" : "NTOS: browser form get");     /* never the data: it may hold a password */
-    struct b_req req = { 1, rq.body, rq.len, rq.ctype };
+    struct b_req req = { 1, rq.bodyp, rq.len, rq.ctype };
     b->focus = F_PAGE;
     if (BF(a)) { BF(a)->cur = 0; BF(a)->popup = 0; }
-    br_navigate(a, rq.url, rq.post ? &req : 0, 1, -1, 1);
+    br_navigate(a, rq.url, rq.post ? &req : 0, 1, -1, 1);                  /* the backend copies the body before this returns */
+    free_uploads(a);
+    if (big) br_backend->mem->free(br_backend->mem->ctx, big);
 }
 
 void bf_submit_now(struct app *a, const struct b_node *form, const struct b_node *submitter) { do_submit(a, form, submitter, 0); }
@@ -362,6 +421,7 @@ void bf_set_value(struct app *a, uint32_t id, int kind, const char *text, size_t
     struct field *fl = n ? get_field(a, n) : 0;
     if (!fl) return;
     if (kind == 'C') set_checked_q(a, fl, text[0] == '1');
+    else if (fl->kind == B_CK_FILE) { if (len == 0) fl->path[0] = 0; }          /* a script may clear the choice, never make one */
     else if (is_text(fl->kind)) { te_set_text(&fl->te, text, len); fl->changed = 0; }
     else if (fl->kind == B_CK_SELECT) {
         const struct b_node *o[MAXOPT];
@@ -384,6 +444,30 @@ static void activate(struct app *a, int i)
     if (b_ctl_disabled(n)) return;
     if (kind == B_CK_SUBMIT) submit(a, b_form_owner(n), n);
     else if (kind == B_CK_RESET) reset_form(a, b_form_owner(n));
+    else if (kind == B_CK_FILE) {                                  /* only a click or Enter/Space of the user gets here: the page's scripts cannot open the dialog */
+        f->pick = n;
+        app_file_dialog(a, D_FILE_PICK, 0, "Choose file", f->lastdir[0] ? f->lastdir : "/home", "", "");
+    }
+}
+
+/* the file dialog answered: keep the path (never sent to the page; scripts see only the name) after checking the size */
+int bf_dialog_done(struct app *a, int id, int result, const char *path)
+{
+    if (id != D_FILE_PICK) return 0;
+    struct bf *f = BF(a);
+    const struct b_node *n = f ? f->pick : 0;
+    if (f) f->pick = 0;
+    struct field *fl = n ? find_field(f, n) : 0;
+    if (!result || !path || !fl || fl->kind != B_CK_FILE) return 1;
+    long sz = br_backend->file_size ? br_backend->file_size(br_backend->ctx, path) : -1;
+    if (sz < 0 || strlen(path) >= sizeof fl->path) { br_say(a, "Cannot use that file"); return 1; }
+    if ((unsigned long)sz > B_FORM_UPLOAD_MAX) { br_say(a, "That file is bigger than 16 MB, the most a form can upload"); return 1; }
+    snprintf(fl->path, sizeof fl->path, "%s", path);
+    const char *sl = strrchr(path, '/');
+    if (sl && sl > path && (size_t)(sl - path) < sizeof f->lastdir) { memcpy(f->lastdir, path, (size_t)(sl - path)); f->lastdir[sl - path] = 0; }
+    notify(a, fl, 'g');
+    app_invalidate(a);
+    return 1;
 }
 
 static void set_checked_q(struct app *a, struct field *fl, int on)
@@ -493,18 +577,16 @@ static void popup_move(struct app *a, int d)
 
 /* ---- painting ------------------------------------------------------------------------------------------------------ */
 /* Type-to-find: letters typed within a second of each other form a prefix; a single repeated letter cycles through its matches. */
-static void popup_find(struct app *a, uint32_t cp)
+static int find_option(struct app *a, const struct b_node **o, int n, int hot, uint32_t cp)
 {
     struct bf *f = BF(a);
-    const struct b_node *o[MAXOPT];
-    int n = options_of(f->popup, o, MAXOPT);
-    if (!n || cp < 0x20 || cp > 0x7E) return;
+    if (!n || cp < 0x20 || cp > 0x7E) return -1;
     if (a->now - f->find_at > 1000) f->find_n = 0;
     f->find_at = a->now;
     if (f->find_n < (int)sizeof f->find - 1) f->find[f->find_n++] = (char)cp;
     int same = 1;
     for (int i = 1; i < f->find_n; i++) if (f->find[i] != f->find[0]) same = 0;
-    int len = same ? 1 : f->find_n, start = same && f->find_n > 1 ? f->popup_hot + 1 : (f->find_n == 1 ? f->popup_hot + 1 : f->popup_hot);
+    int len = same ? 1 : f->find_n, start = same && f->find_n > 1 ? hot + 1 : (f->find_n == 1 ? hot + 1 : hot);
     for (int k = 0; k < n; k++) {
         int i = (start + k) % n;
         char lab[256];
@@ -516,8 +598,18 @@ static void popup_find(struct app *a, uint32_t cp)
             if (q >= 'A' && q <= 'Z') q = (char)(q + 32);
             ok = c && c == q;
         }
-        if (ok && !b_attr(o[i], "disabled")) { popup_move(a, i - f->popup_hot); return; }
+        if (ok && !b_attr(o[i], "disabled")) return i;
     }
+    return -1;
+}
+
+static void popup_find(struct app *a, uint32_t cp)
+{
+    struct bf *f = BF(a);
+    const struct b_node *o[MAXOPT];
+    int n = options_of(f->popup, o, MAXOPT);
+    int i = find_option(a, o, n, f->popup_hot, cp);
+    if (i >= 0) popup_move(a, i - f->popup_hot);
 }
 
 static int code_points(const char *s, size_t n)
@@ -600,6 +692,18 @@ void bf_paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th, co
                     for (int d = 0; d < 2; d++) { ntos_line(gc, x0, y0 + d, x1, y1 + d, th->accent); ntos_line(gc, x1, y1 + d, x2, y2 + d, th->accent); }
                 }
             }
+        } else if (fl && kind == B_CK_FILE) {
+            ntos_fill_rect(gc, &r, th->surface);
+            static const char BTN[] = "Choose file";
+            int bw = ntos_font_width(fnt, BTN, (int)strlen(BTN)) + 16, ty = r.y + (r.h - ntos_font_height(fnt)) / 2;
+            if (bw > r.w) bw = r.w;
+            struct ntos_rect bt = ntos_rect_make(r.x, r.y, bw, r.h);
+            ntos_fill_rect(gc, &bt, th->btn);
+            ntos_rect_outline(gc, &bt, th->border);
+            ntos_font_draw_ellipsis(gc, fnt, bt.x + 8, ty, BTN, -1, bt.w - 16, dis ? th->text_dim : th->text);
+            const char *nm = fl->path;
+            for (const char *p = fl->path; *p; p++) if (*p == '/') nm = p + 1;
+            if (r.w > bw + 12) ntos_font_draw_ellipsis(gc, fnt, r.x + bw + 8, ty, fl->path[0] ? nm : "No file chosen", -1, r.w - bw - 12, fl->path[0] && !dis ? th->text : th->text_dim);
         } else if (fl && kind == B_CK_SELECT) {
             char lab[256];
             const struct b_node *o = chosen(fl);
@@ -729,7 +833,7 @@ int bf_mouse(struct app *a, const struct ntos_event *e)
         set_checked(a, fl, kind == B_CK_RADIO ? 1 : !fl->checked);
     } else if (fl && kind == B_CK_SELECT) {
         popup_open(a, n);
-    } else if (is_button(kind)) {
+    } else if (is_button(kind) || kind == B_CK_FILE) {
         f->pressed = i;
     }
     app_invalidate(a);
@@ -833,12 +937,18 @@ int bf_key(struct app *a, const struct ntos_event *e)
         int n = options_of(f->cur, o, MAXOPT), cur = 0;
         const struct b_node *ch = chosen(fl);
         for (int i = 0; i < n; i++) if (o[i] == ch) cur = i;
-        if (enter || space || (alt && e->key == KEY_DOWN)) popup_open(a, f->cur);
+        int typing = !ctrl && !alt && e->codepoint > 0x20 && e->codepoint <= 0x7E;       /* type-to-select, as a closed <select> does */
+        if (typing || (space && a->now - f->find_at <= 1000 && f->find_n)) {
+            int i = find_option(a, o, n, cur, space ? ' ' : e->codepoint);
+            if (i >= 0 && o[i] != ch) { fl->opt = o[i]; notify(a, fl, 'g'); }
+            app_invalidate(a);
+        }
+        else if (enter || space || (alt && e->key == KEY_DOWN)) popup_open(a, f->cur);
         else if (e->key == KEY_DOWN && cur + 1 < n) { fl->opt = o[cur + 1]; notify(a, fl, 'g'); app_invalidate(a); }
         else if (e->key == KEY_UP && cur > 0) { fl->opt = o[cur - 1]; notify(a, fl, 'g'); app_invalidate(a); }
         return 1;
     }
-    if (is_button(kind)) {
+    if (is_button(kind) || kind == B_CK_FILE) {
         if ((enter || space) && ci >= 0) activate(a, ci);
         return 1;
     }

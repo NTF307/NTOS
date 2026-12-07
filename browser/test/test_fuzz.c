@@ -130,11 +130,14 @@ static const char *const html_seeds[] = {
     "<body><h1 id=top class='a b'>Head</h1><p style='margin:4px;padding:2px'>text <a href=x>link</a> &lt;&#65;&#x42;&copy;&bogus; <b>bold <i>it</b> x</i></p>"
     "<ul><li>one<li>two<ul><li>three</ul></ul><img src=a.png width=20 alt=x><hr><br></body></html>",
     "<table border=1><caption>c</caption><colgroup><col span=2></colgroup><tr><th>a<th>b<tr><td colspan=2>x<td rowspan=3>y<tr><td>z</table><table><td>stray<tr><td>q</table>",
+    "<form method=post enctype=multipart/form-data><input type=file name=\"q\\\"x\"><input type=file name=b disabled><input name=a value=1><input type=file name=c></form><form method=get><input type=file name=g></form>",
     "<form action=/go method=post><input name=a value=1><input type=checkbox name=c checked><select name=s><option>1<option selected>2</select>"
     "<textarea name=t>line\n  two</textarea><button name=b value=v>Go</button><input type=file name=f></form>",
     "<div style='display:flex;flex-wrap:wrap;gap:4px'><div style='flex:1 1 50px;height:20px;background:#0f0'>a</div><div style='flex:2;order:-1'>b</div></div>"
     "<div style='display:grid;grid-template-columns:repeat(100000,1px);grid-template-rows:repeat(99999,minmax(1px,1fr));place-items:center end'><p style='grid-column:1/span 99999;grid-row:-99999/5'>x</p><p style='grid-area:2/3/99999/-5;place-self:start'>y</p><p>z</p><p>w</p></div>",
     "<div style='display:grid;grid-template-columns:repeat(2,repeat(2,1fr));grid-template-areas:\"a a\" \"b\" \"\";gap:3px 9px'><i style='grid-area:b'></i><i style='grid-area:nope'></i><i style='grid-row:span 5;grid-column:span 7'></i></div>",
+    "<div style='display:grid;grid:auto-flow dense 20px / repeat(3,1fr);gap:2px'><p>a</p><p style='grid-column:span 9'>b</p><p style='grid-row:-3'>c</p></div><div style='display:grid;grid:\"a a\" 30px \"b c\" / auto-flow 1fr;grid-auto-flow:column dense'><i></i><i style='grid-row:5'></i><i style='grid-column:7/span 3'></i></div>",
+    "<div style='display:grid;grid-template:\"x\" \"y\" 1fr \"\" / 1fr /;grid-auto-columns:minmax(1px,2fr) 5px;grid-auto-flow:column'><i style='grid-area:y'></i><i></i><i style='grid-row:span 99999'></i></div><div style='display:inline-grid;grid:/auto-flow;grid-auto-flow:dense'></div>",
     "<div style='display:grid;grid-template-columns:1fr 2fr 50px;grid-template-areas:\"a b\" \"c c\"'><p style='grid-area:a'>x</p><p style='grid-column:2/4'>y</p></div>",
     "<div style='position:relative;width:100px;height:60px;overflow:auto'><div style='position:absolute;left:10px;top:5px;width:200px;height:200px;float:left;z-index:-1'></div>"
     "<p style='float:right;width:30%'>f</p><p style='clear:both;text-indent:2em;text-align:justify;line-height:1.5;letter-spacing:1px'>long text long text long text long text long text long text</p></div>",
@@ -664,6 +667,47 @@ static void page_run(const uint8_t *d, size_t n, int mode)
     struct b_page *pg = b_page_load(&ld, "http://f/");
     if (pg) b_page_unref(pg);
 }
+/* forms: the request a submission builds, with a file picked in every file input (the input's own bytes as name and contents), into buffers of any size */
+static int ff_file(void *u, const struct b_node *n, const char **name, const uint8_t **data, size_t *len)
+{
+    const struct { const uint8_t *d; size_t n; } *in = u;
+    if (n->id & 1) return 0;
+    static char nm[64];                                                 /* the name must be NUL-terminated */
+    size_t k = in->n < sizeof nm - 1 ? in->n : sizeof nm - 1;
+    memcpy(nm, in->d, k); nm[k] = 0;
+    *name = nm; *data = in->d; *len = in->n;
+    return 1;
+}
+static void ff_walk(const struct b_node *n, const void *in, uint32_t *r, int depth)
+{
+    if (depth > 100) return;
+    for (const struct b_node *c = n; c; c = c->next) {
+        if (c->type == B_NODE_ELEMENT && c->tag == B_T_form) {
+            struct b_form_state st = { (void *)in, 0, 0, 0, ff_file };
+            static struct b_formreq rq;                                  /* ~17 KB: static, the walk recurses */
+            size_t up = b_form_upload_size(c, &st), cap = up == (size_t)-1 ? 0 : B_FORM_BODY_MAX + up;
+            char *buf = cap ? malloc(cap) : 0;
+            *r = *r * 1664525u + 1013904223u;
+            if (buf) {
+                size_t use = (*r >> 8) % 3 == 0 ? (*r >> 12) % cap : cap;                  /* sometimes too small: an error, never an overrun (ASan) */
+                if (b_form_request_big(c, 0, &st, "http://h/p", *r, &rq, buf, use) == 0 && rq.len > use) abort();
+                free(buf);
+            }
+            b_form_request(c, 0, &st, "http://h/p", *r, &rq);
+        }
+        if (c->first) ff_walk(c->first, in, r, depth + 1);
+    }
+}
+static void t_form(const uint8_t *d, size_t n)
+{
+    struct b_doc *doc = b_html_parse(&fzmem, d, n, "utf-8", 2u << 20);
+    if (!doc) return;
+    struct { const uint8_t *d; size_t n; } in = { d, n };
+    uint32_t r = (uint32_t)n * 2654435761u;
+    ff_walk(doc->root, &in, &r, 0);
+    b_doc_free(doc);
+}
+
 static void t_page(const uint8_t *d, size_t n) { page_run(d, n, 0); }
 static void t_pagecss(const uint8_t *d, size_t n) { page_run(d, n, 1); }
 static void t_pageimg(const uint8_t *d, size_t n) { page_run(d, n, 2); }
@@ -684,6 +728,7 @@ static struct target targets[] = {
     { "zoom", t_zoom, zm_seeds, zm_dict, 4000 },
     { "jsbridge", t_js, js_seeds, js_dict, 8000 },
     { "misc", t_misc, misc_seeds, misc_dict, 600 },
+    { "form", t_form, html_seeds, html_dict, 16000 },
     { "page", t_page, html_seeds, html_dict, 16000 },
     { "pagecss", t_pagecss, css_seeds, css_dict, 8000 },
     { "pageimg", t_pageimg, 0, bin_dict, 14000 },

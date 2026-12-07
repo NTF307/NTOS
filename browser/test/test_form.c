@@ -56,8 +56,63 @@ static int st_checked(void *u, const struct b_node *n)
 }
 static const struct b_node *st_option(void *u, const struct b_node *sel) { (void)u; return g_pick && g_pick->parent == sel ? g_pick : 0; }
 
+/* fake picked files: field "up1" holds a path with folders, "up2" a name with quotes, "up3" nothing */
+static int st_file(void *u, const struct b_node *n, const char **name, const uint8_t **data, size_t *len)
+{
+    (void)u;
+    const char *id = b_attr(n, "id");
+    static const uint8_t body1[] = "hello\r\nworld\x01\xff";
+    if (id && !strcmp(id, "up1")) { *name = "/home/user/secret/report.txt"; *data = body1; *len = sizeof body1 - 1; return 1; }
+    if (id && !strcmp(id, "up2")) { *name = "C:\\docs\\a\"b\r\nc.PNG"; *data = body1; *len = 3; return 1; }
+    return 0;
+}
+
+static int has(const char *h, size_t n, const char *needle)
+{
+    size_t l = strlen(needle);
+    for (size_t i = 0; i + l <= n; i++) if (!memcmp(h + i, needle, l)) return 1;
+    return 0;
+}
+
+static void test_upload(void)
+{
+    static const char page[] = "<form id=f method=post enctype='multipart/form-data'><input name=t value=x><input type=file id=up1 name=doc><input type=file id=up2 name=pic>"
+                               "<input type=file id=up3 name=none><input type=file id=up4><input type=file name=off disabled></form>";
+    struct b_doc *d = parse(page);
+    const struct b_node *f = by_id(d->root, "f");
+    struct b_form_state st = { 0, 0, 0, 0, st_file };
+    CHECK(b_ctl_kind(by_id(d->root, "up1")) == B_CK_FILE);
+    CHECK(b_form_upload_size(f, &st) == 3 * B_FORM_FILE_EXTRA + 14 + 3);                    /* three named file inputs: the disabled and the unnamed do not count */
+    CHECK(b_form_upload_size(f, 0) == 0);
+    size_t cap = B_FORM_BODY_MAX + 3 * B_FORM_FILE_EXTRA + 100;
+    char *buf = malloc(cap);
+    struct b_formreq rq;
+    CHECK(b_form_request_big(f, 0, &st, "http://s/", 5, &rq, buf, cap) == 0 && rq.post && rq.bodyp == buf);
+    const char *bd = strstr(rq.ctype, "boundary=") + 9;
+    char want[1200];
+    int k = snprintf(want, sizeof want, "--%s\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\nx\r\n", bd);
+    k += snprintf(want + k, sizeof want - (size_t)k, "--%s\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"report.txt\"\r\nContent-Type: text/plain\r\n\r\n", bd);
+    memcpy(want + k, "hello\r\nworld\x01\xff", 14); k += 14;
+    k += snprintf(want + k, sizeof want - (size_t)k, "\r\n--%s\r\nContent-Disposition: form-data; name=\"pic\"; filename=\"a%%22b%%0D%%0Ac.PNG\"\r\nContent-Type: image/png\r\n\r\n", bd);
+    memcpy(want + k, "hel", 3); k += 3;
+    k += snprintf(want + k, sizeof want - (size_t)k, "\r\n--%s\r\nContent-Disposition: form-data; name=\"none\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--%s--\r\n", bd, bd);
+    CHECK(rq.len == (size_t)k && memcmp(buf, want, (size_t)k) == 0);
+    CHECK(!has(buf, rq.len, "secret") && !has(buf, rq.len, "/home") && !has(buf, rq.len, "docs"));           /* never a folder */
+    /* the same form without multipart sends the file name alone */
+    struct b_doc *d2 = parse("<form id=g method=post><input type=file id=up1 name=doc><input type=file id=up3 name=none></form>");
+    CHECK(b_form_request_big(by_id(d2->root, "g"), 0, &st, "http://s/", 5, &rq, buf, B_FORM_BODY_MAX) == 0 && !strcmp(rq.bodyp, "doc=report.txt&none=") && rq.len == 20);
+    /* a body buffer that is too small for the file: an error, never a cut file */
+    CHECK(b_form_request_big(f, 0, &st, "http://s/", 5, &rq, buf, 300) == -1);
+    /* without a provider the file inputs send empty parts */
+    CHECK(b_form_request(f, 0, 0, "http://s/", 5, &rq) == 0 && strstr(rq.body, "filename=\"\"") != 0);
+    free(buf);
+    b_doc_free(d2);
+    b_doc_free(d);
+}
+
 void test_form(void)
 {
+    test_upload();
     /* urlencoding */
     CHECK_STR(enc("abc XYZ-09_.*"), "abc+XYZ-09_.*");
     CHECK_STR(enc("a&b=c+d"), "a%26b%3Dc%2Bd");
@@ -79,7 +134,7 @@ void test_form(void)
                                 "<fieldset disabled><input id=fs></fieldset><p id=p>x</p>");
         CHECK(b_ctl_kind(by_id(d->root, "a")) == B_CK_TEXT && b_ctl_kind(by_id(d->root, "b")) == B_CK_PASSWORD && b_ctl_kind(by_id(d->root, "c")) == B_CK_CHECK);
         CHECK(b_ctl_kind(by_id(d->root, "d")) == B_CK_RADIO && b_ctl_kind(by_id(d->root, "e")) == B_CK_SUBMIT && b_ctl_kind(by_id(d->root, "g")) == B_CK_HIDDEN);
-        CHECK(b_ctl_kind(by_id(d->root, "h")) == B_CK_OTHER && b_ctl_kind(by_id(d->root, "i")) == B_CK_TEXT && b_ctl_kind(by_id(d->root, "j")) == B_CK_AREA);
+        CHECK(b_ctl_kind(by_id(d->root, "h")) == B_CK_FILE && b_ctl_kind(by_id(d->root, "i")) == B_CK_TEXT && b_ctl_kind(by_id(d->root, "j")) == B_CK_AREA);
         CHECK(b_ctl_kind(by_id(d->root, "k")) == B_CK_SELECT && b_ctl_kind(by_id(d->root, "l")) == B_CK_SUBMIT && b_ctl_kind(by_id(d->root, "m")) == B_CK_BUTTON);
         CHECK(b_ctl_kind(by_id(d->root, "n")) == B_CK_RESET && b_ctl_kind(by_id(d->root, "p")) == B_CK_NONE && b_ctl_kind(0) == B_CK_NONE);
         CHECK(b_form_owner(by_id(d->root, "a")) == by_id(d->root, "f") && b_form_owner(by_id(d->root, "out")) == 0);
@@ -101,22 +156,22 @@ void test_form(void)
         "<input type=submit id=go name=go value='Do it'><input type=submit id=other name=other value=Other><button id=bt name=bt value=B>b</button>"
         "<input type=reset name=rs><input type=button name=bn value=bn></form>";
     CHECK_STR(body_of(page, "f", "go", 0),
-              "q=from+attr&pw=sec&h=hid&c1=v1&c3=on&r=b&ta=line1%0D%0Aline2&s=o2&s2=Alpha+beta&sm=m1&sm=m3&go=Do+it");
+              "q=from+attr&pw=sec&h=hid&c1=v1&c3=on&r=b&up=&ta=line1%0D%0Aline2&s=o2&s2=Alpha+beta&sm=m1&sm=m3&go=Do+it");
     CHECK_STR(body_of(page, "f", "bt", 0),
-              "q=from+attr&pw=sec&h=hid&c1=v1&c3=on&r=b&ta=line1%0D%0Aline2&s=o2&s2=Alpha+beta&sm=m1&sm=m3&bt=B");
+              "q=from+attr&pw=sec&h=hid&c1=v1&c3=on&r=b&up=&ta=line1%0D%0Aline2&s=o2&s2=Alpha+beta&sm=m1&sm=m3&bt=B");
     CHECK_STR(body_of(page, "f", 0, 0),
-              "q=from+attr&pw=sec&h=hid&c1=v1&c3=on&r=b&ta=line1%0D%0Aline2&s=o2&s2=Alpha+beta&sm=m1&sm=m3");
+              "q=from+attr&pw=sec&h=hid&c1=v1&c3=on&r=b&up=&ta=line1%0D%0Aline2&s=o2&s2=Alpha+beta&sm=m1&sm=m3");
     /* ... and with the user's changes */
     {
         struct b_doc *d = parse(page);
         const struct b_node *f = by_id(d->root, "f");
         g_pick = 0;
         for (const struct b_node *o = by_id(d->root, "q"); o; o = o->next) if (o->tag == B_T_select) { g_pick = o->first->next->next; break; }
-        struct b_form_state st = { 0, st_text, st_checked, st_option };
+        struct b_form_state st = { 0, st_text, st_checked, st_option, 0 };
         char out[B_FORM_BODY_MAX];
         size_t n;
         CHECK(b_form_body(f, 0, &st, 0, 1, out, sizeof out, &n, 0, 0) == 0);
-        CHECK_STR(out, "q=typed+text&pw=sec&h=hid&c2=on&c3=on&r=b&ta=l1%0D%0Al2&s=o3&s2=Alpha+beta&sm=m1&sm=m3");
+        CHECK_STR(out, "q=typed+text&pw=sec&h=hid&c2=on&c3=on&r=b&up=&ta=l1%0D%0Al2&s=o3&s2=Alpha+beta&sm=m1&sm=m3");
         CHECK(n == strlen(out));
         char tiny[10];
         CHECK(b_form_body(f, 0, &st, 0, 1, tiny, sizeof tiny, &n, 0, 0) == -1);

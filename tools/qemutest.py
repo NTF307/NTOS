@@ -746,6 +746,8 @@ class MockWeb:
                 mock.posts.append((h.path, body, h.headers.get("Cookie", ""), h.headers.get("Content-Type", "")))
                 if h.path == "/api/echo":                       # the script's XMLHttpRequest POST
                     h.reply(b"echo:" + body.encode("latin-1"))
+                elif h.path == "/upload":                       # the file-input test: answer with the size we got
+                    h.reply(b"<html><head><title>Uploaded</title></head><body><h1>Uploaded %d bytes</h1></body></html>" % len(body))
                 elif h.path == "/login" and "user=alice" in body and "pass=s3cret7" in body:
                     h.reply(b"<html><head><title>Welcome</title></head><body><h1>Logged in as alice</h1></body></html>",
                             [("Set-Cookie", "login=tok123; Path=/")])
@@ -760,6 +762,10 @@ class MockWeb:
                     h.reply(b"<html><head><title>Search</title></head><body><h1>Search</h1><form action=\"/html/\" method=get>"
                             b"<input type=text name=q placeholder=\"Search\"><input type=submit value=Go></form>"
                             + (b"<h2>Results for " + q.encode() + b"</h2>" if q else b"") + b"</body></html>")
+                    return
+                if h.path == "/upload.html":                    # a multipart form with one file input
+                    h.reply(b"<html><head><title>Upload</title></head><body><form method=post action=/upload enctype=multipart/form-data>"
+                            b"<input type=file name=doc id=f><input type=submit value=Send></form></body></html>")
                     return
                 if h.path == "/scrollbox.html":                 # an overflow:auto box (red band, then a tall blue one) on a long page
                     h.reply(b"<html><head><title>Scroll box</title></head><body style=\"margin:0\"><div style=\"width:300px;height:160px;overflow:auto\">"
@@ -1446,7 +1452,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,failwrite,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browseranim,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,failwrite,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserupload,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browseranim,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2691,6 +2697,9 @@ def main():
                         m.type("ju")                                      # type-to-find: Juliet (row 10 of 12)
                         time.sleep(0.4)
                         m.cmd("sendkey ret", 0.5)
+                        time.sleep(1.2)
+                        m.type("ki")                                      # closed select: type-to-select moves to Kilo (Juliet was picked in the popup)
+                        time.sleep(0.5)
                         m.cmd("sendkey tab", 0.4)                         # Go button
                         m.cmd("sendkey tab", 0.4)                         # the summary
                         m.cmd("sendkey ret", 1.5)                         # opens the details
@@ -2710,10 +2719,10 @@ def main():
                             ok, info = False, "the closed details must not show its body"
                         elif not find_color(read_ppm(shots["open"]), B, min_run=40):
                             ok, info = False, "Tab to the summary and Enter should open the details"
-                        elif not picks or "c=juliet" not in picks[-1]:
-                            ok, info = False, "type-to-find should have picked Juliet, got %r" % picks
+                        elif not picks or "c=kilo" not in picks[-1]:
+                            ok, info = False, "typing on the closed select should have picked Kilo, got %r" % picks
                         else:
-                            ok, info = True, "popup type-to-find picked Juliet (%s), Tab+Enter on the summary opened the details" % picks[-1]
+                            ok, info = True, "popup type-to-find, then closed type-to-select ended on Kilo (%s), Tab+Enter on the summary opened the details" % picks[-1]
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser select/summary keys {kind} smp=2", ok, info, text, err)
@@ -3115,6 +3124,54 @@ def main():
                     info = "Export wrote a Netscape bookmark file; Import added 2 new links, skipped the one already there and refused javascript: and file: addresses; the second export holds all 3"
                     if not ok: info = f"stage {state['stage']}, fatcheck {errs[:2]}, bookmarks.html {html[:300]!r}"
                     report(f"browser bookmarks export/import {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserupload"):                      # <input type=file>: the system file dialog picks, the form goes out as multipart with the file name only
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserupload.img"
+                url = f"http://10.0.2.2:{mock.port}/upload.html"
+                payload = bytes((i * 7 + (i >> 8)) & 255 for i in range(300 * 1024 + 11))          # 300 KB: far over the 16 KB a plain form body holds
+                with_cmdline(IMG, f"browsertest={url}", bimg, extra_files={"up.dat": payload})
+                state = {"done": False, "stage": 0}
+                logp = Path(tmp) / "browserupload.log"
+
+                def waitlog(pat, secs=40):
+                    end = time.time() + secs
+                    while time.time() < end:
+                        if re.search("^" + re.escape(pat), logp.read_text(errors="replace"), re.M): return True
+                        time.sleep(0.25)
+                    return False
+
+                def drive(m, state=state):
+                    if waitlog("NTOS: browser page ready"):
+                        time.sleep(1.0)
+                        m.cmd("sendkey tab", 0.5)                         # the file input
+                        m.cmd("sendkey ret", 1.0)                         # opens the system file dialog
+                        m.type("/disk/up.dat" + chr(10))
+                        time.sleep(1.5)
+                        state["stage"] = 1
+                        m.cmd("sendkey tab", 0.5)                         # the Send button
+                        m.cmd("sendkey ret", 0.5)
+                        if waitlog("NTOS: browser form post", 20):
+                            state["stage"] = 2
+                            time.sleep(8)
+                    state["done"] = True
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot("bios-hdd", bimg, 2, a.timeout or 200, tmp, lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                     a.verbose, "browserupload", script=(r"NTOS: browser navigate", drive), cpu="max")
+                finally:
+                    SNAPSHOT = "on"
+                posts = [x for x in mock.posts if x[0] == "/upload"]
+                body = posts[0][1].encode("latin-1") if posts else b""
+                ctype = posts[0][3] if posts else ""
+                ok = (state["stage"] == 2 and len(posts) == 1 and ctype.startswith("multipart/form-data; boundary=") and b'name="doc"; filename="up.dat"' in body
+                      and payload in body and b"/disk" not in body)
+                info = "the dialog picked /disk/up.dat; the 300 KB file went out in multipart/form-data as filename=up.dat, with no folder in the body"
+                if not ok: info = f"stage {state['stage']}, posts {len(posts)}, ctype {ctype!r}, body {len(body)} bytes {body[:200]!r}"
+                report("browser file upload bios-hdd smp=2", ok, info, text, err)
             finally:
                 mock.close()
 
