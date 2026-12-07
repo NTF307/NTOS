@@ -26,6 +26,8 @@ struct b_paint_env {
     void *user;
     /* The parsed <svg> of an <img> (or a CSS background-image) whose file is SVG: drawn by svg.c at the size it is shown at. Optional. */
     int (*image_svg)(void *user, const struct b_node *img, const struct b_node **svg);
+    /* Called for an image (or a background image) whose box is at least partly inside the clip: animations only run for those. Optional. */
+    void (*image_shown)(void *user, const struct b_node *img);
 };
 
 void b_paint(struct ntos_gc *gc, const struct b_layout *L, const struct b_view *v, const struct b_paint_env *env);

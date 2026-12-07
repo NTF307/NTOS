@@ -673,6 +673,23 @@ class MockWeb:
         raw = b"".join(b"\0" + bytes(rgb) * w for _ in range(h))
         return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\x08\x02\0\0\0") + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
+    @staticmethod
+    def anim_gif(colors, delay_cs):
+        """A 2x2 animated GIF (endless): one solid colour per frame, delay in 1/100 s. Palette of 4, LZW with a clear code every two pixels."""
+        import struct
+        pal = bytes([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255])
+        g = bytearray(b"GIF89a" + struct.pack("<HH", 2, 2) + bytes([0x81, 0, 0]) + pal + bytes([0x21, 0xFF, 11]) + b"NETSCAPE2.0" + bytes([3, 1, 0, 0, 0]))
+        for c in colors:
+            codes, acc, na, out = [4, c, c, 4, c, c, 5], 0, 0, bytearray()
+            for code in codes:
+                acc |= code << na
+                na += 3
+                while na >= 8:
+                    out.append(acc & 255); acc >>= 8; na -= 8
+            if na: out.append(acc & 255)
+            g += bytes([0x21, 0xF9, 4, 0]) + struct.pack("<H", delay_cs) + bytes([0, 0, 0x2C]) + struct.pack("<HHHH", 0, 0, 2, 2) + bytes([0, 2, len(out)]) + out + b"\x00"
+        return bytes(g) + b";"
+
     def __init__(self):
         import gzip
         import http.server
@@ -690,6 +707,8 @@ class MockWeb:
             "/img.html": ("text/html", b"<html><head><title>Image page</title></head><body><h2>Images</h2><p>A 96x64 magenta PNG:</p>"
                           b"<img src=\"/pic.png\" width=96 height=64><p>End of page.</p></body></html>", None),
             "/pic.png": ("image/png", self.png(96, 64, self.MAGENTA), None),
+            "/anim.html": ("text/html", b"<html><body style=\"margin:0\"><img src=\"/anim.gif\" width=200 height=200 style=\"display:block\"><div style=\"height:3000px\"></div></body></html>", None),
+            "/anim.gif": ("image/gif", self.anim_gif((1, 2), 25), None),
             "/ic.svg": ("image/svg+xml", b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="rgb(255,0,0)"/></svg>', None),
             "/css/bgx.css": ("text/css", b".c{width:60px;height:20px;background:url(img/bg2.svg) no-repeat}", None),
             "/css/img/bg2.svg": ("image/svg+xml", b'<svg width="60" height="20"><rect width="60" height="20" fill="rgb(255,0,255)"/></svg>', None),
@@ -1427,7 +1446,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browseranim,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3865,6 +3884,38 @@ def main():
                     else: ok, info = True, "the dropdown is over the later z-index:1 sibling; the sticky bar stays at the top while scrolling"
                 if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
                 report(f"browser stacking and sticky {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browseranim"):                        # an animated GIF changes frame while it is on screen
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browseranim.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/anim.html", bimg)
+                kind = "bios-floppy"
+                shots = [ROOT / "build" / "qemu" / f"browseranim-{i}.ppm" for i in range(8)]
+                state = {"done": False}
+                logp = Path(tmp) / f"browseranim-{kind}.log"
+
+                def drive(m, state=state):
+                    end = time.time() + 45
+                    while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"): time.sleep(0.25)
+                    time.sleep(1.0)
+                    for p in shots:
+                        m.screendump(p)
+                        time.sleep(0.12)
+                    state["done"] = True
+                text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                 a.verbose, f"browseranim-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    seen_r = sum(1 for p in shots if find_color(read_ppm(p), (255, 0, 0), min_run=100) is not None)
+                    seen_g = sum(1 for p in shots if find_color(read_ppm(p), (0, 255, 0), min_run=100) is not None)
+                    if not seen_r or not seen_g: ok, info = False, "the GIF shows one frame only: red in %d of 8 shots, green in %d" % (seen_r, seen_g)
+                    else: ok, info = True, "the animated GIF alternates its frames on screen (red in %d, green in %d of 8 shots)" % (seen_r, seen_g)
+                if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                report(f"browser animated gif {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

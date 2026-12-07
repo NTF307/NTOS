@@ -23,6 +23,13 @@ struct b_pimg {
     uint32_t uh;                            /* hash of the URL it came from (images a script adds are matched against it) */
     struct b_doc *sdoc;                     /* an SVG file: its parsed document (px is NULL), owned by the page unless shared */
     const struct b_node *svg;               /* its <svg> element */
+    /* an animated GIF: frames is one block (nframes canvases of w*h, one spare, then the delays); px points into it at the frame shown now. The paint marks
+     * shown for the images that are on screen, and only those are advanced (b_page_animate). */
+    uint32_t *frames;
+    uint16_t *delay;                        /* ms per frame, >= 20 */
+    int nframes, cur, plays, played;        /* plays: how many times it runs, 0 = forever */
+    uint8_t shown, done;
+    uint64_t due;                           /* when the next frame is due (ms), 0 = not started */
     int dens;                               /* density of the file picked from a srcset, in 1/64 (0 and 64: 1x): the image is shown that much smaller */
 };
 
@@ -122,6 +129,12 @@ void b_page_ref(struct b_page *pg);
 void b_page_unref(struct b_page *pg);
 /* The decoded image of an <img> element or of an element with a background-image url (for paint), or 0. */
 const struct b_pimg *b_page_image(const struct b_page *pg, const struct b_node *img);
+/* Called by the paint for an image that is on screen (it clears no marks itself; b_page_anim_begin does at the start of a paint). */
+void b_page_anim_mark(struct b_page *pg, const struct b_node *img);
+void b_page_anim_begin(struct b_page *pg);
+/* Advances the animated images that were painted since the last b_page_anim_begin: returns 1 if some frame changed (repaint), and in *wake the time
+ * (ms) the next one is due (0 = nothing is running). Images off screen, and pages that are not painted (background tabs), do not advance. */
+int b_page_animate(struct b_page *pg, uint64_t now_ms, uint64_t *wake);
 /* Page-coordinate top of the block with this id (or <a name>); 0 if absent. */
 int b_layout_anchor_y(const struct b_layout *L, const char *name, int *page_y);
 

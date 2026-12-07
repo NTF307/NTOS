@@ -23,7 +23,7 @@ static int build(const char *body, int vw, uint8_t **out, size_t *len, int *page
     struct b_view v;
     memset(&v, 0, sizeof v);
     v.theme = &ntos_theme_light;
-    struct b_paint_env pe = { 0, 0, 0 };
+    struct b_paint_env pe = { 0, 0, 0, 0 };
     int rc = b_pdf_build(&lay, &v, &pe, rre, 0, out, len, pages, cut);
     b_layout_free(&lay);
     b_doc_free(d);

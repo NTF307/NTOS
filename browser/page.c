@@ -17,6 +17,8 @@
 #define MAX_SVG_ELEMS 20000
 #define MAX_IMG_PIXELS (3u << 20)
 #define MAX_IMG_TOTAL (40u << 20)
+#define MAX_GIF_BYTES (8u << 20)                /* decoded frames of one animated GIF: above that only the first frame is shown */
+#define MAX_GIF_FRAMES 256
 #define MAX_HOPS 8
 
 void b_page_ref(struct b_page *pg) { __atomic_add_fetch(&pg->refs, 1, __ATOMIC_ACQ_REL); }
@@ -27,7 +29,8 @@ void b_page_unref(struct b_page *pg)
     const struct b_mem *m = pg->mem;
     for (int i = 0; i < pg->nimg; i++) {
         if (pg->imgs[i].shared) continue;
-        if (pg->imgs[i].px) m->free(m->ctx, pg->imgs[i].px);
+        if (pg->imgs[i].frames) m->free(m->ctx, pg->imgs[i].frames);
+        else if (pg->imgs[i].px) m->free(m->ctx, pg->imgs[i].px);
         if (pg->imgs[i].sdoc) b_doc_free(pg->imgs[i].sdoc);
     }
     if (pg->has_fav && pg->fav.px) m->free(m->ctx, pg->fav.px);
@@ -41,6 +44,42 @@ const struct b_pimg *b_page_image(const struct b_page *pg, const struct b_node *
     int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++) if (pg->imgs[i].node == img) return &pg->imgs[i];
     return 0;
+}
+
+void b_page_anim_begin(struct b_page *pg)
+{
+    int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) pg->imgs[i].shown = 0;
+}
+
+void b_page_anim_mark(struct b_page *pg, const struct b_node *img)
+{
+    int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (pg->imgs[i].node == img) { pg->imgs[i].shown = 1; return; }
+}
+
+int b_page_animate(struct b_page *pg, uint64_t now, uint64_t *wake)
+{
+    int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE), changed = 0;
+    *wake = 0;
+    for (int i = 0; i < n; i++) {
+        struct b_pimg *p = &pg->imgs[i];
+        if (!p->frames || !p->shown || p->done || !p->node) continue;
+        if (!p->due) p->due = now + p->delay[p->cur];
+        if (now >= p->due) {
+            if (++p->cur >= p->nframes) {
+                p->played++;
+                if (p->plays && p->played >= p->plays) { p->cur = p->nframes - 1; p->done = 1; }
+                else p->cur = 0;
+            }
+            p->px = p->frames + (size_t)p->cur * (size_t)p->w * (size_t)p->h;
+            for (int k = 0; k < n; k++) if (pg->imgs[k].shared && pg->imgs[k].uh == p->uh) pg->imgs[k].px = p->px;     /* the same file used again */
+            p->due = now + p->delay[p->cur];
+            changed = 1;
+        }
+        if (!p->done && (!*wake || p->due < *wake)) *wake = p->due;
+    }
+    return changed;
 }
 
 struct limg { const struct b_page *pg; };
@@ -459,9 +498,24 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
     } else if (r.status == 200 && r.data && b_gif_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
         pg->img_bytes + (size_t)gw * (size_t)gh * 4 <= MAX_IMG_TOTAL) {
         size_t pxb = (size_t)gw * (size_t)gh * 4;
-        uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
-        if (px && b_gif_decode(r.data, r.len, px, gw) == 0) { out->px = px; out->w = gw; out->h = gh; pg->img_bytes += pxb; rc = 0; }
-        else if (px) ld->mem->free(ld->mem->ctx, px);
+        int nf = 0, plays = 1;
+        uint32_t *blk = 0;
+        if (b_gif_scan(r.data, r.len, &nf, &plays) == 0 && nf > 1 && nf <= MAX_GIF_FRAMES && (size_t)nf * pxb <= MAX_GIF_BYTES) {
+            size_t tot = (size_t)(nf + 1) * pxb + (size_t)nf * 2;
+            if (pg->img_bytes + tot <= MAX_IMG_TOTAL && (blk = ld->mem->alloc(ld->mem->ctx, tot))) {
+                uint16_t *dl = (uint16_t *)(blk + (size_t)(nf + 1) * (size_t)gw * (size_t)gh);
+                int got = b_gif_decode_all(r.data, r.len, blk, nf, dl);
+                if (got >= 2) {
+                    out->px = out->frames = blk; out->delay = dl; out->nframes = got; out->plays = plays;
+                    out->w = gw; out->h = gh; pg->img_bytes += tot; rc = 0;
+                } else { ld->mem->free(ld->mem->ctx, blk); blk = 0; }
+            }
+        }
+        if (!blk) {                                             /* one picture: a still GIF, or an animation that is too big or has bad frames */
+            uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
+            if (px && b_gif_decode(r.data, r.len, px, gw) == 0) { out->px = px; out->w = gw; out->h = gh; pg->img_bytes += pxb; rc = 0; }
+            else if (px) ld->mem->free(ld->mem->ctx, px);
+        }
     } else if (r.status == 200 && r.data && ntos_image_info(r.data, r.len, &info) == 0 && info.width > 0 && info.height > 0 &&
         (uint64_t)info.width * (uint64_t)info.height <= MAX_IMG_PIXELS && pg->img_bytes + (size_t)info.width * (size_t)info.height * 4 <= MAX_IMG_TOTAL) {
         size_t pxb = (size_t)info.width * (size_t)info.height * 4;
