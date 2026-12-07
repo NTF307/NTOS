@@ -3099,8 +3099,19 @@ static void test_settings_time_mouse(void)
     if (sw > 560) sw = 560;
     hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
     hostwm_settle(&H);
-    CHECK(H.syncs == 1 && H.persist.pending == 0);
+    CHECK(H.syncs == 1 && H.persist.pending == 0 && a->nov == 0);
     shot("settings-storage");
+    H.sync_rc = -NTOS_EIO;                                                            /* a background save failed: Save now says so */
+    hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.syncs == 2 && a->nov == 1 && strstr(H.logs[H.nlog - 1], "sync reported an error"));
+    shot("settings-sync-error");
+    hostwm_key(&H, 0x28, 0, 0, 1); hostwm_key(&H, 0x28, 0, 0, 0);                       /* Enter: OK */
+    hostwm_settle(&H);
+    CHECK(a->nov == 0);
+    hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.syncs == 3 && a->nov == 0);                                               /* the error is reported once */
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);

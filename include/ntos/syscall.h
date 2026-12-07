@@ -87,7 +87,7 @@ enum ntos_syscall {
                                   cur_out is checked first: -EINVAL if cur_len < NTOS_KBD_LAYOUT_MAX (nothing changes).
                                   Non-NULL set_name selects a layout (-ENOENT: unknown, nothing changes); non-NULL
                                   cur_out then receives the active name, NUL-terminated. Both NULL = no-op */
-    SYS_SYNC          = 0x34,  /* () -> 0: flush every writable disk volume and block device */
+    SYS_SYNC          = 0x34,  /* () -> 0, or -err: flush every writable disk volume and block device; negative if a save or sync failed since the last call (reported once) */
     SYS_PERSIST_STATUS = 0x35, /* (struct ntos_persist_status *out) -> 0: is /config being saved to disk */
 
     /* time / misc: 0x40 */

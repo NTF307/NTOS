@@ -2169,7 +2169,13 @@ static int event(struct app *a, const struct ntos_event *e)
             }
             struct ntos_rect sb = ssave_rect(a);
             if (s->ps_ok && s->ps.state == 1 && ntos_rect_contains(&sb, e->x, e->y) && a->env->sync) {
-                a->env->sync(a->env->ctx); persist_load(a); app_invalidate(a); return 1;
+                int r = a->env->sync(a->env->ctx);              /* < 0: a save to the disk failed since the last sync (the kernel tried it again once) */
+                persist_load(a); app_invalidate(a);
+                if (r < 0) {
+                    if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: sync reported an error");
+                    storage_error(a, "A save to the disk failed. It was tried again: press Save now once more to be sure.", r);
+                }
+                return 1;
             }
             char um[16];
             struct ntos_rect ub = ntos_rect_make(sb.x + sb.w - 200, sb.y, 200, sb.h);

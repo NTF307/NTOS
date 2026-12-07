@@ -81,7 +81,7 @@ struct hostwm {
     uint64_t utc; int64_t sync_delta; int sync_fail, sync_calls, time_sets; uint64_t time_set_val;   /* fake clock */
     struct ntos_time_config tcfg; int tcfg_sets;
     struct ntos_input_config icfg; int icfg_sets;
-    struct app_persist persist; int syncs;
+    struct app_persist persist; int syncs, sync_rc;   /* sync_rc: what env.sync returns once (then 0) */
     struct ntos_dev_info devs[8]; int ndevs;
     char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;

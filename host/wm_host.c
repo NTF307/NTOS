@@ -853,7 +853,7 @@ static int env_input_config(void *ctx, const struct ntos_input_config *set, stru
     return 0;
 }
 static int env_persist_status(void *ctx, struct app_persist *out) { *out = ((struct hostwm *)ctx)->persist; return 0; }
-static int env_sync(void *ctx) { struct hostwm *h = ctx; h->syncs++; h->persist.pending = 0; return 0; }
+static int env_sync(void *ctx) { struct hostwm *h = ctx; int r = h->sync_rc; h->sync_rc = 0; h->syncs++; h->persist.pending = 0; return r; }
 static int env_dev_list(void *ctx, struct ntos_dev_info *out, int max)
 {
     struct hostwm *h = ctx;
