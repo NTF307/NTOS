@@ -86,7 +86,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** CSS grid (templates with px/%/em/fr/auto/minmax/repeat incl. auto-fill/fit, gaps, line numbers and span,
   grid-template-areas, row-by-row auto-placement, justify/align items and self), @media range syntax and real
   min/max-height queries (relayout on height-only resize when used), float wrap/clear regression tests (ntos-e1).
-  **idea** grid auto-flow column/dense, named lines, implicit columns, align-content; a float met mid-line placed at
+  **done** grid limits raised to 256 columns / 1000 rows / 1000 items with work caps; place-items/place-self (browser23).
+  **idea** grid-template/grid shorthands, grid auto-flow column/dense, named lines, implicit columns, align-content; a float met mid-line placed at
   that line's top (as browsers do); list markers beside floats; aspect-ratio; container queries. **no** subgrid.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **done** Select popup with more than 8 rows: scroll thumb, wheel, PgUp/PgDn/Home/End, type-to-find (browser6).
