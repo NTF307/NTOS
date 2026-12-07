@@ -95,6 +95,7 @@ enum ntos_event_type {
                               An entry with NTOS_MEDIA_BOOT: REMOVED/EJECTED = "NTOS disk removed, saves are waiting"
                               (SYS_PERSIST_STATUS.pending), INSERTED = "NTOS disk is back" (a new entry id), EJECT_FAILED = its eject was
                               cancelled or gave up (key = the NTOS disk's entry id, BUSY cleared, /disk still mounted) */
+    NTOS_EV_VISIBLE,       /* button = 1 shown again (restored / unhidden), 0 minimised or hidden: apps that animate pause while 0 */
 };
 
 #define NTOS_MOD_SHIFT 0x1

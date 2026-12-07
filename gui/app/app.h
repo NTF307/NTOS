@@ -193,6 +193,7 @@ struct app {
     void *state;
     int win;                        /* window id */
     int quit, dirty, focused;
+    int hidden;                     /* the window is minimised or hidden (NTOS_EV_VISIBLE): skip animation ticks while set */
     int wants_fast;                 /* set by an app that animates: app_run wakes every ~8 ms instead of ~60 ms */
     int mx, my, mdown;              /* last pointer position (client coords) and left button state */
     struct ntos_rect content;       /* client area below the menu bar */
