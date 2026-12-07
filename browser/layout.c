@@ -603,7 +603,22 @@ static void flush_inline(struct flow *f)
         case IT_FLOAT: {
             struct b_box *b = c->items[i].box;
             b->aux = c->items[i].len;                           /* side */
-            if (ln.open && ln.nfrag) { if (f->ndefer < 8) f->defer[f->ndefer++] = b; else float_place(f, b, b->aux, clear_target(f, b->style)); }
+            if (ln.open && ln.nfrag) {
+                /* met mid-line: it goes to the line's top when it fits beside what the line already holds (the line narrows around it), else below the line */
+                int fw_ = b->w + nz(b->mar[3]) + nz(b->mar[1]);
+                if (b->style->clear == K_none && ln.cur + ln.pend + fw_ <= ln.avail) {
+                    int top = f->y + f->pend_mb;
+                    float_place(f, b, b->aux, 0);
+                    if (b->y - nz(b->mar[0]) == top) {             /* it landed at the line's top: re-measure the line around it */
+                        int L, R, nb;
+                        band(f, ln.y0, ln.above + ln.below, &L, &R, &nb);
+                        if (R < L) R = L;
+                        ln.x0 = L; ln.avail = R - L;
+                    }
+                }
+                else if (f->ndefer < 8) f->defer[f->ndefer++] = b;
+                else float_place(f, b, b->aux, clear_target(f, b->style));
+            }
             else {
                 float_place(f, b, b->aux, clear_target(f, b->style));
                 if (ln.open) {                                  /* line is open but empty: re-measure it beside the float */
@@ -893,14 +908,14 @@ static int marker_text(const struct b_style *s, int n, char *o)
 }
 
 /* ---- block-level children ---------------------------------------------------------------------------------------- */
-static int first_line_pos(const struct b_box *b, int *y, int *h)
+static int first_line_pos(const struct b_box *b, int *x, int *y, int *h)
 {
-    /* y is relative to b's content origin */
+    /* x and y are relative to b's content origin; x is where the line starts (beside a float it is not 0) */
     for (const struct b_box *q = b->first; q; q = q->next) {
-        if (q->kind == BK_LINE) { *y = q->y; *h = q->h; return 1; }
+        if (q->kind == BK_LINE) { *x = q->x; *y = q->y; *h = q->h; return 1; }
         if (q->kind == BK_BLOCK && !(q->flags & BF_FLOAT)) {
-            int yy, hh;
-            if (first_line_pos(q, &yy, &hh)) { *y = q->y + b_box_content_y(q) + yy; *h = hh; return 1; }
+            int xx, yy, hh;
+            if (first_line_pos(q, &xx, &yy, &hh)) { *x = q->x + b_box_content_x(q) + xx; *y = q->y + b_box_content_y(q) + yy; *h = hh; return 1; }
         }
     }
     return 0;
@@ -915,8 +930,8 @@ static void add_marker(struct flow *f, struct b_box *li, int num)
     struct b_box *m = newbox(c, BK_MARKER);
     int lh = style_lh(s, fnt), fh = fnt->ascent + fnt->descent;
     int y = 0, h = lh, w;
-    int fy, fh2;
-    if (first_line_pos(li, &fy, &fh2)) { y = fy; h = fh2; }
+    int fx = 0, fy, fh2;
+    if (first_line_pos(li, &fx, &fy, &fh2)) { y = fy; h = fh2; }
     switch (s->list_style_type) {
     case K_disc: m->marker = MK_DISC; break;
     case K_circle: m->marker = MK_CIRCLE; break;
@@ -933,7 +948,7 @@ static void add_marker(struct flow *f, struct b_box *li, int num)
         w = fw(fnt, tmp, (size_t)l);
     } else w = imax(m->marker >= MK_TRI_R ? 7 : 5, fnt->ascent * (m->marker >= MK_TRI_R ? 2 : 1) / 2 + (m->marker >= MK_TRI_R));
     m->font = fnt; m->style = s; m->color = s->color; m->w = w; m->h = h; m->y = y;
-    m->x = -(w + 6);
+    m->x = fx - (w + 6);                                                   /* beside the first line, which a float may have pushed right */
     m->base = (int16_t)(((h - fh) >> 1) + fnt->ascent);
     if (m != &c->sink && li->first) { m->parent = li; m->next = li->first; li->first = m; }
     else if (m != &c->sink) { li->first = li->last = m; m->parent = li; }
@@ -1513,7 +1528,25 @@ static int ai_of(const struct b_style *container, const struct b_style *item)
 
 /* ---- grid (columns only): display:grid lays its items out as rows of grid-template-columns tracks ------------------ */
 #define MAXTRACKS 256                                    /* columns */
-struct gtr { int fr, w, min, a; };                       /* fr > 0: flexible (x1000); a: auto (as big as its items, then stretched); else fixed size w */
+struct gtr { int fr, w, min, a; };
+#define GN_MAX 48
+struct gnl { int n; struct { char nm[28]; int line; } e[GN_MAX]; };                 /* named grid lines of one axis: name and 1-based line number */
+static struct gnl *gt_gn;                                 /* where gt_list records the [names] it meets (NULL: nowhere) */
+
+static void gn_add(struct gnl *g, const char *nm, size_t l, int line)
+{
+    if (!g || !l || l >= sizeof g->e[0].nm || g->n >= GN_MAX) return;
+    memcpy(g->e[g->n].nm, nm, l); g->e[g->n].nm[l] = 0; g->e[g->n].line = line; g->n++;
+}
+
+/* the line named nm (l bytes), the nth one of that name (1 = first); 0 when there is none */
+static int gn_find(const struct gnl *g, const char *nm, size_t l, int nth)
+{
+    if (!g) return 0;
+    for (int i = 0; i < g->n; i++)
+        if (strlen(g->e[i].nm) == l && !memcmp(g->e[i].nm, nm, l) && --nth <= 0) return g->e[i].line;
+    return 0;
+}                       /* fr > 0: flexible (x1000); a: auto (as big as its items, then stretched); else fixed size w */
 
 static const char *gt_skip(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ',') p++; return p; }
 
@@ -1564,13 +1597,18 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
             else { const char *q = gt_num(a, &num, unit); if (q) { cnt = (int)(num / 1000); a = q; } while (*a && *a != ',') a++; }
             if (*a == ',') a++;
             struct gtr in[MAXTRACKS];
+            struct gnl ig;
+            struct gnl *outer = gt_gn;
+            ig.n = 0; gt_gn = outer ? &ig : 0;
             int ni = gt_list(a, e, s, cw, gap, in, 0, depth + 1, MAXTRACKS);
+            gt_gn = outer;
             if (autofit) {
                 int mw = 0;
                 for (int i = 0; i < ni; i++) mw += imax(in[i].min, in[i].fr ? 0 : in[i].w);
                 int per = mw + gap * ni;
                 cnt = per > 0 ? imax(1, (cw + gap) / per) : 1;
             }
+            if (outer) for (int r = 0; r < cnt && r < MAXTRACKS; r++) for (int i = 0; i < ig.n; i++) gn_add(outer, ig.e[i].nm, strlen(ig.e[i].nm), n + r * ni + ig.e[i].line);
             for (int r = 0; r < cnt && n < cap; r++) for (int i = 0; i < ni && n < cap; i++) t[n++] = in[i];
             p = *e ? e + 1 : e;
             continue;
@@ -1595,7 +1633,18 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
             if (!strcmp(unit, "fr")) g.fr = gt_clamp(num); else g.w = gt_len(num, unit, s, cw);
             p = q;
         } else {                                           /* auto, min-content, fit-content(...), a line name */
-            if (*p == '[') { while (*p && *p != ']') p++; if (*p) p++; continue; }
+            if (*p == '[') {                               /* line names: [a b] sit on the line before the next track */
+                p++;
+                for (;;) {
+                    while (*p == ' ' || *p == '	') p++;
+                    if (!*p || *p == ']') break;
+                    const char *w = p;
+                    while (*p && *p != ' ' && *p != '	' && *p != ']') p++;
+                    gn_add(gt_gn, w, (size_t)(p - w), n + 1);
+                }
+                if (*p) p++;
+                continue;
+            }
             g.a = 1;
             while (*p && *p != ' ' && *p != '(') p++;
             if (*p == '(') p = gt_close(p + 1) + (*gt_close(p + 1) ? 1 : 0);
@@ -1608,7 +1657,7 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
 /* ---- CSS grid ------------------------------------------------------------------------------------------------------
  * Tracks come from grid-template-columns/-rows (px, %, em, fr, auto, minmax(), repeat(), auto-fill/auto-fit) and grid-auto-rows; items are
  * placed by grid-column/-row (line numbers, negative lines, span), grid-area (name from grid-template-areas, or "r / c / r / c") or automatically,
- * row by row. justify-/align-items and -self place an item inside its cell. grid-auto-flow: column / dense and grid-auto-columns add implicit columns. Not done: named lines, implicit columns for explicit placements. */
+ * row by row. justify-/align-items and -self place an item inside its cell. grid-auto-flow: column / dense and grid-auto-columns add implicit columns. Named lines ([a b] in the templates, and a-start / a-end of the areas) work in grid-column/-row/-area. Not done: implicit columns for explicit placements. */
 #define MAXGR 1000                                       /* rows */
 #define GRID_PROBES 4000000                              /* cells looked at while placing items: the work a hostile grid can ask for */
 
@@ -1638,7 +1687,7 @@ static int cg_area(const char *a, const char *nm, size_t nl, int *r0, int *c0, i
 }
 
 /* one grid line: "3", "-1", "span 2", an area name (its start line, or its end line when isend), "" / "auto" */
-static void cg_line(const char *p, int col, int isend, const char *areas, int *line, int *span)
+static void cg_line(const char *p, int col, int isend, const char *areas, const struct gnl *gn, int *line, int *span)
 {
     long long n; char u[8];
     *line = *span = 0;
@@ -1646,19 +1695,41 @@ static void cg_line(const char *p, int col, int isend, const char *areas, int *l
     while (*p == ' ') p++;
     if (!strncmp(p, "span", 4)) { const char *q = gt_num(gt_skip(p + 4), &n, u); *span = q ? imax(1, (int)(n / 1000)) : 1; return; }
     if (gt_num(p, &n, u)) { *line = (int)(n / 1000); return; }
-    if (!*p || !strncmp(p, "auto", 4) || !areas) return;
+    if (!*p || !strncmp(p, "auto", 4)) return;
     size_t l = 0;
     while (p[l] && p[l] != ' ' && p[l] != '/') l++;
+    {                                                       /* a named line: "a", "a 2" (the second one), or the implicit a-start / a-end of [a-start] ... [a-end] */
+        const char *q = gt_skip(p + l);
+        int nth = 1;
+        long long k; char u2[8];
+        if (*q && *q != '/' && gt_num(q, &k, u2) && k >= 1000) nth = (int)(k / 1000);
+        int ln = gn_find(gn, p, l, nth);
+        if (!ln) {
+            char nb[40];
+            if (l + 7 < sizeof nb) { memcpy(nb, p, l); memcpy(nb + l, isend ? "-end" : "-start", isend ? 5 : 7); ln = gn_find(gn, nb, l + (isend ? 4 : 6), nth); }
+        }
+        if (ln) { *line = ln; return; }
+    }
+    if (!areas) {
+        return;
+    }
     int r0, c0, r1, c1;
+    if (l > 6 && !strncmp(p + l - 6, "-start", 6) && cg_area(areas, p, l - 6, &r0, &c0, &r1, &c1)) { *line = col ? c0 + 1 : r0 + 1; return; }       /* area implicit lines */
+    if (l > 4 && !strncmp(p + l - 4, "-end", 4) && cg_area(areas, p, l - 4, &r0, &c0, &r1, &c1)) { *line = col ? c1 + 2 : r1 + 2; return; }
     if (cg_area(areas, p, l, &r0, &c0, &r1, &c1)) *line = (col ? (isend ? c1 + 2 : c0 + 1) : (isend ? r1 + 2 : r0 + 1));
 }
 
 /* start index (-1 = auto) and span of an item on one axis; nt = explicit tracks on it */
-static int cg_axis(const char *st, const char *en, const char *areas, int col, int nt, int *len)
+static int cg_axis(const char *st, const char *en, const char *areas, const struct gnl *gn, int col, int nt, int *len)
 {
     int sl, ss, el, es, span, start = -1;
-    cg_line(st, col, 0, areas, &sl, &ss);
-    cg_line(en, col, 1, areas, &el, &es);
+    if (st && (!en || !en[0] || !strncmp(en, "auto", 4))) {                  /* "grid-column: name" is "name / name" */
+        const char *q = st;
+        while (*q == ' ') q++;
+        if (((*q | 32) >= 'a' && (*q | 32) <= 'z') && strncmp(q, "span", 4) && strncmp(q, "auto", 4)) en = q;
+    }
+    cg_line(st, col, 0, areas, gn, &sl, &ss);
+    cg_line(en, col, 1, areas, gn, &el, &es);
     if (sl < 0) sl = nt + 2 + sl;
     if (el < 0) el = nt + 2 + el;
     span = ss ? ss : es ? es : 1;
@@ -1692,8 +1763,13 @@ static void grid_fill2(struct flow *f, const struct b_node *n)
     struct gtr *rt = b_alloc(&c->scratch, (size_t)MAXGR * sizeof *rt);       /* the row, occupancy and position tables live in the scratch arena */
     int *rh = b_alloc(&c->scratch, (size_t)(MAXGR + 1) * sizeof *rh), *ry = b_alloc(&c->scratch, (size_t)(MAXGR + 1) * sizeof *ry);
     if (!rt || !rh || !ry) return;
+    struct gnl gcn, grn;
+    gcn.n = grn.n = 0;
+    gt_gn = &gcn;
     int nc = s->grid_cols ? gt_list(s->grid_cols, s->grid_cols + strlen(s->grid_cols), s, f->cw, cgap, ct, 0, 0, MAXTRACKS) : 0;
+    gt_gn = &grn;
     int nr = s->grid_rows ? gt_list(s->grid_rows, s->grid_rows + strlen(s->grid_rows), s, imax(f->defh, 0), rgap, rt, 0, 0, MAXGR) : 0;
+    gt_gn = 0;
     int na = s->grid_auto_rows ? gt_list(s->grid_auto_rows, s->grid_auto_rows + strlen(s->grid_auto_rows), s, imax(f->defh, 0), rgap, au, 0, 0, MAXTRACKS) : 0;
     int nac = s->grid_auto_cols ? gt_list(s->grid_auto_cols, s->grid_auto_cols + strlen(s->grid_auto_cols), s, f->cw, cgap, ac, 0, 0, MAXTRACKS) : 0;
     int colflow = s->grid_flow & 1, dense = (s->grid_flow & 2) != 0;
@@ -1731,8 +1807,8 @@ static void grid_fill2(struct flow *f, const struct b_node *n)
             }
             st[2] = part[0]; st[0] = part[1]; st[3] = part[2]; st[1] = part[3];
         }
-        q->gc = cg_axis(st[0], st[1], ar, 1, nc, &q->gcs);
-        q->gr = cg_axis(st[2], st[3], ar, 0, nr, &q->grs);
+        q->gc = cg_axis(st[0], st[1], ar, &gcn, 1, nc, &q->gcs);
+        q->gr = cg_axis(st[2], st[3], ar, &grn, 0, nr, &q->grs);
         if (q->gr >= MAXGR) q->gr = MAXGR - 1;
     placed:
         if (q->gr >= 0 && q->gc >= 0) rows = imax(rows, imin(q->gr + q->grs, MAXGR));

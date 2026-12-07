@@ -138,6 +138,8 @@ static const char *const html_seeds[] = {
     "<div style='display:grid;grid-template-columns:repeat(2,repeat(2,1fr));grid-template-areas:\"a a\" \"b\" \"\";gap:3px 9px'><i style='grid-area:b'></i><i style='grid-area:nope'></i><i style='grid-row:span 5;grid-column:span 7'></i></div>",
     "<div style='display:grid;grid:auto-flow dense 20px / repeat(3,1fr);gap:2px'><p>a</p><p style='grid-column:span 9'>b</p><p style='grid-row:-3'>c</p></div><div style='display:grid;grid:\"a a\" 30px \"b c\" / auto-flow 1fr;grid-auto-flow:column dense'><i></i><i style='grid-row:5'></i><i style='grid-column:7/span 3'></i></div>",
     "<div style='display:grid;grid-template:\"x\" \"y\" 1fr \"\" / 1fr /;grid-auto-columns:minmax(1px,2fr) 5px;grid-auto-flow:column'><i style='grid-area:y'></i><i></i><i style='grid-row:span 99999'></i></div><div style='display:inline-grid;grid:/auto-flow;grid-auto-flow:dense'></div>",
+    "<p style='font:16px/20px monospace'>ab<i style='float:left;width:30px;height:40px'></i>cd<b style='float:right;width:9999px;height:3px'></b>ef<u style='float:left;clear:both;width:5px'></u> gh</p><ul style='padding:0'><li>one<li style='float:left'>two<ol><li>x</ol></ul><div style='float:left;width:50px;height:50px'></div><ul><li>y<li>z</ul>",
+    "<div style='display:grid;grid-template-columns:[a] 1fr [b c] repeat(2,[x] 10px) [e-end];grid-template-rows:repeat(99999,[r] 1px) [z];grid-template-areas:\"e e\"'><i style='grid-column:a / x 2'></i><i style='grid-column:e;grid-row:r 99999 / z'></i><i style='grid-area:b / c 5 / x / e-start'></i><i style='grid-column:[ / span 2'></i><i style='grid-column:x 0 / x -3'></i></div>",
     "<div style='display:grid;grid-template-columns:1fr 2fr 50px;grid-template-areas:\"a b\" \"c c\"'><p style='grid-area:a'>x</p><p style='grid-column:2/4'>y</p></div>",
     "<div style='position:relative;width:100px;height:60px;overflow:auto'><div style='position:absolute;left:10px;top:5px;width:200px;height:200px;float:left;z-index:-1'></div>"
     "<p style='float:right;width:30%'>f</p><p style='clear:both;text-indent:2em;text-align:justify;line-height:1.5;letter-spacing:1px'>long text long text long text long text long text long text</p></div>",
@@ -165,6 +167,8 @@ static const char *const css_seeds[] = {
     "body{margin:0;font:14px/1.4 sans-serif;color:#333;background:#fff url(a.png) no-repeat 10px 20px}h1,h2{margin:.5em 0;border-bottom:1px solid #ccc}a:hover{text-decoration:underline}",
     "@media (min-width:600px) and (max-width:900px){.x{display:none}} @media screen{#a{width:calc(100% - 20px)}} @import url(b.css); @font-face{font-family:f;src:url(f.woff)} @page{margin:1in}",
     "div>p+span~b{color:rgba(1,2,3,.5)} ul li:first-child:not(.x)::before{content:'\\2022 ';} [href^='http'][target=_blank]{x:y} :nth-child(2n+1){a:b} p:nth-of-type(odd){c:d} *{box-sizing:border-box}",
+    ":root{--a:var(--b,3px);--b:var(--a);--c:rgb(1,2,3);--d: 1fr [x]}.v{width:var(--a);margin:var(--a) var(--zz,4px);color:var(--c);background:var(--c) url(var(--c));grid-template-columns:var(--d) var(--d);font:var(--f,12px serif)}p{--a:1;--a:2px !important;height:calc(var(--a) + var(--b,var(--a,var(--a))))}",
+    "p{width:var(} q{width:var(--x,} r{height:var(--x,var(--y,var(--z,var(--w,var(--v,var(--u,var(--t,var(--s,var(--r,1px)))))))))}} s{--:1;---:2;--x:var(;margin:var(--x)var(--x)}",
     ".g{display:grid;grid-template-columns:repeat(3,1fr) minmax(10px,auto);grid-template-rows:auto 1fr;grid-gap:5px 10px;grid-template-areas:'a a b' 'c d d'}.g>*{grid-column:1/-1;grid-row:span 2}",
     ".f{display:flex;flex:1 1 0;flex-flow:row-reverse wrap;justify-content:space-between;align-items:baseline;gap:1em}.t{display:table;border-collapse:collapse;border-spacing:2px 4px}",
     ".bg{background:linear-gradient(45deg,rgba(255,0,0,.8) 0%,#00f 50%,transparent 100%),radial-gradient(ellipse farthest-corner at 50% 50%,red,blue);background-size:cover;aspect-ratio:16/9}",
@@ -174,7 +178,7 @@ static const char *const css_seeds[] = {
 };
 static const char *const css_dict[] = {
     "{", "}", ";", ":", "(", ")", "[", "]", ",", ">", "+", "~", "*", ".", "#", "@media ", "@import ", "@font-face", "@keyframes ", "@supports ", "!important", "calc(", "var(--x)", "url(", "\"", "'", "\\", "/*", "*/",
-    "px", "em", "rem", "%", "vh", "vw", "pt", "auto", "inherit", "initial", "none", "block", "inline-block", "flex", "grid", "table", "absolute", "fixed", "sticky", "relative", "float:left", "clear:both",
+    "var(--a)", "var(--b, 1px)", "--a:", "--b:var(--a);", "px", "em", "rem", "%", "vh", "vw", "pt", "auto", "inherit", "initial", "none", "block", "inline-block", "flex", "grid", "table", "absolute", "fixed", "sticky", "relative", "float:left", "clear:both",
     "linear-gradient(", "radial-gradient(", "to right", "circle", "ellipse", "rgba(", "hsl(", "#fff", "-1", "0", "999999999", "2147483647", "-2147483648", "1e308", ".5", "span ", "repeat(", "minmax(", "fr",
     ":not(", ":nth-child(", ":hover", "::before", "content:", "background:", "margin:", "padding:", "width:", "height:", "display:", "font:", "border:", "line-height:", "position:", "overflow:", "z-index:", 0
 };

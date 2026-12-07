@@ -461,6 +461,22 @@ void test_layout(void)
     CHECK(find(L->root, "a")->h == 25 && find(L->root, "c")->y == 25 && find(L->root, "c")->h == 75);        /* fr rows share a definite height */
     L = run("<div><span id=s style='display:inline-grid;grid-template-columns:30px 30px'><span id=a style='display:block;height:5px'></span><span id=b style='display:block;height:5px'></span></span>text</div>", "", 800);
     CHECK(find(L->root, "b")->x == 30 && sane(L->root, 0));
+    /* ---- a float met mid-line goes to the line's top; list markers sit beside floats ---- */
+    L = run("<p style='margin:0;font:16px/20px monospace'>abc<span id=f style='float:left;width:30px;height:10px;display:block'></span> def</p>", "", 300);
+    CHECK(find(L->root, "f")->y == 0 && find(L->root, "f")->x == 0);                       /* the float is at the top of the line it was met in, not below it */
+    L = run("<p style='margin:0;font:16px/20px monospace'>abc<span id=f style='float:right;width:30px;height:10px;display:block'></span> def</p>", "", 300);
+    CHECK(find(L->root, "f")->y == 0 && find(L->root, "f")->x == 270);
+    L = run("<p style='margin:0;font:16px/20px monospace;width:100px'>abcde fghij<span id=f style='float:left;width:60px;height:10px;display:block'></span> kl</p>", "", 300);
+    CHECK(find(L->root, "f")->y >= 20 && sane(L->root, 0));                                /* too wide for the rest of the line: below it, as before */
+    L = run("<p style='margin:0;font:16px/20px monospace'>abc<span id=f style='float:left;clear:left;width:30px;height:10px;display:block'></span></p>", "", 300);
+    CHECK(sane(L->root, 0));
+    L = run("<div style='float:left;width:50px;height:50px'></div><ul style='margin:0;padding:0 0 0 40px'><li id=i>item</li></ul>", "", 300);
+    {
+        const struct b_box *li = find(L->root, "i"), *mk = li->first;
+        CHECK(mk->kind == BK_MARKER && 40 + li->x + b_box_content_x(li) + mk->x + mk->w == 50 - 6);       /* the marker sits 6 px before the text, which starts after the float (not at the ul's own edge) */
+    }
+    L = run("<ul style='margin:0;padding:0 0 0 40px'><li id=i>item</li></ul>", "", 300);
+    CHECK(find(L->root, "i")->first->x < 0 && find(L->root, "i")->first->x > -20);          /* without a float: just left of the text */
     /* ---- grid shorthands, grid-auto-columns, grid-auto-flow ---- */
     L = run("<div style='display:grid;grid-template:40px auto / 100px 1fr;width:300px'><div id=a></div><div id=b></div><div id=c style='height:10px'></div></div>", "", 800);
     CHECK(find(L->root, "a")->h == 40 && find(L->root, "a")->w == 100 && find(L->root, "b")->x == 100 && find(L->root, "b")->w == 200 && find(L->root, "c")->y == 40);     /* rows / columns */
@@ -487,6 +503,44 @@ void test_layout(void)
         L = run(big, "", 800);
         CHECK(sane(L->root, 0));                                                 /* more columns than the limit */
     }
+    /* ---- custom properties and var() ---- */
+    L = run("<div id=a>x</div>", ":root{--w:120px;--h:30px}#a{width:var(--w);height:var(--h)}", 800);
+    CHECK(find(L->root, "a")->w == 120 && find(L->root, "a")->h == 30);                                   /* :root definitions, used anywhere below */
+    L = run("<div id=o style='--w:50px'><div id=a>x</div></div>", "#a{width:var(--w)}", 800);
+    CHECK(find(L->root, "a")->w == 50);                                                                    /* inherited from the parent's style attribute */
+    L = run("<div id=o><div id=a>x</div></div><div id=p><div id=b>x</div></div>", "#o{--w:50px}#p{--w:70px}#a,#b{width:var(--w)}", 800);
+    CHECK(find(L->root, "a")->w == 50 && find(L->root, "b")->w == 70);                                     /* each subtree its own value */
+    L = run("<div id=a>x</div>", "#a{width:var(--nope, 33px)}", 800);
+    CHECK(find(L->root, "a")->w == 33);                                                                    /* fallback */
+    L = run("<div id=a>x</div>", "#a{width:60px;width:var(--nope)}", 800);
+    CHECK(find(L->root, "a")->w == 60);                                                                    /* invalid at computed time: the declaration is dropped (the browser would reset to the inherited value; we keep the earlier one) */
+    L = run("<div id=a>x</div>", ":root{--a:var(--b);--b:40px}#a{width:var(--a)}", 800);
+    CHECK(find(L->root, "a")->w == 40);                                                                    /* a custom property built from another */
+    L = run("<div id=a>x</div>", ":root{--a:var(--a)}#a{width:var(--a,25px);height:5px}", 800);
+    CHECK(find(L->root, "a")->h == 5 && sane(L->root, 0));                                                 /* a cycle does not hang */
+    L = run("<div id=a style='margin:var(--m)'>x</div>", ":root{--m:3px 7px}", 800);
+    CHECK(find(L->root, "a")->x == 7);                                                                     /* a shorthand takes the whole value */
+    L = run("<div id=a>x</div>", ":root{--c:rgb(255,0,0)}#a{background:var(--c);width:calc(var(--n,10px) * 2 + 4px)}", 800);
+    CHECK(find(L->root, "a")->w == 24);                                                                    /* inside calc() and colours */
+    L = run("<div id=a>x</div>", "#a{width:var(--x var(--y)}", 800);
+    CHECK(sane(L->root, 0));                                                                               /* unbalanced */
+    L = run("<div id=a>x</div>", "#a{--:5px;---y:1;width:var(--x,var(--y,var(--z,17px)))}", 800);
+    CHECK(find(L->root, "a")->w == 17);                                                                    /* nested fallbacks */
+    /* ---- grid named lines ---- */
+    L = run("<div style='display:grid;grid-template-columns:[a] 50px [b] 100px [c] 50px [d];width:200px'><div id=x style='grid-column:b / d;height:10px'></div><div id=y style='grid-column:a / c;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 50 && find(L->root, "x")->w == 150 && find(L->root, "y")->x == 0 && find(L->root, "y")->w == 150);                      /* names on both lines */
+    L = run("<div style='display:grid;grid-template-columns:[main-start] 60px [side] 40px [main-end];width:100px'><div id=x style='grid-column:main;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 0 && find(L->root, "x")->w == 100);                                    /* "main" = main-start / main-end */
+    L = run("<div style='display:grid;grid-template-columns:repeat(3,[col] 40px);width:120px'><div id=x style='grid-column:col 2 / span 1;height:10px'></div><div id=y style='grid-column:col 3 / col 4;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 40 && find(L->root, "x")->w == 40 && find(L->root, "y")->x == 80);          /* repeat() repeats the names; "col 2" is the second */
+    L = run("<div style='display:grid;grid-template-columns:50px 50px;grid-template-rows:[top] 20px [mid] 30px [bot];width:100px'><div id=x style='grid-row:mid / bot;height:10px'></div><div id=y style='grid-row:top;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->y == 20 && find(L->root, "y")->y == 0);          /* rows */
+    L = run("<div style='display:grid;grid-template-columns:50px 50px;grid-template-rows:10px 10px;grid-template-areas:\"h h\" \"s m\";width:100px'><div id=x style='grid-column:h-start / h-end;grid-row:s-start;height:10px'></div><div id=y style='grid-column:m-start;grid-row:1 / m-end;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 0 && find(L->root, "x")->y == 10 && find(L->root, "y")->x == 50);          /* the -start / -end lines of areas */
+    L = run("<div style='display:grid;grid-template-columns:[a] 50px [a] 50px;width:100px'><div id=x style='grid-column:a 2;height:10px'></div><div id=y style='grid-column:nope;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 50 && sane(L->root, 0));                                               /* a repeated name; an unknown name is auto */
+    L = run("<div style='display:grid;grid-template-columns:[a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 k1 l1 m1 n1 o1 p1 q1 r1 s1 t1 u1 v1 w1 x1 y1 z1 a2 b2 c2] 1fr [averyveryveryveryverylongnamethatdoesnotfit];width:100px'><div style='grid-column:z2;height:10px'></div></div>", "", 800);
+    CHECK(sane(L->root, 0));                                                                              /* more names than are kept, a name too long to keep */
     /* ---- grid limits: many rows and items, hostile counts, place-items ---- */
     {
         static char big[40000];

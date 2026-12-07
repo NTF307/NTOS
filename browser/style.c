@@ -165,10 +165,63 @@ static uint8_t *kw_field(struct b_style *s, int p)
     return 0;
 }
 
+static void apply_decl(struct b_style *s, const struct b_style *par, const struct b_decl *d, const struct vctx *c, const struct b_style *def);
+
+/* var(--a[, fallback]) replaced by the custom property's value (itself resolved) or the fallback; 0 when a name has neither or the text does not fit */
+static int var_subst(const struct b_cust *cp, const char *in, size_t n, char *out, size_t cap, size_t *o, int depth)
+{
+    if (depth > 8) return 0;
+    for (size_t i = 0; i < n; ) {
+        if (i + 4 <= n && b_strneq_ci(in + i, "var(", 4)) {
+            size_t j = i + 4, comma = 0;
+            int d = 1;
+            for (; j < n; j++) {
+                if (in[j] == '(') d++;
+                else if (in[j] == ')') { if (--d == 0) break; }
+                else if (in[j] == ',' && d == 1 && !comma) comma = j;
+            }
+            if (j >= n) return 0;
+            const char *nm = in + i + 4;
+            size_t nl = (comma ? comma : j) - (i + 4);
+            while (nl && b_isspace((unsigned char)*nm)) { nm++; nl--; }
+            while (nl && b_isspace((unsigned char)nm[nl - 1])) nl--;
+            const char *val = 0;
+            for (const struct b_cust *q = cp; q && !val; q = q->next) if (strlen(q->name) == nl && !memcmp(q->name, nm, nl)) val = q->val;
+            if (val) { if (!var_subst(cp, val, strlen(val), out, cap, o, depth + 1)) return 0; }
+            else if (comma) {
+                const char *fb = in + comma + 1;
+                size_t fl = j - comma - 1;
+                while (fl && b_isspace((unsigned char)*fb)) { fb++; fl--; }
+                while (fl && b_isspace((unsigned char)fb[fl - 1])) fl--;
+                if (!var_subst(cp, fb, fl, out, cap, o, depth + 1)) return 0;
+            } else return 0;
+            i = j + 1;
+            continue;
+        }
+        if (*o + 1 >= cap) return 0;
+        out[(*o)++] = in[i++];
+    }
+    return 1;
+}
+
+static void var_apply(struct b_style *s, const struct b_style *par, const struct b_decl *d, const struct vctx *c, const struct b_style *def)
+{
+    struct b_vardecl *vd = (struct b_vardecl *)d->v.str;
+    if (!vd->done || vd->tbl != s->cust) {
+        char buf[1024];
+        size_t o = 0;
+        vd->done = 1; vd->tbl = s->cust; vd->res = 0;
+        if (var_subst(s->cust, vd->raw, strlen(vd->raw), buf, sizeof buf, &o, 0)) vd->res = b_css_parse_value(&c->st->doc->arena, d->prop, buf, o, d->important, c->st->doc_base);
+    }
+    for (const struct b_decl *r = vd->res; r; r = r->next) apply_decl(s, par, r, c, def);
+}
+
 static void apply_decl(struct b_style *s, const struct b_style *par, const struct b_decl *d, const struct vctx *c, const struct b_style *def)
 {
     int p = d->prop;
     const struct b_val *v = &d->v;
+    if (v->kind == V_VAR) { var_apply(s, par, d, c, def); return; }
+    if (p == P_CUSTOM) return;
     if (v->kind == V_INHERIT || v->kind == V_INITIAL) {
         const struct b_style *src = v->kind == V_INHERIT ? (par ? par : def) : def;
         struct b_len *l = len_field(s, p);
@@ -485,6 +538,17 @@ static void compute(struct b_styles *st, struct b_node *n, const struct b_style 
     const char *sa = b_attr(n, "style");
     if (sa) add_pairs(b_css_parse_decls_base(&st->doc->arena, sa, strlen(sa), st->doc_base), KEY(3, 0, 0));
     sort_pairs();
+    s->cust = par ? par->cust : 0;                                      /* custom properties inherit; this element's own come first */
+    for (int i = 0; i < npairs; i++) {
+        if (pairs[i].d->prop != P_CUSTOM) continue;
+        const struct b_cust *cu = (const struct b_cust *)pairs[i].d->v.str, *old = 0;
+        for (const struct b_cust *q = s->cust; q && !old; q = q->next) if (!strcmp(q->name, cu->name)) old = q;
+        if (old && !strcmp(old->val, cu->val)) continue;
+        struct b_cust *nn = b_alloc(&st->doc->arena, sizeof *nn);
+        if (!nn) break;
+        nn->name = cu->name; nn->val = cu->val; nn->next = s->cust;
+        s->cust = nn;
+    }
     /* pass 1: font-size (so em units resolve against the final size) */
     struct vctx c = { st, s->font_px };
     for (int i = 0; i < npairs; i++) if (pairs[i].d->prop == P_FONT_SIZE) apply_decl(s, par, pairs[i].d, &c, defaults);

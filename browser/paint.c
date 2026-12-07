@@ -242,7 +242,7 @@ static const char *bg_val(const char *s, int *kind, int *v)
     *kind = 0; *v = 0;
     int neg = 0, n = 0, any = 0;
     if (*s == '-') { neg = 1; s++; }
-    while (*s >= '0' && *s <= '9') { n = n * 10 + (*s++ - '0'); any = 1; }
+    while (*s >= '0' && *s <= '9') { if (n < 100000000) n = n * 10 + (*s - '0'); s++; any = 1; }
     if (*s == '.') { s++; while (*s >= '0' && *s <= '9') s++; }
     if (any) {
         *kind = 1;

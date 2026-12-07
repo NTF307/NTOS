@@ -1077,6 +1077,12 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
 }
 
 /* Parse "a:b;c:d" (up to len). Stops at an unbalanced '}' when stop_at_brace is set; returns the number of bytes consumed. */
+static int has_var(const char *s, size_t n)
+{
+    for (size_t i = 0; i + 4 <= n; i++) if ((s[i] | 32) == 'v' && b_strneq_ci(s + i, "var(", 4)) return 1;
+    return 0;
+}
+
 static size_t parse_decl_block(struct dctx *c, const char *s, size_t len, int stop_at_brace)
 {
     size_t i = 0;
@@ -1098,7 +1104,7 @@ static size_t parse_decl_block(struct dctx *c, const char *s, size_t len, int st
         int depth = 0;
         while (i < len) {
             char ch = s[i];
-            if (ch == '"' || ch == '\'') { i++; while (i < len && s[i] != ch) { if (s[i] == '\\') i++; i++; } i++; continue; }
+            if (ch == '"' || ch == '\'') { i++; while (i < len && s[i] != ch) { if (s[i] == '\\' && i + 1 < len) i++; i++; } i++; continue; }
             if (ch == '(') depth++;
             else if (ch == ')') { if (depth) depth--; }
             else if (depth == 0 && (ch == ';' || ch == '}')) break;
@@ -1116,13 +1122,41 @@ static size_t parse_decl_block(struct dctx *c, const char *s, size_t len, int st
                 if (m > vs && s[m - 1] == '!') { c->important = 1; ve = m - 1; while (ve > vs && b_isspace((unsigned char)s[ve - 1])) ve--; }
             }
         }
-        if (ne > ns && s[ns] != '-') {                                       /* skip custom properties and vendor prefixes */
+        if (ne - ns > 2 && s[ns] == '-' && s[ns + 1] == '-') {               /* a custom property: kept as text */
+            struct b_cust *cu = b_alloc(c->a, sizeof *cu);
+            if (cu) {
+                struct b_val v;
+                cu->name = sdup(c->a, s + ns, ne - ns); cu->val = sdup(c->a, s + vs, ve - vs); cu->next = 0;
+                memset(&v, 0, sizeof v);
+                v.kind = V_STR; v.str = (const char *)cu;
+                emit(c, P_CUSTOM, v);
+            }
+        } else if (ne > ns && s[ns] != '-') {                                /* vendor prefixes are skipped */
             int prop = prop_lookup(s + ns, ne - ns);
-            if (prop) parse_declaration(c, prop, s + vs, s + ve);
+            if (prop && has_var(s + vs, ve - vs)) {                         /* resolved when the element's style is computed */
+                struct b_vardecl *vd = b_alloc(c->a, sizeof *vd);
+                if (vd) {
+                    struct b_val v;
+                    memset(vd, 0, sizeof *vd);
+                    vd->raw = sdup(c->a, s + vs, ve - vs);
+                    memset(&v, 0, sizeof v);
+                    v.kind = V_VAR; v.str = (const char *)vd;
+                    emit(c, prop, v);
+                }
+            } else if (prop) parse_declaration(c, prop, s + vs, s + ve);
         }
         if (i < len && s[i] == '}' && stop_at_brace) break;
     }
     return i;
+}
+
+struct b_decl *b_css_parse_value(struct b_arena *a, int prop, const char *t, size_t n, int important, const char *base)
+{
+    struct dctx c = { a, 0, 0, 0, base };
+    c.tail = &c.head;
+    c.important = important;
+    parse_declaration(&c, prop, t, t + n);
+    return c.head;
 }
 
 struct b_decl *b_css_parse_decls_base(struct b_arena *a, const char *css, size_t len, const char *base)

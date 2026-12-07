@@ -45,7 +45,7 @@ enum {
 };
 
 /* ---- values ----------------------------------------------------------------------------------------------- */
-enum { V_NONE = 0, V_KW, V_NUM, V_PX, V_EM, V_REM, V_PCT, V_COLOR, V_AUTO, V_INHERIT, V_INITIAL, V_VW, V_VH, V_STR, V_CALC };      /* V_CALC: n = percent part, color = px part (x64, as int32) */
+enum { V_NONE = 0, V_KW, V_NUM, V_PX, V_EM, V_REM, V_PCT, V_COLOR, V_AUTO, V_INHERIT, V_INITIAL, V_VW, V_VH, V_STR, V_CALC, V_VAR };      /* V_CALC: n = percent part, color = px part (x64, as int32) */
 #define V_FP 64                                         /* fixed point: 1/64 */
 #define COLOR_CURRENT 0x01000000u                       /* V_COLOR payload meaning currentColor (alpha byte 01, never a real colour) */
 
@@ -82,10 +82,18 @@ enum {
     P_GRID_ROWS, P_GRID_AREAS, P_GRID_AUTO_ROWS, P_GRID_AREA, P_GRID_COLUMN, P_GRID_ROW,   /* grid-column / grid-row are split into the four start/end ones */
     P_GRID_COL_START, P_GRID_COL_END, P_GRID_ROW_START, P_GRID_ROW_END, P_JUSTIFY_ITEMS, P_JUSTIFY_SELF,
     P_GRID_AUTO_COLS, P_GRID_FLOW, P_GRID_TEMPLATE, P_GRID,                /* the last two are shorthands, split into the ones above */
+    P_CUSTOM,                                                            /* --name: value (v.str is a struct b_cust) */
     P_COUNT
 };
 
 struct b_decl { uint8_t prop, important; struct b_val v; struct b_decl *next; };
+
+/* CSS custom properties. A declaration whose value has var() is kept as text (kind V_VAR, v.str is a struct b_vardecl) and resolved against the element's
+ * custom properties when its style is computed; the answer is cached for the table it was resolved with. */
+struct b_cust { const char *name, *val; const struct b_cust *next; };   /* name with its "--"; the nearest definition comes first */
+struct b_vardecl { const char *raw; const struct b_cust *tbl; struct b_decl *res; uint8_t done; };
+/* The declarations a property value (text, n bytes) stands for: what the parser would have emitted, without the var() handling. */
+struct b_decl *b_css_parse_value(struct b_arena *a, int prop, const char *t, size_t n, int important, const char *base);
 
 /* ---- selectors ---------------------------------------------------------------------------------------------- */
 enum { A_EXISTS, A_EQ, A_INCLUDES, A_DASH, A_PREFIX, A_SUFFIX, A_SUBSTR };
@@ -176,6 +184,7 @@ struct b_style {
     const char *gpl[4];                                 /* grid-column-start, -end, grid-row-start, -end: text ("2", "-1", "span 2", "name") */
     uint8_t justify_items, justify_self;
     uint8_t grid_flow;                                  /* grid-auto-flow: 1 = column, 2 = dense */
+    const struct b_cust *cust;                          /* the custom properties in effect (inherited), nearest first */
 };
 /* margin/padding/border index order: 0 top, 1 right, 2 bottom, 3 left */
 

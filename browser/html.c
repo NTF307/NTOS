@@ -657,7 +657,7 @@ struct b_doc *b_html_parse(const struct b_mem *mem, const uint8_t *data, size_t 
     struct b_arena *a = &d->arena;
     d->title = "";
     d->root = b_alloc(a, sizeof *d->root);
-    if (!d->root) { b_arena_free(a); return 0; }
+    if (!d->root) { struct b_arena dead = *a; b_arena_free(&dead); return 0; }
     d->root->type = B_NODE_DOC;
     d->root->name = "#document";
     /* charset: BOM, header hint, meta sniff, then validity */
@@ -673,15 +673,15 @@ struct b_doc *b_html_parse(const struct b_mem *mem, const uint8_t *data, size_t 
     int latin = label && (strstr(label, "8859") || strstr(label, "latin") || strstr(label, "1252") || b_streq_ci(label, "l1") || b_streq_ci(label, "ascii"));
     if (valid && !latin) {
         char *m = b_alloc(a, n + 1);
-        if (!m) { b_arena_free(a); return 0; }
+        if (!m) { struct b_arena dead = *a; b_arena_free(&dead); return 0; }
         memcpy(m, src, n);
         text = m; tn = n; d->utf8_input = 1;
     } else {
         text = latin1_to_utf8(a, src, n, &tn);
     }
-    if (!text) { b_arena_free(a); return 0; }
+    if (!text) { struct b_arena dead = *a; b_arena_free(&dead); return 0; }
     struct parser *p = b_alloc(a, sizeof *p);
-    if (!p) { b_arena_free(a); return 0; }
+    if (!p) { struct b_arena dead = *a; b_arena_free(&dead); return 0; }
     p->d = d; p->a = a; p->s = text; p->n = tn;
     parse(p);
     if (!d->html) ensure_html(p);
