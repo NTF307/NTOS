@@ -39,7 +39,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 **Health.** Batches were merged only after the full suite passed, with two exceptions. Batch 3 had one audio test that
 failed once and then passed on a rerun (a flaky test). Batch 36's full run had 5 panic-dump failures. Their fix was
 in the same batch and passed a targeted rerun (72/0). Every full run since then has had 0 failures. Floppy free space went from 968,192 bytes
-(batch 2) to 720,384 bytes (batch 57). The main floppy still has more than half its space free, so no feature had to
+(batch 2) to 720,384 bytes (batch 57). The main floppy still has about half its space free (49%), so no feature had to
 move to an add-on disk.
 
 ## Ground rules I am following
