@@ -31,10 +31,11 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
   RTL8125 2.5 GbE and RTL8126 5 GbE. The new network drivers were written fresh and have not run on a real machine yet;
   Settings > Devices > "Save system report" collects what is needed to check them.
 
-**Waiting for your decision** (nothing was built for these; safe defaults are in place)
-1. "Proceed anyway" on HTTPS certificate errors: not offered (decision 80).
-2. Saving passwords / form autofill: not built (decision 80).
-3. TRIM/discard for virtio-blk/NVMe: "no for now" (cost and risk vs. small gain; IDEAS has the design).
+**Your decisions (2026-12-07)** (decisions 88-91)
+1. "Proceed anyway" on HTTPS certificate errors: yes. Queued as browser28: per host, this session only, in RAM.
+2. Saving passwords / form autofill: never, not even across a restart. Cookies were already memory-only.
+3. TRIM/discard for virtio-blk/NVMe: not now.
+4. Intel I219 per-speed K1: dropped, since there is no datasheet.
 
 **Health.** Batches were merged only after the full suite passed, with two exceptions. Batch 3 had one audio test that
 failed once and then passed on a rerun (a flaky test). Batch 36's full run had 5 panic-dump failures. Their fix was
@@ -410,6 +411,18 @@ move to an add-on disk.
 87. **A branch on a stale base is sent back, not hand-merged.** storage19 was cut from a base without storage12's FAT
     fixes (already in main) and rewrote the same functions. Its author (ntos-51) reconciled both into one version on
     top of main, keeping both test sets, instead of me picking lines in a conflict; browser19 went ahead alone as batch 54.
+88. **"Proceed anyway" is built, but narrow (your decision).** The error page gets a "Continue to <host> (unsafe)"
+    control behind Details. It is never the default button and Enter does not trigger it. The exception covers one
+    host and port, lasts only for this browser session and is kept in RAM only. The bar shows "Not secure" while it is
+    active. Other hosts, redirects off the host and scripts cannot use it. ntos-e1 builds it as browser28.
+89. **No password or form saving, ever (your decision).** Nothing a page asks you to type is stored, not even in RAM
+    across a restart, and there is no setting to turn it on. Cookies already live in memory only and vanish when the
+    browser closes. I read "same for password login and settings" as: the browser saves no logins and offers no
+    option to. The lock-screen password (salted hash) and your Settings choices are still saved to /config, because
+    otherwise they would reset at every start. Say so if you want those to stop being saved too.
+90. **No TRIM for virtio-blk/NVMe (your decision).** The design stays in IDEAS in case it is wanted later.
+91. **No per-speed K1 for the Intel I219 (no datasheet).** Guessing register meanings on a NIC risks hangs on real
+    hardware. The driver keeps its current K1 handling.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):

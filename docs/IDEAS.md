@@ -61,7 +61,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   /favicon.ico fallback with a per-host miss cache. **idea** cache favicon hits per host.
   **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
   reorder/pin/session restore.
-  **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **done** print to PDF (Ctrl+P: raster A4 pages to /disk/<title>.pdf, cleaned name, never
+  **planned** (browser28, owner decided yes) "proceed anyway" on certificate errors: per host+port, session-only, RAM
+  only, behind Details, "Not secure" while active. **no** (owner) form autofill / saved passwords, in any form. **done** print to PDF (Ctrl+P: raster A4 pages to /disk/<title>.pdf, cleaned name, never
   overwrites, disk-full safe; ntos-e1). **idea** PDF text layer; "Print..." menu entry; paper size/margins; print selection.
   **idea**  favicon in the bar; target=_blank as a new tab/window; reader mode; forced dark pages; page-info panel.
   **idea** auto-clean .part files older than 30 days; download history kept in /config.
@@ -195,7 +196,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   control (`hw_volume`). **done** recording: kernel capture path, SYS_AUDIO_CAPTURE/READ, `play rec`, a `micsim` test source (ntos-e1, in review). **idea** `play rec` saves a WAV file; a dropped-frame counter on capture status. **done** HDA capture (hda-duplex; ntos-e1, in review). **idea** AC'97 and virtio-snd capture; mic gain and mute. **idea** USB mic driver, blocked on a test device (QEMU usb-audio is output-only). **idea** UAC2, per-channel balance, HDA/AC'97 codec hardware volume (same `hw_volume` flag).
 - **idea** Choose the sound output in Settings when there are several (HDA + USB + HDMI); the mixer drives one today. **idea** UAC2; mixer unregister for unplugged DACs.
 - **done** NVMe completion interrupts (polling fallback); NVMe 4K logical blocks for data disks (ntos-51). **idea** boot
-  from a 4K NVMe; NVMe: more namespaces, several queues and requests in flight. **no (for now)** virtio-blk/NVMe TRIM:
+  from a 4K NVMe; NVMe: more namespaces, several queues and requests in flight. **no (for now, owner)** virtio-blk/NVMe TRIM:
   needs a blk discard op plus run merging in free_chain, small gain on these volume sizes (idea: blk.discard for runs >= 8). **idea** a request queue in blk.c so a device can have several requests outstanding.
 - **done** CD Joliet names (UCS-2 to UTF-8; Rock Ridge preferred when both); El Torito boot catalogue read and logged
   (information only); multi-extent files, contiguous or scattered (up to 8 extents after merging; ntos-51).
@@ -323,7 +324,7 @@ Candidates discussed (sizes are compressed estimates):
   **done** 19 newest I219 IDs (0x550A-0x5511, 0x57A0/1, 0x57B3-0x57B8); I219 Tx-hang descriptor-flush workaround (not run on
   hardware) (ntos-51). **done** NIC probe guards: PCI class 0x02 and BAR kind/size checked before any register access;
   a failed probe stops the device, then frees rings, mappings and the driver struct (ntos-51, storage21). **idea** NIC
-  hot-remove reusing the release functions. **planned** per-speed K1 (blocked on the datasheet; existing k1_off bit to review). **idea** ASPM. **idea** ACPI interpreter (AML) for
+  hot-remove reusing the release functions. **no** per-speed K1 (owner has no datasheet; not guessed). **idea** ASPM. **idea** ACPI interpreter (AML) for
   laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
 - **idea** CPU frequency and temperatures.
 
