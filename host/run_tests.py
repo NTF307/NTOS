@@ -60,7 +60,8 @@ def main():
             passed += 1
 
     # USB Ethernet framing (parsers fuzzed under ASan/UBSan): test source, extra sources, description
-    for tname, srcs, what in (("test_ure", ["drivers/net/ure_frame.c"], "RTL8152/8153 USB framing + id table (drivers/net/ure_frame.c)")):
+    for tname, srcs, what in (("test_ure", ["drivers/net/ure_frame.c"], "RTL8152/8153 USB framing + id table (drivers/net/ure_frame.c)"),
+                                 ("test_axen", ["drivers/net/axen_frame.c"], "AX88179 USB framing + id table (drivers/net/axen_frame.c)")):
         exe = ROOT / "build" / "host" / (tname + ".exe")
         c = subprocess.run([str(tool("clang")), "-O1", "-g", "-std=c11", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-Wall", "-Wextra",
                             "-I", str(ROOT / "include"), str(HERE / (tname + ".c"))] + [str(ROOT / s) for s in srcs] + ["-o", str(exe)], capture_output=True, text=True)

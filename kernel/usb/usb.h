@@ -153,6 +153,7 @@ void usb_unbind(struct usb_dev *d);           /* before the device goes away: di
 /* HID class driver */
 void usb_ecm_register(void);                  /* CDC Ethernet (ECM) -> ntos_netdev */
 void usb_ure_register(void);                  /* Realtek RTL8152/8153 USB Ethernet -> ntos_netdev */
+void usb_axen_register(void);                 /* ASIX AX88179/AX88178A USB Ethernet -> ntos_netdev */
 void usb_msc_register(void);                  /* mass storage (Bulk-Only Transport + SCSI) -> block devices "usb0".. */
 int  usb_vendor_id_known(uint16_t vid, uint16_t pid);   /* 1 if a USB_M_IDFUNC driver claims the device: the controller then picks its vendor-specific configuration over a CDC one */
 int  usb_probing(void);                       /* 1 while the controllers are still doing their first port scans */

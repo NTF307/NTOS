@@ -25,6 +25,7 @@ void usb_core_init(void)
     usb_audio_register();
     usb_ecm_register();
     usb_ure_register();
+    usb_axen_register();
 }
 
 /* ---- device list for SYS_DEV_LIST (Settings > Devices): every device the controllers handed to usb_bind ---------- */
