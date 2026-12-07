@@ -85,6 +85,7 @@ enum {
     P_CUSTOM,                                                            /* --name: value (v.str is a struct b_cust) */
     P_RADIUS_TL, P_RADIUS_TR, P_RADIUS_BR, P_RADIUS_BL, P_BORDER_RADIUS,   /* border-radius is split into the four corners */
     P_BOX_SHADOW,                                                        /* v.str is a struct b_shadow list (NULL: none) */
+    P_CONTENT, P_COUNTER_RESET, P_COUNTER_INC,                           /* content: v.str is the encoded value (NULL: none); the counters are "name n ..." text */
     P_COUNT
 };
 
@@ -114,6 +115,7 @@ struct b_cmp {                                          /* one compound selector
     uint16_t pseudo;                                    /* PS_* */
     int8_t nth_a, nth_b; uint8_t has_nth;               /* :nth-child(an+b) */
     struct b_cmp *not_;                                 /* :not(compound) */
+    uint8_t pel;                                        /* 1 = ::before, 2 = ::after (on the subject only): the rule styles a generated box, not the element */
     uint8_t comb;                                       /* how this compound relates to the one on its left: ' ' > + ~ ; 0 for the first */
 };
 
@@ -136,6 +138,7 @@ struct b_sheet {
     const char *base;                                   /* what relative url()s in the text being parsed resolve against (NULL = leave them as written) */
     int bp[16], nbp;                                    /* widths where some @media result flips: it depends on (viewport_w >= bp[i]) */
     int bph[16], nbph;                                  /* the same for heights */
+    struct b_rule *pseudo;                              /* the ::before / ::after rules, in source order (not in the buckets) */
     /* lookup buckets built by b_sheet_index() */
     struct b_rule **by_id, **by_class, **by_tag, *universal;
     int nbuckets;
@@ -153,6 +156,8 @@ struct b_decl *b_css_parse_decls_base(struct b_arena *a, const char *css, size_t
 
 struct b_hover { const struct b_node *node; };
 int b_sel_match(const struct b_sel *sel, const struct b_node *n, const struct b_node *hover);
+/* the same for a rule with ::before / ::after: does its subject part match the element the box belongs to */
+int b_sel_match_pseudo(const struct b_sel *sel, const struct b_node *n, const struct b_node *hover);
 
 /* ---- computed style ------------------------------------------------------------------------------------------ */
 struct b_len { int32_t v, add; uint8_t kind; };         /* kind: 0 = auto, 1 = px, 2 = percent, 3 = percent + add px (calc); v, add x64 */
@@ -191,6 +196,7 @@ struct b_style {
     uint8_t grid_flow;                                  /* grid-auto-flow: 1 = column, 2 = dense */
     const struct b_cust *cust;                          /* the custom properties in effect (inherited), nearest first */
     const struct b_shadow *shadow;                      /* box-shadow, first layer first */
+    const char *ctr_reset, *ctr_inc;                    /* counter-reset / counter-increment: "name n name n" */
     int16_t radius[4];                                  /* border-radius: top-left, top-right, bottom-right, bottom-left, in px or (radius_pct bit set) percent */
     uint8_t radius_pct;
 };
@@ -206,6 +212,8 @@ struct b_styles {                                       /* per-document style co
     struct b_snode **ibuck;                             /* interned computed styles (identical styles are stored once and shared; never modified) */
     int nintern;                                        /* distinct styles stored */
     struct b_style *tmp;                                /* the style being computed (one at a time: it is interned before the children are visited) */
+    int nsynth;                                         /* ::before / ::after boxes created (capped) */
+    struct { char name[24]; int v; } ctr[16]; int nctr; /* CSS counters, in document order (no nesting scopes) */
 };
 
 /* Build the UA sheet, collect <style> elements (and the caller-supplied external sheets) and compute every element's style.

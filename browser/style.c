@@ -221,7 +221,12 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     int p = d->prop;
     const struct b_val *v = &d->v;
     if (v->kind == V_VAR) { var_apply(s, par, d, c, def); return; }
-    if (p == P_CUSTOM) return;
+    if (p == P_CUSTOM || p == P_CONTENT) return;                        /* custom properties and content are read by compute() */
+    if (p == P_COUNTER_RESET || p == P_COUNTER_INC) {
+        const char *t = v->kind == V_STR && v->str && v->str[0] ? v->str : 0;
+        if (p == P_COUNTER_RESET) s->ctr_reset = t; else s->ctr_inc = t;
+        return;
+    }
     if (v->kind == V_INHERIT || v->kind == V_INITIAL) {
         const struct b_style *src = v->kind == V_INHERIT ? (par ? par : def) : def;
         struct b_len *l = len_field(s, p);
@@ -519,6 +524,152 @@ static const struct b_style *intern_style(struct b_styles *st, const struct b_st
     return &q->s;
 }
 
+/* ---- generated content: ::before / ::after and counters --------------------------------------------------------------------------------------------- */
+static void ctr_apply(struct b_styles *st, const char *spec, int reset)         /* "name [n] name [n]": reset sets, increment adds (a missing counter starts at 0) */
+{
+    const char *p = spec;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        const char *w = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        size_t l = (size_t)(p - w);
+        if (!l) break;
+        while (*p == ' ' || *p == '\t') p++;
+        int neg = 0, got = 0, v = 0;
+        const char *q = p;
+        if (*q == '-' || *q == '+') { neg = *q == '-'; q++; }
+        while (*q >= '0' && *q <= '9') { if (v < 100000) v = v * 10 + (*q - '0'); q++; got = 1; }
+        if (got && (*q == 0 || *q == ' ' || *q == '\t')) { p = q; if (neg) v = -v; } else v = reset ? 0 : 1;
+        if (l >= sizeof st->ctr[0].name) continue;
+        int i = 0;
+        while (i < st->nctr && (strlen(st->ctr[i].name) != l || memcmp(st->ctr[i].name, w, l))) i++;
+        if (i == st->nctr) {
+            if (st->nctr >= 16) continue;
+            memcpy(st->ctr[i].name, w, l); st->ctr[i].name[l] = 0; st->ctr[i].v = 0; st->nctr++;
+        }
+        if (reset) st->ctr[i].v = v; else st->ctr[i].v += v;
+    }
+}
+
+static size_t ctr_text(int v, const char *style, char *o)                       /* a counter value as text: decimal, decimal-leading-zero, lower/upper-alpha/latin */
+{
+    char t[16];
+    size_t n = 0;
+    if (!strcmp(style, "lower-alpha") || !strcmp(style, "lower-latin") || !strcmp(style, "upper-alpha") || !strcmp(style, "upper-latin")) {
+        if (v >= 1) {
+            char u[8];
+            size_t k = 0;
+            for (int x = v; x > 0 && k < sizeof u; x = (x - 1) / 26) u[k++] = (char)((x - 1) % 26);
+            while (k) o[n++] = (char)((style[0] == 'u' ? 'A' : 'a') + u[--k]);
+            return n;
+        }
+    }
+    int neg = v < 0;
+    unsigned u = neg ? (unsigned)-(long long)v : (unsigned)v;
+    size_t k = 0;
+    do { t[k++] = (char)('0' + u % 10); u /= 10; } while (u && k < sizeof t);
+    if (neg) o[n++] = '-';
+    if (!strcmp(style, "decimal-leading-zero") && k < 2 && !neg) o[n++] = '0';
+    while (k) o[n++] = t[--k];
+    return n;
+}
+
+static size_t content_resolve(const struct b_styles *st, const struct b_node *el, const char *enc, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (const char *p = enc; *p && n + 24 < cap; ) {
+        if (*p == 1 || *p == 3) {
+            int isctr = *p == 3;
+            const char *nm = ++p;
+            while (*p && *p != 2) p++;
+            size_t nl = (size_t)(p - nm);
+            if (*p) p++;
+            const char *sty = p;
+            if (isctr) { while (*p && *p != 4) p++; }
+            size_t sl = (size_t)(p - sty);
+            if (isctr && *p) p++;
+            if (!isctr) {
+                char nb[64];
+                if (nl >= sizeof nb) continue;
+                memcpy(nb, nm, nl); nb[nl] = 0;
+                const char *av = b_attr(el, nb);
+                if (av) { size_t l = strlen(av); if (l > cap - n - 1) l = cap - n - 1; memcpy(out + n, av, l); n += l; }
+            } else {
+                char sb[32];
+                int v = 0;
+                for (int i = 0; i < st->nctr; i++) if (strlen(st->ctr[i].name) == nl && !memcmp(st->ctr[i].name, nm, nl)) v = st->ctr[i].v;
+                if (sl >= sizeof sb) sl = 0;
+                memcpy(sb, sty, sl); sb[sl] = 0;
+                n += ctr_text(v, sb, out + n);
+            }
+            continue;
+        }
+        out[n++] = *p++;
+    }
+    out[n] = 0;
+    return n;
+}
+
+static void synth_unlink(struct b_node *par, struct b_node *c)
+{
+    if (c->prev) c->prev->next = c->next; else par->first = c->next;
+    if (c->next) c->next->prev = c->prev; else par->last = c->prev;
+    c->prev = c->next = 0; c->parent = 0; c->style = 0; c->box = 0;
+}
+
+/* make sure `el` has a ::before / ::after child exactly when some rule for it matches (computing it decides whether it has content) */
+__attribute__((noinline)) static void pseudo_update(struct b_styles *st, struct b_node *el)
+{
+    struct b_sheet *sh = &st->sheet;
+    for (int which = 1; which <= 2; which++) {
+        struct b_node *sn = 0;
+        for (struct b_node *k = el->first; k && !sn; k = k->next) if (k->synth == which) sn = k;
+        int any = 0;
+        for (struct b_rule *r = sh->pseudo; r && !any; r = r->bucket_next)
+            if (r->sel.c[r->sel.n - 1].pel == which && b_sel_match_pseudo(&r->sel, el, st->hover)) any = 1;
+        if (!any) { if (sn) synth_unlink(el, sn); continue; }
+        if (!sn) {
+            if (st->nsynth >= 30000) continue;
+            sn = b_alloc(&st->doc->arena, sizeof *sn);
+            if (!sn) continue;
+            sn->type = B_NODE_ELEMENT; sn->name = which == 1 ? "::before" : "::after"; sn->synth = (uint8_t)which; sn->id = 0xFFFFFFFFu;
+            st->nsynth++;
+        } else if (which == 1 ? el->first == sn : el->last == sn) continue;
+        else synth_unlink(el, sn);
+        sn->parent = el;
+        if (which == 1) { sn->next = el->first; sn->prev = 0; if (el->first) el->first->prev = sn; else el->last = sn; el->first = sn; }
+        else { sn->prev = el->last; sn->next = 0; if (el->last) el->last->next = sn; else el->first = sn; el->last = sn; }
+    }
+}
+
+/* the box's text: replace its only child */
+static void synth_text(struct b_styles *st, struct b_node *sn, const char *text, size_t len)
+{
+    struct b_node *t = sn->first;
+    if (!len) { if (t) { sn->first = sn->last = 0; } return; }
+    if (!t) {
+        t = b_alloc(&st->doc->arena, sizeof *t);
+        if (!t) return;
+        t->type = B_NODE_TEXT; t->name = "#text"; t->id = 0xFFFFFFFFu; t->synth = sn->synth; t->parent = sn;
+        sn->first = sn->last = t;
+    }
+    t->text = b_strndup(&st->doc->arena, text, len);
+    t->len = t->text ? (uint32_t)len : 0;
+}
+
+/* the text of a generated box: the last content declaration among the cascade's pairs; 0 when it has none (normal / none) */
+__attribute__((noinline)) static int synth_content(struct b_styles *st, struct b_node *n)       /* out of compute(): its frame must stay small, the walk recurses */
+{
+    const char *enc = 0;
+    int have = 0;
+    for (int i = npairs - 1; i >= 0 && !have; i--) if (pairs[i].d->prop == P_CONTENT && pairs[i].d->v.kind == V_STR) { have = 1; enc = pairs[i].d->v.str; }
+    if (!have || !enc) return 0;
+    char txt[600];
+    size_t tl = content_resolve(st, n->parent, enc, txt, sizeof txt);
+    synth_text(st, n, txt, tl);
+    return 1;
+}
+
 static void compute(struct b_styles *st, struct b_node *n, const struct b_style *par, struct b_style *defaults)
 {
     struct b_sheet *sh = &st->sheet;
@@ -526,10 +677,15 @@ static void compute(struct b_styles *st, struct b_node *n, const struct b_style 
     style_defaults(s);
     if (par) inherit_from(s, par);
     npairs = 0;
+    n->style = 0;
+    if (n->synth) {                                             /* a generated box: only the ::before / ::after rules of its element apply */
+        for (struct b_rule *r = sh->pseudo; r; r = r->bucket_next)
+            if (r->sel.c[r->sel.n - 1].pel == n->synth && b_sel_match_pseudo(&r->sel, n->parent, st->hover)) add_pairs(r->decls, KEY(r->origin ? 2 : 0, r->sel.spec, r->order));
+    }
     /* candidate rules */
-    const char *id = b_attr(n, "id");
+    const char *id = n->synth ? 0 : b_attr(n, "id");
     if (id && sh->by_id) rules_of(st, n, sh->by_id[hash_ci(id) % sh->nbuckets]);
-    const char *cl = b_attr(n, "class");
+    const char *cl = n->synth ? 0 : b_attr(n, "class");
     if (cl && sh->by_class) {
         const char *p = cl;
         while (*p) {
@@ -543,13 +699,13 @@ static void compute(struct b_styles *st, struct b_node *n, const struct b_style 
             }
         }
     }
-    if (sh->by_tag) rules_of(st, n, sh->by_tag[hash_ci(n->name) % sh->nbuckets]);
-    rules_of(st, n, sh->universal);
+    if (!n->synth && sh->by_tag) rules_of(st, n, sh->by_tag[hash_ci(n->name) % sh->nbuckets]);
+    if (!n->synth) rules_of(st, n, sh->universal);
     /* presentational hints sit between UA and author rules */
-    struct b_decl *hints = presentational(&st->doc->arena, n);
+    struct b_decl *hints = n->synth ? 0 : presentational(&st->doc->arena, n);
     if (n->tag == B_T_td || n->tag == B_T_th) table_cell_hints(&st->doc->arena, n, &hints);
     add_pairs(hints, KEY(1, 0, 0));
-    const char *sa = b_attr(n, "style");
+    const char *sa = n->synth ? 0 : b_attr(n, "style");
     if (sa) add_pairs(b_css_parse_decls_base(&st->doc->arena, sa, strlen(sa), st->doc_base), KEY(3, 0, 0));
     sort_pairs();
     s->cust = par ? par->cust : 0;                                      /* custom properties inherit; this element's own come first */
@@ -583,11 +739,19 @@ static void compute(struct b_styles *st, struct b_node *n, const struct b_style 
     if (s->display == K_inline && (s->float_ == K_left || s->float_ == K_right)) s->display = K_block;
     if (s->float_ != K_none && (s->display == K_inline_block || s->display == K_inline)) s->display = K_block;
     if (s->position == K_absolute || s->position == K_fixed) { if (s->display == K_inline) s->display = K_block; }
+    if (s->ctr_reset) ctr_apply(st, s->ctr_reset, 1);
+    if (s->ctr_inc) ctr_apply(st, s->ctr_inc, 0);
+    if (n->synth && !synth_content(st, n)) return;              /* none / normal: style stays NULL and the caller removes the box */
     const struct b_style *shared = intern_style(st, s);          /* s is the scratch copy: the children get the shared one */
     if (!shared) return;
     n->style = (void *)shared;                                 /* shared styles are read-only after this */
-    for (struct b_node *ch = n->first; ch; ch = ch->next)
-        if (ch->type == B_NODE_ELEMENT) compute(st, ch, shared, defaults);
+    if (!n->synth && sh->pseudo) pseudo_update(st, n);
+    for (struct b_node *ch = n->first, *nx; ch; ch = nx) {
+        nx = ch->next;
+        if (ch->type != B_NODE_ELEMENT) continue;
+        compute(st, ch, shared, defaults);
+        if (ch->synth && !ch->style) synth_unlink(n, ch);
+    }
 }
 
 /* ---- document ---------------------------------------------------------------------------------------------- */
@@ -677,5 +841,6 @@ int b_style_needs_restyle(const struct b_styles *st, int new_w, int new_h)
 
 void b_style_recompute(struct b_styles *st)
 {
+    st->nctr = 0;
     if (st->doc->html) compute(st, st->doc->html, 0, &defaults_style);
 }

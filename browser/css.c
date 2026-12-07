@@ -190,7 +190,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "flex-direction", P_FLEX_DIRECTION }, { "flex-wrap", P_FLEX_WRAP }, { "justify-content", P_JUSTIFY_CONTENT }, { "align-items", P_ALIGN_ITEMS },
     { "align-self", P_ALIGN_SELF }, { "flex-grow", P_FLEX_GROW }, { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
     { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN }, { "grid-row", P_GRID_ROW },
-    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-auto-columns", P_GRID_AUTO_COLS }, { "border-radius", P_BORDER_RADIUS }, { "box-shadow", P_BOX_SHADOW }, { "border-top-left-radius", P_RADIUS_TL }, { "border-top-right-radius", P_RADIUS_TR }, { "border-bottom-right-radius", P_RADIUS_BR }, { "border-bottom-left-radius", P_RADIUS_BL }, { "grid-auto-flow", P_GRID_FLOW }, { "grid-template", P_GRID_TEMPLATE }, { "grid", P_GRID }, { "grid-area", P_GRID_AREA },
+    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-auto-columns", P_GRID_AUTO_COLS }, { "border-radius", P_BORDER_RADIUS }, { "box-shadow", P_BOX_SHADOW }, { "content", P_CONTENT }, { "counter-reset", P_COUNTER_RESET }, { "counter-increment", P_COUNTER_INC }, { "border-top-left-radius", P_RADIUS_TL }, { "border-top-right-radius", P_RADIUS_TR }, { "border-bottom-right-radius", P_RADIUS_BR }, { "border-bottom-left-radius", P_RADIUS_BL }, { "grid-auto-flow", P_GRID_FLOW }, { "grid-template", P_GRID_TEMPLATE }, { "grid", P_GRID }, { "grid-area", P_GRID_AREA },
     { "grid-column-start", P_GRID_COL_START }, { "grid-column-end", P_GRID_COL_END }, { "grid-row-start", P_GRID_ROW_START }, { "grid-row-end", P_GRID_ROW_END },
     { "justify-items", P_JUSTIFY_ITEMS }, { "justify-self", P_JUSTIFY_SELF },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
@@ -755,6 +755,100 @@ static void box_shadow(struct dctx *c, const char *p, const char *ve)
     emit(c, P_BOX_SHADOW, v);
 }
 
+static int b_isxdigit(int c) { return b_isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+/* content: "none" / "normal" (no box) or a sequence of strings, attr(x), counter(x[, style]), counters(x, "sep"), open-quote, close-quote. Kept as one text:
+ * literal bytes, attr as 1 name 2, counter as 3 name 2 style 4. */
+static size_t content_str(char *o, size_t n, size_t cap, const char *s, size_t l)
+{
+    for (size_t i = 0; i < l && n + 5 < cap; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (ch == '\\') {
+            if (++i >= l) break;
+            if (b_isxdigit((unsigned char)s[i])) {
+                unsigned long cp = 0;
+                int k = 0;
+                while (i < l && k < 6 && b_isxdigit((unsigned char)s[i])) { cp = cp * 16 + (unsigned long)(b_isdigit((unsigned char)s[i]) ? s[i] - '0' : (b_lower((unsigned char)s[i]) - 'a' + 10)); i++; k++; }
+                if (i < l && b_isspace((unsigned char)s[i])) i++;
+                i--;
+                if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp < 0xE000)) cp = 0xFFFD;
+                if (cp < 0x80) o[n++] = (char)cp;
+                else if (cp < 0x800) { o[n++] = (char)(0xC0 | cp >> 6); o[n++] = (char)(0x80 | (cp & 63)); }
+                else if (cp < 0x10000) { o[n++] = (char)(0xE0 | cp >> 12); o[n++] = (char)(0x80 | (cp >> 6 & 63)); o[n++] = (char)(0x80 | (cp & 63)); }
+                else { o[n++] = (char)(0xF0 | cp >> 18); o[n++] = (char)(0x80 | (cp >> 12 & 63)); o[n++] = (char)(0x80 | (cp >> 6 & 63)); o[n++] = (char)(0x80 | (cp & 63)); }
+                continue;
+            }
+            if (s[i] == '\n') continue;                       /* an escaped newline continues the string */
+            ch = (unsigned char)s[i];
+        }
+        if (ch < 0x20 && ch != '\n') continue;                   /* the markers must not come from the page */
+        if (ch == 0x7F) continue;
+        o[n++] = (char)ch;
+    }
+    return n;
+}
+
+static void content_value(struct dctx *c, const char *p, const char *ve)
+{
+    char buf[512];
+    size_t n = 0;
+    int bad = 0, any = 0;
+    struct tok t;
+    struct b_val v;
+    memset(&v, 0, sizeof v);
+    v.kind = V_STR;
+    for (;;) {
+        tok_next(&p, ve, &t);
+        if (t.kind == T_END || t.kind == T_SLASH) break;                  /* "/ alt text" is dropped */
+        any = 1;
+        if (n + 80 >= sizeof buf) break;
+        if (t.kind == T_STR) n = content_str(buf, n, sizeof buf, t.s, t.n);
+        else if (t.kind == T_IDENT) {
+            if ((t.n == 4 && b_strneq_ci(t.s, "none", 4)) || (t.n == 6 && b_strneq_ci(t.s, "normal", 6))) { emit(c, P_CONTENT, v); return; }
+            if (t.n == 10 && b_strneq_ci(t.s, "open-quote", 10)) { memcpy(buf + n, "\xE2\x80\x9C", 3); n += 3; }
+            else if (t.n == 11 && b_strneq_ci(t.s, "close-quote", 11)) { memcpy(buf + n, "\xE2\x80\x9D", 3); n += 3; }
+            else if (t.n == 13 && b_strneq_ci(t.s, "no-open-quote", 13)) { }
+            else if (t.n == 14 && b_strneq_ci(t.s, "no-close-quote", 14)) { }
+            else bad = 1;
+        } else if (t.kind == T_FUNC) {
+            const char *a = t.arg, *e = t.arg + t.argn;
+            while (a < e && b_isspace((unsigned char)*a)) a++;
+            const char *ne = a;
+            while (ne < e && *ne != ',' && !b_isspace((unsigned char)*ne)) ne++;
+            size_t nl = (size_t)(ne - a);
+            if (nl == 0 || nl > 60) { bad = 1; break; }
+            if (t.n == 4 && b_strneq_ci(t.s, "attr", 4)) { buf[n++] = 1; memcpy(buf + n, a, nl); n += nl; buf[n++] = 2; }
+            else if ((t.n == 7 && b_strneq_ci(t.s, "counter", 7)) || (t.n == 8 && b_strneq_ci(t.s, "counters", 8))) {
+                buf[n++] = 3; memcpy(buf + n, a, nl); n += nl; buf[n++] = 2;
+                const char *cm = memchr(a, ',', (size_t)(e - a));
+                if (cm && t.n == 7) {                                                  /* counter(x, style) */
+                    cm++;
+                    while (cm < e && b_isspace((unsigned char)*cm)) cm++;
+                    const char *se = cm;
+                    while (se < e && (b_isalnum((unsigned char)*se) || *se == '-')) se++;
+                    if (se - cm > 0 && se - cm < 30) { memcpy(buf + n, cm, (size_t)(se - cm)); n += (size_t)(se - cm); }
+                }
+                buf[n++] = 4;
+            } else bad = 1;
+        } else bad = 1;
+        if (bad) break;
+    }
+    if (bad || !any) return;
+    v.str = sdup(c->a, buf, n);
+    emit(c, P_CONTENT, v);
+}
+
+static void counter_value(struct dctx *c, int prop, const char *p, const char *ve)
+{
+    struct b_val v;
+    while (p < ve && b_isspace((unsigned char)*p)) p++;
+    while (ve > p && b_isspace((unsigned char)ve[-1])) ve--;
+    if (ve - p == 4 && b_strneq_ci(p, "none", 4)) ve = p;
+    memset(&v, 0, sizeof v);
+    v.kind = V_STR; v.str = sdup(c->a, p, (size_t)(ve - p));
+    emit(c, prop, v);
+}
+
 static void parse_declaration(struct dctx *c, int prop, const char *vs, const char *ve)
 {
     struct b_val v;
@@ -881,6 +975,8 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         return;
     case P_GRID_TEMPLATE: case P_GRID: grid_shorthand(c, prop == P_GRID, vs, ve); return;
     case P_BOX_SHADOW: box_shadow(c, p, ve); return;
+    case P_CONTENT: content_value(c, p, ve); return;
+    case P_COUNTER_RESET: case P_COUNTER_INC: counter_value(c, prop, p, ve); return;
     case P_RADIUS_TL: case P_RADIUS_TR: case P_RADIUS_BR: case P_RADIUS_BL:         /* "a b" (elliptical): the horizontal radius is used for both */
         if (parse_length_value(&p, ve, &v, 1, 1)) emit(c, prop, v);
         return;
@@ -1366,8 +1462,15 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
             const char *id;
             size_t l = sp_ident(p, &id);
             if (!l) { p->bad = 1; return 0; }
-            if (dbl) { c->pseudo |= PS_NEVER; any = 1; continue; }
+            if (dbl) {
+                if (l == 6 && b_strneq_ci(id, "before", 6)) c->pel = 1;
+                else if (l == 5 && b_strneq_ci(id, "after", 5)) c->pel = 2;
+                else c->pseudo |= PS_NEVER;
+                any = 1; continue;
+            }
             #define IS(nm) (l == sizeof nm - 1 && b_strneq_ci(id, nm, l))
+            if (IS("before")) { c->pel = 1; any = 1; continue; }                 /* the one-colon spellings */
+            if (IS("after")) { c->pel = 2; any = 1; continue; }
             p->spec += 0x100;
             if (IS("first-child")) c->pseudo |= PS_FIRST_CHILD;
             else if (IS("last-child")) c->pseudo |= PS_LAST_CHILD;
@@ -1471,14 +1574,17 @@ static int parse_complex(struct sp *p, struct b_sel *out)
     out->c = b_alloc(p->a, sizeof(struct b_cmp) * (size_t)n);
     if (!out->c) return 0;
     memcpy(out->c, tmp, sizeof(struct b_cmp) * (size_t)n);
+    for (int i = 0; i < n - 1; i++) if (out->c[i].pel) out->c[i].pseudo |= PS_NEVER;      /* a pseudo-element can only end a selector */
     out->n = n;
     out->spec = p->spec;
     return 1;
 }
 
 /* ---- matching ---------------------------------------------------------------------------------------------- */
-static const struct b_node *prev_el(const struct b_node *n) { do n = n->prev; while (n && n->type != B_NODE_ELEMENT); return n; }
-static const struct b_node *next_el(const struct b_node *n) { do n = n->next; while (n && n->type != B_NODE_ELEMENT); return n; }
+static const struct b_node *prev_el(const struct b_node *n) { do n = n->prev; while (n && (n->type != B_NODE_ELEMENT || n->synth)); return n; }       /* generated boxes are not siblings */
+static const struct b_node *next_el(const struct b_node *n) { do n = n->next; while (n && (n->type != B_NODE_ELEMENT || n->synth)); return n; }
+static int has_kids(const struct b_node *n) { for (const struct b_node *k = n->first; k; k = k->next) if (!k->synth) return 1; return 0; }
+static const struct b_cmp *pel_ok;                         /* the subject compound that may carry a ::before / ::after in the match in progress */
 
 static int has_class(const char *attr, const char *cls)
 {
@@ -1524,6 +1630,7 @@ static int cmp_match(const struct b_cmp *c, const struct b_node *n, const struct
 {
     if (n->type != B_NODE_ELEMENT) return 0;
     if (c->pseudo & PS_NEVER) return 0;
+    if (c->pel && c != pel_ok) return 0;
     if (c->tag && strcmp(c->tag, n->name)) return 0;
     if (c->id) { const char *i = b_attr(n, "id"); if (!i || strcmp(i, c->id)) return 0; }
     if (c->nclasses) {
@@ -1541,7 +1648,7 @@ static int cmp_match(const struct b_cmp *c, const struct b_node *n, const struct
     if (ps & PS_HOVER) { int ok = 0; for (const struct b_node *h = hover; h; h = h->parent) if (h == n) { ok = 1; break; } if (!ok) return 0; }
     if (ps & PS_LINK) { if (!(n->tag == B_T_a || n->tag == B_T_area) || !b_attr(n, "href")) return 0; }
     if (ps & PS_ROOT) { if (!n->parent || n->parent->type != B_NODE_DOC) return 0; }
-    if (ps & PS_EMPTY) { if (n->first) return 0; }
+    if (ps & PS_EMPTY) { if (has_kids(n)) return 0; }
     if (ps & PS_CHECKED) { if (!b_attr(n, "checked")) return 0; }
     if (c->has_nth && !nth_match(c, n)) return 0;
     if (c->not_ && cmp_match(c->not_, n, hover)) return 0;
@@ -1563,6 +1670,14 @@ static int match_from(const struct b_sel *s, int idx, const struct b_node *n, co
 int b_sel_match(const struct b_sel *sel, const struct b_node *n, const struct b_node *hover)
 {
     return match_from(sel, sel->n - 1, n, hover);
+}
+
+int b_sel_match_pseudo(const struct b_sel *sel, const struct b_node *n, const struct b_node *hover)
+{
+    pel_ok = &sel->c[sel->n - 1];
+    int r = match_from(sel, sel->n - 1, n, hover);
+    pel_ok = 0;
+    return r;
 }
 
 /* ---- rules and at-rules ------------------------------------------------------------------------------------ */
@@ -1832,12 +1947,14 @@ void b_sheet_index(struct b_sheet *s)
         memset(s->by_tag, 0, sizeof(struct b_rule *) * NB);
     }
     s->universal = 0;
+    s->pseudo = 0;
     if (!s->by_id || !s->by_class || !s->by_tag) return;
     for (int i = s->nrules - 1; i >= 0; i--) {                                 /* iterate backwards so buckets keep source order */
         struct b_rule *r = s->rules[i];
         const struct b_cmp *subj = &r->sel.c[r->sel.n - 1];
         struct b_rule **head;
-        if (subj->id) head = &s->by_id[hash_str(subj->id) % NB];
+        if (subj->pel) head = &s->pseudo;
+        else if (subj->id) head = &s->by_id[hash_str(subj->id) % NB];
         else if (subj->nclasses) head = &s->by_class[hash_str(subj->classes[0]) % NB];
         else if (subj->tag) head = &s->by_tag[hash_str(subj->tag) % NB];
         else head = &s->universal;

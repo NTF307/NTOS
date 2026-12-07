@@ -25,7 +25,7 @@ typedef int (*text_cb)(const struct b_box *t, int ax, int ay, void *ud);
 static int visit_text(const struct b_box *b, int ox, int oy, int depth, text_cb cb, void *ud)
 {
     int ax = ox + b->x, ay = oy + b->y;
-    if (b->kind == BK_TEXT) return cb(b, ax, ay, ud);
+    if (b->kind == BK_TEXT) return b->node && b->node->synth ? 0 : cb(b, ax, ay, ud);          /* generated text is neither found, selected nor copied */
     if (depth > PDEPTH) return 0;
     int cx = ax + b->bor[3] + b->pad[3], cy = ay + b->bor[0] + b->pad[0];
     if (b->kind == BK_LINE) { cx = ax; cy = ay; }
