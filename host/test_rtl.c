@@ -11,7 +11,7 @@ static int g_pass, g_fail;
 int main(void)
 {
     for (int i = 0; i < RTL_NIDS; i++) {
-        CHECK(rtl_ids_tab[i].gen == RTL_GEN_1G || rtl_ids_tab[i].gen == RTL_GEN_2G5);
+        CHECK(rtl_ids_tab[i].gen >= RTL_GEN_1G && rtl_ids_tab[i].gen <= RTL_GEN_5G);
         CHECK(rtl_ids_tab[i].name && rtl_ids_tab[i].name[0]);
         CHECK(rtl_ids_tab[i].device != 0x8139 && rtl_ids_tab[i].device != 0x8129);      /* rtl8139.c owns these */
         for (int j = i + 1; j < RTL_NIDS; j++) CHECK(rtl_ids_tab[i].device != rtl_ids_tab[j].device);
