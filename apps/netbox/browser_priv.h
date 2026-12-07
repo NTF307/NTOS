@@ -43,7 +43,7 @@ struct br {
     uint32_t gen;
     int loading, have_err, got_first;
     int scroll, content_h, view_w, view_h, restore, restore_on, anchor_on;
-    int w_seen, req_w;                      /* window width last seen / last width a relayout was asked for */
+    int w_seen, req_w, was_hidden;                    /* window width last seen / last width a relayout was asked for */
     uint64_t w_seen_at;                     /* when the width last changed (relayout waits until it settles) */
     struct b_pos sel_a, sel_b, find_cur;
     int selecting, moved, down_x, down_y;

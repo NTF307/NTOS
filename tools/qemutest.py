@@ -765,7 +765,7 @@ class MockWeb:
                     return
                 if h.path == "/upload.html":                    # a multipart form with one file input
                     h.reply(b"<html><head><title>Upload</title></head><body><form method=post action=/upload enctype=multipart/form-data>"
-                            b"<input type=file name=doc id=f><input type=submit value=Send></form></body></html>")
+                            b"<input type=file name=doc id=f accept=\".dat,text/plain\"><input type=submit value=Send></form></body></html>")
                     return
                 if h.path == "/scrollbox.html":                 # an overflow:auto box (red band, then a tall blue one) on a long page
                     h.reply(b"<html><head><title>Scroll box</title></head><body style=\"margin:0\"><div style=\"width:300px;height:160px;overflow:auto\">"
@@ -1452,9 +1452,9 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,failwrite,fsck,usbfail,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserupload,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browseranim,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
-    ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,failwrite,fsck,usbfail,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserupload,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browseranim,browseranimhide,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--no-panic", action="store_true")
     a = ap.parse_args()
     if not IMG.exists():
@@ -4211,6 +4211,55 @@ def main():
                     else: ok, info = True, "the animated GIF alternates its frames on screen (red in %d, green in %d of 8 shots)" % (seen_r, seen_g)
                 if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
                 report(f"browser animated gif {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browseranimhide"):                    # minimise stops the GIF ticks (log line from the browser), restoring from the taskbar resumes them
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browseranimhide.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/anim.html", bimg)
+                kind = "bios-floppy"
+                shots = [ROOT / "build" / "qemu" / f"browseranimhide-{i}.ppm" for i in range(6)]
+                state = {"done": False}
+                logp = Path(tmp) / f"browseranimhide-{kind}.log"
+
+                def drive(m, state=state):
+                    def logtext(): return logp.read_text(errors="replace")
+                    def wait(pat, secs=30):
+                        end = time.time() + secs
+                        while time.time() < end and pat not in logtext(): time.sleep(0.25)
+                    wait("NTOS: browser page ready", 45)
+                    time.sleep(1.0)
+                    m.screendump(ROOT / "build" / "qemu" / "browseranimhide-before.ppm")
+                    m.move_abs(863, 49)                      # the window's minimise button
+                    time.sleep(0.4)
+                    m.click()
+                    wait("NTOS: browser animations paused")
+                    time.sleep(1.0)
+                    m.screendump(ROOT / "build" / "qemu" / "browseranimhide-hidden.ppm")
+                    m.move_abs(160, 742)                      # its taskbar button
+                    time.sleep(0.4)
+                    m.click()
+                    wait("NTOS: browser animations resumed")
+                    time.sleep(1.0)
+                    for p in shots:
+                        m.screendump(p)
+                        time.sleep(0.12)
+                    state["done"] = True
+                text, err = boot(kind, bimg, 2, a.timeout or 150, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                 a.verbose, f"browseranimhide-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                ok, info = False, "the test script did not finish"
+                if state["done"]:
+                    seen_r = sum(1 for p in shots if find_color(read_ppm(p), (255, 0, 0), min_run=100) is not None)
+                    seen_g = sum(1 for p in shots if find_color(read_ppm(p), (0, 255, 0), min_run=100) is not None)
+                    if "NTOS: browser animations paused" not in text: ok, info = False, "minimising did not pause the animations"
+                    elif "NTOS: browser animations resumed" not in text: ok, info = False, "restoring did not resume them"
+                    elif not seen_r or not seen_g: ok, info = False, "after restoring the GIF shows one frame only: red in %d of 6, green in %d" % (seen_r, seen_g)
+                    else: ok, info = True, "minimise paused the GIF ticks, restore resumed them (red in %d, green in %d of 6 shots)" % (seen_r, seen_g)
+                if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                report(f"browser animations hidden {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

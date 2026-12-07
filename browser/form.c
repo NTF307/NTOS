@@ -298,6 +298,70 @@ static void upload_walk(const struct b_node *form, const struct b_node *n, const
     }
 }
 
+/* ---- accept= -> file dialog filter ---- */
+static const struct { const char *mime, *exts; } accept_map[] = {
+    { "image/*", "png,jpg,jpeg,gif,bmp,webp,svg,ico" }, { "audio/*", "mp3,wav,ogg,flac,m4a,aac,opus" }, { "video/*", "mp4,webm,mkv,avi,mov" },
+    { "image/png", "png" }, { "image/jpeg", "jpg,jpeg" }, { "image/gif", "gif" }, { "image/webp", "webp" }, { "image/bmp", "bmp" }, { "image/svg+xml", "svg" },
+    { "application/pdf", "pdf" }, { "text/plain", "txt" }, { "text/html", "htm,html" }, { "text/csv", "csv" }, { "application/json", "json" },
+    { "application/zip", "zip" }, { "audio/mpeg", "mp3" }, { "audio/wav", "wav" }, { "audio/ogg", "ogg" }, { "video/mp4", "mp4" }, { "video/webm", "webm" },
+};
+
+static int accept_add(char *out, size_t cap, size_t *n, const char *e, size_t el)         /* one extension, once; 0 when it does not fit */
+{
+    for (size_t i = 0; i < *n; ) {                                                         /* already there? */
+        size_t j = i;
+        while (j < *n && out[j] != ',') j++;
+        if (j - i == el && !memcmp(out + i, e, el)) return 1;
+        i = j + 1;
+    }
+    if (*n + (*n ? 1 : 0) + el + 1 > cap) return 0;
+    if (*n) out[(*n)++] = ',';
+    memcpy(out + *n, e, el); *n += el; out[*n] = 0;
+    return 1;
+}
+
+size_t b_accept_filter(const char *accept, char *out, size_t cap)
+{
+    size_t n = 0;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!accept) return 0;
+    const char *p = accept;
+    while (*p) {
+        while (*p == ' ' || *p == ',' || *p == '\t') p++;
+        const char *q = p;
+        while (*q && *q != ',') q++;
+        const char *e = q;
+        while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        size_t l = (size_t)(e - p);
+        if (l) {
+            char t[40];
+            if (l >= sizeof t) { out[0] = 0; return 0; }
+            for (size_t i = 0; i < l; i++) t[i] = (char)(p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i]);
+            t[l] = 0;
+            if (t[0] == '.') {                                                              /* ".png" */
+                if (l < 2 || !accept_add(out, cap, &n, t + 1, l - 1)) { out[0] = 0; return 0; }
+            } else {
+                int found = 0;
+                for (size_t i = 0; i < sizeof accept_map / sizeof *accept_map && !found; i++) {
+                    if (strcmp(t, accept_map[i].mime)) continue;
+                    found = 1;
+                    const char *x = accept_map[i].exts;
+                    while (*x) {
+                        const char *y = x;
+                        while (*y && *y != ',') y++;
+                        if (!accept_add(out, cap, &n, x, (size_t)(y - x))) { out[0] = 0; return 0; }
+                        x = *y ? y + 1 : y;
+                    }
+                }
+                if (!found) { out[0] = 0; return 0; }                                      /* unknown type: do not hide files */
+            }
+        }
+        p = *q ? q + 1 : q;
+    }
+    return n;
+}
+
 size_t b_form_upload_size(const struct b_node *form, const struct b_form_state *st)
 {
     size_t extra = 0, data = 0;
