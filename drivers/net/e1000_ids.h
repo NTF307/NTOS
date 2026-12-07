@@ -5,8 +5,9 @@
  * Pure C, no kernel includes.
  *
  * Generations: LPT = I217/I218 (Lynx Point / Wildcat Point), SPT = I219 on Sunrise Point / Kaby Lake,
- * CNP = I219 on Cannon Point and every later PCH (Comet Lake, Ice Lake, Tiger Lake, Alder/Raptor Lake).
- * Not covered: the newest Meteor/Lunar Lake ids (0x550x), I225/I226 (igc, a different driver). */
+ * CNP = I219 on Cannon Point and every later PCH (Comet Lake, Ice Lake, Tiger Lake, Alder/Raptor Lake, Meteor Lake 0x550A-0x550D,
+ * Lunar Lake 0x550E-0x5511, Arrow Lake 0x57A0/0x57A1, Panther Lake 0x57B3-0x57B8). These newer ids run the CNP bring-up.
+ * Not covered: I225/I226 (igc, a different driver). */
 #ifndef NTOS_E1000_IDS_H
 #define NTOS_E1000_IDS_H
 #include <stdint.h>
@@ -29,7 +30,12 @@ enum { E1K_GEN_LEGACY = 0, E1K_GEN_LPT = 1, E1K_GEN_SPT = 2, E1K_GEN_CNP = 3 };
     X(0x15F4, CNP, "I219-LM15") X(0x15F5, CNP, "I219-V15") X(0x1A1E, CNP, "I219-LM16") \
     X(0x1A1F, CNP, "I219-V16")  X(0x1A1C, CNP, "I219-LM17") X(0x1A1D, CNP, "I219-V17") \
     X(0x0DC5, CNP, "I219-LM23") X(0x0DC6, CNP, "I219-V23") X(0x0DC7, CNP, "I219-LM22") \
-    X(0x0DC8, CNP, "I219-V22")
+    X(0x0DC8, CNP, "I219-V22") X(0x550A, CNP, "I219-LM18") X(0x550B, CNP, "I219-V18") \
+    X(0x550C, CNP, "I219-LM19") X(0x550D, CNP, "I219-V19") X(0x550E, CNP, "I219-LM20") \
+    X(0x550F, CNP, "I219-V20") X(0x5510, CNP, "I219-LM21") X(0x5511, CNP, "I219-V21") \
+    X(0x57A0, CNP, "I219-LM24") X(0x57A1, CNP, "I219-V24") X(0x57B3, CNP, "I219-LM25") \
+    X(0x57B4, CNP, "I219-V25") X(0x57B5, CNP, "I219-LM26") X(0x57B6, CNP, "I219-V26") \
+    X(0x57B7, CNP, "I219-LM27") X(0x57B8, CNP, "I219-V27")
 
 struct e1k_pch_id { uint16_t device; uint8_t gen; const char *name; };
 
