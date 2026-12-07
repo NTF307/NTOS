@@ -296,6 +296,7 @@ static void set_minimized(struct wm *wm, struct wm_win *w, bool on)
     if (on == (w->minimized != 0)) return;
     dmg_win(wm, w);
     w->minimized = on;
+    if (!w->hidden) post_simple(wm, w, NTOS_EV_VISIBLE, 0, 0, on ? 0 : 1);
     if (on) {
         if (wm->g.w == w) wm->g.mode = G_NONE;
         if (wm->focus == w) {
@@ -521,8 +522,9 @@ void wm_input(struct wm *wm, const struct wm_raw *in)
             return;
         }
         struct wm_win *to = wm->focus;                         /* PrtSc (screenshot) and Win+L (lock) go to the desktop */
-        if (wm->lock) to = wm->lock;                           /* locked: every key goes to the lock screen */
-        else if (in->key == NTOS_KEY_PRINTSCREEN || (in->key == 0x0F && (in->mods & NTOS_MOD_SUPER)))   /* PrtSc and Win+L */
+        int power = in->key == NTOS_KEY_POWER || in->key == NTOS_KEY_SLEEP;   /* power / sleep buttons: the desktop, locked or not */
+        if (wm->lock && !power) to = wm->lock;                 /* locked: every other key goes to the lock screen */
+        else if (power || in->key == NTOS_KEY_PRINTSCREEN || (in->key == 0x0F && (in->mods & NTOS_MOD_SUPER)))   /* PrtSc and Win+L */
             for (int i = 0; i < wm->n; i++) if (wm->order[i]->flags & NTOS_WIN_DESKTOP) { to = wm->order[i]; break; }
         if (!to) return;
         struct ntos_event e;
@@ -929,10 +931,11 @@ int wm_set(struct wm *wm, int id, int prop, uint64_t v)
         return 0;
     }
     case NTOS_WINP_VISIBLE:
-        if (v && w->hidden) { w->hidden = 0; dmg_win(wm, w); }
+        if (v && w->hidden) { w->hidden = 0; dmg_win(wm, w); if (!w->minimized) post_simple(wm, w, NTOS_EV_VISIBLE, 0, 0, 1); }
         else if (!v && !w->hidden) {
             dmg_win(wm, w);
             w->hidden = 1;
+            if (!w->minimized) post_simple(wm, w, NTOS_EV_VISIBLE, 0, 0, 0);
             if (wm->focus == w) { wm->focus = NULL; w->focused = 0; struct wm_win *n = pick_focus(wm, w); if (n) focus_set(wm, n); }
         }
         return 0;
@@ -980,7 +983,7 @@ void wm_activate(struct wm *wm, int id)
 {
     struct wm_win *w = find(wm, id);
     if (!w || w->hidden) return;
-    if (w->minimized) { w->minimized = 0; dmg_win(wm, w); }
+    if (w->minimized) set_minimized(wm, w, false);
     if (focusable(w)) focus_set(wm, w);
 }
 

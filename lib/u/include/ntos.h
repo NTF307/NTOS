@@ -66,6 +66,7 @@ int  sys_socket(int type);                                           /* 1 = TCP,
 int  sys_connect(int fd, uint32_t ip_be, uint16_t port);
 int  sys_bind(int fd, uint32_t ip_be, uint16_t port);
 int  sys_listen(int fd, int backlog);
+int64_t sys_klog_read(void *buf, size_t len, uint64_t offset);   /* kernel log bytes from an absolute offset; len 0 = total bytes written since boot */
 int  sys_accept(int fd, uint32_t *ip_be, uint16_t *port);            /* -> new fd */
 long sys_send(int fd, const void *buf, size_t n, int flags);
 long sys_recv(int fd, void *buf, size_t n, int flags);               /* 0 = EOF */
@@ -90,7 +91,7 @@ int  sys_time_config(const struct ntos_time_config *set, struct ntos_time_config
 int  sys_rtc_set(uint64_t utc, int flags);                          /* NTOS_RTC_HW: also write the hardware clock */
 int  sys_input_config(const struct ntos_input_config *set, struct ntos_input_config *get); /* mouse speed, buttons, wheel */
 uint64_t sys_input_idle(int keep_awake);   /* ms since the last key/mouse input; keep_awake 1 counts as input now */
-int  sys_sync(void);                                                /* flush disks (and pending /config writes) */
+int  sys_sync(void);                                                /* flush disks (and pending /config writes); 0, or a negative error if a background save or a disk sync failed since the last call */
 int  sys_persist_status(struct ntos_persist_status *st);
 /* lib/u/timesync.c: SNTP query (server NULL = pool.ntp.org), corrects NTOS's clock only. 0 or -errno; *delta = s moved */
 int  ntos_time_sync(const char *server, int timeout_ms, int64_t *delta_out);

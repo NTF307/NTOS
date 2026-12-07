@@ -9,7 +9,7 @@
 #include <ntos/syscall.h>
 
 enum { VN_FILE = 1, VN_DIR, VN_DEV };
-enum { DEV_CONSOLE = 1, DEV_NULL, DEV_ZERO, DEV_RANDOM };
+enum { DEV_CONSOLE = 1, DEV_NULL, DEV_ZERO, DEV_RANDOM, DEV_FAILW };
 
 struct vnode {
     uint8_t  type, ro, dev, unlinked;
@@ -67,7 +67,7 @@ int  diskfs_write(struct vnode *v, uint64_t off, const void *buf, size_t n);    
 int  diskfs_truncate(struct vnode *v, uint64_t size);
 int  diskfs_remove(struct vnode *v);
 int  diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name);            /* updates v->fidx/fnl */
-void diskfs_sync(void *fs);
+int  diskfs_sync(void *fs);                                                                /* 0, or a negative error (also remembered for the next vfs_sync_report) */
 void diskfs_persist_status(struct ntos_persist_status *out);                              /* SYS_PERSIST_STATUS */
 /* kernel/persist.c: /config is mirrored to /disk/CONFIG (hooks run after the VFS lock is released) */
 void persist_restore(void);                                                              /* boot: /disk/CONFIG -> /config */
@@ -77,11 +77,14 @@ void persist_removed(const char *abs);
 void persist_renamed(const char *from, const char *to);
 void persist_status(struct ntos_persist_status *out);
 void logdisk_start(void);                                                                 /* log=disk: the boot log is also written to /disk/LOG.TXT */
+void persist_note_error(int err);
+int  persist_take_error(void);
 void persist_flush(void);                                                                 /* wait until queued /config saves are on the medium */
 int  diskfs_boot_removable(void);                                                         /* the boot volume is on a floppy (its disk can be swapped) */
 int  diskfs_boot_away(void);                                                              /* the boot floppy was taken out (persist saves wait) */
 int  diskfs_boot_slow(void);                                                              /* the boot medium is slow (floppy): /config is saved by a thread */
 void vfs_sync(void);                                                                     /* flush every disk volume */
+int  vfs_sync_report(void);                                                              /* the same; returns a negative error if a background save or a disk sync failed since the last report (a failed save was retried once) */
 
 /* path operations; `cwd` is an absolute path used for relative names (NULL = "/") */
 int  vfs_open(const char *cwd, const char *path, int flags, struct file **out);

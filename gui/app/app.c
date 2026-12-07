@@ -848,6 +848,10 @@ static void dispatch(struct app *a, const struct ntos_event *e)
         a->dirty = 1;
         if (a->def->resized) a->def->resized(a);
         return;
+    case NTOS_EV_VISIBLE:
+        a->hidden = e->button ? 0 : 1;
+        if (!a->hidden) a->dirty = 1;
+        break;
     case NTOS_EV_FOCUS:
         a->focused = e->button ? 1 : 0;
         a->blink_on = 1; a->blink_phase = a->now / 530;

@@ -95,6 +95,7 @@ enum ntos_event_type {
                               An entry with NTOS_MEDIA_BOOT: REMOVED/EJECTED = "NTOS disk removed, saves are waiting"
                               (SYS_PERSIST_STATUS.pending), INSERTED = "NTOS disk is back" (a new entry id), EJECT_FAILED = its eject was
                               cancelled or gave up (key = the NTOS disk's entry id, BUSY cleared, /disk still mounted) */
+    NTOS_EV_VISIBLE,       /* button = 1 shown again (restored / unhidden), 0 minimised or hidden: apps that animate pause while 0 */
 };
 
 #define NTOS_MOD_SHIFT 0x1
@@ -118,6 +119,8 @@ enum ntos_event_type {
 #define NTOS_KEY_PREV      0xEA
 #define NTOS_KEY_NEXT      0xEB
 #define NTOS_KEY_PRINTSCREEN 0x46   /* always sent to the desktop window (screenshot), whatever has the focus */
+#define NTOS_KEY_POWER     0x66     /* power button (ACPI fixed event, PS/2 E0 5E, USB keyboard page 0x66): always sent to the desktop */
+#define NTOS_KEY_SLEEP     0xEC     /* sleep button (ACPI fixed event, PS/2 E0 5F, USB consumer/system sleep): always sent to the desktop */
 
 struct ntos_event {
     uint32_t type;         /* enum ntos_event_type */

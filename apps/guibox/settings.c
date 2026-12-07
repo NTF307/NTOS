@@ -69,7 +69,7 @@ struct st {
     struct addon_info ad[ADD_MAX], ai[ADD_MAX]; char adp[ADD_MAX][FS_PATH_MAX]; int nad, nai, a_keep, a_pending, aerr, a_js;   /* a_js: -1 = the JavaScript add-on is not installed */
     uint64_t a_scan_at; char amsg[128];
     /* browser: start= in /config/browser.conf ("" = automatic, bookmarks, duckduckgo, blank or an address) */
-    char br_start[200]; const char *br_msg; int br_err;
+    char br_start[200]; const char *br_msg; int br_err, br_hist;   /* br_hist: history= in browser.conf (absent = 1) */
 };
 #define ST(a) ((struct st *)(a)->state)
 
@@ -855,6 +855,7 @@ static const char *const br_lbl[BR_N] = { "Automatic: your bookmarks if you have
 
 static struct ntos_rect br_row(struct app *a, int i) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 104 + i * 34, m.w > 500 ? 500 : m.w, 30); }
 static struct ntos_rect br_change(struct app *a) { struct ntos_rect r = br_row(a, BR_N - 1); return ntos_rect_make(r.x + 40, r.y + 38, 120, 30); }
+static struct ntos_rect br_hist_chk(struct app *a) { struct ntos_rect m = main_rect(a); return ntos_rect_make(m.x, m.y + 362, m.w > 500 ? 500 : m.w, 24); }
 
 static int br_choice(const struct st *s)
 {
@@ -867,6 +868,8 @@ static void br_load(struct app *a)
     struct st *s = ST(a);
     s->br_start[0] = 0; s->br_msg = 0; s->br_err = 0;
     if (a->env->pref_get && a->env->pref_get(a->env->ctx, "browser", "start", s->br_start, sizeof s->br_start)) s->br_start[0] = 0;
+    char v[8];
+    s->br_hist = !(a->env->pref_get && !a->env->pref_get(a->env->ctx, "browser", "history", v, sizeof v) && v[0] == '0');
 }
 
 static void br_set(struct app *a, const char *v)
@@ -941,6 +944,8 @@ static void paint_browser(struct app *a, struct ntos_gc *gc, const struct ntos_t
     struct ntos_rect cb = br_change(a);
     app_button(a, gc, th, &cb, ch == BR_N - 1 ? "Change..." : "Choose...", 0);
     if (s->br_msg) ntos_font_draw(gc, f, m->x, cb.y + cb.h + 16, s->br_msg, -1, s->br_err ? th->danger : th->text_dim);
+    struct ntos_rect hc = br_hist_chk(a);
+    ntos_ui_checkbox(gc, th, hc.x, hc.y, "Keep a history of visited pages (on this computer only)", s->br_hist ? NTOS_UI_CHECKED : 0);
     note(gc, th, m->x, m->y + 400, m->w > 500 ? 500 : m->w,
          "Alt+Home in the browser goes to the address chosen here. With Bookmarks or an empty page, Alt+Home opens DuckDuckGo.");
 }
@@ -955,6 +960,17 @@ static int browser_click(struct app *a, int x, int y)
     }
     struct ntos_rect cb = br_change(a);
     if (ntos_rect_contains(&cb, x, y)) { br_ask_url(a); return 1; }
+    struct ntos_rect hc = br_hist_chk(a);
+    if (ntos_rect_contains(&hc, x, y)) {
+        struct st *s = ST(a);
+        if (!a->env->pref_set || a->env->pref_set(a->env->ctx, "browser", "history", s->br_hist ? "0" : "1")) { s->br_msg = "Could not save the setting."; s->br_err = 1; }
+        else {
+            s->br_hist = !s->br_hist; s->br_msg = 0;
+            if (a->env->log) a->env->log(a->env->ctx, s->br_hist ? "NTOS: settings: browser history on" : "NTOS: settings: browser history off");
+        }
+        app_invalidate(a);
+        return 1;
+    }
     return 0;
 }
 
@@ -1625,8 +1641,10 @@ static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_t
                             HEX[d->device >> 12], HEX[(d->device >> 8) & 15], HEX[(d->device >> 4) & 15], HEX[d->device & 15], 0 };
             app_cat(line, sizeof line, id);
             if (d->kind == NTOS_DEV_USB && d->func) { app_cat(line, sizeof line, "  \xC2\xB7  "); app_cat(line, sizeof line, ntos_usb_speed_name(d->func)); }
+            if (d->flags & NTOS_DEVF_RAIDMODE) app_cat(line, sizeof line, "  \xC2\xB7  RAID mode hides the disks: set AHCI in the firmware");
         }
-        ntos_font_draw(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, th->text_dim);
+        ntos_font_draw_ellipsis(gc, cap, r.x + 12, r.y + 7 + ntos_font_height(f), line, -1, r.w - 130,
+                                (d->kind != NTOS_DEV_DISK && (d->flags & NTOS_DEVF_RAIDMODE)) ? th->danger : th->text_dim);
         const char *badge = d->kind == NTOS_DEV_DISK ? "storage" : d->driver[0] ? d->driver : "No driver";
         int bw = ntos_font_width(cap, badge, -1) + 16, ok = d->kind == NTOS_DEV_DISK || d->driver[0];
         struct ntos_rect bg = ntos_rect_make(r.x + r.w - bw - 10, r.y + (r.h - 22) / 2, bw, 22);
@@ -1638,16 +1656,20 @@ static void paint_devices(struct app *a, struct ntos_gc *gc, const struct ntos_t
         ntos_ui_scrollbar(gc, th, &sb, s->dscroll, vis, s->ndrow);
     }
     struct ntos_rect sv = dsave_rect(a);
-    app_button(a, gc, th, &sv, "Save list to a file", 0);
+    app_button(a, gc, th, &sv, "Save system report", 0);
     if (s->devmsg[0]) ntos_font_draw(gc, f, sv.x + sv.w + 14, sv.y + (sv.h - ntos_font_height(f)) / 2, s->devmsg, -1, th->text_dim);
 }
 
-/* /disk/DEVICES.TXT on the boot disk when there is one (to bring the list to another computer), else /home */
+/* The system report: the device list, then the kernel log (driver steps, errors), to send to whoever helps with this
+ * computer. /disk/DEVICES.TXT on the boot disk when there is one (to bring it to another computer), else /home */
 static void dev_save(struct app *a)
 {
     struct st *s = ST(a);
     const struct app_fs *fs = a->env->fs;
-    size_t cap = (size_t)(s->ndev + 8) * 168, len = 0;
+    long klen = a->env->klog_read ? a->env->klog_read(a->env->ctx, 0, 0, 0) : -1;
+    uint64_t kstart = klen > NTOS_KLOG_SIZE ? (uint64_t)klen - NTOS_KLOG_SIZE : 0;
+    size_t kbytes = klen > 0 ? (size_t)((uint64_t)klen - kstart) : 0;
+    size_t cap = (size_t)(s->ndev + 8) * 168 + kbytes + 64, len = 0;
     char *t = app_realloc(a, 0, cap);
     if (!t) return;
     t[0] = 0;
@@ -1662,6 +1684,19 @@ static void dev_save(struct app *a)
         }
     }
     len = strlen(t);
+    if (kbytes) {                                      /* the kernel log, read straight into the report (no console echo) */
+        static const char H[] = "\nKernel log:\n";
+        memcpy(t + len, H, sizeof H - 1); len += sizeof H - 1;
+        uint64_t pos = kstart;
+        while (pos < (uint64_t)klen && len < cap - 1) {
+            size_t want = cap - 1 - len;
+            if (want > 16384) want = 16384;
+            long got = a->env->klog_read(a->env->ctx, t + len, want, pos);
+            if (got <= 0) break;
+            len += (size_t)got; pos += (uint64_t)got;
+        }
+        t[len] = 0;
+    }
     struct fs_stat st;
     const char *path = fs->stat && fs->stat(fs->ctx, "/disk", &st) == 0 ? "/disk/DEVICES.TXT" : "/home/devices.txt";
     int r = fs_write_file(fs, path, t, len);
@@ -2134,7 +2169,13 @@ static int event(struct app *a, const struct ntos_event *e)
             }
             struct ntos_rect sb = ssave_rect(a);
             if (s->ps_ok && s->ps.state == 1 && ntos_rect_contains(&sb, e->x, e->y) && a->env->sync) {
-                a->env->sync(a->env->ctx); persist_load(a); app_invalidate(a); return 1;
+                int r = a->env->sync(a->env->ctx);              /* < 0: a save to the disk failed since the last sync (the kernel tried it again once) */
+                persist_load(a); app_invalidate(a);
+                if (r < 0) {
+                    if (a->env->log) a->env->log(a->env->ctx, "NTOS: settings: sync reported an error");
+                    storage_error(a, "A save to the disk failed. It was tried again: press Save now once more to be sure.", r);
+                }
+                return 1;
             }
             char um[16];
             struct ntos_rect ub = ntos_rect_make(sb.x + sb.w - 200, sb.y, 200, sb.h);

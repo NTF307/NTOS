@@ -1452,10 +1452,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserupload,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserstack,browseranim,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
-    ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
-    ap.add_argument("--no-panic", action="store_true")
     a = ap.parse_args()
     if not IMG.exists():
         print(f"{IMG} missing: run `python build.py image` first", file=sys.stderr)
@@ -1774,6 +1771,48 @@ def main():
                 if files.get("config/saved.txt") != b"saved from the CD session":
                     missing.append("CONFIG/saved.txt not on the stick")
                 report(f"cdstore {kind}{' hot-plugged' if hot else ''}", not missing and "PANIC" not in text, "NTOS booted from the CD: a stick with NTOSCFG.TXT became /disk, its settings were loaded and a new one was written to it" if not missing else "missing: " + ", ".join(missing), text, err)
+        if want("pwrbtn"):                       # the ACPI fixed power button (QMP system_powerdown): desktop = key event, text shell = clean shutdown
+            for mode, kind in (("shell", "bios-hdd"), ("shell", "uefi"), ("desktop", "bios-hdd")):
+                pimg = Path(tmp) / f"ntos-pwrbtn-{mode}.img"
+                with_cmdline(IMG, "console=1" if mode == "shell" else "pwrbtn=1", pimg)
+                gone = mode == "shell"
+                ready = r"NTOS: power: ACPI power" if mode == "shell" else r"NTOS: desktop ok"
+                text, err = boot(kind, pimg, 2, a.timeout or 120, tmp,
+                                 (lambda t: "PANIC" in t or "S5 SLP_TYP" in t) if gone else (lambda t: "PANIC" in t or "power button pressed" in t),
+                                 a.verbose, f"pwrbtn-{mode}-{kind}", script=(ready, lambda m: m.qmp("system_powerdown")))
+                need = [("NTOS: power: ACPI power", "the button was enabled"), ("NTOS: power: power button pressed", "the press was seen")]
+                if gone:
+                    need += [("NTOS: power: no desktop, shutting down", "text shell: shutdown by the kernel"), ("S5 SLP_TYP", "ACPI S5 sequence")]
+                missing = [w for s, w in need if s not in text]
+                if gone and LAST_EXIT != 0:
+                    missing.append("QEMU did not exit by itself (status %s)" % LAST_EXIT)
+                if not gone and "shutting down" in text:
+                    missing.append("a desktop was running but the kernel shut down by itself")
+                report(f"power button {mode} {kind}", not missing and "PANIC" not in text,
+                       ("system_powerdown: " + ("clean shutdown, QEMU exited" if gone else "NTOS_KEY_POWER sent to the desktop, system kept running")) if not missing else "missing: " + ", ".join(missing), text, err)
+        if want("raidmode"):                     # a RAID-class storage controller (megasas, class 01:04) hides its disks: the log says so
+            text, err = boot("bios-hdd", IMG, 1, a.timeout or 90, tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "raidmode",
+                             extra=["-device", "megasas"])
+            want_line = "is a storage controller in RAID mode"
+            ok = want_line in text and "PANIC" not in text
+            report("raid mode controller", ok, "megasas (class 01:04) is reported as a RAID-mode controller with the AHCI hint" if ok else "no RAID-mode line in the log", text, err)
+        if want("fatsweep"):                     # lost clusters in a FAT12 volume (as an interrupted remove leaves them) are freed at mount; FAT copy 2 is made equal to copy 1
+            raw = bytearray(Path(IMG).read_bytes())
+            rsv, fsz = int.from_bytes(raw[14:16], "little"), int.from_bytes(raw[22:24], "little")
+            def ent(fatno, c):
+                o = (rsv + fatno * fsz) * 512 + c + c // 2
+                return o
+            lost = [c for c in range(2500, 2600) if c % 2 == 0 and not (raw[ent(0, c)] | (raw[ent(0, c) + 1] & 0x0F) << 8)][:3]
+            for c in lost:                                          # a one-cluster chain nobody owns, in both FAT copies
+                for fno in (0, 1):
+                    raw[ent(fno, c)] = 0xFF; raw[ent(fno, c) + 1] = (raw[ent(fno, c) + 1] & 0xF0) | 0x0F
+            c2 = [c for c in range(2790, 2840) if c % 2 == 0 and not (raw[ent(0, c)] | (raw[ent(0, c) + 1] & 0x0F) << 8)][0]   # a FAT-2-only difference in another FAT sector (a free cluster marked used in copy 2 only): copy 2 is rewritten
+            raw[ent(1, c2)] = 0xFF; raw[ent(1, c2) + 1] = (raw[ent(1, c2) + 1] & 0xF0) | 0x0F
+            simg = Path(tmp) / "ntos-fatsweep.img"
+            simg.write_bytes(bytes(raw))
+            text, err = boot("bios-hdd", simg, 1, a.timeout or 90, tmp, lambda t: "NTOS: desktop ok" in t or "PANIC" in t, a.verbose, "fatsweep")
+            ok = f"freed {len(lost)} lost cluster(s)" in text and "second FAT copy differed in" in text and "PANIC" not in text
+            report("fat lost-cluster sweep", ok, f"{len(lost)} lost clusters freed at mount, FAT copy 2 resynced" if ok else "log lacks the sweep lines", text, err)
         if want("hybrid"):                       # the ISO written to a USB stick / disk (dd): BIOS (MBR code) and UEFI (ESP in the MBR)
             sys.path.insert(0, str(ROOT / "tools"))
             import mkiso
@@ -1916,6 +1955,54 @@ def main():
                     missing = [w for s, w in ((f"completes by {want_mode}", f"{dev} completes by {want_mode}"), *((("4096-byte logical blocks", "4096-byte logical blocks seen"),) if dev.endswith("4k") else ()), ("verify ok", "write/read-back verify"), ("NTOS: blkbench ok", "bench finished")) if s not in text]
                     if not m: missing.append("no throughput line")
                     report(f"blkbench {dev} {mode}", not missing and "PANIC" not in text, (f"{m.group(1)} MiB in {m.group(2)} ms = {m.group(3)} MiB/s, cpu idle {m.group(4)}%, busiest cpu {m.group(5)}% busy" if m else "") + (" missing: " + ", ".join(missing) if missing else ""), text, err)
+        if want("uas"):                          # USB Attached SCSI (bulk streams on xHCI): a FAT stick on UAS mounts and reads, raw write+verify, a BOT-vs-UAS speed number
+            import mkfat
+            fimg = Path(tmp) / "uas-fat.img"
+            fimg.write_bytes(mkfat.make({"HELLO.TXT": b"hello-from-stick"}, fat=16, sectors=16384, label="UASSTICK"))
+            mimg = Path(tmp) / "ntos-uasmedia.img"
+            with_cmdline(IMG, "console=1 disktest=usbmedia", mimg)
+            text, err = boot("bios-hdd", mimg, 2, a.timeout or 120, tmp, lambda t: "usbmedia ok 1" in t or "PANIC" in t or "usbmedia FAIL" in t, a.verbose, "uas-media",
+                             extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={fimg},snapshot=on",
+                                    "-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])
+            need = [("on UAS (bulk streams)", "the disk runs on UAS"), ("usbmedia ok 1 'hello-from-stick'", "FAT16 volume mounted at /usb, HELLO.TXT read over UAS")]
+            missing = [w for s, w in need if s not in text]
+            report("uas mount + read", not missing and "PANIC" not in text, "FAT16 stick on UAS (bulk streams): mounted at /usb, HELLO.TXT read" if not missing else "missing: " + ", ".join(missing), text, err)
+            import fatcheck
+            wimg = Path(tmp) / "uas-fat-rw.img"
+            wimg.write_bytes(fimg.read_bytes())
+            uimg = Path(tmp) / "ntos-uasfs.img"
+            with_cmdline(IMG, "console=1 disktest=usbmedia usbfs", uimg)
+            text, err = boot("bios-hdd", uimg, 2, a.timeout or 120, tmp, lambda t: "usbfs done" in t or "usbfs FAIL" in t or "PANIC" in t, a.verbose, "uas-fs",
+                             extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={wimg},snapshot=off",
+                                    "-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])
+            time.sleep(0.5)
+            errs, tree, _ = fatcheck.check(wimg.read_bytes(), strict=True)
+            def tget(name): return next((v for k, v in tree.items() if k.upper().replace("\\", "/").strip("/") == name), None)
+            pat = bytes(ord("A") + (i * 7 + i // 251) % 26 for i in range(6000))
+            a_ok, m_ok = tget("SUB/A.TXT") == pat[:5000], tget("SUB/MOVED.TXT") == pat[:100] + pat * 5
+            gone = tget("GONE.TXT") is None and tget("B.TXT") is None
+            ok = "usbfs done" in text and "on UAS (bulk streams)" in text and a_ok and m_ok and gone and tget("HELLO.TXT") == b"hello-from-stick" and not errs
+            report("uas fat write + fatcheck", ok, "mkdir, create, a file grown to 30100 bytes over several appends, rename, delete through the UAS stick; fatcheck strict clean, contents byte for byte" if ok else
+                   f"A={a_ok} moved={m_ok} gone={gone} fatcheck={errs[:3]} tree={sorted(tree)[:8]} | {[l for l in text.splitlines() if 'usbfs' in l]}", text, err)
+            scratch = Path(tmp) / "uas-bench.img"
+            with scratch.open("wb") as fh:
+                fh.truncate(256 << 20)
+            speeds = {}
+            for tag, devs in (("bot", ["-device", "usb-storage,bus=sx.0,drive=sc"]),
+                              ("uas", ["-device", "usb-uas,bus=sx.0,id=ub", "-device", "scsi-hd,bus=ub.0,scsi-id=0,lun=0,drive=sc"])):
+                bimg = Path(tmp) / f"ntos-uasbench-{tag}.img"
+                with_cmdline(IMG, "disktest=blkbench benchdev=usb0 benchmb=" + os.environ.get("BENCHMB", "64"), bimg)
+                text, err = boot("bios-hdd", bimg, 2, a.timeout or 180, tmp, lambda t: "NTOS: blkbench ok" in t or "NTOS: blkbench FAIL" in t or "PANIC" in t, a.verbose, f"uasbench-{tag}",
+                                 extra=["-device", "qemu-xhci,id=sx", "-drive", f"if=none,id=sc,format=raw,file={scratch},snapshot=on"] + devs)
+                m = re.search(r"NTOS: blkbench \S+ read (\d+) MiB in (\d+) ms = (\d+) MiB/s", text)
+                is_uas = "on UAS (bulk streams)" in text
+                miss = [w for s, w in (("verify ok", "write/read-back verify"), ("NTOS: blkbench ok", "bench finished")) if s not in text]
+                if is_uas != (tag == "uas"): miss.append("UAS in use" if tag == "uas" else "bulk-only in use")
+                if not m: miss.append("no throughput line")
+                else: speeds[tag] = int(m.group(3))
+                report(f"uas bench {tag}", not miss and "PANIC" not in text, (f"{m.group(1)} MiB in {m.group(2)} ms = {m.group(3)} MiB/s" if m else "") + (" missing: " + ", ".join(miss) if miss else ""), text, err)
+            if len(speeds) == 2:
+                print(f"      UAS vs BOT read speed: BOT {speeds['bot']} MiB/s, UAS {speeds['uas']} MiB/s")
         if want("sdcard"):                       # SD host controller (QEMU sdhci-pci + sd-card): init, write and verify a scratch card
             scratch = Path(tmp) / "sd.img"
             scratch.write_bytes(bytes(16 * 1024 * 1024))
@@ -2027,6 +2114,72 @@ def main():
                 if ok and ("FAIL" in text or "PANIC" in text):
                     ok, info = False, "error line in serial output"
                 report(f"shell {kind} smp=4", ok, info, text, err)
+        if want("dmesg"):                        # SYS_KLOG_READ through the shell: `dmesg` prints the boot log, `dmesg > file` saves it (checked in the saved image)
+            for kind in ("bios-hdd", "uefi-sata"):
+                import fatcheck
+                dm_img = Path(tmp) / "ntos-dmesg.img"
+                with_cmdline(IMG, "console=1", dm_img)
+                def dm_keys(m):
+                    m.type("dmesg\n")                                           # to the console: every boot line shows up a second time on the serial log
+                    time.sleep(3.0)
+                    m.type("dmesg > /config/dm.txt\n")
+                    time.sleep(2.0)
+                    m.type("dmesg\n")                                           # a second console run, then a second saved copy
+                    time.sleep(3.0)
+                    m.type("dmesg > /config/dm2.txt\n")
+                    time.sleep(8.0)                                            # the /config save to the disk is debounced
+                SNAPSHOT = "off"
+                try:
+                    text, err = boot(kind, dm_img, 2, a.timeout or (180 if kind.startswith("uefi") else 120), tmp, lambda t: "FAIL" in t or "PANIC" in t or t.count("ntos:/> ") >= 5, a.verbose, "dmesg",
+                                     script=(r"ntos:/> ", dm_keys), cpu="max")
+                    time.sleep(2.0)
+                finally:
+                    SNAPSHOT = "on"
+                errs, tree, _ = fatcheck.check(dm_img.read_bytes(), strict=False)
+                saved = next((v for k, v in tree.items() if k.upper().replace(chr(92), "/") == "CONFIG/DM.TXT"), b"").decode("latin-1")
+                miss = []
+                if text.count("NTOS: acpi ok") < 2: miss.append("dmesg printed nothing to the console")
+                for what, marker in (("loader line", "NTOS stage2: long mode" if kind == "bios-hdd" else "NTOS UEFI loader"), ("first kernel line", "NTOS: kernel ok"), ("late boot line", "NTOS: utest ok")):
+                    if marker not in saved: miss.append(f"the saved log lacks the {what}")
+                if len(saved) < 1500: miss.append(f"saved log only {len(saved)} bytes")
+                saved2 = next((v for k, v in tree.items() if k.upper().replace(chr(92), "/") == "CONFIG/DM2.TXT"), b"")
+                if not saved2 or len(saved2) - len(saved) > len(saved) // 2:        # a user program's console output must not be recorded: the log may grow by a few kernel lines only
+                    miss.append(f"dmesg doubles the log: {len(saved)} bytes after one console run, {len(saved2)} after two")
+                if errs: miss.append(f"fatcheck {errs[:2]}")
+                report(f"dmesg (SYS_KLOG_READ) {kind}", not miss and "PANIC" not in text, f"dmesg printed the boot log to the console; `dmesg > /config/dm.txt` saved {len(saved)} bytes, from the loader's first line to the last boot marker; a second console run grew the log by only {len(saved2) - len(saved)} bytes; fatcheck clean" if not miss else "; ".join(miss), text, err)
+        if want("failwrite"):                    # one block write fails while the write-behind queue saves /config: the next `sync` says so, the file is on the disk anyway, fatcheck clean
+            import fatcheck
+            fw_img = Path(tmp) / "ntos-failwrite.img"
+            with_cmdline(IMG, "console=1 failinject", fw_img)
+            def fw_keys(m):
+                time.sleep(1.0)
+                m.type("sync\n")                                                # nothing pending: ok
+                time.sleep(2.0)
+                m.type("echo 1 > /dev/failwrite\n")                             # the next block write fails, once
+                time.sleep(1.0)
+                m.type("echo inject-me-1234 > /config/inj.txt\n")               # saved in the background: its first disk write fails
+                time.sleep(5.0)
+                m.type("sync\n")                                                # reports the error
+                time.sleep(4.0)
+                m.type("sync\n")                                                # and only once
+                time.sleep(3.0)
+            SNAPSHOT = "off"
+            try:
+                text, err = boot("bios-hdd", fw_img, 2, a.timeout or 120, tmp, lambda t: "PANIC" in t or t.count("sync: ok") >= 2 and "sync: error" in t, a.verbose, "failwrite",
+                                 script=(r"ntos:/> ", fw_keys), cpu="max")
+                time.sleep(8.0)                                                 # the retried save and the clean mark reach the disk
+            finally:
+                SNAPSHOT = "on"
+            errs, tree, _ = fatcheck.check(fw_img.read_bytes(), strict=False)
+            got = next((v for k, v in tree.items() if k.upper().replace(chr(92), "/") == "CONFIG/INJ.TXT"), None)
+            miss = []
+            if "injected write failure" not in text: miss.append("the injected failure never fired")
+            if "sync: error" not in text: miss.append("sync did not report the failed save")
+            if text.count("sync: ok") < 2: miss.append("sync did not come back ok (first, and after the error)")
+            elif "sync: error" in text and text.index("sync: error") < text.index("sync: ok"): miss.append("the first sync (nothing pending) was not ok")
+            if got is None or b"inject-me-1234" not in got: miss.append("/config/inj.txt is not on the disk: the failed save was lost")
+            if errs: miss.append(f"fatcheck {errs[:2]}")
+            report("failure injection: write-behind save + sync", not miss and "PANIC" not in text, "one disk write failed under the /config save; the next sync printed the error, the one after was ok, the file was saved by the retry, fatcheck clean" if not miss else "; ".join(miss), text, err)
         if want("shellnet"):
             sn_img = Path(tmp) / "ntos-shellnet.img"
             with_cmdline(IMG, "console=1", sn_img)

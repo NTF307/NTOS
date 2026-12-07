@@ -4,6 +4,7 @@
 #include "proc.h"
 #include "blk.h"
 #include "input.h"
+#include "power.h"
 
 struct ntos_bootinfo g_bi;
 struct ntos_mem_region g_mmap[1024];
@@ -126,6 +127,7 @@ static void kmain(void)
     else kprintf("NTOS: input FAIL\n");
     if (!gui) tty_start();
     proc_start_init(gui);
+    pwrbtn_start(gui);                                         /* ACPI power / sleep button (fixed events) */
     for (;;) sleep_ms(1000);
 }
 
@@ -142,6 +144,14 @@ NTOS_NORETURN void kernel_entry(struct ntos_bootinfo *bi)
     g_bi = *bi;                                   /* loader memory goes away: keep our own copy */
     g_mmap_count = bi->mmap_count < 1024 ? bi->mmap_count : 1024;
     memcpy(g_mmap, (const void *)(uintptr_t)bi->mmap_addr, g_mmap_count * sizeof g_mmap[0]);
+    if (bi->bootlog_addr && bi->bootlog_len) {            /* the loader's lines ("NTOS stage2: ..."): only from a BOOTDATA region, at most 2 KiB */
+        uint64_t a = bi->bootlog_addr, l = bi->bootlog_len < NTOS_BOOTLOG_MAX ? bi->bootlog_len : NTOS_BOOTLOG_MAX;
+        for (uint32_t i = 0; i < g_mmap_count; i++)
+            if (g_mmap[i].type == NTOS_MEM_BOOTDATA && a >= g_mmap[i].base && a + l <= g_mmap[i].base + g_mmap[i].length) {
+                klog_prepend((const char *)(uintptr_t)a, (size_t)l);
+                break;
+            }
+    }
     if (bi->cmdline_addr) {
         const char *s = (const char *)(uintptr_t)bi->cmdline_addr;
         size_t i = 0;

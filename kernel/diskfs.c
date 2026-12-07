@@ -129,6 +129,17 @@ static int is_loader_volume(const struct diskvol *dv)
     return dv->fat.serial == g_bi.vol_serial && strcmp(dv->fat.label, l) == 0;
 }
 
+/* The volume we keep as /disk: free clusters an interrupted write left behind, resync the FAT copies (fat_sweep); one log line each. Read-only and big volumes: nothing. */
+static void sweep_volume(struct diskvol *dv)
+{
+    if (dv->fat.ro) return;
+    fat_sweep(&dv->fat);
+    if (dv->fat.lost_freed) kprintf("NTOS: fat: freed %u lost cluster(s) (%u KiB) at mount\n", dv->fat.lost_freed, dv->fat.lost_freed * dv->fat.spc / 2);
+    if (dv->fat.fat2_fixed) kprintf("NTOS: fat: second FAT copy differed in %u sector(s), rewritten from the first\n", dv->fat.fat2_fixed);
+    if (dv->fat.sweep_zero) kprintf("NTOS: fat: %u empty file(s) still own a cluster chain (kept)\n", dv->fat.sweep_zero);
+    if (dv->fat.sweep_err) kprintf("NTOS: fat: lost-cluster sweep abandoned (%d), nothing more was freed\n", dv->fat.sweep_err);
+}
+
 /* mounts the first volume (from block device index `from` on) that holds NTOS.SYS; match_only: it must also be the volume the loader booted from */
 static int mount_pass(int match_only, int from)
 {
@@ -138,6 +149,7 @@ static int mount_pass(int match_only, int from)
         struct diskvol *dv = scan_device(dev, 1);
         if (!dv) { blk_unpin(dev); continue; }
         if (match_only && !is_loader_volume(dv)) { fat_unmount(&dv->fat); kfree(dv); blk_unpin(dev); continue; }
+        sweep_volume(dv);
         if (!vfs_disk_mount("disk", dv, dv->fat.ro ? NTOS_FS_RO : 0)) {
             fat_unmount(&dv->fat);
             kfree(dv);
@@ -370,15 +382,16 @@ int diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name)
     return ferr(e);
 }
 
-void diskfs_sync(void *fs)
+int diskfs_sync(void *fs)
 {
     struct diskvol *dv = fs;
-    if (dv->iso || dv->gone) return;        /* read only, or the medium is gone */
+    if (dv->iso || dv->gone) return 0;      /* read only, or the medium is gone */
     mutex_lock(&dv->mx);
     int e = fat_sync(&dv->fat);
-    if (!e) blk_flush(dv->dev);
+    if (!e) e = blk_flush(dv->dev) ? FAT_EIO : 0;
     mutex_unlock(&dv->mx);
-    if (e) kprintf("NTOS: disk: sync error %d\n", e);
+    if (e) { kprintf("NTOS: disk: sync error %d\n", e); persist_note_error(-NTOS_EIO); }
+    return e ? -NTOS_EIO : 0;
 }
 
 /* ---- removable media: FAT volumes of USB sticks / card-reader slots at /usb, /usb2, ... ---- */
@@ -1048,10 +1061,17 @@ static void blkbench_thread(void *arg)
 {
     (void)arg;
     const char *want = cmdline_get("benchdev");
+    size_t wlen = 0;
+    while (want && want[wlen] && want[wlen] != ' ') wlen++;                  /* the value ends at a space (cmdline_get points into the whole line) */
     struct blkdev *b = 0;
-    for (int i = 0; i < blk_count(); i++) {
-        struct blkdev *x = blk_get(i);
-        if (x && (want ? !strncmp(x->name, want, strlen(want)) && strlen(x->name) == strlen(want) : (!strncmp(x->name, "vblk", 4) || !strncmp(x->name, "nvme", 4)))) b = x;
+    uint64_t tw = time_ms();
+    for (;;) {                                                                  /* a named USB disk may still be probing: wait up to 8 s */
+        for (int i = 0; i < blk_count(); i++) {
+            struct blkdev *x = blk_get(i);
+            if (x && (want ? !strncmp(x->name, want, wlen) && strlen(x->name) == wlen : (!strncmp(x->name, "vblk", 4) || !strncmp(x->name, "nvme", 4)))) b = x;
+        }
+        if (b || !want || time_ms() - tw > 8000) break;
+        sleep_ms(50);
     }
     if (!b || b->ro) { kprintf("NTOS: blkbench FAIL no writable scratch disk\n"); return; }
     uint8_t *w = kmalloc(1100 * 512), *r = kmalloc(1100 * 512), *e = kmalloc(1100 * 512);
@@ -1183,6 +1203,36 @@ static int usbmedia_present(char *out, size_t n)
     return 1;
 }
 
+/* usbfs: write through the VFS to the stick (create, a write that grows a file over several clusters, rename, delete, mkdir), flush.
+ * The host side then runs fatcheck strict on the image. */
+static int usbfs_put(const char *path, int flags, const uint8_t *src, size_t n)
+{
+    struct file *f;
+    int e = vfs_open(0, path, flags, &f);
+    if (e) return e;
+    ssize_t w = n ? file_write(f, src, n, 0) : 0;
+    file_unref(f);
+    return w < 0 ? (int)w : (n && (size_t)w != n) ? -1 : 0;
+}
+
+static void usbfs_ops(void)
+{
+    static uint8_t pat[6000];
+    for (size_t i = 0; i < sizeof pat; i++) pat[i] = (uint8_t)('A' + (i * 7 + i / 251) % 26);
+    int bad = 0, e;
+    if ((e = vfs_mkdir(0, "/usb/SUB"))) { kprintf("NTOS: usbfs mkdir %d\n", e); bad++; }
+    if ((e = usbfs_put("/usb/SUB/A.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, pat, 5000))) { kprintf("NTOS: usbfs create %d\n", e); bad++; }
+    if ((e = usbfs_put("/usb/B.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, pat, 100))) { kprintf("NTOS: usbfs create2 %d\n", e); bad++; }
+    for (int k = 0; k < 5; k++)                                         /* append: the file grows to 100 + 5 * 6000 bytes across clusters */
+        if ((e = usbfs_put("/usb/B.TXT", NTOS_O_WRITE | NTOS_O_APPEND, pat, sizeof pat))) { kprintf("NTOS: usbfs grow %d\n", e); bad++; break; }
+    if ((e = vfs_rename(0, "/usb/B.TXT", "/usb/SUB/MOVED.TXT"))) { kprintf("NTOS: usbfs rename %d\n", e); bad++; }
+    if ((e = usbfs_put("/usb/GONE.TXT", NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC, pat, 3000))) { kprintf("NTOS: usbfs create3 %d\n", e); bad++; }
+    if ((e = vfs_unlink(0, "/usb/GONE.TXT"))) { kprintf("NTOS: usbfs unlink %d\n", e); bad++; }
+    vfs_sync();
+    e = media_eject("/usb", 0);                                          /* unmount: everything flushed */
+    kprintf("NTOS: usbfs %s eject=%d\n", bad ? "FAIL" : "done", e);
+}
+
 static void usbmedia_thread(void *arg)
 {
     (void)arg;
@@ -1192,6 +1242,7 @@ static void usbmedia_thread(void *arg)
         sleep_ms(200);
         if (!usbmedia_present(buf, sizeof buf)) continue;
         kprintf("NTOS: usbmedia ok %d '%s'\n", ++round, buf);
+        if (round == 1 && cmdline_has("usbfs")) usbfs_ops();
         if (round == 1) {
             struct file *hold;
             int bz = vfs_open(0, "/usb/HELLO.TXT", NTOS_O_READ, &hold) == 0 ? media_eject("/usb", 0) : 1;   /* a file is open: refused, nothing changes */

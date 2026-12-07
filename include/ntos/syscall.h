@@ -87,7 +87,7 @@ enum ntos_syscall {
                                   cur_out is checked first: -EINVAL if cur_len < NTOS_KBD_LAYOUT_MAX (nothing changes).
                                   Non-NULL set_name selects a layout (-ENOENT: unknown, nothing changes); non-NULL
                                   cur_out then receives the active name, NUL-terminated. Both NULL = no-op */
-    SYS_SYNC          = 0x34,  /* () -> 0: flush every writable disk volume and block device */
+    SYS_SYNC          = 0x34,  /* () -> 0, or -err: flush every writable disk volume and block device; negative if a save or sync failed since the last call (reported once) */
     SYS_PERSIST_STATUS = 0x35, /* (struct ntos_persist_status *out) -> 0: is /config being saved to disk */
 
     /* time / misc: 0x40 */
@@ -125,6 +125,11 @@ enum ntos_syscall {
     SYS_INPUT_IDLE    = 0x4C,  /* (int keep_awake) -> ms since the last keyboard or mouse event from any device (or since
                                   boot). keep_awake 1 counts as input now: a video player calls it while playing so the
                                   screen does not lock. The desktop locks after the time set in Settings > Lock screen */
+    SYS_KLOG_READ     = 0x4E,  /* (void *buf, size_t len, uint64 offset) -> bytes copied: the kernel log (what the serial port shows;
+                                  dmesg). `offset` counts bytes from the first one printed at boot; the ring keeps the last
+                                  NTOS_KLOG_SIZE, an offset older than that starts at the oldest byte kept. len 0 (buf may be NULL):
+                                  returns the total number of bytes written since boot, so a reader computes where the ring starts
+                                  (total - NTOS_KLOG_SIZE, or 0) and loops until the total it first saw. Anyone may call it */
     SYS_MEDIA_STORE   = 0x4D,  /* (const char *mount, e.g. "/usb") -> 0: NTOS runs from a CD and `mount` is a writable FAT stick without NTOSCFG.TXT: writes NTOSCFG.TXT to it and makes it the NTOS disk (/disk, the settings store: /config is loaded from it and saved to it). -ENOENT: not a listed, mounted medium; -EINVAL: NTOS did not start from a CD, or the medium is the NTOS disk already; -EPERM: write protected; -EBUSY: a file on it is open. The entry then has NTOS_MEDIA_BOOT and mount "/disk"; the INSERTED event is not repeated. */
 
     /* GUI: 0x60 (see gfx.h) */
@@ -210,6 +215,8 @@ struct ntos_audio_status {
 
 #define NTOS_KBD_LAYOUT_MAX 16   /* SYS_KBD_LAYOUT name buffer, NUL included */
 
+#define NTOS_KLOG_SIZE 262144   /* SYS_KLOG_READ: bytes of log the kernel keeps */
+
 /* SYS_OPEN flags */
 #define NTOS_O_READ    0x1
 #define NTOS_O_WRITE   0x2
@@ -258,6 +265,10 @@ struct ntos_persist_status {
     uint32_t home_files;   /* files saved under /disk/HOME (while RESTORING: counted so far) */
     uint64_t home_bytes;   /* bytes saved under /disk/HOME */
     uint64_t home_cap;     /* effective limit in bytes (the cap, or less when the disk is nearly full; 0 = off) */
+    uint32_t save_failed;  /* bit 0 (1): the last save of /config to the disk failed; bit 1 (2): the last /home save failed or the disk is full
+                            * (home_state says which: NTOS_HOME_ERROR or NTOS_HOME_FULL). Never set for a disk that was taken away. A bit goes
+                            * back to 0 after a good save of that part */
+    uint32_t reserved;
 };
 
 struct ntos_statfs {

@@ -20,14 +20,14 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   gradient first stop as background, bookmarks (Ctrl+D / Ctrl+B, /config/bookmarks.txt), mouse back/forward +
   Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
 - **done** position:fixed stays put while the page scrolls; text-overflow:ellipsis (ntos-e1, feat/browser5).
-- **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **idea** relative-box stacking; z-index auto as its own layer.
-- **done** position:sticky for block boxes with `top` (ntos-e1). **idea** sticky bottom/left/right; sticky inside an inner scroll box; inline sticky.
+- **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **done** z-index:auto boxes join the parent context, relative/sticky boxes in the z-order (browser19). **done** stacking contexts from opacity<1 / transform (context only, browser20). **idea** real opacity compositing and transforms.
+- **done** position:sticky for block boxes with `top` (ntos-e1). **done** sticky on all four sides and inside scrolling overflow boxes (browser19). **idea** inline sticky.
 - **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **done** overflow-x scrolling (browser6). **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
 - **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column.
 - **done** linear and radial gradients; inline SVG (rect, circle, ellipse, line, poly*, path M/L/H/V/C/Q/Z, fill/stroke/
   opacity, <g> translate/scale/matrix); aspect-ratio on blocks; download names from Content-Disposition, sanitised
   (ntos-e1). **done** SVG arcs, S/T curves, rotate/matrix, <use>, <text>; repeating-linear/radial and conic gradients;
-  aspect-ratio on img/svg (ntos-e1). **idea** <img src=x.svg>; SVG gradients and CSS rules for SVG children.
+  aspect-ratio on img/svg (ntos-e1). **done** <img src=x.svg>, SVG gradients (browser10). **idea** CSS rules for SVG children.
 - **done** Bookmarks listed on the start page; download progress bar + Cancel (button or Esc) (browser6).
 - **done** Bookmark list is the default start page when you have bookmarks, else DuckDuckGo (decision 60).
 - **done** Settings > Browser: start page (automatic, bookmarks, DuckDuckGo, empty page or an address) as start= in
@@ -35,7 +35,35 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** (browser7-9, ntos-e1) streaming downloads to disk with .part, Range resume and Retry, also across reboots
   (NAME.part.url; the path comes from the file name, decision 78); redirects followed; start= key; keyboard navigation
   of start-page bookmarks; Downloads panel (Ctrl+J: Open, Show in Files, Retry, Cancel, Clear finished, Delete orphans);
-  disk-full and side-button tests. **doing** (browser10) <img src=x.svg>, SVG gradients, bookmark import/export.
+  disk-full and side-button tests. **done** (browser10) <img src=x.svg> and SVG backgrounds (fetch nothing, size and
+  paint caps); background-image/repeat/size/position (raster too); SVG linear/radial gradients; url() in a stylesheet
+  resolves against the sheet; bookmark export/import as a Netscape file (untrusted input checks). **done** (browser11)
+  per-page paint budget, spreadMethod/gradientTransform, gradient strokes, <clipPath> (fixed 2x256 KB scratch).
+  **idea** <pattern>; focal point; clipPathUnits=objectBoundingBox; nested clip-path; <mask>/<filter>; import bookmark
+  folders as lists.
+- **done** (browser12, ntos-e1) zoom (Ctrl +/-/0, Ctrl+wheel, 50-300%); HTTPS error page ("Your connection is not
+  private": cause, host, Go back / Try again, no bypass) and "Secure (HTTPS)" / "Not secure" in the status line; tabs
+  (up to 8, Ctrl+T/W/Tab/1-8, Ctrl+click, middle-click; a background tab reloads with GET, never re-sends a form).
+  **done** Settings > Browser "Keep a history of visited pages" (history=, ntos-f1). **done** (browser13) double-click
+  selects a word, Shift+click extends, right-click menu (Copy, Select all, open link in new tab, copy link address);
+  history page (Ctrl+H, last 200 in /config/history.txt, Clear); address-bar suggestions from bookmarks and history.
+  **done** (browser14) target=_blank and window.open open a tab (a script needs a click in the last 2 s, else "Blocked");
+  per-site zoom (64 sites; session-only with history=0; Clear wipes it); tab icons (<link rel=icon>, PNG/ICO, 64 KB cap);
+  history file hardening (browser/histfile.c). **done** (browser15) seeded fuzz harness under ASan/UBSan over 14 targets (HTML, CSS, layout/paint, SVG,
+  images, deflate, bookmark/history/zoom files, JS bridge, page loads with a mock fetcher; 280,000 inputs clean after
+  11 fixes, each kept as a regression file); large-page check (2 MB / 20k elements). **done** (browser16) style
+  interning (20k elements in 9 MB; before, content past ~4,000 elements was silently dropped); exact-size table arrays;
+  "page too large: shown in part" status; JS add-on fuzz harness (fixed: script error text could forge protocol lines);
+  QEMU monkey test (2000 seeded clicks/keys/wheel). **idea** coverage-guided fuzzing; larger layout budget or shared
+  line data for very heavy tables; UEFI monkey run. **idea**
+  SVG icons; live background tabs; tab reorder/pin. **done** (browser17) Ctrl+Shift+T reopens the last 8 closed tabs;
+  session restore offered on the start page (/config/session.txt; not with history=0; wiped by Clear history);
+  /favicon.ico fallback with a per-host miss cache. **idea** cache favicon hits per host.
+  **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
+  reorder/pin/session restore.
+  **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **done** print to PDF (Ctrl+P: raster A4 pages to /disk/<title>.pdf, cleaned name, never
+  overwrites, disk-full safe; ntos-e1). **idea** PDF text layer; "Print..." menu entry; paper size/margins; print selection.
+  **idea**  favicon in the bar; target=_blank as a new tab/window; reader mode; forced dark pages; page-info panel.
   **idea** auto-clean .part files older than 30 days; download history kept in /config.
 - **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
   classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,
@@ -58,12 +86,18 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** CSS grid (templates with px/%/em/fr/auto/minmax/repeat incl. auto-fill/fit, gaps, line numbers and span,
   grid-template-areas, row-by-row auto-placement, justify/align items and self), @media range syntax and real
   min/max-height queries (relayout on height-only resize when used), float wrap/clear regression tests (ntos-e1).
-  **idea** grid auto-flow column/dense, named lines, implicit columns, align-content; a float met mid-line placed at
+  **done** grid limits raised to 256 columns / 1000 rows / 1000 items with work caps; place-items/place-self (browser23).
+  **idea** grid-template/grid shorthands, grid auto-flow column/dense, named lines, implicit columns, align-content; a float met mid-line placed at
   that line's top (as browsers do); list markers beside floats; aspect-ratio; container queries. **no** subgrid.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **done** Select popup with more than 8 rows: scroll thumb, wheel, PgUp/PgDn/Home/End, type-to-find (browser6).
 - **idea** File inputs in forms; type-select on a closed <select>.
-- **idea** Images: WebP decoder, animated GIF, srcset / <picture> (pick the best size).
+- **done** srcset, <picture>/<source> (type= skips webp/avif, min/max-width media; dpr 1, sizes= ignored; browser20).
+  **done** animated GIF (delays >= 20 ms, disposal, loop count, paused off screen and in background tabs, 8 MB/256 frame
+  cap); srcset re-pick on window resize; select popup shrinks on short pages (browser21). **done** WebP: VP8L lossless +
+  alpha and VP8 lossy, bit-exact against libwebp, Accept: image/webp, webp <source> taken (browser22, +13.7 KB packed).
+  **done** .webp in the image viewer, Paint (open), wallpaper picker and file icons (decoder in gui/image, browser23). **idea** pause animation when the window is
+  hidden; APNG; animated WebP; recycle the 48-entry image table; a fuller media query evaluator shared with CSS.
 - **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
 
@@ -114,6 +148,10 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **doing** (ntos-51, feat/persist, rebasing onto the USB core): blk unregister + pinning (USB stick replug reuses the
   name), panic dump to PANIC.LOG with log=disk (ATA/AHCI/NVMe), AHCI ATAPI, virtio-blk (modern + legacy), SD host
   controller (SDHCI, PIO), write-behind /config on every medium by default (`persist-sync` turns it off).
+- **done** Failed saves are not silent: write-behind retries a failed save once, SYS_SYNC / shell `sync` / Settings
+  "Save now" report it; FAT failure injection (every write and read position, FAT12/16/32) in the host tests;
+  /dev/failwrite test hook behind `failinject` (ntos-51, ntos-f1). **done** a desktop toast when a background
+  save keeps failing (/config; /home error or disk full with storage21). **idea** injection for barrier/flush failures and USB/UAS write errors.
 - **done** Panic dump on floppy and USB-stick boots (log=disk; 18 KiB PANIC.LOG on a floppy) with screen text,
   registers and trace; the panic screen says "log saved to disk" (ntos-51, in review). Re-queue of a /config save
   interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
@@ -157,7 +195,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   stick boots on BIOS and UEFI) and settings on a USB stick with NTOSCFG.TXT when booted from CD; Settings > Storage says
   where they go (ntos-51, ntos-f1). **done** "Use USB stick for settings" in Settings > Storage and the shell `usestick MOUNT`
   (SYS_MEDIA_STORE); changes made before the stick took over are kept in /config/ram-backup (ntos-51, ntos-f1).
-  **idea** several backup generations or "restore from backup" in Settings. **idea** GPT hybrid. **done** PANIC.LOG always contiguous, created in one step under the volume lock (fat_create_contig; ntos-51). **idea** fat_create_contig for other sector-addressed files.
+  **idea** several backup generations or "restore from backup" in Settings. **idea** GPT hybrid. **done** PANIC.LOG always contiguous, created in one step under the volume lock (fat_create_contig; ntos-51). **done** fat_create_contig refuses duplicates and rolls back exactly on a failed write (failure-injection host test on FAT12/16/32; commit() failures deliberately not injected; ntos-51). **done** write-failure injection for every FAT op (injops): fixed directory-before-FAT order, links to unflushed clusters, lost evictions, entry update after a failed commit, rename duplicates, free count drift; mkfat writes FAT32 FSInfo (ntos-51). **idea** failures inside commit() and failing reads in the crash tests; a lost-cluster sweep at mount for a truncate that failed half way. **idea** fat_create_contig for other sector-addressed files.
   **idea** reserve + first allocation under one lock (a boot-time save cannot take the run). **idea** boot from a USB CD drive; audio/blank
   discs in the media table. **done** Eject for a CD in Files and the shell `eject MOUNT` command
   (opens the tray; tested end to end in QEMU, ntos-f1). **done** AHCI SATA hot-plug (port-change interrupts, removable "sataN";
@@ -255,7 +293,21 @@ Candidates discussed (sizes are compressed estimates):
 - **idea** Default apps; notifications settings.
 
 ## System / power
-- **idea** ACPI interpreter: power button, battery, AC, lid; then sleep (S3).
+- **done** ACPI fixed-feature power and sleep buttons, no AML (ntos-51): power opens Shut down, a second press or a
+  press on the lock screen shuts down cleanly; in the text shell the kernel syncs and powers off; sleep says it is not
+  available (ntos-f1 desktop side). `noacpibtn` turns it off. **done** RAID-mode storage controller hint (log, Devices
+  page in red, saved list). **done** Intel I217/I218/I219 Ethernet (e1000e PCH family, 45 device IDs, every init step logged; written fresh, not yet
+  run on real hardware; ntos-51). **done** RTL8125 2.5 GbE (10EC:8125/3000; logged init, not yet run on hardware) and a FAT lost-cluster sweep +
+  FAT2 resync once at mount on a writable /disk (walks raw entries; any doubt abandons it; ntos-51). **no** sweeping
+  other USB sticks at mount. **done** USB UAS over xHCI streams (QEMU usb-uas: mount, raw verify, FAT write + strict fatcheck; BOT fallback;
+  `nouas`); igc I225/I226 2.5 GbE (14 IDs, logged init, not yet run on hardware); kernel log readable: SYS_KLOG_READ
+  (256 KiB ring), shell `dmesg`, Settings > Devices "Save system report" (device list + kernel log, for checking
+  the untested drivers on a real machine) (ntos-51, ntos-f1). **no** booting from UAS (QEMU firmware cannot).
+  **done** console echo of user programs kept out of the kernel log; loader lines (BIOS/UEFI) at the top of it via bootinfo v3 (ntos-51). **done** RTL8126 5 GbE on the RTL8125 path (no microcode; not run on hardware). **idea** manual full
+  disk check in Settings.
+  **done** 19 newest I219 IDs (0x550A-0x5511, 0x57A0/1, 0x57B3-0x57B8); I219 Tx-hang descriptor-flush workaround (not run on
+  hardware) (ntos-51). **planned** per-speed K1 (blocked on the datasheet; existing k1_off bit to review). **idea** ASPM. **idea** ACPI interpreter (AML) for
+  laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
 - **idea** CPU frequency and temperatures.
 
 ## Owner to test on real hardware

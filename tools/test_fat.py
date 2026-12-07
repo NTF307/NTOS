@@ -94,17 +94,17 @@ def main():
             return subprocess.run([str(wexe), *map(str, a)], capture_output=True, text=True, timeout=900, env=env)
 
         nops = int(os.environ.get("FAT_OPS", "150"))
-        for fat in (12, 16, 32):
-            for frag in (False, True):
-                for seed in (1, 2):
+        for fat, frag, seed, mode in [(f, g, s, m) for m in ("ops", "injops") for f in (12, 16, 32) for g in (False, True) for s in (1, 2)]:
+            if True:
+                if True:
                     base = td / f"w{fat}{frag}{seed}.img"
                     base.write_bytes(mkfat.make({}, fat=fat, fragment=frag, seed=seed))
                     out, man = td / "wout.img", td / "wout.txt"
-                    res = runw("ops", base, seed * 7919 + fat, nops, out, man)
+                    res = runw(mode, base, seed * 7919 + fat, nops, out, man)
                     ok = res.returncode == 0 and res.stdout.startswith("OK")
                     detail = res.stdout + res.stderr
                     if ok:
-                        errs, tree, info = fatcheck.check(out.read_bytes(), strict=True)
+                        errs, tree, info = fatcheck.check(out.read_bytes(), strict=(mode == "ops"))      # injops: a failed shrink may leak its tail
                         want = {}
                         for line in man.read_text(encoding="utf-8").splitlines():
                             p, sz, crc = line.rsplit(" ", 2)
@@ -118,15 +118,76 @@ def main():
                             ok, detail = False, "tree differs from model: " + ", ".join(diff[:5])
                         else:
                             detail = f"{info}"
-                    check(ok, f"write ops FAT{fat}{' frag' if frag else ''} seed {seed}", detail)
+                    check(ok, f"write {mode} FAT{fat}{' frag' if frag else ''} seed {seed}", detail)
                     if ok:
-                        print(f"write ops FAT{fat}{' frag' if frag else ''} seed {seed}: {nops} ops OK, fatcheck clean ({info['owned']} clusters, lost {info['lost']})")
+                        print(f"write {mode} FAT{fat}{' frag' if frag else ''} seed {seed}: {nops} ops OK, fatcheck clean ({info['owned']} clusters, lost {info['lost']})")
 
         # ---- PANIC.LOG: a contiguous file must skip the FAT12 cluster whose entry straddles two FAT sectors ----
         cb = td / "contig.img"
         cb.write_bytes(mkfat.make({"KEEP.TXT": b"x" * 3000}, fat=12, sectors=2880, spc=1, seed=3))
         res = runw("contig", cb)
         check(res.returncode == 0 and res.stdout.startswith("OK"), "contiguous file skips a straddling FAT12 cluster", res.stdout + res.stderr)
+        # ---- fat_create_contig: EEXIST, and one failing device write at every position leaves the volume as it was (free count, entries, fatcheck) ----
+        for fat in (12, 16, 32):
+            cimg, cout = td / f"contig2-{fat}.img", td / f"contig2-{fat}.out"
+            cimg.write_bytes(mkfat.make({"KEEP.TXT": b"x" * 3000}, fat=fat, seed=5))     # FAT32 images carry a valid FSInfo
+            res = runw("contig2", cimg, cout)
+            ok = res.returncode == 0 and res.stdout.startswith("OK")
+            detail = res.stdout + res.stderr
+            if ok:
+                errs, _tree, _info = fatcheck.check(cout.read_bytes(), strict=True)
+                if errs:
+                    ok, detail = False, "fatcheck: " + "; ".join(errs[:5])
+            check(ok, f"fat_create_contig FAT{fat}: EEXIST, failure injection, free count, fatcheck", detail)
+
+        # ---- mount-time lost-cluster sweep: a removed-behind-its-back file is freed, a failed truncate leaves nothing lost (strict fsck of every run), read-only mounts are untouched ----
+        for fat in (12, 16, 32):
+            simg = td / f"sweep{fat}.img"
+            data = bytearray(mkfat.make({"KEEP.TXT": b"x" * 3000, "dir/two.bin": bytes(range(256)) * 9}, fat=fat, seed=7))
+            simg.write_bytes(bytes(data))
+            res = runw("sweep", simg, td / f"sweepout{fat}")
+            ok = res.returncode == 0 and res.stdout.startswith("OK")
+            detail = res.stdout + res.stderr
+            if ok:
+                runs = sorted(td.glob(f"sweepout{fat}.*.img"))
+                for im in runs:
+                    errs, _tree, _info = fatcheck.check(im.read_bytes(), strict=True)
+                    if errs:
+                        ok, detail = False, f"{im.name} fatcheck: " + "; ".join(errs[:4])
+                        break
+                else:
+                    detail = f"{len(runs)} dumped runs strict-clean; " + res.stdout.strip()
+            check(ok, f"mount-time lost-cluster sweep FAT{fat}", detail)
+            if ok:
+                print(f"FAT{fat}: {detail}")
+
+        # ---- failure injection: one device write / read fails at every position inside each write call; the volume mounts, untouched files are intact,
+        # a call that reported success has happened, a failed one left the old or the full new state, and fatcheck (strict) is clean after remount + sweep ----
+        iexe = td / "test_fat_inject.exe"
+        r = subprocess.run([toolchain.tool("clang"), "-O1", "-g", "-std=c11", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-Wall", "-Wextra", str(ROOT / "host" / "test_fat_inject.c"), str(ROOT / "fs" / "fat" / "fat.c"), "-o", str(iexe)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            return 1
+        for fat in (12, 16, 32):
+            iimg = td / f"inject{fat}.img"
+            iimg.write_bytes(mkfat.make({"x.txt": b"hello"}, fat=fat, seed=9))
+            res = subprocess.run([str(iexe), str(iimg), str(td / f"injout{fat}")], capture_output=True, text=True, timeout=900, env=env)
+            ok = res.returncode == 0 and res.stdout.startswith("OK")
+            detail = res.stdout + res.stderr
+            if ok:
+                runs = sorted(td.glob(f"injout{fat}.*.img"))
+                for im in runs:
+                    errs, _tree, _info = fatcheck.check(im.read_bytes(), strict=True)
+                    if errs:
+                        ok, detail = False, f"{im.name} fatcheck: " + "; ".join(errs[:4])
+                        break
+                else:
+                    detail = f"{len(runs)} dumped runs strict-clean; " + res.stdout.strip()
+            check(ok, f"failure injection FAT{fat}", detail)
+            if ok:
+                print(f"FAT{fat}: {detail}")
 
         # ---- power loss at every Nth sector write: structural invariants + untouched files intact ----
         base_files = {"KEEP1.TXT": b"keep me" * 100, "dir/keep two.bin": bytes(range(256)) * 12, "Another Long Name.dat": b"z" * 5000}

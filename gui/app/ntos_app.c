@@ -316,6 +316,11 @@ static int e_media_store(void *ctx, const char *mount)
     (void)ctx;
     return (int)sys_call6(SYS_MEDIA_STORE, (long)mount, 0, 0, 0, 0, 0);
 }
+static long e_klog_read(void *ctx, void *buf, size_t len, uint64_t offset)
+{
+    (void)ctx;
+    return sys_call6(SYS_KLOG_READ, (long)buf, (long)len, (long)offset, 0, 0, 0);
+}
 static int e_media_flags(void *ctx, const char *mount)
 {
     (void)ctx;
@@ -372,6 +377,7 @@ int ntos_app_main(const struct app_def *def, int argc, char **argv)
     env.media_flags = e_media_flags;
     env.media_eject_cancel = e_media_eject_cancel;
     env.media_store = e_media_store;
+    env.klog_read = e_klog_read;
     env.keep_awake = e_keep_awake;
     if (argc > 2 && !strcmp(argv[1], "--wallpaper")) {          /* headless: the desktop runs this at boot (wallpaper.h) */
         struct ntos_screen_info si;

@@ -211,6 +211,7 @@ static int env_media_text(void *ctx, uint32_t id, int event, char *text, size_t 
 static void env_open_path(void *ctx, const char *path) { struct hostwm *h = ctx; snprintf(h->opened_path, sizeof h->opened_path, "%s", path); }
 
 static uint64_t env_idle(void *ctx) { return ((struct hostwm *)ctx)->idle_ms; }
+static int env_save_failed(void *ctx) { return ((struct hostwm *)ctx)->save_failed; }
 static int env_lock_has_password(void *ctx) { return ((struct hostwm *)ctx)->lock_pw[0] != 0; }
 static int env_lock_check(void *ctx, const char *pw) { struct hostwm *h = ctx; h->lock_checks++; return !strcmp(pw, h->lock_pw); }
 
@@ -295,6 +296,17 @@ static int env_media_store(void *ctx, const char *mount)
     h->cd_boot = 0;                                  /* the stick is the NTOS disk now: settings saved there */
     h->persist.state = 1; snprintf(h->persist.dev, sizeof h->persist.dev, "usb0");
     return 0;
+}
+
+static long env_klog_read(void *ctx, void *buf, size_t len, uint64_t offset)
+{
+    struct hostwm *h = ctx;
+    size_t total = h->klog ? strlen(h->klog) : 0;
+    if (!len) return (long)total;
+    if (offset >= total) return 0;
+    size_t n = total - (size_t)offset < len ? total - (size_t)offset : len;
+    memcpy(buf, h->klog + offset, n);
+    return (long)n;
 }
 
 static int env_media_flags(void *ctx, const char *mount)
@@ -382,6 +394,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.media_flags = env_media_flags;
     h->env.media_eject_cancel = env_media_eject_cancel;
     h->env.media_store = env_media_store;
+    h->env.klog_read = env_klog_read;
     h->env.keep_awake = env_keep_awake;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */
@@ -389,7 +402,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->persist.state = 1; strcpy(h->persist.dev, "fd0");
     h->env.launch = env_launch2; h->env.settings_changed = env_settings_changed;
     if (with_shell) {
-        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path, env_idle };
+        struct shell_env env = { h, env_launch, env_time, env_now, env_power, env_wall_image, env_screenshot, env_lock_has_password, env_lock_check, env_extra_apps, env_media_text, env_open_path, env_idle, env_save_failed };
         if (shell_init(&h->sh, &h->cl, &env, th)) return -2;
     }
     return 0;
@@ -841,7 +854,7 @@ static int env_input_config(void *ctx, const struct ntos_input_config *set, stru
     return 0;
 }
 static int env_persist_status(void *ctx, struct app_persist *out) { *out = ((struct hostwm *)ctx)->persist; return 0; }
-static int env_sync(void *ctx) { struct hostwm *h = ctx; h->syncs++; h->persist.pending = 0; return 0; }
+static int env_sync(void *ctx) { struct hostwm *h = ctx; int r = h->sync_rc; h->sync_rc = 0; h->syncs++; h->persist.pending = 0; return r; }
 static int env_dev_list(void *ctx, struct ntos_dev_info *out, int max)
 {
     struct hostwm *h = ctx;

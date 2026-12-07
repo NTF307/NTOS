@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-/* Minimal shell. Usage: sh [-c line]. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig net ps kill.
+/* Minimal shell. Usage: sh [-c line]. Builtins: help ls cat echo mkdir rm mv cd pwd mem uptime dmesg cpus date clear exit ifconfig net ps kill.
  * `echo text > file` and `>>` redirect echo/cat output. Anything else runs /sys/bin/<name> (or a path). */
 #include <ntos.h>
 #include <stdio.h>
@@ -62,6 +62,23 @@ static int cmd_mem(void)
     sys_sysinfo(&si);
     printf("memory: %llu MiB total, %llu MiB free\n", (unsigned long long)(si.total_ram >> 20),
            (unsigned long long)(si.free_ram >> 20));
+    return 0;
+}
+
+/* dmesg: the kernel log of this boot (what the serial port shows), through SYS_KLOG_READ; `dmesg > file` saves it */
+static int cmd_dmesg(void)
+{
+    int64_t total = sys_klog_read(0, 0, 0);
+    if (total < 0) { puts("dmesg: not available"); return 1; }
+    uint64_t pos = (uint64_t)total > NTOS_KLOG_SIZE ? (uint64_t)total - NTOS_KLOG_SIZE : 0;
+    static char buf[1024];
+    while (pos < (uint64_t)total) {
+        size_t want = (uint64_t)total - pos < sizeof buf ? (size_t)((uint64_t)total - pos) : sizeof buf;
+        int64_t n = sys_klog_read(buf, want, pos);
+        if (n <= 0) { if (n < 0) printf("dmesg: read error %lld\n", (long long)n); break; }
+        sys_write(out_fd, buf, (size_t)n);
+        pos += (uint64_t)n;
+    }
     return 0;
 }
 
@@ -300,7 +317,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime cpus date clear exit ifconfig/net ver timesync mouse devices eject usestick ps kill");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime sync dmesg cpus date clear exit ifconfig/net ver timesync mouse devices eject usestick ps kill");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -372,6 +389,12 @@ static int exec_line(char *line)
     else if (!strcmp(c, "mem")) rc = cmd_mem();
     else if (!strcmp(c, "ifconfig") || !strcmp(c, "net")) rc = argc > 1 ? cmd_netset(argc, argv) : cmd_net();
     else if (!strcmp(c, "uptime")) rc = cmd_uptime();
+    else if (!strcmp(c, "sync")) {
+        int r = sys_sync();
+        if (r) { printf("sync: error %d (a save to the disk failed; it was tried again, run sync once more to be sure)\n", r); rc = 1; }
+        else puts("sync: ok");
+    }
+    else if (!strcmp(c, "dmesg")) rc = cmd_dmesg();
     else if (!strcmp(c, "cpus")) rc = cmd_cpus();
     else if (!strcmp(c, "date")) rc = cmd_date(argc, argv);
     else if (!strcmp(c, "timesync")) rc = cmd_timesync(argc, argv);

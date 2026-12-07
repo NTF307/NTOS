@@ -31,7 +31,8 @@ struct __attribute__((packed)) vbe_mode {
 /* fixed physical layout (see stage2.asm header) */
 #define BOOTINFO_ADDR 0x30000
 #define MMAP_ADDR     0x31000
-#define MMAP_MAX      ((0x34000 - 0x31000) / sizeof(struct ntos_mem_region))
+#define BOOTLOG_ADDR  0x33800            /* 2 KiB, the top of the BOOTDATA page run 0x30000..0x34000 (bootinfo, cmdline, memory map) */
+#define MMAP_MAX      ((BOOTLOG_ADDR - MMAP_ADDR) / sizeof(struct ntos_mem_region))
 #define PT_POOL       0x40000
 #define PT_PAGES      32
 #define STACK_TOP     0x80000
@@ -188,5 +189,7 @@ void bios_boot_main(struct bios_params *p)
     if (pt_build(&pc, &k, KERNEL_PHYS, fb_lo, fb_hi, 0, 0)) die("page table pool exhausted");
 
     dbg_puts("stage2: jumping to kernel entry "); dbg_hex(k.entry); dbg_puts("\n");
+    bi->bootlog_len = dbg_log_copy((void *)BOOTLOG_ADDR, NTOS_BOOTLOG_MAX);
+    bi->bootlog_addr = BOOTLOG_ADDR;
     boot_jump((uint64_t)(uintptr_t)pc.pml4, k.entry, bi, STACK_TOP);
 }

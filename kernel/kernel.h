@@ -45,6 +45,9 @@ static inline void raw_unlock(volatile uint32_t *l) { __atomic_store_n(l, 0, __A
 void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void serial_init(void);
 void serial_putc(char c);
+size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost);   /* the kernel log ring: bytes from absolute position *pos (clamped to what is kept) */
+void klog_prepend(const char *s, size_t n);                           /* the loader's log, before the first kernel line */
+uint64_t klog_total_bytes(void);                                      /* bytes ever written to the log */
 void serial_write_raw(const char *s);          /* no locking: panic path */
 NTOS_NORETURN void panic(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 NTOS_NORETURN void panic_regs(const struct regs *r, const char *what);
@@ -126,6 +129,7 @@ void fb_fill_rgb(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t rgb);
 void fb_cell(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint8_t *cov, uint32_t fg, uint32_t bg);
 void fb_blit(const uint32_t *src, uint32_t stride_px, int32_t x, int32_t y, int32_t w, int32_t h);
 void fb_set_update(void (*fn)(int32_t x, int32_t y, int32_t w, int32_t h));   /* display driver: called after each blit */
+void serial_write_nolog(const char *s, size_t n);          /* same, not recorded in the klog ring (user program output) */
 void serial_write(const char *s, size_t n);             /* locked, for console mirroring */
 
 /* ---- gdt/idt/trap -------------------------------------------------------------- */

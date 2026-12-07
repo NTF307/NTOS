@@ -134,6 +134,19 @@ int usb_find_alt(const struct usb_dev *d, uint8_t num, uint8_t alt, struct usb_i
 
 void usb_pipe_reset(struct usb_pipe *p) { p->dev->hc->ops->reset_pipe(p); }
 
+int usb_pipe_streams(struct usb_pipe *p, uint32_t n)
+{
+    const struct usb_hc_ops *o = p->dev->hc->ops;
+    if (!o->pipe_streams || !o->submit_stream || p->ep.type != USB_EP_BULK || (1u << p->ep.maxstreams) < n) return USB_ENOTSUP;
+    return o->pipe_streams(p, n);
+}
+
+int usb_submit_stream(struct usb_pipe *p, uint32_t id, paddr_t phys, uint32_t len)
+{
+    p->reqlen = len;
+    return p->dev->hc->ops->submit_stream(p, id, phys, len);
+}
+
 static int bulk_wait(struct usb_pipe *p, paddr_t phys, uint32_t len, uint32_t *actual, uint32_t timeout_ms)
 {
     struct usb_dev *d = p->dev;
@@ -182,6 +195,13 @@ int usb_find_ep(const struct usb_iface *ifc, int dir_in, int type, int n, struct
                 out->burst = (uint8_t)((((b[4] | b[5] << 8) >> 11) & 3));
                 if (off + blen + 6 <= ifc->len && b[blen + 1] == 0x30) out->burst = b[blen + 2] & 0x0F;   /* SuperSpeed companion */
                 out->maxpkt = (uint16_t)((b[4] | b[5] << 8) & 0x7FF);
+                out->maxstreams = 0; out->pipe_id = 0;
+                uint32_t nx = off + blen;
+                if (nx + 6 <= ifc->len && ifc->d[nx + 1] == 0x30) {            /* SuperSpeed companion: bmAttributes[4:0] = MaxStreams (bulk) */
+                    if (t == USB_EP_BULK) out->maxstreams = ifc->d[nx + 3] & 0x1F;
+                    nx += ifc->d[nx];
+                }
+                if (nx + 4 <= ifc->len && ifc->d[nx + 1] == 0x24) out->pipe_id = ifc->d[nx + 2];     /* UAS pipe usage */
                 return 0;
             }
         }

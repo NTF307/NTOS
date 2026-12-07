@@ -206,4 +206,5 @@ void ntos_dev_line(const struct ntos_dev_info *d, char *o, size_t n)
     cat(o, n, ntos_pci_class_name(d->class_code, d->subclass, d->prog_if));
     cat(o, n, d->driver[0] ? "  [" : "  [no driver]");
     if (d->driver[0]) { cat(o, n, d->driver); cat(o, n, "]"); }
+    if (d->flags & NTOS_DEVF_RAIDMODE) cat(o, n, "  RAID mode hides the disks: set SATA/NVMe mode to AHCI in the firmware setup");
 }

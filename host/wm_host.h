@@ -60,6 +60,7 @@ struct hostwm {
     uint32_t media_id;
     char ejected[24];                                 /* last media_eject mount */
     int eject_rc, boot_removable, boot_busy, eject_cancels;
+    const char *klog;                                  /* fake kernel log for env.klog_read (NULL: no hook result) */
     int cd_boot, store_rc; char stored[24];           /* started from a CD: /usb* sticks can store settings; last media_store mount */          /* media_eject result to fake; /disk is a removable NTOS disk; its eject runs */
     struct ntos_rect shot_area;                       /* last screenshot: 0 x 0 = whole screen */
     struct fakeapp apps[HOSTWM_MAX_APPS];
@@ -80,7 +81,7 @@ struct hostwm {
     uint64_t utc; int64_t sync_delta; int sync_fail, sync_calls, time_sets; uint64_t time_set_val;   /* fake clock */
     struct ntos_time_config tcfg; int tcfg_sets;
     struct ntos_input_config icfg; int icfg_sets;
-    struct app_persist persist; int syncs;
+    struct app_persist persist; int syncs, sync_rc;   /* sync_rc: what env.sync returns once (then 0) */
     struct ntos_dev_info devs[8]; int ndevs;
     char logs[8][160]; int nlog;                      /* lines apps sent to env.log */
     char *clip_buf; size_t clip_len;
@@ -88,6 +89,7 @@ struct hostwm {
     size_t mem_live;                                  /* bytes allocated through the apps' allocator */
     int screenshots;                                  /* PrtSc reached the shell */
     uint64_t idle_ms;                                 /* fake SYS_INPUT_IDLE for the shell's idle lock */
+    int save_failed;                                  /* fake SYS_PERSIST_STATUS save_failed for the shell's notice */
     int keep_awakes;                                  /* env.keep_awake calls (resets idle_ms) */
     char lock_pw[64]; int lock_checks;                /* fake lock.conf: the password ("" = none) */
     struct { char out[65536]; size_t n, rd; char in[512]; size_t inn; int started, ended, stops, lines; } io;   /* fake shell (Terminal) */

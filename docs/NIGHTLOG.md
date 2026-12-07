@@ -9,6 +9,39 @@ The owner is away overnight and asked for:
 
 Everything added (by me, the coordinator, or by the workers I merge) is listed here as it happens, with the decisions made and why. Newest entries are at the bottom of each section. Test counts are real runs.
 
+## Read this first (summary for the owner, updated 2026-12-07 night, after batch 57)
+**Your three goals, where they stand**
+- **Browser.** Merged since you left: tabs (Ctrl+Shift+T reopens, session restore), zoom (per site), an HTTPS error
+  page with "Secure"/"Not secure", a history page (Ctrl+H) with address-bar suggestions, selection with a right-click
+  menu, streaming downloads with resume and a Downloads panel (Ctrl+J), bookmark export/import, a start-page choice,
+  mouse back/forward buttons, **print to PDF (Ctrl+P)**, CSS grid/gradients, position:sticky on all sides, correct
+  z-order for dropdowns, srcset/<picture>, **animated GIF**, **WebP**, inline SVG and SVG images, and a JavaScript
+  add-on (QuickJS, decision 33). It was also fuzzed under ASan (over 300,000 inputs per run, every bug kept as a
+  regression test). Being built (browser23): more CSS grid, .webp in the image viewer. Still missing: saved
+  passwords (your decision).
+- **Settings.** It has a page for each area: Appearance, Date & time, Keyboard, Mouse, Network, Sound, Display, Storage,
+  Devices (RAID-mode hint, "Save system report" with the kernel log), Lock screen (password, lock at start, lock after
+  N minutes), Browser (start page, history on/off), Add-ons, About. The power button opens Shut down. When NTOS starts
+  from a CD, Storage offers "Use USB stick for settings". A failed save to the disk is no longer silent: "Save now"
+  and the desktop say so.
+- **Drivers.** Storage: virtio-blk and NVMe with interrupts, NVMe 4K blocks, USB UAS disks, CD media change/eject/tray
+  lock, bootable and hybrid ISO, settings on a USB stick, a crash dump (PANIC.LOG), a kernel log (`dmesg`) that includes
+  the boot loader's lines, and FAT code tested against a disk failing at every step. Input: 5-button mice. Power: ACPI
+  power and sleep buttons. Network: Intel I217/I218/I219 (now up to the newest IDs) and I225/I226 (igc), Realtek
+  RTL8125 2.5 GbE and RTL8126 5 GbE. The new network drivers were written fresh and have not run on a real machine yet;
+  Settings > Devices > "Save system report" collects what is needed to check them.
+
+**Waiting for your decision** (nothing was built for these; safe defaults are in place)
+1. "Proceed anyway" on HTTPS certificate errors: not offered (decision 80).
+2. Saving passwords / form autofill: not built (decision 80).
+3. TRIM/discard for virtio-blk/NVMe: "no for now" (cost and risk vs. small gain; IDEAS has the design).
+
+**Health.** Batches were merged only after the full suite passed, with two exceptions. Batch 3 had one audio test that
+failed once and then passed on a rerun (a flaky test). Batch 36's full run had 5 panic-dump failures. Their fix was
+in the same batch and passed a targeted rerun (72/0). Every full run since then has had 0 failures. Floppy free space went from 968,192 bytes
+(batch 2) to 720,384 bytes (batch 57). The main floppy still has about half its space free (49%), so no feature had to
+move to an add-on disk.
+
 ## Ground rules I am following
 - **Defaults instead of questions.** When a choice would normally go to the owner, I pick the safe, reversible default and write it down here under "Decisions".
 - **Main floppy budget.** It stays ≤ 1,474,560 bytes. If something big does not fit, it goes to an add-on disk, decided here.
@@ -18,7 +51,7 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 ## Who is doing what
 | Who | Queue |
 |---|---|
-| ntos-f1 (me) | merges/reviews; VMware SVGA II display driver; Settings completion; include/ntos additions; Intel igb NIC |
+| ntos-f1 (me) | merges/reviews; Settings (Browser page, USB-stick settings); include/ntos; docs |
 | ntos-e1 | rebase usbcore + move USB storage onto it → **browser completion** (CSS layout, history UI, bookmarks, find, downloads) → USB audio |
 | ntos-51 | USB blk unregister, panic log flush, AHCI ATAPI → virtio-blk, SD card, write-behind everywhere |
 
@@ -66,6 +99,23 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
 | 39 | feat/apps12 (ntos-f1) + feat/storage9 (ntos-51) | **"Use USB stick for settings"** (Settings > Storage, shell `usestick`) when started from a CD, /config/ram-backup; **Settings > Browser** start page; **mouse side buttons** reach apps (back/forward); `eject` shell command | qemutest 235/0, usbtest 38/0, vmware 7/0, host 357/0 (apps 1643), browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 779,776 |
 | 40 | feat/storage10 (ntos-51) | PANIC.LOG created on a contiguous run **under one volume lock** (fat_create_contig); **NVMe 4K logical blocks** (data disks); TRIM decided no for now | qemutest 236/0, blkbench 9/0 (nvme-4k 172 MiB/s), usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 779,264 |
 | 41 | feat/browser9 (ntos-e1; holds browser7 + browser8) | **streaming downloads** with .part, Range resume and Retry, also **across reboots**; redirects followed; **Downloads panel** (Ctrl+J: Open, Show, Retry, Cancel, Clear finished, Delete orphans); start= key; bookmark list keys; mouse side-button test | qemutest 250/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 45/0, ntlz 76/0, iso 16/0 | 774,144 |
+| 42 | feat/storage11 (ntos-51) | fat_create_contig refuses duplicates (EEXIST) and **rolls back exactly** on a failed write; failure-injection host test on FAT12/16/32 | qemutest 250/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1308/0, js 73/0, http 36/0, fat 48/0, ntlz 76/0, iso 16/0 | 774,144 |
+| 43 | feat/browser10 (ntos-e1) | **SVG as images and backgrounds** (fetch nothing, size and paint caps), **background-image/repeat/size/position** (raster too), SVG gradients, url() resolved per stylesheet, **bookmark export/import** | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1358/0, js 73/0, http 36/0, fat 48/0, ntlz 76/0, iso 16/0 | 766,464 |
+| 44 | feat/browser11 (ntos-e1) + include/ntos (ntos-f1) | SVG: **paint budget shared per page**, spreadMethod/gradientTransform, **gradient strokes**, **clipPath** (fixed 2x256 KB scratch); NTOS_KEY_POWER/SLEEP codes | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 48/0, ntlz 76/0, iso 16/0 | 764,928 |
+| 45 | feat/storage12 (ntos-51) | **FAT write-failure injection for every operation found and fixed 6 holes** (directory before FAT, links to unflushed clusters, lost evictions, entry after a failed commit, rename duplicates, free-count drift); mkfat writes FAT32 FSInfo | qemutest 253/0, usbtest 38/0, vmware 7/0, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 764,416 |
+| 46 | feat/browser12 (ntos-e1) + feat/apps13 (ntos-f1) + feat/storage13 (ntos-51) | **browser zoom, HTTPS error page + Secure/Not secure, tabs**; **ACPI power and sleep buttons** (power: Shut down, second press or locked = clean shutdown); **RAID-mode disk hint**; Settings history checkbox | qemutest 265/0, usbtest 38/0 (rerun alone: the suite log merged its line with vmware's), vmware 7 total 0 failed, host 357/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 759,296 |
+| 47 | feat/browser13 (ntos-e1) + feat/storage14 (ntos-51) | **history page (Ctrl+H) + address suggestions**, word select, right-click menu; **Intel I217/I218/I219 Ethernet** (45 IDs, logged init, not yet run on hardware) | qemutest 271/0, usbtest 38/0, vmware 7/0, host 358/0, browser 1374/0, js 73/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 753,664 |
+| 48 | feat/apps14 (ntos-f1; holds browser14 by ntos-e1) | **target=_blank and window.open open tabs** (click-gated popup blocker), **per-site zoom**, **tab icons**, history file hardening, context-menu and Clear-history tests | qemutest 277/0, usbtest 38/0, vmware 7/0, host 358/0, browser 1399/0, js 74/0, http 36/0, fat 60/0, ntlz 76/0, iso 16/0 | 751,616 |
+| 49 | feat/browser15 (ntos-e1) + feat/storage15 (ntos-51) | **browser fuzz harness** (14 targets, 280,000 inputs clean) and its **11 fixes**: 4 CSS over-reads/underflows (unclosed gradient, string cut at EOF, unclosed @media paren), CSS null after OOM, SVG divide-by-zero (viewBox 0 0 0 0), SVG exponent overflow, 4 int overflows (paint, gradient, grid tracks, 32-bit long on the host) and BMP INT_MIN height; large-page check; **RTL8125 2.5 GbE** (not yet on hardware); **FAT lost-cluster sweep** on /disk | qemutest 278/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 28,000 + 11 regressions 0 failures, browser 1416/0, js 74/0, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 749,056 |
+| 50 | feat/browser16 (ntos-e1) | **style interning** (fixes silent content loss past ~4,000 elements; 20k elements in 9 MB), exact table arrays, "page too large" status; **JS add-on fuzzing** and its fix (script error text could forge protocol lines); **QEMU monkey test** (2000 seeded inputs) | qemutest 279/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 28,000 + 11 regressions 0, browser 1430/0, js 74/0, js fuzz 120 + 4 regressions 0, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 749,056 |
+| 51 | feat/browser17 (ntos-e1) | **Ctrl+Shift+T reopens closed tabs**, **session restore** offer (not with history=0), /favicon.ico fallback; monkey test without retry | qemutest 282/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 0 failures, browser 1440/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 747,008 |
+| 52 | feat/apps15 (ntos-51 storage16+17, ntos-f1) | **USB UAS** (+ FAT end-to-end check), **igc I225/I226**, dmesg / SYS_KLOG_READ, Settings **"Save system report"** (device list + kernel log) | qemutest 287/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1440/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 742,912 |
+| 53 | feat/storage18 (ntos-51) + feat/browser18 (ntos-e1) | kernel log without user-program echo, **loader lines in the log** (bootinfo v3); **Ctrl+P print to PDF** (raster A4 to /disk, never overwrites, disk-full safe) | qemutest 289/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1451/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 739,840 |
+| 54 | feat/browser19 (ntos-e1) + Settings commit (ntos-f1) | **z-order** for z-auto/relative boxes (dropdowns over later siblings), **sticky** on all sides and in scroll boxes; Settings "Save now" shows a failed background save | qemutest 290/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1478/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 738,816 |
+| 55 | feat/storage19 (ntos-51) + feat/browser20 (ntos-e1) | **failed saves are reported** (retried once; `sync`, Settings), FAT failure injection; **srcset/<picture>**, opacity/transform stacking contexts, PDF write-failure test | qemutest 291/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14131/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 737,280 |
+| 56 | feat/browser21 (ntos-e1) | **animated GIF** (paused off screen / in background tabs, 8 MB cap), select popup fits short pages, srcset re-pick on resize | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14162/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 735,232 |
+| 57 | feat/storage20 (ntos-51) + feat/apps17 (ntos-f1) + feat/browser22 (ntos-e1) | 19 new **I219 IDs**, I219 Tx-hang workaround, **RTL8126 5 GbE**; **desktop toast when background saves keep failing**; **WebP** (lossless + lossy, bit-exact) | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14269/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 720,384 |
+| 58 | feat/browser23 (ntos-e1) | **.webp in the image viewer, Paint, wallpaper and file icons** (decoder moved to gui/image); CSS grid limits raised (1000 items) with work caps, place-items/place-self | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14435/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 718,848 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -331,6 +381,31 @@ Everything added (by me, the coordinator, or by the workers I merge) is listed h
     (b_url_from_input), so Settings only rejects spaces, control characters and the four keywords; one parser, not two.
 78. **A .part.url file on a disk is untrusted.** Sticks and floppies can come from elsewhere, so browser8 takes the final
     download path from the directory entry name, never from the file content (asked of e1 before merging).
+79. **The browser work turns from SVG polish to everyday gaps.** You asked for a completed browser; e1 ranked the gaps
+    by user impact and cost, and browser12 takes zoom, an HTTPS error page with a padlock, and tabs, in that order.
+    Drag-select with copy and a history page come next.
+80. **No "proceed anyway" on certificate errors, and no password saving, until you decide.** Both trade security for
+    convenience, and both are your decision. The error page shows the reason, the host and a Back button; the rest is in IDEAS.
+81. **The power button asks once, then acts.** The first press opens Shut down, so a bumped button does not end your
+    work. A second press, or a press while the screen is locked, shuts down cleanly with files saved. Anyone at the
+    machine could hold the button for a hard cut anyway, so a clean shutdown is the safer result. The kernel has no
+    hold-to-kill of its own, because the firmware already does that after 4 s.
+82. **ACPI buttons are polled; the SCI interrupt is left masked.** Unmasking it with GPEs we cannot service risks an
+    interrupt storm on real firmware. A 100 ms poll costs nothing, and `noacpibtn` turns it off if a machine misbehaves.
+83. **browser12 and apps13 (with storage13) were merged as one batch.** Both were reviewed and touch separate
+    areas, and merging them together saves a two-hour suite run.
+84. **Robustness counts as part of a completed browser.** A browser that crashes on a broken page is not complete,
+    so browser15 and browser16 went to fuzzing instead of more features. The first run found 11 memory/overflow bugs
+    (listed in batch 49) and, in the JS add-on, a way for page scripts to forge protocol lines (fixed in browser16).
+85. **The disk sweep frees space only when it is certain.** It runs once, on the NTOS disk only, walks every raw
+    directory entry, and stops at the first doubt. ntos-51 audited it against a checklist before the merge and
+    fixed two gaps (label-bit chains, a directory with a bad cluster).
+86. **Very heavy tables stay cut at the 24 MB layout budget.** Realistic tables (22,500 cells of about 30 characters)
+    now fit. Only very wordy cells (80+ characters each, ~13 boxes per cell) still hit the limit, and the status line
+    says so. Raising the budget only moves the limit, and sharing line data is a big change for a rare page.
+87. **A branch on a stale base is sent back, not hand-merged.** storage19 was cut from a base without storage12's FAT
+    fixes (already in main) and rewrote the same functions. Its author (ntos-51) reconciled both into one version on
+    top of main, keeping both test sets, instead of me picking lines in a conflict; browser19 went ahead alone as batch 54.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -355,8 +430,9 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage11 (ntos-51) | fat_create_contig EEXIST + exact rollback, failure-injection test | approved, batch 42 |
-| feat/browser10 (ntos-e1) | SVG as images/backgrounds, SVG gradients, background-*, bookmark export/import | review questions out, batch 43 |
+| feat/storage21 (ntos-51) | NIC probe class/BAR guards, probe error paths stop the device and free, /home in save_failed | approved, batch 59 |
+| feat/browser24 (ntos-e1) | file inputs (upload), type-select on closed select, grid shorthands, pause animation when hidden | working |
+| feat/storage22 (ntos-51) | read-only disk check (SYS_FSCK, shell fsck), USB/UAS write-error injection | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight

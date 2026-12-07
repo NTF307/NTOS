@@ -2322,6 +2322,12 @@ static void test_browser_settings(void)
     CHECK(!a->env->pref_set(a->env->ctx, "browser", "js", "0"));
     BCLICK(3);
     CHECK(!a->env->pref_get(a->env->ctx, "browser", "js", v, sizeof v) && !strcmp(v, "0"));
+    /* history: on by default; the box writes history=0 / 1 */
+    hostwm_app_click(&H, a, m.x + 20, m.y + 362 + 12, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "history", v, sizeof v) && !strcmp(v, "0"));
+    CHECK(strstr(H.logs[H.nlog - 1], "browser history off") != NULL);
+    hostwm_app_click(&H, a, m.x + 20, m.y + 362 + 12, NTOS_BTN_LEFT); hostwm_settle(&H);
+    CHECK(!a->env->pref_get(a->env->ctx, "browser", "history", v, sizeof v) && !strcmp(v, "1"));
     /* a fresh window shows the saved address */
     a->env->pref_set(a->env->ctx, "browser", "start", "https://ntos.example/");
     hostwm_press(&H, KEY_DOWN, 0); hostwm_press(&H, KEY_UP, 0); hostwm_settle(&H);    /* Add-ons and back: the page reloads */
@@ -3093,8 +3099,19 @@ static void test_settings_time_mouse(void)
     if (sw > 560) sw = 560;
     hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
     hostwm_settle(&H);
-    CHECK(H.syncs == 1 && H.persist.pending == 0);
+    CHECK(H.syncs == 1 && H.persist.pending == 0 && a->nov == 0);
     shot("settings-storage");
+    H.sync_rc = -NTOS_EIO;                                                            /* a background save failed: Save now says so */
+    hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.syncs == 2 && a->nov == 1 && strstr(H.logs[H.nlog - 1], "sync reported an error"));
+    shot("settings-sync-error");
+    hostwm_key(&H, 0x28, 0, 0, 1); hostwm_key(&H, 0x28, 0, 0, 0);                       /* Enter: OK */
+    hostwm_settle(&H);
+    CHECK(a->nov == 0);
+    hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
+    hostwm_settle(&H);
+    CHECK(H.syncs == 3 && a->nov == 0);                                               /* the error is reported once */
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
@@ -3126,7 +3143,11 @@ static void test_settings_devices(void)
     struct ntos_dev_info q = { NTOS_DEV_USB, 0xFF, 0, 0, 0x1234, 0x5678, 1, 1, 4, 0, "", "", 0 };
     ntos_dev_line(&q, line, sizeof line);
     CHECK(!strcmp(line, "usb port 01  1234:5678  USB vendor-specific device  SuperSpeed  [no driver]"));
-    H.devs[3] = v; H.devs[4] = u; H.devs[5] = m; H.devs[6] = q; H.ndevs = 7;
+    struct ntos_dev_info rd = { NTOS_DEV_PCI, 0x01, 0x04, 0x00, 0x8086, 0x2822, 0, 23, 2, NTOS_DEVF_RAIDMODE, "", "", 0 };   /* Intel RST */
+    ntos_dev_line(&rd, line, sizeof line);
+    CHECK(strstr(line, "[no driver]  RAID mode hides the disks: set SATA/NVMe mode to AHCI") != NULL);
+    H.devs[3] = v; H.devs[4] = u; H.devs[5] = m; H.devs[6] = q; H.devs[7] = rd; H.ndevs = 8;
+    H.klog = "NTOS: kernel ok\ne1000: pch: id 15fb I219-LM13 gen CNP, ME present\nNTOS: desktop ok\n";
     struct app *a = hostwm_launch_app(&H, "settings", "Devices");
     hostwm_settle(&H);
     CHECK(a != NULL && hostwm_verify_full(&H) == 0);
@@ -3135,6 +3156,16 @@ static void test_settings_devices(void)
     hostwm_settle(&H);
     struct fs_stat st;
     CHECK(H.fs.stat(H.fs.ctx, "/home/devices.txt", &st) == 0 && st.size > 100);
+    {                                                                                 /* the report carries the kernel log */
+        char rep[4096] = "";
+        int fd = H.fs.open(H.fs.ctx, "/home/devices.txt", FS_READ);
+        CHECK(fd >= 0);
+        long got = fd >= 0 ? H.fs.read(H.fs.ctx, fd, rep, sizeof rep - 1) : 0;
+        if (fd >= 0) H.fs.close(H.fs.ctx, fd);
+        rep[got > 0 ? got : 0] = 0;
+        CHECK(strstr(rep, "RAID mode") && strstr(rep, "\nKernel log:\nNTOS: kernel ok\ne1000: pch: id 15fb") && strstr(rep, "desktop ok"));
+    }
+    H.klog = NULL;
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
@@ -4351,6 +4382,67 @@ static void video_fuzz(void)
 }
 
 /* ------------------------------------------------------------------ ACPI \_S5 scan (kernel/power.c) */
+/* the power button opens Shut down, a second press shuts down; locked it shuts down at once; the sleep button says no */
+static void test_power_button(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", NULL);
+    hostwm_settle(&H);
+    CHECK(ed != NULL);
+    hostwm_press(&H, NTOS_KEY_SLEEP, 0); hostwm_settle(&H);
+    CHECK(H.sh.toast_win != 0 && strstr(H.sh.toast_text, "Sleep") != NULL && H.sh.power_win == 0);
+    hostwm_press(&H, NTOS_KEY_POWER, 0); hostwm_settle(&H);           /* first press: the sheet, nothing else */
+    CHECK(H.sh.power_win != 0 && H.sh.power_action == 0 && H.power_calls == 0);
+    hostwm_press(&H, NTOS_KEY_POWER, 0); hostwm_settle(&H);           /* second press: shut down (apps are asked to close) */
+    CHECK(H.sh.power_action == 1 + 0 /* NTOS_POWER_OFF */);
+    for (int i = 0; i < 400 && !H.power_calls; i++) { H.now_ms += 20; hostwm_step(&H); }
+    CHECK(H.power_calls == 1 && H.last_power == 0 /* NTOS_POWER_OFF */);
+    finish();
+    /* locked: one press shuts down */
+    fresh(&ntos_theme_light);
+    shell_lock(&H.sh); hostwm_settle(&H);
+    CHECK(H.sh.lock_win != 0);
+    hostwm_press(&H, NTOS_KEY_POWER, 0); hostwm_settle(&H);
+    for (int i = 0; i < 400 && !H.power_calls; i++) { H.now_ms += 20; hostwm_step(&H); }
+    CHECK(H.power_calls == 1 && H.last_power == 0 /* NTOS_POWER_OFF */);
+    finish();
+}
+
+/* A background save that keeps failing: one toast after two polls in a row, not again until a save works */
+/* Minimise / restore: the app is told (NTOS_EV_VISIBLE), so animations can pause */
+static void test_visible_event(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", NULL);
+    hostwm_settle(&H);
+    CHECK(ed != NULL && ed->hidden == 0);
+    wm_minimize(H.wm, ed->win); hostwm_settle(&H);
+    CHECK(ed->hidden == 1);
+    wm_activate(H.wm, ed->win); hostwm_settle(&H);
+    CHECK(ed->hidden == 0 && ed->focused == 1);
+    finish();
+}
+
+static void test_save_failed(void)
+{
+    fresh(&ntos_theme_light);
+    hostwm_settle(&H);
+    H.save_failed = 1;
+    H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win == 0);                                                       /* one failed poll: the kernel's retry may still fix it */
+    H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0 && strstr(H.sh.toast_text, "could not be saved") && strstr(H.sh.toast_sub, "Settings > Storage"));
+    for (int i = 0; i < 10; i++) { H.now_ms += 2100; hostwm_step(&H); }           /* the toast times out and is not shown again */
+    CHECK(H.sh.toast_win == 0);
+    H.save_failed = 0; H.now_ms += 2100; hostwm_step(&H);
+    H.save_failed = 1; H.now_ms += 2100; hostwm_step(&H); H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0);                                                       /* a new failure after a good save: told again */
+    H.save_failed = 0; H.now_ms += 2100; hostwm_step(&H);
+    H.save_failed = 2 | 4; H.now_ms += 2100; hostwm_step(&H); H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0 && strstr(H.sh.toast_text, "disk is full") && strstr(H.sh.toast_sub, "limit /home"));
+    finish();
+}
+
 static void test_power_aml(void)
 {
     uint8_t a = 99, b = 99;
@@ -4455,6 +4547,9 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     video_errors();
     video_fuzz();
     test_power_aml();
+    test_power_button();
+    test_save_failed();
+    test_visible_event();
     test_keymap();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
