@@ -905,7 +905,7 @@ class MockWeb:
                             b"<form action=\"/monkey_end.html\"><input name=q value=x> <input type=checkbox name=c> <select name=s><option>a<option>b</select> <textarea name=t>t</textarea> <button>go</button></form>"
                             b"<div style=\"height:3000px;background:rgb(200,220,200)\">tall</div><p id=end>end</p></body></html>")
                     return
-                if h.path.startswith("/monkey_end.html"):
+                if h.path.startswith(("/monkey_end.html", "/monkeyend.html")):
                     h.reply(b"<html><head><title>MonkeyEnd</title></head><body>the monkey is done</body></html>")
                     return
                 if h.path == "/pdf.html":                       # Print to PDF: a title that tries to leave the folder, a red box, an image, enough text for two pages
@@ -3891,10 +3891,10 @@ def main():
                     for _ in range(8): m.cmd("sendkey esc", 0.3)                  # every layer (context menu, popup, panels, find, address box) closes on its own Esc
                     m.cmd("sendkey ctrl-l", 0.5)
                     m.cmd("sendkey ctrl-a", 0.3)
-                    m.type(f"http://10.0.2.2:{mock.port}/monkey_end.html")
+                    m.type(f"http://10.0.2.2:{mock.port}/monkeyend.html")          # no underscore: the typed shifted key is dropped after the monkey run
                     m.cmd("sendkey ret", 0.5)
                     end = time.time() + 30
-                    while time.time() < end and not any(p.startswith("/monkey_end.html") for p in mock.hits): time.sleep(0.25)
+                    while time.time() < end and not any(p.startswith(("/monkey_end.html", "/monkeyend.html")) for p in mock.hits): time.sleep(0.25)
                     m.screendump(ROOT / "build" / "qemu" / "browsermonkey-end.ppm")
                     state["done"] = True
                 text, err = boot(kind, bimg, 2, a.timeout or 600, tmp,
@@ -3902,7 +3902,7 @@ def main():
                                  a.verbose, f"browsermonkey-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
                 ok, info = False, f"the monkey stopped after {state['n']} of 2000 actions"
                 if state["done"]:
-                    if any(p.startswith("/monkey_end.html") for p in mock.hits): ok, info = True, "2000 random clicks, keys and wheel events; the browser still navigated afterwards"
+                    if any(p.startswith(("/monkey_end.html", "/monkeyend.html")) for p in mock.hits): ok, info = True, "2000 random clicks, keys and wheel events; the browser still navigated afterwards"
                     else: info = "the browser did not navigate after the monkey"
                 if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
                 report(f"browser monkey {kind} smp=2", ok, info, text, err)
