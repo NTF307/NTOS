@@ -237,7 +237,10 @@ static int save_failed(void *ctx)
     (void)ctx;
     struct ntos_persist_status ps;
     memset(&ps, 0, sizeof ps);
-    return sys_persist_status(&ps) == 0 && ps.save_failed;
+    if (sys_persist_status(&ps) != 0) return 0;
+    int f = (int)(ps.save_failed & 3);                                   /* SHELL_SAVE_CONFIG / SHELL_SAVE_HOME */
+    if ((f & SHELL_SAVE_HOME) && ps.home_state == NTOS_HOME_FULL) f |= SHELL_SAVE_FULL;
+    return f;
 }
 
 static int read_clock24(void)

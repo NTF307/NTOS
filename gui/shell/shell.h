@@ -49,10 +49,11 @@ struct shell_env {
     /* optional: ms since the last key or mouse input anywhere (SYS_INPUT_IDLE); with shell_set_idle_lock the screen
      * locks after that long */
     uint64_t (*idle_ms)(void *ctx);
-    /* optional: 1 if the last save of the settings to the disk failed (SYS_PERSIST_STATUS save_failed); polled every 2 s,
-     * a failure seen on two polls in a row (the kernel retries once) shows a toast, once until a save works again */
+    /* optional: SHELL_SAVE_* bits: the last background save to the disk failed (SYS_PERSIST_STATUS save_failed); polled every
+     * 2 s, a failure seen on two polls in a row (the kernel retries once) shows a toast, once until saves work again */
     int  (*save_failed)(void *ctx);
 };
+enum { SHELL_SAVE_CONFIG = 1, SHELL_SAVE_HOME = 2, SHELL_SAVE_FULL = 4 /* with HOME: the disk is full, not an I/O error */ };
 #define SHELL_PW_MAX 63
 
 struct shell_app { const char *name; const char *id; };

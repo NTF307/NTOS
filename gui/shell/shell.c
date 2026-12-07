@@ -539,11 +539,16 @@ static void save_check(struct shell *s)
     uint64_t now = s->env.now_ms(s->env.ctx);
     if (now < s->save_poll_at) return;
     s->save_poll_at = now + 2000;
-    if (!s->env.save_failed(s->env.ctx)) { s->save_bad = s->save_told = 0; return; }
+    int f = s->env.save_failed(s->env.ctx);
+    if (!f) { s->save_bad = s->save_told = 0; return; }
     if (++s->save_bad < 2 || s->save_told || s->lock_win) return;
     s->save_told = 1;
-    memcpy(s->toast_text, "Settings could not be saved to the disk", sizeof "Settings could not be saved to the disk");
-    memcpy(s->toast_sub, "Changes are kept in RAM. See Settings > Storage", sizeof "Changes are kept in RAM. See Settings > Storage");
+    const char *t = (f & SHELL_SAVE_CONFIG) ? "Settings could not be saved to the disk"
+                  : (f & SHELL_SAVE_FULL) ? "The disk is full: files in /home are not saved" : "Files in /home could not be saved to the disk";
+    const char *sub = (f & SHELL_SAVE_CONFIG) || !(f & SHELL_SAVE_FULL) ? "Changes are kept in RAM. See Settings > Storage"
+                    : "Free some space, or limit /home in Settings > Storage";
+    size_t n = strlen(t); if (n >= sizeof s->toast_text) n = sizeof s->toast_text - 1; memcpy(s->toast_text, t, n); s->toast_text[n] = 0;
+    n = strlen(sub); if (n >= sizeof s->toast_sub) n = sizeof s->toast_sub - 1; memcpy(s->toast_sub, sub, n); s->toast_sub[n] = 0;
     s->toast_path[0] = 0;
     show_toast(s);
 }

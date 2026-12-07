@@ -4423,6 +4423,9 @@ static void test_save_failed(void)
     H.save_failed = 0; H.now_ms += 2100; hostwm_step(&H);
     H.save_failed = 1; H.now_ms += 2100; hostwm_step(&H); H.now_ms += 2100; hostwm_step(&H);
     CHECK(H.sh.toast_win != 0);                                                       /* a new failure after a good save: told again */
+    H.save_failed = 0; H.now_ms += 2100; hostwm_step(&H);
+    H.save_failed = 2 | 4; H.now_ms += 2100; hostwm_step(&H); H.now_ms += 2100; hostwm_step(&H);
+    CHECK(H.sh.toast_win != 0 && strstr(H.sh.toast_text, "disk is full") && strstr(H.sh.toast_sub, "limit /home"));
     finish();
 }
 
