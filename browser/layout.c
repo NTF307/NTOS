@@ -2082,6 +2082,36 @@ static void extent(const struct b_box *b, int ox, int *maxx)
     for (const struct b_box *ch = b->first; ch; ch = ch->next) extent(ch, cx, maxx);
 }
 
+static int box_page_x(const struct b_box *b)
+{
+    int x = b->x, guard = 0;
+    for (const struct b_box *q = b->parent; q && guard++ < 256; q = q->parent) x += q->x + b_box_content_x(q);
+    return x;
+}
+
+/* the box of a sticky entry goes where the scroll puts it: its natural place, moved by what its offsets ask, kept inside its container */
+static int stick_axis(int n, int vs, int vlen, int size, int a_start, int a_end, int lo, int hi)
+{
+    int p = n;
+    if (a_end != AUTO && p + size > vs + vlen - a_end) p = vs + vlen - a_end - size;
+    if (a_start != AUTO && p < vs + a_start) p = vs + a_start;
+    if (hi < n) hi = n;                                                 /* already sticking out of its container: it does not slide further */
+    if (lo > n) lo = n;
+    if (p > hi) p = hi;
+    if (p < lo) p = lo;
+    return p;
+}
+static void sticky_apply(const struct b_layout *L, const struct b_sticky *k, int sx, int sy)
+{
+    int vsx = sx, vsy = sy, vw = 0, vh = 0, dx = 0, dy = 0;
+    if (k->sc) { vsx = k->sc->scroll_x; vsy = k->sc->scroll; vw = k->sc->view_w; vh = k->sc->view_h; if (k->direct) { dx = vsx; dy = vsy; } }
+    else { vw = L->viewport_w; vh = L->viewport_h; }
+    int py = stick_axis(k->ay, vsy, vh, k->box->h, k->off[0], k->off[2], k->loy, k->hiy);
+    int px = stick_axis(k->ax, vsx, vw, k->box->w, k->off[3], k->off[1], k->lox, k->hix);
+    k->box->y = k->y0 + (py - k->ay) - dy;
+    k->box->x = k->x0 + (px - k->ax) - dx;
+}
+
 int b_scroller_set(struct b_scroller *s, int y)
 {
     int mx = s->content_h - s->view_h;
@@ -2091,6 +2121,7 @@ int b_scroller_set(struct b_scroller *s, int y)
     if (!d) return 0;
     for (struct b_box *c = s->box->first; c; c = c->next) if (c->pos != BP_FIXED) c->y += d;
     s->scroll = y;
+    for (const struct b_sticky *k = s->stk; k; k = k->snext) sticky_apply(0, k, 0, 0);
     return 1;
 }
 
@@ -2103,6 +2134,7 @@ int b_scroller_setx(struct b_scroller *s, int x)
     if (!d) return 0;
     for (struct b_box *c = s->box->first; c; c = c->next) if (c->pos != BP_FIXED) c->x += d;
     s->scroll_x = x;
+    for (const struct b_sticky *k = s->stk; k; k = k->snext) sticky_apply(0, k, 0, 0);
     return 1;
 }
 
@@ -2120,19 +2152,31 @@ static int box_page_y(const struct b_box *b)
     return y;
 }
 
-static void collect_scrollers(struct b_layout *L, struct b_box *b, int depth, int in_scroller)
+static void collect_scrollers(struct b_layout *L, struct b_box *b, int depth, struct b_scroller *cur)
 {
     if (depth > 64) return;
     const struct b_style *s = b->style;
-    if (!in_scroller && b != L->root && b->kind == BK_BLOCK && !b->pos && s && s->position == K_sticky && b->parent) {
-        int top = rl(&s->off[0], L->viewport_w);
-        if (top != AUTO) {
+    if (b != L->root && b->kind == BK_BLOCK && !b->pos && s && s->position == K_sticky && b->parent) {
+        int off[4];
+        for (int i = 0; i < 4; i++) off[i] = rl(&s->off[i], i & 1 ? L->viewport_w : L->viewport_h);
+        if (off[0] != AUTO || off[1] != AUTO || off[2] != AUTO || off[3] != AUTO) {
             struct b_sticky *k = b_alloc(&L->arena, sizeof *k);
             if (k) {
                 const struct b_box *p = b->parent;
-                k->box = b; k->y0 = b->y; k->abs0 = box_page_y(b); k->top = top;
-                k->lim = box_page_y(p) + p->h - p->bor[2] - p->pad[2] - b->h - nz(b->mar[2]);
+                int ox = 0, oy = 0;                                      /* origin of the space: the page, or the padding edge of the scroll box */
+                if (cur) { ox = box_page_x(cur->box) + cur->box->bor[3]; oy = box_page_y(cur->box) + cur->box->bor[0]; }
+                memcpy(k->off, off, sizeof off);
+                k->box = b; k->sc = cur; k->x0 = b->x; k->y0 = b->y;
+                k->ax = box_page_x(b) - ox; k->ay = box_page_y(b) - oy;
+                k->direct = cur && p == cur->box;
+                k->loy = box_page_y(p) + p->bor[0] + p->pad[0] - oy; k->lox = box_page_x(p) + p->bor[3] + p->pad[3] - ox;
+                if (k->direct) { k->hiy = cur->content_h - p->pad[2] - b->h - nz(b->mar[2]); k->hix = cur->content_w - p->pad[1] - b->w - nz(b->mar[1]); }
+                else {
+                    k->hiy = box_page_y(p) + p->h - p->bor[2] - p->pad[2] - b->h - nz(b->mar[2]) - oy;
+                    k->hix = box_page_x(p) + p->w - p->bor[1] - p->pad[1] - b->w - nz(b->mar[1]) - ox;
+                }
                 k->next = L->sticky; L->sticky = k;
+                if (cur) { k->snext = cur->stk; cur->stk = k; }
             }
         }
     }
@@ -2153,11 +2197,11 @@ static void collect_scrollers(struct b_layout *L, struct b_box *b, int depth, in
             struct b_scroller *sc = b_alloc(&L->arena, sizeof *sc);
             if (sc) {
                 sc->box = b; sc->content_h = ch; sc->view_h = vh; sc->scroll = 0; sc->content_w = cw; sc->view_w = vw; sc->scroll_x = 0;
-                sc->next = L->scrollers; L->scrollers = sc; in_scroller = 1;
+                sc->next = L->scrollers; L->scrollers = sc; sc->stk = 0; cur = sc;
             }
         }
     }
-    for (struct b_box *c = b->first; c; c = c->next) collect_scrollers(L, c, depth + 1, in_scroller);
+    for (struct b_box *c = b->first; c; c = c->next) collect_scrollers(L, c, depth + 1, cur);
 }
 
 static void number_text(struct b_box *b, int depth, int *seq)
@@ -2189,6 +2233,7 @@ int b_layout_document(struct b_layout *L, const struct b_mem *mem, struct b_styl
     extent(root, 0, &mx);
     if (mx > L->width) L->width = mx;
     collect_scrollers(L, root, 0, 0);
+    for (struct b_sticky *k = L->sticky; k; k = k->next) sticky_apply(L, k, 0, 0);
     if (c->scratch.chunks) b_arena_free(&c->scratch);
     L->cut = L->arena.oom != 0;
     return L->arena.oom ? -1 : 0;
@@ -2199,12 +2244,7 @@ void b_layout_free(struct b_layout *L) { b_arena_free(&L->arena); L->root = 0; L
 void b_layout_scroll(struct b_layout *L, int sx, int sy)
 {
     for (struct b_fixed *f = L->fixed; f; f = f->next) { f->box->x = f->x0 + sx; f->box->y = f->y0 + sy; }
-    for (struct b_sticky *k = L->sticky; k; k = k->next) {
-        int want = sy + k->top;
-        if (want > k->lim) want = k->lim;
-        if (want < k->abs0) want = k->abs0;
-        k->box->y = k->y0 + (want - k->abs0);
-    }
+    for (struct b_sticky *k = L->sticky; k; k = k->next) if (!k->sc) sticky_apply(L, k, sx, sy);       /* the ones inside a scroll box follow that box's scrolling, see b_scroller_set */
 }
 
 /* ---- dump for the goldens ---------------------------------------------------------------------------------------- */

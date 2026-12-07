@@ -464,6 +464,38 @@ void test_paint(void)
         render(L, &v);
         CHECK(pix[10 * SW + 10] == red);                                                           /* z-index 99 stays inside its parent's level */
         CHECK(b_hit_test(L, 10, 10, &h) && h.box->style && h.box->style->bg == red);
+        /* z-index:auto makes no context: a dropdown inside a plain position:relative wrapper beats a later sibling with a smaller z-index */
+        L = run("<div style='position:relative;height:20px'><div style='position:absolute;z-index:100;top:20px;left:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div>"
+                "<div style='position:relative;z-index:1;height:60px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == red && pix[30 * SW + 60] == blue && pix[70 * SW + 10] == blue);
+        CHECK(b_hit_test(L, 10, 30, &h) && h.box->style && h.box->style->bg == red);
+        CHECK(b_hit_test(L, 60, 30, &h) && h.box->style && h.box->style->bg == blue);
+        /* ... but with an integer z-index the wrapper is a context of its own and the dropdown stays inside it */
+        L = run("<div style='position:relative;z-index:0;height:20px'><div style='position:absolute;z-index:100;top:20px;left:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div>"
+                "<div style='position:relative;z-index:1;height:60px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == blue);
+        CHECK(b_hit_test(L, 10, 30, &h) && h.box->style && h.box->style->bg == blue);
+        /* a relative box is painted above the later in-flow content (it is positioned) */
+        L = run("<div style='position:relative;height:40px;width:30px;background:rgb(255,0,0);margin-bottom:-20px'></div><div style='height:40px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == red && pix[50 * SW + 10] == blue);
+        CHECK(b_hit_test(L, 10, 30, &h) && h.box->style && h.box->style->bg == red);
+        /* equal z-index: tree order, also when one box sits below an auto wrapper */
+        L = run("<div style='position:relative'><div style='position:absolute;z-index:5;left:0;top:0;width:30px;height:30px;background:rgb(0,255,0)'></div></div>"
+                "<div style='position:absolute;z-index:5;left:0;top:0;width:30px;height:30px;background:rgb(255,0,0)'></div>", "");
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == red);
+        L = run("<div style='position:absolute;z-index:5;left:0;top:0;width:30px;height:30px;background:rgb(255,0,0)'></div>"
+                "<div style='position:relative'><div style='position:absolute;z-index:5;left:0;top:0;width:30px;height:30px;background:rgb(0,255,0)'></div></div>", "");
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == NTOS_ARGB(255, 0, 255, 0));
+        /* nested autos: the innermost box with the highest z-index is on top of everything */
+        L = run("<div style='position:relative'><div style='position:relative'><div style='position:absolute;z-index:9;left:0;top:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div></div>"
+                "<div style='position:absolute;z-index:3;left:0;top:0;width:30px;height:30px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[10 * SW + 10] == red);
     }
     {   /* overflow:auto box with taller content: a bar is drawn, the wheel and the thumb scroll the content */
         L = run("<div style='width:100px;height:50px;overflow:auto'><div style='height:30px;background:rgb(255,0,0)'></div><div style='height:170px;background:rgb(0,0,255)'></div></div>", "");

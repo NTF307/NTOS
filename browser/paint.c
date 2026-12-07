@@ -47,11 +47,22 @@ static int frag_find(const struct b_box *t, const char *needle, size_t nl, uint3
 }
 
 /* ---- painting ------------------------------------------------------------------------------------------------ */
-/* A positioned box (absolute/fixed, z-index >= 0) is painted after the in-flow content of the stacking context it belongs to,
- * in z-index order (tree order among equals), whatever block it sits in. Every positioned box is a stacking context of its own
- * (z-index:auto is treated like 0); the root is the outermost. Pending boxes are kept in one pool used like a stack. */
-#define PPOOL 192
-struct pend { const struct b_box *b; int ox, oy, depth, z; struct ntos_rect clip; };
+/* A positioned box (absolute, fixed, relative or sticky; z-index >= 0) is painted after the in-flow content of the stacking context it belongs to,
+ * in z-index order (tree order among equals), whatever block it sits in. A positioned box with an integer z-index makes a stacking context of
+ * its own (its positioned descendants stay inside it); one with z-index:auto does not: its positioned descendants join the context around it, so
+ * a dropdown inside a position:relative wrapper still goes over a later sibling with a higher z-index. The root is the outermost context.
+ * Pending boxes are kept in one pool, ordered by (z-index, document order of the element): equal z-indexes stay in tree order even though the
+ * descendants of an auto box are found only when it is painted, and although layout moves absolute boxes behind their siblings. */
+#define PPOOL 256
+struct pend { const struct b_box *b; int ox, oy, depth, z; uint32_t ord; struct ntos_rect clip; };
+
+static int box_positioned(const struct b_box *c)
+{
+    if (c->pos) return 1;
+    return c->kind == BK_BLOCK && c->style && (c->style->position == K_relative || c->style->position == K_sticky);
+}
+static int box_is_ctx(const struct b_box *c) { return c->style && (c->style->z_set || c->style->position == K_sticky || c->pos == BP_FIXED); }
+static uint32_t box_ord(const struct b_box *c) { return c->node ? c->node->id : 0; }
 
 struct pctx {
     struct ntos_gc *gc;
@@ -389,7 +400,7 @@ static void paint_scrollbar(struct pctx *p, const struct b_scroller *s, int ax, 
 /* Paint order of the children: positioned boxes with a negative z-index, in-flow content, floats, then positioned boxes (by z-index). */
 static int paint_class(const struct b_box *c)
 {
-    if (c->pos) return (c->style && c->style->z_index < 0) ? 0 : 3;
+    if (box_positioned(c)) return (c->style && c->style->z_index < 0) ? 0 : 3;
     return (c->flags & BF_FLOAT) ? 2 : 1;
 }
 
@@ -400,28 +411,36 @@ static void paint_children(struct pctx *p, const struct b_box *b, int cx, int cy
             if (paint_class(c) != pass) continue;
             if (pass == 3 && p->pool && p->npool < PPOOL) {                       /* deferred to the end of the stacking context */
                 struct pend *e = &p->pool[p->npool++];
-                e->b = c; e->ox = cx; e->oy = cy; e->depth = depth + 1; e->z = c->style ? c->style->z_index : 0; e->clip = p->gc->clip;
+                e->b = c; e->ox = cx; e->oy = cy; e->depth = depth + 1; e->z = c->style ? c->style->z_index : 0; e->clip = p->gc->clip; e->ord = box_ord(c);
                 continue;
             }
             paint_box(p, c, cx, cy, depth + 1);
         }
 }
 
+static void pend_sort(struct pend *a, int from, int to)                      /* stable insertion sort by (z-index, document order) */
+{
+    for (int i = from + 1; i < to; i++) {
+        struct pend t = a[i];
+        int j = i - 1;
+        while (j >= from && (a[j].z > t.z || (a[j].z == t.z && a[j].ord > t.ord))) { a[j + 1] = a[j]; j--; }
+        a[j + 1] = t;
+    }
+}
+
 static void paint_ctx(struct pctx *p, const struct b_box *b, int ox, int oy, int depth)
 {
     int base = p->npool;
     paint_box(p, b, ox, oy, depth);
-    int top = p->npool;
-    for (int i = base + 1; i < top; i++) {                                       /* stable insertion sort by z-index */
-        struct pend t = p->pool[i];
-        int j = i - 1;
-        while (j >= base && p->pool[j].z > t.z) { p->pool[j + 1] = p->pool[j]; j--; }
-        p->pool[j + 1] = t;
-    }
-    for (int i = base; i < top; i++) {
+    pend_sort(p->pool, base, p->npool);
+    for (int i = base; i < p->npool; i++) {
         struct pend e = p->pool[i];
         struct ntos_rect old = ntos_gc_push_clip(p->gc, &e.clip);
-        paint_ctx(p, e.b, e.ox, e.oy, e.depth);                                  /* its own pending boxes go above `top` */
+        if (box_is_ctx(e.b)) paint_ctx(p, e.b, e.ox, e.oy, e.depth);        /* a context of its own: its pending boxes go above everything found so far */
+        else {                                                                   /* z-index:auto: not a context, what it finds joins this one */
+            paint_box(p, e.b, e.ox, e.oy, e.depth);
+            pend_sort(p->pool, i + 1, p->npool);
+        }
         ntos_gc_restore_clip(p->gc, old);
     }
     p->npool = base;
@@ -527,7 +546,7 @@ static uint32_t offset_at(const struct b_box *t, int relx)
 }
 
 /* Same stacking as painting: positioned boxes (z >= 0) are tested first, from the topmost, then the in-flow content. */
-struct hctx { int px, py, npool; struct pend pool[PPOOL]; };
+struct hctx { int px, py, npool; struct pend pool[PPOOL]; const struct b_box *res[PPOOL]; int rax[PPOOL], ray[PPOOL]; };
 
 static const struct b_box *hit_ctx(struct hctx *h, const struct b_box *b, int ox, int oy, int depth, const struct ntos_rect *clip, int *ax_out, int *ay_out);
 
@@ -563,7 +582,7 @@ static const struct b_box *hit_rec(struct hctx *h, const struct b_box *b, int ox
             if (paint_class(c) != order[pass]) continue;
             if (order[pass] == 3 && h->npool < PPOOL) {
                 struct pend *e = &h->pool[h->npool++];
-                e->b = c; e->ox = cx; e->oy = cy; e->depth = depth + 1; e->z = c->style ? c->style->z_index : 0; e->clip = sub;
+                e->b = c; e->ox = cx; e->oy = cy; e->depth = depth + 1; e->z = c->style ? c->style->z_index : 0; e->clip = sub; e->ord = box_ord(c);
                 continue;
             }
             int tx, ty;
@@ -581,18 +600,23 @@ static const struct b_box *hit_ctx(struct hctx *h, const struct b_box *b, int ox
     int base = h->npool;
     int ax = 0, ay = 0;
     const struct b_box *inflow = hit_rec(h, b, ox, oy, depth, clip, &ax, &ay);
-    int top = h->npool;
-    for (int i = base + 1; i < top; i++) {                                       /* same order as painting */
-        struct pend t = h->pool[i];
-        int j = i - 1;
-        while (j >= base && h->pool[j].z > t.z) { h->pool[j + 1] = h->pool[j]; j--; }
-        h->pool[j + 1] = t;
+    pend_sort(h->pool, base, h->npool);
+    /* Walk the boxes in paint order like painting does; a z-index:auto box is hit-tested right there (its own pending boxes join the list),
+     * a box with a context of its own is looked at later, when the scan from the top reaches it. */
+    for (int i = base; i < h->npool; i++) {
+        struct pend e = h->pool[i];
+        h->res[i] = 0;
+        if (box_is_ctx(e.b)) continue;
+        h->res[i] = hit_rec(h, e.b, e.ox, e.oy, e.depth, &e.clip, &h->rax[i], &h->ray[i]);
+        pend_sort(h->pool, i + 1, h->npool);
     }
+    int top = h->npool;
     const struct b_box *r = 0;
     for (int i = top - 1; i >= base && !r; i--) {                                /* topmost first */
         struct pend e = h->pool[i];
         if (h->px < e.clip.x || h->py < e.clip.y || h->px >= e.clip.x + e.clip.w || h->py >= e.clip.y + e.clip.h) continue;
-        r = hit_ctx(h, e.b, e.ox, e.oy, e.depth, &e.clip, ax_out, ay_out);
+        if (box_is_ctx(e.b)) r = hit_ctx(h, e.b, e.ox, e.oy, e.depth, &e.clip, ax_out, ay_out);
+        else if (h->res[i]) { r = h->res[i]; *ax_out = h->rax[i]; *ay_out = h->ray[i]; }
     }
     h->npool = base;
     if (r) return r;

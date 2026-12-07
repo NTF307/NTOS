@@ -134,6 +134,10 @@ static const char *const html_seeds[] = {
     "<div style='display:grid;grid-template-columns:1fr 2fr 50px;grid-template-areas:\"a b\" \"c c\"'><p style='grid-area:a'>x</p><p style='grid-column:2/4'>y</p></div>",
     "<div style='position:relative;width:100px;height:60px;overflow:auto'><div style='position:absolute;left:10px;top:5px;width:200px;height:200px;float:left;z-index:-1'></div>"
     "<p style='float:right;width:30%'>f</p><p style='clear:both;text-indent:2em;text-align:justify;line-height:1.5;letter-spacing:1px'>long text long text long text long text long text long text</p></div>",
+    "<div style='height:300px;overflow:auto'><div style='position:sticky;top:5px;left:2px;right:3px;bottom:4px;height:20px;width:50%'>s</div><div style='position:relative;z-index:2'>"
+    "<div style='position:absolute;z-index:99;left:0;top:0;width:40px;height:40px'></div></div><div style='position:relative'><div style='position:sticky;bottom:0'>b</div>"
+    "<div style='position:absolute;z-index:-3;width:9px;height:9px'></div><div style='position:relative;z-index:auto'><div style='position:absolute;z-index:7;top:3px'>d</div></div></div>"
+    "<div style='height:900px;width:3000px'></div></div><div style='position:sticky;top:0;left:0;z-index:5'>x</div><div style='position:relative;z-index:1;height:30px;margin-top:-20px'>r</div>",
     "<svg width=40 height=30 viewBox='0 0 40 30'><rect x=1 y=1 width=20 height=10 fill=red /><circle cx=20 cy=15 r=8 stroke=blue fill=none /><path d='M1 1 L10 10 Q 15 20 20 1 C 1 2 3 4 5 6 z' /></svg>"
     "<pre>pre\n  formatted\ttext</pre><textarea><b>raw</textarea><script>if (a<b) x=\"</scr\"+\"ipt>\";</script><!-- comment --><!-- unterminated",
     "<p>unclosed <div><span><a href=#>deep</a></span><center><font size=7 color=red>f</font><marquee>m<blink>b<big><small><sup><sub>s</sub></sup></small></big></blink></marquee></center></div>"
@@ -341,6 +345,11 @@ static void exercise(struct b_doc *doc, int vw, int vh, int deep)
                 }
                 b_scroll_wheel(&lay, px, py, (int)rn(&xr, 100) - 50, (int)rn(&xr, 100) - 50);
             }
+            b_layout_scroll(&lay, (int)rn(&xr, 3000) - 100, (int)rn(&xr, (uint32_t)lay.height + 100) - 50);        /* sticky and fixed boxes move */
+            for (struct b_scroller *sc = lay.scrollers; sc; sc = sc->next) { b_scroller_set(sc, (int)rn(&xr, 2000) - 100); b_scroller_setx(sc, (int)rn(&xr, 2000) - 100); }
+            ntos_gc_init(&gc, &fsurf);
+            b_paint(&gc, &lay, &v, &pe);
+            for (int i = 0; i < 4; i++) { struct b_hit h2; b_hit_test(&lay, (int)rn(&xr, (uint32_t)vw + 40) - 20, (int)rn(&xr, (uint32_t)lay.height + 40) - 20, &h2); }
             struct b_pos np;
             int py2 = 0;
             b_find_next(&lay, "a", 0, 0, &np, &py2);

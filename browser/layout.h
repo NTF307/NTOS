@@ -46,10 +46,14 @@ struct b_fixed { struct b_box *box; int32_t x0, y0; struct b_fixed *next; };   /
 
 /* An overflow:auto/scroll box whose content is taller than the box. Scrolling moves its children (like b_fixed), so hit testing,
  * selection and form control positions all see the scrolled coordinates. */
-struct b_scroller { struct b_box *box; int32_t content_h, view_h, scroll, content_w, view_w, scroll_x; struct b_scroller *next; };   /* an axis that cannot scroll has content == view */
+struct b_sticky;
+struct b_scroller { struct b_box *box; int32_t content_h, view_h, scroll, content_w, view_w, scroll_x; struct b_scroller *next; struct b_sticky *stk; /* position:sticky boxes inside it */ };   /* an axis that cannot scroll has content == view */
 
-/* position:sticky block: page position (at scroll 0) and the lowest page y its top may reach (bottom of its parent). */
-struct b_sticky { struct b_box *box; int32_t y0, abs0, lim, top; struct b_sticky *next; };
+/* position:sticky block (any of top/right/bottom/left given). It sticks to the page viewport, or, inside an overflow:auto/scroll box that scrolls,
+ * to that box's padding edge (sc). ax/ay: where it sits with nothing scrolled, in px from the page origin (or from the padding edge of sc->box);
+ * x0/y0: its box position (relative to its parent) then. The box may move only inside [lox,hix] x [loy,hiy] (its container's content box, in the
+ * same space). direct: the box is a child of sc->box, which already moves it when it scrolls. */
+struct b_sticky { struct b_box *box; struct b_scroller *sc; int32_t x0, y0, ax, ay, off[4], lox, hix, loy, hiy; int direct; struct b_sticky *next, *snext; };
 
 struct b_layout {
     struct b_arena arena;

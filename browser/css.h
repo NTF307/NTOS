@@ -164,6 +164,7 @@ struct b_style {
     int32_t border_spacing;                             /* px x64 */
     int32_t order;
     int32_t z_index;                                    /* integer; 0 when auto */
+    uint8_t z_set;                                      /* z_index is an integer (not auto): the box makes a stacking context of its own */
     const char *bg_image;
     const char *bg_repeat, *bg_size, *bg_pos;           /* background-repeat / -size / -position: the value text, read when painted */
     int32_t aspect;                                     /* aspect-ratio width/height x4096; 0 = auto */

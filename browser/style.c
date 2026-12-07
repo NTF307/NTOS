@@ -191,7 +191,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
         case P_FLEX_GROW: s->flex_grow = src->flex_grow; return;
         case P_FLEX_SHRINK: s->flex_shrink = src->flex_shrink; return;
         case P_ORDER: s->order = src->order; return;
-        case P_Z_INDEX: s->z_index = src->z_index; return;
+        case P_Z_INDEX: s->z_index = src->z_index; s->z_set = src->z_set; return;
         case P_LIST_STYLE_POSITION: s->list_inside = src->list_inside; return;
         }
         return;
@@ -251,7 +251,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_ASPECT_RATIO: s->aspect = v->n; break;
     case P_FLEX_SHRINK: s->flex_shrink = v->n; break;
     case P_ORDER: s->order = v->n / V_FP; break;
-    case P_Z_INDEX: s->z_index = v->n / V_FP; break;
+    case P_Z_INDEX: s->z_index = v->kind == V_NUM ? v->n / V_FP : 0; s->z_set = v->kind == V_NUM; break;
     case P_GRID_COLS: s->grid_cols = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
     case P_GRID_ROWS: s->grid_rows = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
     case P_GRID_AREAS: s->grid_areas = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
