@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "browser_priv.h"
+#include "../../browser/pdf.h"
+#include "../../gui/theme.h"
 
 const struct br_backend *br_backend;
 
@@ -632,6 +634,36 @@ static void retry_download(struct app *a)
     br_retry_url(a, url);
 }
 
+/* Ctrl+P: the page on screen as a PDF in /disk (raster A4 pages, see browser/pdf.c) */
+static void print_pdf(struct app *a)
+{
+    struct br *b = B(a);
+    if (!b->lay || !br_backend->save_pdf) { br_say(a, "Nothing to print here"); return; }
+    if (b->loading) { br_say(a, "Wait for the page to finish loading"); return; }
+    int rc = br_backend->save_pdf(br_backend->ctx, 0, 0, 0, 0, 0, 0);                          /* room on /disk? before the work */
+    if (rc < 0) { br_say(a, rc == -NTOS_ENOSPC ? "Not printed: the disk is full" : "Not printed: no /disk to save to"); br_log(rc == -NTOS_ENOSPC ? "NTOS: browser print failed full" : "NTOS: browser print failed"); return; }
+    struct b_view v;
+    memset(&v, 0, sizeof v);
+    v.theme = &ntos_theme_light;                                                               /* paper is white */
+    struct b_paint_env env = { img_pixels, b->pg, img_svg };
+    uint8_t *pdf;
+    size_t len;
+    int pages, cut;
+    rc = b_pdf_build(b->lay, &v, &env, te_ra, a, &pdf, &len, &pages, &cut);
+    b_layout_scroll(b->lay, 0, b->scroll);
+    if (rc) { br_say(a, rc == -1 ? "Not printed: out of memory" : "Nothing to print here"); return; }
+    char name[80];
+    rc = br_backend->save_pdf(br_backend->ctx, b->pg ? b->pg->title : 0, b->url, pdf, len, name, sizeof name);
+    te_ra(a, pdf, 0);
+    if (rc == -NTOS_ENOSPC) { br_say(a, "Not printed: the disk is full (nothing was kept)"); br_log("NTOS: browser print failed full"); return; }
+    if (rc < 0) { br_say(a, "Not printed: cannot write the file"); return; }
+    char m[160];
+    snprintf(m, sizeof m, "Saved /disk/%s (%d page%s%s, %lu KB)", name, pages, pages == 1 ? "" : "s", cut ? ", the rest left out" : "", (unsigned long)(len >> 10));
+    br_say(a, m);
+    snprintf(m, sizeof m, "NTOS: browser printed pdf %s %d", name, pages);
+    br_log(m);
+}
+
 static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th)
 {
     struct br *b = B(a);
@@ -1121,6 +1153,7 @@ static int event(struct app *a, const struct ntos_event *e)
     if (ctrl && (ch == '+' || ch == '=' || e->key == 0x2E || e->key == 0x57)) { set_zoom(a, zoom_step(zoom_of(b), 1)); return 1; }                                          /* Ctrl+plus */
     if (ctrl && (ch == '-' || ch == '_' || e->key == 0x2D || e->key == 0x56)) { set_zoom(a, zoom_step(zoom_of(b), -1)); return 1; }                                         /* Ctrl+minus */
     if (ctrl && (ch == '0' || e->key == 0x27 || e->key == 0x62)) { set_zoom(a, 100); return 1; }                                                                               /* Ctrl+0 */
+    if (ctrl && (ch == 'p' || ch == 'P' || e->key == 0x13)) { print_pdf(a); return 1; }                                               /* Ctrl+P: PDF */
     if (ctrl && (ch == 's' || ch == 'S' || e->key == 0x16)) { save_download(a); return 1; }                                             /* Ctrl+S */
     if (ctrl && (ch == 'd' || ch == 'D' || e->key == 0x07)) { bm_toggle_page(a); return 1; }                                          /* Ctrl+D */
     if (ctrl && (ch == 'j' || ch == 'J' || e->key == 0x0D)) { dl_toggle(a); return 1; }                                                                  /* Ctrl+J: downloads */

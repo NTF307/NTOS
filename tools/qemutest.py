@@ -883,6 +883,10 @@ class MockWeb:
                 if h.path.startswith("/monkey_end.html"):
                     h.reply(b"<html><head><title>MonkeyEnd</title></head><body>the monkey is done</body></html>")
                     return
+                if h.path == "/pdf.html":                       # Print to PDF: a title that tries to leave the folder, a red box, an image, enough text for two pages
+                    h.reply(b"<html><head><title>../x/Report Q1</title></head><body><div style=\"height:40px;background:rgb(200,0,0)\"></div><img src=\"/pic.png\">"
+                            + b"".join(b"<p>Line %d of the report, with enough words in it to look like a paragraph.</p>" % i for i in range(60)) + b"</body></html>")
+                    return
                 if h.path == "/ctx.html":                       # one link for the right-click menu
                     h.reply(b"<html><head><title>Ctx</title></head><body><p><a href=\"/tabs2.html\">LINKTEXT</a></p><p><a href=\"/tabs1.html\" target=\"_blank\">BLANKLINK</a></p></body></html>")
                     return
@@ -1418,7 +1422,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -3892,6 +3896,57 @@ def main():
                         else: ok, info = True, "history=0: no offer, session.txt untouched"
                     if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
                     report(f"browser session {variant} {kind} smp=2", ok, info, text, err)
+            finally:
+                mock.close()
+
+        if want("browserpdf"):                         # Ctrl+P: the page is saved as /disk/<title>.pdf (cleaned name, never overwritten: -1), the status line says so
+            mock = MockWeb()
+            try:
+                bimg = Path(tmp) / "ntos-browserpdf.img"
+                with_cmdline(IMG, f"browsertest=http://10.0.2.2:{mock.port}/pdf.html", bimg)
+                kind = "bios-floppy"
+                state = {"done": False}
+                logp = Path(tmp) / f"browserpdf-{kind}.log"
+                shot = ROOT / "build" / "qemu" / f"browserpdf-{kind}.ppm"
+
+                def count(pat):
+                    return len(re.findall("^" + re.escape(pat), logp.read_text(errors="replace"), re.M))
+
+                def wait(pat, n, secs=60):
+                    end = time.time() + secs
+                    while time.time() < end and count(pat) < n: time.sleep(0.25)
+                    time.sleep(1.0)
+
+                def drive(m, state=state):
+                    wait("NTOS: browser page ready", 1)
+                    time.sleep(2.0)                                              # the image arrives
+                    m.cmd("sendkey ctrl-p", 1.0)
+                    wait("NTOS: browser printed pdf", 1, 90)
+                    m.screendump(shot)
+                    m.cmd("sendkey ctrl-p", 1.0)
+                    wait("NTOS: browser printed pdf", 2, 40)
+                    for _ in range(12):                                          # keep printing: the small /disk fills up, and the last try must fail cleanly
+                        if count("NTOS: browser print failed full"): break
+                        n0 = count("NTOS: browser printed pdf")
+                        m.cmd("sendkey ctrl-p", 1.0)
+                        end = time.time() + 40
+                        while time.time() < end and count("NTOS: browser printed pdf") == n0 and not count("NTOS: browser print failed full"): time.sleep(0.25)
+                    m.screendump(shot.with_name(shot.stem + "-last.ppm"))
+                    state["done"] = True
+                text, err = boot(kind, bimg, 2, a.timeout or 240, tmp,
+                                 lambda t: "FAIL" in t or "PANIC" in t or state["done"],
+                                 a.verbose, f"browserpdf-{kind}", script=(r"NTOS: browser navigate", drive), cpu="max")
+                ok, info = False, "the test script did not finish"
+                names = re.findall(r"^NTOS: browser printed pdf (.+\.pdf) (\d+)", logp.read_text(errors="replace"), re.M)
+                if state["done"]:
+                    if len(names) < 2: ok, info = False, "Ctrl+P did not print twice (%r)" % names
+                    elif names[0][0] != "Report Q1.pdf": ok, info = False, "the first file should be 'Report Q1.pdf' (the title, cleaned), not %r" % names[0][0]
+                    elif names[1][0] != "Report Q1-1.pdf": ok, info = False, "a second print must not overwrite: expected 'Report Q1-1.pdf', got %r" % names[1][0]
+                    elif int(names[0][1]) < 2: ok, info = False, "the page should take at least two PDF pages (%s)" % names[0][1]
+                    elif not count("NTOS: browser print failed full"): ok, info = False, "the disk never reported full after %d prints" % len(names)
+                    else: ok, info = True, "Ctrl+P saved %s (%s pages), then %s without overwriting; after %d files the full disk was refused cleanly" % (names[0][0], names[0][1], names[1][0], len(names))
+                if ok and ("FAIL" in text or "PANIC" in text): ok, info = False, "error line in serial output"
+                report(f"browser print to pdf {kind} smp=2", ok, info, text, err)
             finally:
                 mock.close()
 

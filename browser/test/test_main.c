@@ -21,6 +21,7 @@ void test_gif(void);
 void test_js(void);
 void test_bmfile(void);
 void test_histfile(void);
+void test_pdf(void);
 void test_fuzz(void);
 int bt_fuzz_run(unsigned long per_target, const char *only, unsigned long from, int one_t, unsigned long long one_seed, unsigned long one_i);
 int bt_fuzz_target(const char *name);
@@ -45,6 +46,7 @@ int main(int argc, char **argv)
     test_js();
     test_bmfile();
     test_histfile();
+    test_pdf();
     {
         unsigned long n = 0, from = 0, one_i = 0;
         unsigned long long one_seed = 0;

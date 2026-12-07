@@ -26,6 +26,8 @@ int b_url_file_path(const char *url, char *out, size_t cap);
  * `url`. Sanitised: no path separators (everything up to the last / or \ is dropped), no control bytes, no leading dots, only [A-Za-z0-9._ +()~,@=-]
  * (anything else becomes '_'), no trailing dots or spaces, at most `max` characters with the extension kept; "download.bin" if nothing is left. */
 void b_download_name(const char *disp, const char *url, char *out, size_t cap);
+/* The same cleaning for any text (a page title): returns 1 and the name in out (at most max characters), or 0 when nothing is left. */
+int b_name_from_text(const char *s, char *out, size_t cap, size_t max);
 /* Host part (without port) copied into out. */
 int b_url_host(const char *url, char *out, size_t cap);
 

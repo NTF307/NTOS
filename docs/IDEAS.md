@@ -61,8 +61,9 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   /favicon.ico fallback with a per-host miss cache. **idea** cache favicon hits per host.
   **idea** triple-click paragraph; cut/paste; search for selection; history search and date groups. **idea** per-site zoom; live background tabs; tab
   reorder/pin/session restore.
-  **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **idea** print to PDF;
-  favicon in the bar; target=_blank as a new tab/window; reader mode; forced dark pages; page-info panel.
+  **idea (owner decides)** "proceed anyway" on certificate errors; form autofill / saved passwords. **done** print to PDF (Ctrl+P: raster A4 pages to /disk/<title>.pdf, cleaned name, never
+  overwrites, disk-full safe; ntos-e1). **idea** PDF text layer; "Print..." menu entry; paper size/margins; print selection.
+  **idea**  favicon in the bar; target=_blank as a new tab/window; reader mode; forced dark pages; page-info panel.
   **idea** auto-clean .part files older than 30 days; download history kept in /config.
 - **done** JavaScript add-on M1 (decision 58, docs/design/js-addon.md): qjs process over pipes, mirror DOM, watchdog;
   classes, attributes, styles, text, clicks, timers, promises (ntos-e1). **done** M2: DOM mutation (createElement,
@@ -292,9 +293,9 @@ Candidates discussed (sizes are compressed estimates):
   `nouas`); igc I225/I226 2.5 GbE (14 IDs, logged init, not yet run on hardware); kernel log readable: SYS_KLOG_READ
   (256 KiB ring), shell `dmesg`, Settings > Devices "Save system report" (device list + kernel log, for checking
   the untested drivers on a real machine) (ntos-51, ntos-f1). **no** booting from UAS (QEMU firmware cannot).
-  **doing** (storage18) keep console echo out of the log; loader lines at the top of the log. **idea** RTL8126 5 GbE; manual full
-  disk check in Settings. **idea** igc
-  (I225/I226); newest I219 IDs (0x550x); I219 Tx-hang workaround, per-speed K1, ASPM. **idea** ACPI interpreter (AML) for
+  **done** console echo of user programs kept out of the kernel log; loader lines (BIOS/UEFI) at the top of it via bootinfo v3 (ntos-51). **idea** RTL8126 5 GbE; manual full
+  disk check in Settings.
+  **idea** newest I219 IDs (0x550x); I219 Tx-hang workaround, per-speed K1, ASPM. **idea** ACPI interpreter (AML) for
   laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
 - **idea** CPU frequency and temperatures.
 

@@ -265,6 +265,9 @@ static int clean_name(const char *raw, size_t n, int dec, char *out, size_t cap,
     return 1;
 }
 
+/* a name made from untrusted text (a page title) with the download rules; 0 if nothing is left */
+int b_name_from_text(const char *s, char *out, size_t cap, size_t max) { return cap > 1 && clean_name(s, strlen(s), 0, out, cap, max); }
+
 /* the value of parameter `name` (name*= when star, RFC 5987) in a header value, quotes removed; NULL if absent */
 static const char *disp_param(const char *d, const char *name, int star, size_t *n)
 {
