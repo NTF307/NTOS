@@ -182,7 +182,11 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   full-speed hubs, storage.
 - **idea** Isochronous on EHCI/UHCI/OHCI (USB audio on old PCs), interrupt-driven completion on all controllers.
 - **doing** USB audio class 1 (ntos-e1, in review); CDC-ECM USB Ethernet (ntos-e1) + netdev_unregister for hot-unplug.
-- **idea** ECM link-state notifications; RTL8152 / ASIX USB Ethernet chips. **no** (for now) CDC-NCM: QEMU has no
+- **done** USB Ethernet dongles: Realtek RTL8152/8153/8153B (54 IDs incl. Lenovo/Microsoft docks) and ASIX AX88179/178A,
+  OpenBSD ure/axen as reference, framing fuzzed on the host; not yet run on hardware; xHCI picks the vendor config
+  (ntos-51). **idea** RTL8156/8157/8159 and RTL8153D; vendor config on EHCI/OHCI/UHCI; interrupt-endpoint link status;
+  a dynamic USB driver table (6 of 8 slots used).
+- **idea** ECM link-state notifications. **no** (for now) CDC-NCM: QEMU has no
   NCM device to test against, and we do not ship untested drivers.
 - **done** virtio-sound playback driver for QEMU/KVM guests (ntos-f1). **idea** virtio-sound capture.
 - **done** USB audio Feature Unit volume/mute (ntos-e1). **done** the master volume drives devices with a hardware volume
