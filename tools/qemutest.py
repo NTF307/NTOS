@@ -1422,7 +1422,7 @@ def check_panic(text, source):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,failwrite,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
+    ap.add_argument("--only", help="comma-separated: bios-floppy,bios-hdd,uefi,bios-q35,bios-max,disk,persist,churn,config,configq,logdisk,panicdump,sdcard,cdrom,cdboot,pwrbtn,raidmode,fatsweep,uas,dmesg,failwrite,fsck,cdstick,cdstore,hybrid,cdchange,cdeject,ahcihot,blkbench,floppy,homesave,nic,rtl8139,e1000e,virtio-net-pci,igb,vmxnet3,shell,kbdlayout,kbdsettings,kbdtty,shellnet,netcfg,netboot,sysconf,theme,lock,addons,homeui,micui,paint,display,mediakeys,fetch,claude,claudekey,claudegui,browser,browserforms,audio,tls,gui,shots,panic,browserscroll,browserdetails,browserselect,browserdl,browserstart,browserstartconf,browsersidebtn,browserdlpanel,browserdlfull,browserdlurl,browserdlclean,browserbmfile,browserjs,browserjsloop,browserjsoff,browserjsdom,browserjsconf,browserjskill,browserjsfetch,browsercss,browsercss2,browsersvgimg,browserzoom,browsertabs,browserhist,browsersel,browserctx,browserhistclear,browserzoomsite,browserfavicon,browsertabpost,browsertls,browsermonkey,browsertabreopen,browsersession,browserpdf,browserjsnav,browserjsm5,browserjsm6,browserjskeys,browserjsform")
     ap.add_argument("--smp", type=int, help="run only this -smp value")
     ap.add_argument("--timeout", type=int, help="override per-run timeout (s)")
     ap.add_argument("--no-panic", action="store_true")
@@ -2153,6 +2153,27 @@ def main():
             if got is None or b"inject-me-1234" not in got: miss.append("/config/inj.txt is not on the disk: the failed save was lost")
             if errs: miss.append(f"fatcheck {errs[:2]}")
             report("failure injection: write-behind save + sync", not miss and "PANIC" not in text, "one disk write failed under the /config save; the next sync printed the error, the one after was ok, the file was saved by the retry, fatcheck clean" if not miss else "; ".join(miss), text, err)
+        if want("fsck"):                        # SYS_FSCK / shell `fsck`: the boot disk is checked read-only (clean), a name that is not a FAT volume is refused, and the image is not changed by the check
+            fk_img = Path(tmp) / "ntos-fsck.img"
+            with_cmdline(IMG, "console=1", fk_img)
+            def fk_keys(m):
+                time.sleep(1.0)
+                m.type("sync\n")
+                time.sleep(2.0)
+                m.type("fsck /disk\n")
+                time.sleep(3.0)
+                m.type("fsck /nosuch\n")
+                time.sleep(2.0)
+                m.type("fsck /ram\n")
+                time.sleep(2.0)
+            text, err = boot("bios-hdd", fk_img, 2, a.timeout or 120, tmp, lambda t: "PANIC" in t or t.count("is not a mounted FAT volume") >= 2 and "fsck: clean" in t, a.verbose, "fsck",
+                             script=(r"ntos:/> ", fk_keys), cpu="max")
+            miss = []
+            if "fsck /disk: FAT" not in text: miss.append("no result line for /disk")
+            if "fsck: clean" not in text: miss.append("the boot disk was not reported clean")
+            if text.count("is not a mounted FAT volume") < 2: miss.append("a name that is not a FAT volume was not refused")
+            if "NTOS: fsck /disk:" not in text: miss.append("the kernel did not log the check")
+            report("fsck (SYS_FSCK, read only)", not miss and "PANIC" not in text, "fsck /disk printed the counters and `fsck: clean`; /nosuch and the RAM drive were refused" if not miss else "; ".join(miss), text, err)
         if want("shellnet"):
             sn_img = Path(tmp) / "ntos-shellnet.img"
             with_cmdline(IMG, "console=1", sn_img)

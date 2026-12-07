@@ -67,6 +67,7 @@ int  diskfs_write(struct vnode *v, uint64_t off, const void *buf, size_t n);    
 int  diskfs_truncate(struct vnode *v, uint64_t size);
 int  diskfs_remove(struct vnode *v);
 int  diskfs_rename(struct vnode *v, struct vnode *newdir, const char *name);            /* updates v->fidx/fnl */
+int  diskfs_fsck(const char *mount, struct ntos_fsck *out);                            /* SYS_FSCK: read-only check of the FAT volume at mount */
 int  diskfs_sync(void *fs);                                                                /* 0, or a negative error (also remembered for the next vfs_sync_report) */
 void diskfs_persist_status(struct ntos_persist_status *out);                              /* SYS_PERSIST_STATUS */
 /* kernel/persist.c: /config is mirrored to /disk/CONFIG (hooks run after the VFS lock is released) */
