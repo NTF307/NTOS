@@ -89,6 +89,7 @@ struct hostwm {
     size_t mem_live;                                  /* bytes allocated through the apps' allocator */
     int screenshots;                                  /* PrtSc reached the shell */
     uint64_t idle_ms;                                 /* fake SYS_INPUT_IDLE for the shell's idle lock */
+    int save_failed;                                  /* fake SYS_PERSIST_STATUS save_failed for the shell's notice */
     int keep_awakes;                                  /* env.keep_awake calls (resets idle_ms) */
     char lock_pw[64]; int lock_checks;                /* fake lock.conf: the password ("" = none) */
     struct { char out[65536]; size_t n, rd; char in[512]; size_t inn; int started, ended, stops, lines; } io;   /* fake shell (Terminal) */
