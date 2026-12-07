@@ -94,8 +94,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** <input type=file> uploads (system file dialog, multipart with the file name only, 16 MB cap, scripts cannot
   set it or open the dialog); type-to-select on a closed <select>; grid-template/grid shorthands, grid-auto-columns,
   grid-auto-flow column/dense (browser24). **done** apps are told about minimise/restore (NTOS_EV_VISIBLE, app.hidden;
-  ntos-f1). **doing** (browser25) pause animations while minimised. **idea** file input `multiple` and drag-and-drop;
-  accept= filter; grid named lines; occlusion (a fully covered window) as hidden.
+  ntos-f1). **done** animations pause while the window is minimised; accept= maps to the file dialog filter, unknown
+  types drop it (browser25); the file dialog has an "All files" box (ntos-f1). **doing** (browser26) floats mid-line,
+  list markers beside floats, grid named lines. **idea** file input `multiple`/`capture` and drag-and-drop; occlusion
+  (a fully covered window) as hidden.
 - **done** srcset, <picture>/<source> (type= skips webp/avif, min/max-width media; dpr 1, sizes= ignored; browser20).
   **done** animated GIF (delays >= 20 ms, disposal, loop count, paused off screen and in background tabs, 8 MB/256 frame
   cap); srcset re-pick on window resize; select popup shrinks on short pages (browser21). **done** WebP: VP8L lossless +
