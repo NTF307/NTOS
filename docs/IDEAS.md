@@ -93,8 +93,9 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **idea** File inputs in forms; type-select on a closed <select>.
 - **done** srcset, <picture>/<source> (type= skips webp/avif, min/max-width media; dpr 1, sizes= ignored; browser20).
   **done** animated GIF (delays >= 20 ms, disposal, loop count, paused off screen and in background tabs, 8 MB/256 frame
-  cap); srcset re-pick on window resize; select popup shrinks on short pages (browser21). **doing** (browser22) WebP:
-  VP8L lossless + alpha, then VP8 lossy (est. 12-14 KB packed, main floppy). **idea** pause animation when the window is
+  cap); srcset re-pick on window resize; select popup shrinks on short pages (browser21). **done** WebP: VP8L lossless +
+  alpha and VP8 lossy, bit-exact against libwebp, Accept: image/webp, webp <source> taken (browser22, +13.7 KB packed).
+  **doing** (browser23) WebP in the OS image viewer/wallpaper; CSS grid. **idea** pause animation when the window is
   hidden; APNG; animated WebP; recycle the 48-entry image table; a fuller media query evaluator shared with CSS.
 - **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
@@ -148,8 +149,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
   controller (SDHCI, PIO), write-behind /config on every medium by default (`persist-sync` turns it off).
 - **done** Failed saves are not silent: write-behind retries a failed save once, SYS_SYNC / shell `sync` / Settings
   "Save now" report it; FAT failure injection (every write and read position, FAT12/16/32) in the host tests;
-  /dev/failwrite test hook behind `failinject` (ntos-51, ntos-f1). **planned** a desktop notice when a background
-  save fails. **idea** injection for barrier/flush failures and USB/UAS write errors.
+  /dev/failwrite test hook behind `failinject` (ntos-51, ntos-f1). **done** a desktop toast when a background
+  save keeps failing (/config; /home error or disk full with storage21). **idea** injection for barrier/flush failures and USB/UAS write errors.
 - **done** Panic dump on floppy and USB-stick boots (log=disk; 18 KiB PANIC.LOG on a floppy) with screen text,
   registers and trace; the panic screen says "log saved to disk" (ntos-51, in review). Re-queue of a /config save
   interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
@@ -301,9 +302,10 @@ Candidates discussed (sizes are compressed estimates):
   `nouas`); igc I225/I226 2.5 GbE (14 IDs, logged init, not yet run on hardware); kernel log readable: SYS_KLOG_READ
   (256 KiB ring), shell `dmesg`, Settings > Devices "Save system report" (device list + kernel log, for checking
   the untested drivers on a real machine) (ntos-51, ntos-f1). **no** booting from UAS (QEMU firmware cannot).
-  **done** console echo of user programs kept out of the kernel log; loader lines (BIOS/UEFI) at the top of it via bootinfo v3 (ntos-51). **idea** RTL8126 5 GbE; manual full
+  **done** console echo of user programs kept out of the kernel log; loader lines (BIOS/UEFI) at the top of it via bootinfo v3 (ntos-51). **done** RTL8126 5 GbE on the RTL8125 path (no microcode; not run on hardware). **idea** manual full
   disk check in Settings.
-  **idea** newest I219 IDs (0x550x); I219 Tx-hang workaround, per-speed K1, ASPM. **idea** ACPI interpreter (AML) for
+  **done** 19 newest I219 IDs (0x550A-0x5511, 0x57A0/1, 0x57B3-0x57B8); I219 Tx-hang descriptor-flush workaround (not run on
+  hardware) (ntos-51). **planned** per-speed K1 (blocked on the datasheet; existing k1_off bit to review). **idea** ASPM. **idea** ACPI interpreter (AML) for
   laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
 - **idea** CPU frequency and temperatures.
 
