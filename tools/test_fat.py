@@ -161,6 +161,21 @@ def main():
             if ok:
                 print(f"FAT{fat}: {detail}")
 
+        # ---- fat_check (the read-only fsck): clean volume, every kind of damage counted, never writes, a failing read at every position gives an error ----
+        cexe = td / "test_fat_check.exe"
+        r = subprocess.run([toolchain.tool("clang"), "-O1", "-g", "-std=c11", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-Wall", "-Wextra", str(ROOT / "host" / "test_fat_check.c"), str(ROOT / "fs" / "fat" / "fat.c"), "-o", str(cexe)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            return 1
+        for fat in (12, 16, 32):
+            cimg = td / f"check{fat}.img"
+            cimg.write_bytes(mkfat.make({"x.txt": b"hello"}, fat=fat, seed=11))
+            res = subprocess.run([str(cexe), str(cimg)], capture_output=True, text=True, timeout=300, env=env)
+            check(res.returncode == 0, f"fat_check FAT{fat}", (res.stdout + res.stderr).strip())
+            print(res.stdout.strip().splitlines()[-1] if res.stdout.strip() else res.stderr.strip())
+
         # ---- failure injection: one device write / read fails at every position inside each write call; the volume mounts, untouched files are intact,
         # a call that reported success has happened, a failed one left the old or the full new state, and fatcheck (strict) is clean after remount + sweep ----
         iexe = td / "test_fat_inject.exe"

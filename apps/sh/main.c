@@ -150,6 +150,25 @@ static int cmd_date(int argc, char **argv)
     return 0;
 }
 
+/* fsck [mount]: a read-only check of a FAT volume (default /disk); nothing is ever written */
+static int cmd_fsck(int argc, char **argv)
+{
+    const char *mp = argc > 1 ? argv[1] : "/disk";
+    struct ntos_fsck k;
+    memset(&k, 0, sizeof k);
+    int r = sys_fsck(mp, &k);
+    if (r == -NTOS_ENOENT) { printf("fsck: %s is not a mounted FAT volume\n", mp); return 1; }
+    if (r == -NTOS_EBUSY) { printf("fsck: %s is being checked already\n", mp); return 1; }
+    if (r == -NTOS_ENOMEM) { printf("fsck: not enough memory to check %s\n", mp); return 1; }
+    printf("fsck %s: FAT%u, %u clusters, %u files, %u directories, %u clusters in use\n", mp, k.fat_type, k.clusters, k.files, k.dirs, k.used_clusters);
+    printf("  lost clusters %u, cross-linked %u, bad chains %u, size mismatches %u, FAT copy differences %u (bad-marked clusters %u)\n",
+           k.lost_clusters, k.cross_links, k.bad_chains, k.size_mismatch, k.fat_diff, k.bad_marked);
+    if (r || (k.flags & NTOS_FSCK_INCOMPLETE)) { printf("fsck: the check could not finish (%d); the counts above are partial\n", r); return 1; }
+    if (!k.problems) { puts("fsck: clean"); return 0; }
+    printf("fsck: %u problems found (read-only: nothing was changed; lost clusters and FAT copy differences are repaired at the next start)\n", k.problems);
+    return 1;
+}
+
 /* timesync [--boot] [server]: SNTP, corrects NTOS's clock (not the hardware clock). --boot waits for the network */
 static int cmd_timesync(int argc, char **argv)
 {
@@ -317,7 +336,7 @@ static int cmd_net(void)
 
 static int help(void)
 {
-    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime sync dmesg cpus date clear exit ifconfig/net ver timesync mouse devices eject usestick ps kill");
+    puts("builtins: help ls cat echo mkdir rm mv cd pwd mem uptime sync fsck dmesg cpus date clear exit ifconfig/net ver timesync mouse devices eject usestick ps kill");
     puts("programs: any file in /sys/bin (e.g. test), or a path to an executable; `cmd > file` redirects output");
     return 0;
 }
@@ -394,6 +413,7 @@ static int exec_line(char *line)
         if (r) { printf("sync: error %d (a save to the disk failed; it was tried again, run sync once more to be sure)\n", r); rc = 1; }
         else puts("sync: ok");
     }
+    else if (!strcmp(c, "fsck")) rc = cmd_fsck(argc, argv);
     else if (!strcmp(c, "dmesg")) rc = cmd_dmesg();
     else if (!strcmp(c, "cpus")) rc = cmd_cpus();
     else if (!strcmp(c, "date")) rc = cmd_date(argc, argv);

@@ -109,6 +109,13 @@ int  fat_rename(struct fat_vol *v, struct fat_ref *f, uint32_t newdir, const cha
 /* Frees allocated clusters that no directory entry reaches, and rewrites a different second FAT copy from the first. For a writable volume of <= 256K clusters (every FAT12/16, FAT32 up to a
  * ~1 MiB FAT); fat_mount does NOT call it (mount also probes volumes that are then dropped): the owner calls it once on the volume it keeps. Count freed, or negative if abandoned. */
 int  fat_sweep(struct fat_vol *v);
+/* Read-only consistency check (never writes, any volume size). Counts what is wrong; see fat_check in fat.c. */
+struct fat_report {
+    uint32_t type, clusters, files, dirs, used, bad_marked;
+    uint32_t lost, cross_links, bad_chains, size_mismatch, fat_diff, problems;
+    uint8_t  incomplete, dirty, ro;           /* incomplete: an I/O error or a too deep tree stopped the walk (counters are partial, lost is not reported) */
+};
+int  fat_check(struct fat_vol *v, struct fat_report *rp);             /* 0, or FAT_EIO (incomplete) / FAT_ENOMEM */
 int  fat_sync(struct fat_vol *v);                                     /* commit + FSInfo + clean flag + barrier */
 
 /* A file whose clusters are consecutive on the device: *lba = device sector of its first byte. 0 = contiguous; <0 = not (or an error) */

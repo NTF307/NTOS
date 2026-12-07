@@ -48,9 +48,9 @@ def main():
 
     sys.path.insert(0, str(ROOT / "tools"))
     from toolchain import tool
-    for tname, what in (("test_e1000", "Intel PCH NIC id table (drivers/net/e1000_ids.h)"), ("test_rtl", "Realtek NIC id table (drivers/net/rtl_ids.h)"), ("test_igc", "Intel 2.5 GbE NIC id table (drivers/net/igc_ids.h)")):
+    for tname, what in (("test_e1000", "Intel PCH NIC id table (drivers/net/e1000_ids.h)"), ("test_rtl", "Realtek NIC id table (drivers/net/rtl_ids.h)"), ("test_igc", "Intel 2.5 GbE NIC id table (drivers/net/igc_ids.h)"), ("test_nicguard", "NIC probe guards (drivers/net/nic_guard.h)")):
         exe = ROOT / "build" / "host" / (tname + ".exe")
-        c = subprocess.run([str(tool("clang")), "-O1", "-std=c11", "-Wall", "-Wextra", str(HERE / (tname + ".c")), "-o", str(exe)], capture_output=True, text=True)
+        c = subprocess.run([str(tool("clang")), "-O1", "-std=c11", "-Wall", "-Wextra", "-I", str(ROOT / "include"), str(HERE / (tname + ".c")), "-o", str(exe)], capture_output=True, text=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True) if c.returncode == 0 else c
         print((r.stdout or r.stderr).strip())
         if r.returncode:

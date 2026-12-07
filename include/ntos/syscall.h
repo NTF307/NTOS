@@ -131,6 +131,13 @@ enum ntos_syscall {
                                   returns the total number of bytes written since boot, so a reader computes where the ring starts
                                   (total - NTOS_KLOG_SIZE, or 0) and loops until the total it first saw. Anyone may call it */
     SYS_MEDIA_STORE   = 0x4D,  /* (const char *mount, e.g. "/usb") -> 0: NTOS runs from a CD and `mount` is a writable FAT stick without NTOSCFG.TXT: writes NTOSCFG.TXT to it and makes it the NTOS disk (/disk, the settings store: /config is loaded from it and saved to it). -ENOENT: not a listed, mounted medium; -EINVAL: NTOS did not start from a CD, or the medium is the NTOS disk already; -EPERM: write protected; -EBUSY: a file on it is open. The entry then has NTOS_MEDIA_BOOT and mount "/disk"; the INSERTED event is not repeated. */
+    SYS_FSCK          = 0x4F,  /* (const char *mount, e.g. "/disk" or "/usb", struct ntos_fsck *out) -> 0: the FAT volume mounted there was checked,
+                                  READ ONLY (it never writes; the check sees what the volume's cache holds, so unsynced saves count as done). 0 also when
+                                  problems were found: look at out->problems and out->flags. -ENOENT: not a mounted FAT volume (RAM drives, ISO
+                                  volumes and unknown names); -EBUSY: a check of that volume is running; -ENOMEM: no memory for the check;
+                                  -EIO: the volume went away or could not be read (out->flags has NTOS_FSCK_INCOMPLETE and the counters are partial).
+                                  The volume is locked while it runs, so other access to it waits (a few hundred ms for a floppy, seconds for a
+                                  large USB stick) */
 
     /* GUI: 0x60 (see gfx.h) */
     SYS_WIN_CREATE    = 0x60,  /* (const struct ntos_win_desc *) -> window id */
@@ -252,6 +259,26 @@ struct ntos_stat {
 #define NTOS_FS_RESERVED  0x4   /* whole size set aside */
 #define NTOS_FS_USER      0x8   /* user-created: can be destroyed */
 #define NTOS_FS_DISK      0x10  /* backed by a block device (FAT): survives reboot */
+
+/* SYS_FSCK */
+struct ntos_fsck {                 /* result; zeroed first */
+    uint32_t fat_type;             /* 12, 16 or 32 */
+    uint32_t clusters;             /* data clusters on the volume */
+    uint32_t files, dirs;          /* entries reached from the root */
+    uint32_t used_clusters;        /* clusters reached by an entry */
+    uint32_t bad_marked;           /* clusters marked bad in the FAT (information, not a problem) */
+    uint32_t lost_clusters;        /* allocated in the FAT but reached by no entry */
+    uint32_t cross_links;          /* clusters claimed by more than one entry (a shared first cluster or a chain joining another) */
+    uint32_t bad_chains;           /* entries whose chain leaves the volume, loops, or runs into a free or bad cluster */
+    uint32_t size_mismatch;        /* files whose chain length does not match the size field (too short: data lost; too long: space wasted) */
+    uint32_t fat_diff;             /* sectors where FAT copy 2 differs from copy 1 (0 with one FAT) */
+    uint32_t problems;             /* lost + cross_links + bad_chains + size_mismatch + fat_diff: 0 = clean */
+    uint32_t flags;                /* NTOS_FSCK_* */
+    uint32_t reserved[4];
+};
+#define NTOS_FSCK_INCOMPLETE 0x1   /* the walk stopped early (I/O error, broken directory chain, too deep): counters are partial, "lost" is not reported */
+#define NTOS_FSCK_DIRTY      0x2   /* the volume's "not cleanly unmounted" bit is set (information) */
+#define NTOS_FSCK_READONLY   0x4   /* the volume is mounted read-only */
 
 /* SYS_PERSIST_STATUS */
 enum { NTOS_PERSIST_NONE = 0, NTOS_PERSIST_OK = 1, NTOS_PERSIST_RO = 2, NTOS_PERSIST_ERROR = 3 };

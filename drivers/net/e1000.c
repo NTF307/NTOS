@@ -13,6 +13,7 @@
 #include <ntos/netdev.h>
 #include <string.h>
 #include "e1000_ids.h"
+#include "nic_guard.h"
 
 #define R_CTRL   0x0000
 #define R_STATUS 0x0008
@@ -350,9 +351,25 @@ static int pch_init(struct e1k *e)
 
 static const struct ntos_netdev_ops ops = { e1k_xmit, 0 };
 
+/* stop the device (no DMA into memory that is about to be freed) and give back everything the probe took */
+static void e1k_release(struct e1k *e, int started)
+{
+    if (started && e->mmio) {
+        wr(e, R_IMC, 0xFFFFFFFFu);
+        wr(e, R_RCTL, 0); wr(e, R_TCTL, 0);
+    }
+    nic_dma_free(e->rx, NRX * sizeof(struct rxd));
+    nic_dma_free(e->rxbuf, (size_t)NRX * BUFSZ);
+    nic_dma_free(e->tx, NTX * sizeof(struct txd));
+    nic_dma_free(e->txbuf, (size_t)NTX * BUFSZ);
+    nic_unmap(e->mmio, e->pci->bar_size[0] ? e->pci->bar_size[0] : 0x20000);
+    kfree(e);
+}
+
 static int e1k_probe(struct ntos_pci_dev *pd)
 {
-    if (pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_ENOENT;
+    int g = nic_guard(pd, 0, 0, 0x10000, "e1000");
+    if (g) return g;
     struct e1k *e = kzalloc(sizeof *e);
     if (!e) return -NTOS_ENOMEM;
     e->pci = pd;
@@ -367,7 +384,7 @@ static int e1k_probe(struct ntos_pci_dev *pd)
     e->rxbuf = dma_alloc((size_t)NRX * BUFSZ, 4096, &e->rxbuf_phys);
     e->tx = dma_alloc(NTX * sizeof(struct txd), 4096, &e->tx_phys);
     e->txbuf = dma_alloc((size_t)NTX * BUFSZ, 4096, &e->txbuf_phys);
-    if (!e->rx || !e->rxbuf || !e->tx || !e->txbuf) return -NTOS_ENOMEM;
+    if (!e->rx || !e->rxbuf || !e->tx || !e->txbuf) { e1k_release(e, 0); return -NTOS_ENOMEM; }
 
     if (e->pch) {
         pch_init(e);
@@ -423,10 +440,12 @@ static int e1k_probe(struct ntos_pci_dev *pd)
     e->dev.link_up = !!(rd(e, R_STATUS) & ST_LU);
     e->dev.speed_mbps = 1000;
     int r = irq_register(pd, e1k_irq, e);
-    if (r) { kprintf("e1000: no interrupt (%d), driver disabled\n", r); return r; }
+    if (r) { kprintf("e1000: no interrupt (%d), driver disabled\n", r); e1k_release(e, 1); return r; }
     wr(e, R_IMS, IC_LSC | IC_RXDMT0 | IC_RXO | IC_RXT0 | (e->e1000e && !e->pch ? IC_RXQ0 | IC_OTHER : 0));
     pd->driver_data = e;
-    return netdev_register(&e->dev);
+    r = netdev_register(&e->dev);
+    if (r) { irq_unregister(pd); pd->driver_data = 0; e1k_release(e, 1); }
+    return r;
 }
 
 static const struct ntos_pci_id e1k_ids[] = {

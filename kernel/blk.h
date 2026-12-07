@@ -44,7 +44,7 @@ struct blkdev *blk_get(int i);
 /* checked, serialised access (one global mutex: PIO controllers share channels) */
 int  blk_read(struct blkdev *d, uint64_t lba, uint32_t n, void *buf);
 int  blk_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf);
-int  blk_inject_write(long n);                  /* test hook (needs "failinject" on the command line): the nth block write from now fails, once; 0 = armed */
+int  blk_inject(int write, long n, const char *prefix);   /* test hook (needs "failinject" on the command line): the nth block write (read) from now on a device whose name starts with prefix ("" = any) fails, once; 0 = armed */
 int  blk_flush(struct blkdev *d);
 int  blk_poll_media(struct blkdev *d);          /* serialised poll_media (0 if the driver has none) */
 void blk_lock(void);                            /* drivers: commands outside read/write (eject) must not overlap other I/O */
