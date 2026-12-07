@@ -107,6 +107,7 @@ move to an add-on disk.
 | 51 | feat/browser17 (ntos-e1) | **Ctrl+Shift+T reopens closed tabs**, **session restore** offer (not with history=0), /favicon.ico fallback; monkey test without retry | qemutest 282/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 0 failures, browser 1440/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 747,008 |
 | 52 | feat/apps15 (ntos-51 storage16+17, ntos-f1) | **USB UAS** (+ FAT end-to-end check), **igc I225/I226**, dmesg / SYS_KLOG_READ, Settings **"Save system report"** (device list + kernel log) | qemutest 287/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1440/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 742,912 |
 | 53 | feat/storage18 (ntos-51) + feat/browser18 (ntos-e1) | kernel log without user-program echo, **loader lines in the log** (bootinfo v3); **Ctrl+P print to PDF** (raster A4 to /disk, never overwrites, disk-full safe) | qemutest 289/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1451/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 739,840 |
+| 54 | feat/browser19 (ntos-e1) + Settings commit (ntos-f1) | **z-order** for z-auto/relative boxes (dropdowns over later siblings), **sticky** on all sides and in scroll boxes; Settings "Save now" shows a failed background save | qemutest 290/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1478/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 738,816 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -394,6 +395,9 @@ move to an add-on disk.
 86. **Very heavy tables stay cut at the 24 MB layout budget.** Realistic tables (22,500 cells of about 30 characters)
     now fit. Only very wordy cells (80+ characters each, ~13 boxes per cell) still hit the limit, and the status line
     says so. Raising the budget only moves the limit, and sharing line data is a big change for a rare page.
+87. **A branch on a stale base is sent back, not hand-merged.** storage19 was cut from a base without storage12's FAT
+    fixes (already in main) and rewrote the same functions. Its author (ntos-51) reconciled both into one version on
+    top of main, keeping both test sets, instead of me picking lines in a conflict; browser19 went ahead alone as batch 54.
 
 ## Settings (ntos-f1, feat/settings2)
 What the Settings app has now (pages in order):
@@ -418,11 +422,10 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage19 (ntos-51) | FAT + block-cache failure injection (4 holes fixed), sync reports failed saves | approved, batch 54 |
-| feat/browser19 (ntos-e1) | z-order for z-auto/relative boxes, sticky on all sides and in scroll boxes | approved, batch 54 |
-| feat/apps16 (ntos-f1) | Settings Save now shows a failed background save | approved, batch 54 |
-| feat/browser20 (ntos-e1) | srcset/picture, scrolling select popup, opacity/transform contexts, PDF write-failure test | working |
 | feat/storage20 (ntos-51) | newest I219 IDs, I219 Tx-hang/K1, RTL8126 5 GbE | working |
+| feat/storage19 (ntos-51, rebased) | FAT failure injection, sync reports failed saves (retried once) | approved, batch 55 |
+| feat/browser20 (ntos-e1) | srcset/picture, opacity/transform contexts, PDF write-failure test | approved, batch 55 |
+| feat/browser21 (ntos-e1) | animated GIF, short-page select popup, srcset re-pick on resize, WebP estimate | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
