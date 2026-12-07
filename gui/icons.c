@@ -190,7 +190,7 @@ static int ext_in(const char *name, const char *list)
 
 int ntos_icon_for_name(const char *name)
 {
-    if (ext_in(name, "png,jpg,jpeg,bmp")) return NTOS_ICON_IMAGE;
+    if (ext_in(name, "png,jpg,jpeg,bmp,webp")) return NTOS_ICON_IMAGE;
     if (ext_in(name, "avi")) return NTOS_ICON_VIDEO;
     if (ext_in(name, "txt,md,c,h,py,log,ini,cfg,json,xml,html,css,js,asm,sh,csv,conf")) return NTOS_ICON_TEXT;
     return NTOS_ICON_FILE;

@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
-#include "webp.h"
 #include <string.h>
+#include "image.h"
 
-#define WEBP_ARENA_LIMIT (24u << 20)    /* what a file may make the decoder allocate besides the output */
+#define WEBP_WORK_MAX (24u << 20)       /* the most work memory a file can make us ask for, besides the output */
+#define B_WEBP_BAD (-NTOS_EINVAL)       /* corrupt or truncated */
+#define B_WEBP_UNSUPPORTED (-NTOS_ENOSYS)   /* animated, or a feature we do not decode */
 #define MAX_GROUPS 1024                 /* Huffman code groups in use */
 
 /* ---- the container ------------------------------------------------------------------------------------------------- */
@@ -11,12 +13,12 @@ struct wp { const uint8_t *vp8l, *vp8, *alph; size_t vp8l_n, vp8_n, alph_n; int 
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
-int b_is_webp(const uint8_t *d, size_t n) { return n >= 16 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WEBP", 4); }
+static int is_webp(const uint8_t *d, size_t n) { return n >= 16 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WEBP", 4); }
 
 static int parse(const uint8_t *d, size_t n, struct wp *o)
 {
     memset(o, 0, sizeof *o);
-    if (!b_is_webp(d, n)) return B_WEBP_BAD;
+    if (!is_webp(d, n)) return B_WEBP_BAD;
     size_t riff = rd32(d + 4);
     size_t end = riff + 8 < n ? riff + 8 : n;                      /* a file longer than its RIFF size: the extra is ignored; shorter: use what is there */
     size_t pos = 12;
@@ -53,15 +55,6 @@ static int parse(const uint8_t *d, size_t n, struct wp *o)
     return 0;
 }
 
-int b_webp_info(const uint8_t *d, size_t n, int *w, int *h)
-{
-    struct wp p;
-    int r = parse(d, n, &p);
-    if (r) return r;
-    *w = p.w; *h = p.h;
-    return 0;
-}
-
 /* ---- bit reader (least significant bit first) ------------------------------------------------------------------------ */
 struct br { const uint8_t *d; size_t n, pos; uint64_t acc; int nb, eos; };
 
@@ -77,8 +70,23 @@ static uint32_t br_bits(struct br *b, int k)                                    
 }
 
 /* ---- the arena the decoder allocates from -------------------------------------------------------------------------------- */
-struct wd { struct b_arena ar; struct br br; int dry; uint8_t scratch[8192]; };       /* dry: a code that is parsed and checked but not kept */
-static void *wd_alloc(struct wd *w, size_t n) { return b_alloc(&w->ar, n ? n : 1); }
+struct wa { uint8_t *base; size_t cap, used; int oom; };                     /* a bump allocator over the caller's work buffer */
+struct wd { struct wa ar; struct br br; int dry; uint8_t scratch[8192]; };       /* dry: a code that is parsed and checked but not kept */
+static void *wd_alloc(struct wd *w, size_t n)                                   /* zeroed, 8-byte aligned; NULL when the buffer is full */
+{
+    struct wa *a = &w->ar;
+    n = ((n ? n : 1) + 7) & ~(size_t)7;
+    if (n < 8 || n > a->cap - a->used) { a->oom = 1; return 0; }
+    void *p = a->base + a->used;
+    a->used += n;
+    memset(p, 0, n);
+    return p;
+}
+static void wa_init(struct wa *a, void *work, size_t ws)
+{
+    size_t adj = (8 - ((uintptr_t)work & 7)) & 7;
+    a->base = (uint8_t *)work + adj; a->cap = ws > adj ? ws - adj : 0; a->used = 0; a->oom = 0;
+}
 
 /* ---- prefix (Huffman) codes ------------------------------------------------------------------------------------------- */
 struct huff { uint16_t count[16]; uint16_t fast[256]; int nsym, single; uint16_t sym[1]; };         /* sym[]: symbols sorted by code length, then value */
@@ -441,23 +449,23 @@ static int vp8l_stream(struct wd *w, int W, int H, uint32_t *out, int stride)
 }
 
 /* Decodes a VP8L bitstream (the chunk payload) into out. */
-static int vp8l_decode(const struct b_mem *mem, const uint8_t *d, size_t n, uint32_t *out, int stride)
+static int vp8l_decode(void *work, size_t ws, const uint8_t *d, size_t n, uint32_t *out, int stride)
 {
     struct wd w;
     int rc = B_WEBP_BAD;
     w.dry = 0;
-    b_arena_init(&w.ar, mem, WEBP_ARENA_LIMIT);
+    wa_init(&w.ar, work, ws);
     if (n >= 5 && d[0] == 0x2F) {
         uint32_t hdr = rd32(d + 1);
         br_init(&w.br, d + 5, n - 5);
         if (vp8l_stream(&w, (int)(hdr & 0x3FFF) + 1, (int)((hdr >> 14) & 0x3FFF) + 1, out, stride) == 0) rc = 0;
     }
-    b_arena_free(&w.ar);
+    if (rc && w.ar.oom) rc = -NTOS_ENOMEM;
     return rc;
 }
 
 /* The alpha plane of a lossy file (ALPH chunk): w*h bytes, from the arena of vp8. */
-static uint8_t *alpha_plane(struct wd *vw, const struct b_mem *mem, const uint8_t *a, size_t an, int W, int H, uint32_t *scratch, int stride)
+static uint8_t *alpha_plane(struct wd *vw, const uint8_t *a, size_t an, int W, int H, uint32_t *scratch, int stride)
 {
     if (an < 1) return 0;
     int comp = a[0] & 3, filt = (a[0] >> 2) & 3;
@@ -469,11 +477,10 @@ static uint8_t *alpha_plane(struct wd *vw, const struct b_mem *mem, const uint8_
     } else if (comp == 1) {
         struct wd w;
         w.dry = 0;
-        b_arena_init(&w.ar, mem, WEBP_ARENA_LIMIT);
+        w.ar = vw->ar;                                                   /* what the alpha stream takes is free again afterwards: vw->ar is not advanced */
         br_init(&w.br, a + 1, an - 1);
         int r = vp8l_stream(&w, W, H, scratch, stride);
-        b_arena_free(&w.ar);
-        if (r) return 0;
+        if (r) { vw->ar.oom |= w.ar.oom; return 0; }
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) pl[(size_t)y * (size_t)W + (size_t)x] = (uint8_t)(scratch[(size_t)y * (size_t)stride + (size_t)x] >> 8);
     } else return 0;
     for (int y = 0; y < H; y++) {                                        /* undo the prediction filter */
@@ -1294,13 +1301,13 @@ static int up_chroma(const uint8_t *t, const uint8_t *c, int x, int len, int is_
     return is_top ? (d03 + tt) >> 1 : (d12 + uv) >> 1;
 }
 
-static int vp8_decode(const struct b_mem *mem, const uint8_t *buf, size_t n, const uint8_t *alph, size_t alph_n, uint32_t *out, int stride)
+static int vp8_decode(void *work, size_t ws, const uint8_t *buf, size_t n, const uint8_t *alph, size_t alph_n, uint32_t *out, int stride)
 {
     struct wd w;
     struct vp8 *d;
     int rc = B_WEBP_BAD;
     w.dry = 0;
-    b_arena_init(&w.ar, mem, WEBP_ARENA_LIMIT);
+    wa_init(&w.ar, work, ws);
     d = wd_alloc(&w, sizeof *d);
     if (!d || n < 10 || (buf[0] & 1) || buf[3] != 0x9D || buf[4] != 0x01 || buf[5] != 0x2A) goto done;
     d->w = (buf[6] | buf[7] << 8) & 0x3FFF; d->h = (buf[8] | buf[9] << 8) & 0x3FFF;
@@ -1443,7 +1450,7 @@ static int vp8_decode(const struct b_mem *mem, const uint8_t *buf, size_t n, con
     }
     if (d->filter_type) for (int my = 0; my < d->mbh; my++) for (int mx = 0; mx < d->mbw; mx++) filter_mb(d, mx, my);
     uint8_t *alpha = 0;
-    if (alph) { alpha = alpha_plane(&w, mem, alph, alph_n, d->w, d->h, out, stride); if (!alpha) goto done; }
+    if (alph) { alpha = alpha_plane(&w, alph, alph_n, d->w, d->h, out, stride); if (!alpha) goto done; }
     {
         int chh = (d->h + 1) >> 1;
         for (int y = 0; y < d->h; y++) {
@@ -1460,15 +1467,42 @@ static int vp8_decode(const struct b_mem *mem, const uint8_t *buf, size_t n, con
     }
     rc = 0;
 done:
-    b_arena_free(&w.ar);
+    if (rc && w.ar.oom) rc = -NTOS_ENOMEM;
     return rc;
 }
 
-int b_webp_decode(const struct b_mem *mem, const uint8_t *d, size_t n, uint32_t *out, int stride)
+/* ---- the public entry points -------------------------------------------------------------------------------------------- */
+/* Work memory: the VP8L code groups, transforms and a pixel copy, or the VP8 frame planes (plus the alpha stream's tables). An estimate from the size, never
+ * more than WEBP_WORK_MAX; a file that needs more than that is refused with -NTOS_ENOMEM when it is decoded. */
+static size_t lossless_work(uint64_t wh)
+{
+    uint64_t g = wh / 16 + 1, ng = g < 1024 ? g : 1024;
+    return (size_t)(98304 + 4 * wh + g * 68 + ng * 9728);
+}
+
+int ntos_webp_info(const uint8_t *d, size_t n, struct ntos_image_info *i)
 {
     struct wp p;
     int r = parse(d, n, &p);
     if (r) return r;
-    if (p.vp8l) return vp8l_decode(mem, p.vp8l, p.vp8l_n, out, stride);
-    return vp8_decode(mem, p.vp8, p.vp8_n, p.alph, p.alph_n, out, stride);
+    uint64_t wh = (uint64_t)p.w * (uint64_t)p.h, mbs = (uint64_t)((p.w + 15) >> 4) * (uint64_t)((p.h + 15) >> 4), need;
+    if (p.vp8l) need = lossless_work(wh);
+    else {
+        need = sizeof(struct vp8) + 400 * mbs + 4096 + 16 * (uint64_t)((p.w + 15) >> 4);
+        if (p.alph) need += wh + lossless_work(wh);
+    }
+    i->format = NTOS_IMG_WEBP;
+    i->width = p.w; i->height = p.h;
+    i->has_alpha = p.alph != 0 || (p.vp8l && (rd32(p.vp8l + 1) >> 28 & 1));
+    i->work_size = (uint32_t)(need > WEBP_WORK_MAX ? WEBP_WORK_MAX : need);
+    return 0;
+}
+
+int ntos_webp_decode(const uint8_t *d, size_t n, uint32_t *out, int stride, void *work, size_t ws)
+{
+    struct wp p;
+    int r = parse(d, n, &p);
+    if (r) return r;
+    if (p.vp8l) return vp8l_decode(work, ws, p.vp8l, p.vp8l_n, out, stride);
+    return vp8_decode(work, ws, p.vp8, p.vp8_n, p.alph, p.alph_n, out, stride);
 }

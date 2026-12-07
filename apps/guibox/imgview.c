@@ -12,7 +12,7 @@ enum { D_OPEN = 1, D_WALL_ERR };
 
 #define TOOL_H 44
 #define STATUS_H 26
-#define FILTER "png,jpg,jpeg,bmp"
+#define FILTER "png,jpg,jpeg,bmp,webp"
 #define ZMIN 5
 #define ZMAX 3200
 

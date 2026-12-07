@@ -29,7 +29,6 @@
 #include "../svg.h"
 #include "../gradient.h"
 #include "../gif.h"
-#include "../webp.h"
 #include "../encoding.h"
 #include "../bmfile.h"
 #include "../histfile.h"
@@ -134,6 +133,8 @@ static const char *const html_seeds[] = {
     "<form action=/go method=post><input name=a value=1><input type=checkbox name=c checked><select name=s><option>1<option selected>2</select>"
     "<textarea name=t>line\n  two</textarea><button name=b value=v>Go</button><input type=file name=f></form>",
     "<div style='display:flex;flex-wrap:wrap;gap:4px'><div style='flex:1 1 50px;height:20px;background:#0f0'>a</div><div style='flex:2;order:-1'>b</div></div>"
+    "<div style='display:grid;grid-template-columns:repeat(100000,1px);grid-template-rows:repeat(99999,minmax(1px,1fr));place-items:center end'><p style='grid-column:1/span 99999;grid-row:-99999/5'>x</p><p style='grid-area:2/3/99999/-5;place-self:start'>y</p><p>z</p><p>w</p></div>",
+    "<div style='display:grid;grid-template-columns:repeat(2,repeat(2,1fr));grid-template-areas:\"a a\" \"b\" \"\";gap:3px 9px'><i style='grid-area:b'></i><i style='grid-area:nope'></i><i style='grid-row:span 5;grid-column:span 7'></i></div>",
     "<div style='display:grid;grid-template-columns:1fr 2fr 50px;grid-template-areas:\"a b\" \"c c\"'><p style='grid-area:a'>x</p><p style='grid-column:2/4'>y</p></div>",
     "<div style='position:relative;width:100px;height:60px;overflow:auto'><div style='position:absolute;left:10px;top:5px;width:200px;height:200px;float:left;z-index:-1'></div>"
     "<p style='float:right;width:30%'>f</p><p style='clear:both;text-indent:2em;text-align:justify;line-height:1.5;letter-spacing:1px'>long text long text long text long text long text long text</p></div>",
@@ -491,11 +492,12 @@ static void t_gif(const uint8_t *d, size_t n)
 /* WebP: the container and the lossless/lossy decoders, into a buffer sized from the header like the page does */
 static void t_webp(const uint8_t *d, size_t n)
 {
-    int w, h;
-    if (b_webp_info(d, n, &w, &h) != 0 || (uint64_t)w * (uint64_t)h > 1000000u) return;
-    uint32_t *px = fz_alloc(0, (size_t)w * (size_t)h * 4);
-    if (px) b_webp_decode(&fzmem, d, n, px, w);
-    fz_free(0, px);
+    struct ntos_image_info ii;
+    if (ntos_image_info(d, n, &ii) != 0 || (uint64_t)ii.width * (uint64_t)ii.height > 1000000u) return;
+    uint32_t *px = fz_alloc(0, (size_t)ii.width * (size_t)ii.height * 4);
+    void *wk = fz_alloc(0, ii.work_size ? ii.work_size : 1);
+    if (px && wk) ntos_image_decode(d, n, px, ii.width, wk, ii.work_size);
+    fz_free(0, wk); fz_free(0, px);
 }
 
 static void t_body(const uint8_t *d, size_t n)

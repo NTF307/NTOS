@@ -290,7 +290,7 @@ static void run_pending(struct app *a)
     else if (act == PA_OPEN) {
         char dir[FS_PATH_MAX];
         if (p->has_path) fs_dirname(p->path, dir, sizeof dir); else app_copy(dir, sizeof dir, "/home");
-        app_file_dialog(a, D_OPEN, 0, "Open picture", dir, "", "png,jpg,jpeg,bmp");
+        app_file_dialog(a, D_OPEN, 0, "Open picture", dir, "", "png,jpg,jpeg,bmp,webp");
     } else if (act == PA_CLOSE) app_quit(a);
 }
 

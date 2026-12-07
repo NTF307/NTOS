@@ -170,7 +170,7 @@ int b_parse_color(const char *s, size_t n, uint32_t *out)
 /* ---- property table ---------------------------------------------------------------------------------------- */
 enum { SH_MARGIN = 200, SH_PADDING, SH_BORDER, SH_BORDER_TOP, SH_BORDER_RIGHT, SH_BORDER_BOTTOM, SH_BORDER_LEFT, SH_BORDER_WIDTH,
        SH_BORDER_STYLE, SH_BORDER_COLOR, SH_BACKGROUND, SH_FONT, SH_LIST_STYLE, SH_FLEX, SH_FLEX_FLOW, SH_GAP, SH_OVERFLOW,
-       SH_TEXT_DECORATION, SH_BORDER_RADIUS_IGNORED };
+       SH_TEXT_DECORATION, SH_PLACE_ITEMS, SH_PLACE_SELF, SH_BORDER_RADIUS_IGNORED };
 
 static const struct { const char *n; uint8_t p; } props[] = {
     { "display", P_DISPLAY }, { "position", P_POSITION }, { "float", P_FLOAT }, { "clear", P_CLEAR }, { "visibility", P_VISIBILITY },
@@ -199,7 +199,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "margin", SH_MARGIN }, { "padding", SH_PADDING }, { "border", SH_BORDER }, { "border-top", SH_BORDER_TOP }, { "border-right", SH_BORDER_RIGHT },
     { "border-bottom", SH_BORDER_BOTTOM }, { "border-left", SH_BORDER_LEFT }, { "border-width", SH_BORDER_WIDTH }, { "border-style", SH_BORDER_STYLE },
     { "border-color", SH_BORDER_COLOR }, { "background", SH_BACKGROUND }, { "font", SH_FONT }, { "list-style", SH_LIST_STYLE }, { "flex", SH_FLEX },
-    { "flex-flow", SH_FLEX_FLOW }, { "gap", SH_GAP }, { "grid-gap", SH_GAP }, { "text-decoration", SH_TEXT_DECORATION },
+    { "flex-flow", SH_FLEX_FLOW }, { "gap", SH_GAP }, { "grid-gap", SH_GAP }, { "place-items", SH_PLACE_ITEMS }, { "place-self", SH_PLACE_SELF }, { "text-decoration", SH_TEXT_DECORATION },
 };
 
 static int prop_lookup(const char *s, size_t n)
@@ -931,6 +931,20 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
             if (kw == K_row || kw == K_row_reverse || kw == K_column || kw == K_column_reverse) emit(c, P_FLEX_DIRECTION, kwv(kw));
             else if (kw == K_wrap || kw == K_nowrap || kw == K_wrap_reverse) emit(c, P_FLEX_WRAP, kwv(kw));
         }
+        return;
+    }
+    case SH_PLACE_ITEMS: case SH_PLACE_SELF: {                            /* "align [justify]" */
+        int kws[2] = { 0, 0 }, k = 0;
+        for (; k < 2; k++) {
+            tok_next(&p, ve, &t);
+            if (t.kind != T_IDENT) break;
+            kws[k] = kw_lookup(t.s, t.n);
+            if (!kws[k]) return;
+        }
+        if (!k) return;
+        if (k == 1) kws[1] = kws[0];
+        emit(c, prop == SH_PLACE_ITEMS ? P_ALIGN_ITEMS : P_ALIGN_SELF, kwv(kws[0]));
+        emit(c, prop == SH_PLACE_ITEMS ? P_JUSTIFY_ITEMS : P_JUSTIFY_SELF, kwv(kws[1]));
         return;
     }
     case SH_GAP: {

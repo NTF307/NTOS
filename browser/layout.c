@@ -17,7 +17,7 @@
 #define MAXDEPTH 80
 #define MAXCOLS 64
 #define MAXROWS 4096
-#define MAXFLEX 256
+#define MAXFLEX 1000                                    /* items of a flex or grid container that take part (the rest is dropped) */
 
 enum { IT_RUN, IT_ATOM, IT_BR, IT_FLOAT, IT_GAP };      /* IT_GAP: horizontal margin/padding/border of an inline element, width in len */
 
@@ -1511,7 +1511,7 @@ static int ai_of(const struct b_style *container, const struct b_style *item)
 }
 
 /* ---- grid (columns only): display:grid lays its items out as rows of grid-template-columns tracks ------------------ */
-#define MAXTRACKS 24
+#define MAXTRACKS 256                                    /* columns */
 struct gtr { int fr, w, min, a; };                       /* fr > 0: flexible (x1000); a: auto (as big as its items, then stretched); else fixed size w */
 
 static const char *gt_skip(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ',') p++; return p; }
@@ -1532,7 +1532,8 @@ static const char *gt_num(const char *p, long long *num, char *unit)
     return p;
 }
 
-static int gt_clamp(long long v) { return v > 4000000 ? 4000000 : v < -4000000 ? -4000000 : (int)v; }      /* a track never needs more; sums of tracks stay in an int */
+#define GRID_MAX 500000
+static int gt_clamp(long long v) { return v > GRID_MAX ? GRID_MAX : v < -GRID_MAX ? -GRID_MAX : (int)v; }      /* a track never needs more; sums of tracks stay in an int */
 static int gt_len(long long num, const char *unit, const struct b_style *s, int cw)
 {
     if (!strcmp(unit, "%")) return gt_clamp((int64_t)cw * num / 100000);
@@ -1547,9 +1548,9 @@ static const char *gt_close(const char *p)               /* p just after '(' : t
     return p;
 }
 
-static int gt_list(const char *p, const char *end, const struct b_style *s, int cw, int gap, struct gtr *t, int n, int depth)
+static int gt_list(const char *p, const char *end, const struct b_style *s, int cw, int gap, struct gtr *t, int n, int depth, int cap)
 {
-    while (n < MAXTRACKS) {
+    while (n < cap) {
         p = gt_skip(p);
         if (p >= end || !*p) break;
         long long num; char unit[8];
@@ -1562,14 +1563,14 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
             else { const char *q = gt_num(a, &num, unit); if (q) { cnt = (int)(num / 1000); a = q; } while (*a && *a != ',') a++; }
             if (*a == ',') a++;
             struct gtr in[MAXTRACKS];
-            int ni = gt_list(a, e, s, cw, gap, in, 0, depth + 1);
+            int ni = gt_list(a, e, s, cw, gap, in, 0, depth + 1, MAXTRACKS);
             if (autofit) {
                 int mw = 0;
                 for (int i = 0; i < ni; i++) mw += imax(in[i].min, in[i].fr ? 0 : in[i].w);
                 int per = mw + gap * ni;
                 cnt = per > 0 ? imax(1, (cw + gap) / per) : 1;
             }
-            for (int r = 0; r < cnt && n < MAXTRACKS; r++) for (int i = 0; i < ni && n < MAXTRACKS; i++) t[n++] = in[i];
+            for (int r = 0; r < cnt && n < cap; r++) for (int i = 0; i < ni && n < cap; i++) t[n++] = in[i];
             p = *e ? e + 1 : e;
             continue;
         }
@@ -1607,7 +1608,8 @@ static int gt_list(const char *p, const char *end, const struct b_style *s, int 
  * Tracks come from grid-template-columns/-rows (px, %, em, fr, auto, minmax(), repeat(), auto-fill/auto-fit) and grid-auto-rows; items are
  * placed by grid-column/-row (line numbers, negative lines, span), grid-area (name from grid-template-areas, or "r / c / r / c") or automatically,
  * row by row. justify-/align-items and -self place an item inside its cell. Not done: grid-auto-flow: column/dense, named lines, implicit columns. */
-#define MAXGR 32
+#define MAXGR 1000                                       /* rows */
+#define GRID_PROBES 4000000                              /* cells looked at while placing items: the work a hostile grid can ask for */
 
 static int cg_area(const char *a, const char *nm, size_t nl, int *r0, int *c0, int *r1, int *c1)   /* nm NULL: the size of the template (rows, columns) in *r1, *c1 */
 {
@@ -1674,7 +1676,7 @@ static int cg_al(int kw)                                 /* 0 stretch, 1 start, 
     return 0;
 }
 
-static void grid_fill(struct flow *f, const struct b_node *n)
+static void grid_fill2(struct flow *f, const struct b_node *n)
 {
     struct ctx *c = f->c;
     const struct b_style *s = f->st;
@@ -1684,11 +1686,14 @@ static void grid_fill(struct flow *f, const struct b_node *n)
     int cnt = flex_collect(c->a, n, &it);
     if (!cnt) return;
     const char *ar = s->grid_areas;
-    int cgap = px(s->column_gap), rgap = px(s->row_gap);
-    struct gtr ct[MAXTRACKS], rt[MAXGR], au[MAXTRACKS];
-    int nc = s->grid_cols ? gt_list(s->grid_cols, s->grid_cols + strlen(s->grid_cols), s, f->cw, cgap, ct, 0, 0) : 0;
-    int nr = s->grid_rows ? gt_list(s->grid_rows, s->grid_rows + strlen(s->grid_rows), s, imax(f->defh, 0), rgap, rt, 0, 0) : 0;
-    int na = s->grid_auto_rows ? gt_list(s->grid_auto_rows, s->grid_auto_rows + strlen(s->grid_auto_rows), s, imax(f->defh, 0), rgap, au, 0, 0) : 0;
+    int cgap = imin(imax(px(s->column_gap), 0), GRID_MAX), rgap = imin(imax(px(s->row_gap), 0), GRID_MAX);
+    struct gtr ct[MAXTRACKS], au[MAXTRACKS];
+    struct gtr *rt = b_alloc(&c->scratch, (size_t)MAXGR * sizeof *rt);       /* the row, occupancy and position tables live in the scratch arena */
+    int *rh = b_alloc(&c->scratch, (size_t)(MAXGR + 1) * sizeof *rh), *ry = b_alloc(&c->scratch, (size_t)(MAXGR + 1) * sizeof *ry);
+    if (!rt || !rh || !ry) return;
+    int nc = s->grid_cols ? gt_list(s->grid_cols, s->grid_cols + strlen(s->grid_cols), s, f->cw, cgap, ct, 0, 0, MAXTRACKS) : 0;
+    int nr = s->grid_rows ? gt_list(s->grid_rows, s->grid_rows + strlen(s->grid_rows), s, imax(f->defh, 0), rgap, rt, 0, 0, MAXGR) : 0;
+    int na = s->grid_auto_rows ? gt_list(s->grid_auto_rows, s->grid_auto_rows + strlen(s->grid_auto_rows), s, imax(f->defh, 0), rgap, au, 0, 0, MAXTRACKS) : 0;
     if (ar) {                                              /* the areas give a template of their own size when the tracks are not listed */
         int ar_r, ar_c, d0, d1;
         cg_area(ar, 0, 0, &d0, &d1, &ar_r, &ar_c);
@@ -1697,9 +1702,8 @@ static void grid_fill(struct flow *f, const struct b_node *n)
     }
     if (!nc) { memset(&ct[0], 0, sizeof ct[0]); ct[0].a = 1; nc = 1; }
     /* placement */
-    static uint8_t occ[MAXGR][MAXTRACKS];                  /* the layout runs on one thread */
-    memset(occ, 0, sizeof occ);
-    int rows = nr;
+    int rows = nr, auto_rows = 0, rowcap;
+    long budget = GRID_PROBES;
     for (int i = 0; i < cnt; i++) {
         struct fitem *q = &it[i];
         const struct b_style *is = q->s;
@@ -1727,10 +1731,16 @@ static void grid_fill(struct flow *f, const struct b_node *n)
         q->gr = cg_axis(st[2], st[3], ar, 0, nr, &q->grs);
         if (q->gr >= MAXGR) q->gr = MAXGR - 1;
     placed:
-        if (q->gr >= 0 && q->gc >= 0) {
-            for (int r = q->gr; r < imin(q->gr + q->grs, MAXGR); r++) for (int k = q->gc; k < q->gc + q->gcs && k < nc; k++) occ[r][k] = 1;
-            rows = imax(rows, imin(q->gr + q->grs, MAXGR));
-        }
+        if (q->gr >= 0 && q->gc >= 0) rows = imax(rows, imin(q->gr + q->grs, MAXGR));
+        else auto_rows += imin(q->grs, MAXGR);
+    }
+    rowcap = imin(MAXGR, rows + auto_rows + 1);                      /* no placement can need more rows than that */
+    uint8_t *occ = b_alloc(&c->scratch, (size_t)rowcap * (size_t)nc);
+    if (!occ) return;
+    for (int i = 0; i < cnt; i++) {
+        struct fitem *q = &it[i];
+        if (q->gr < 0 || q->gc < 0) continue;
+        for (int r = q->gr; r < imin(q->gr + q->grs, rowcap); r++) for (int k = q->gc; k < q->gc + q->gcs && k < nc; k++) occ[(size_t)r * (size_t)nc + (size_t)k] = 1;
     }
     int cr = 0, cc = 0;
     for (int i = 0; i < cnt; i++) {
@@ -1741,15 +1751,15 @@ static void grid_fill(struct flow *f, const struct b_node *n)
         else if (q->gr >= 0) { cr = q->gr; cc = 0; }
         for (;;) {
             if (cc + q->gcs > nc) { cc = 0; if (q->gc >= 0) cc = q->gc; cr++; }
-            if (cr >= MAXGR - 1) { cr = MAXGR - 1; break; }
+            if (cr >= rowcap - 1) { cr = rowcap - 1; break; }
             int free_ = 1;
-            for (int r = cr; r < imin(cr + q->grs, MAXGR) && free_; r++) for (int k = cc; k < cc + q->gcs; k++) if (occ[r][k]) { free_ = 0; break; }
-            if (free_) break;
+            for (int r = cr; r < imin(cr + q->grs, rowcap) && free_ && budget > 0; r++) for (int k = cc; k < cc + q->gcs; k++) { budget--; if (occ[(size_t)r * (size_t)nc + (size_t)k]) { free_ = 0; break; } }
+            if (free_ || budget <= 0) break;
             if (q->gc >= 0) cr++; else cc++;
         }
         q->gr = cr; q->gc = cc;
-        for (int r = cr; r < imin(cr + q->grs, MAXGR); r++) for (int k = cc; k < cc + q->gcs && k < nc; k++) occ[r][k] = 1;
-        rows = imax(rows, imin(cr + q->grs, MAXGR));
+        for (int r = cr; r < imin(cr + q->grs, rowcap); r++) for (int k = cc; k < cc + q->gcs && k < nc; k++) occ[(size_t)r * (size_t)nc + (size_t)k] = 1;
+        rows = imax(rows, imin(cr + q->grs, rowcap));
         cc += q->gcs;
     }
     for (int r = nr; r < rows; r++) { if (na) rt[r] = au[(r - nr) % na]; else { memset(&rt[r], 0, sizeof rt[r]); rt[r].a = 1; } }
@@ -1790,7 +1800,6 @@ static void grid_fill(struct flow *f, const struct b_node *n)
     cx[0] = 0;
     for (int k = 0; k < nc; k++) cx[k + 1] = cx[k] + cwid[k] + cgap;
     /* boxes at their column width, then the row heights */
-    int rh[MAXGR];
     for (int r = 0; r < nr; r++) rh[r] = rt[r].fr || rt[r].a ? rt[r].min : rt[r].w;
     for (int i = 0; i < cnt; i++) {
         struct fitem *q = &it[i];
@@ -1801,13 +1810,14 @@ static void grid_fill(struct flow *f, const struct b_node *n)
         q->box = layout_box(c, 0, q->n ? q->n : q->text, is, W, -1, stretch ? imax(W - q->ml - q->mr, 0) : AUTO, !stretch && rl(&is->width, W) == AUTO, 0, 0, 0);
         if (q->grs == 1) rh[q->gr] = imax(rh[q->gr], q->box->h + q->mt + q->mb);
     }
+    for (int r = 0; r < nr; r++) rh[r] = imin(imax(rh[r], 0), GRID_MAX);
     for (int i = 0; i < cnt; i++) {                        /* an item spanning rows grows the last one when the rows are too short for it */
         struct fitem *q = &it[i];
         if (q->grs < 2) continue;
         int have = rgap * (q->grs - 1), last = imin(q->gr + q->grs, nr) - 1;
         for (int r = q->gr; r <= last; r++) have += rh[r];
         int need = q->box->h + q->mt + q->mb;
-        if (need > have) rh[last] += need - have;
+        if (need > have) rh[last] = imin(rh[last] + (need - have), GRID_MAX);
     }
     {                                                      /* a definite height is shared out by fr rows (or, without any, the auto rows) */
         int fixed = 0, sumfr = 0, nauto = 0;
@@ -1816,7 +1826,7 @@ static void grid_fill(struct flow *f, const struct b_node *n)
         if (f->defh >= 0 && sumfr) { for (int r = 0; r < nr; r++) if (rt[r].fr) rh[r] = imax(rh[r], (int)((int64_t)imax(rem, 0) * rt[r].fr / sumfr)); }
         else if (f->defh >= 0 && nauto && rem > 0) { int per = rem / nauto; for (int r = 0; r < nr; r++) if (rt[r].a) rh[r] += per; }
     }
-    int ry[MAXGR + 1];
+    for (int r = 0; r < nr; r++) rh[r] = imin(imax(rh[r], 0), GRID_MAX);
     ry[0] = 0;
     for (int r = 0; r < nr; r++) ry[r + 1] = ry[r] + rh[r] + rgap;
     for (int i = 0; i < cnt; i++) {
@@ -1836,6 +1846,13 @@ static void grid_fill(struct flow *f, const struct b_node *n)
         append(c, f->box, b);
     }
     f->y = imax(ry[nr] - rgap, 0);
+}
+
+static void grid_fill(struct flow *f, const struct b_node *n)
+{
+    scratch_begin(f->c);
+    grid_fill2(f, n);
+    scratch_end(f->c);
 }
 
 static void flex_fill(struct flow *f, const struct b_node *n)
