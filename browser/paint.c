@@ -120,6 +120,100 @@ static void border_side(struct ntos_gc *gc, int x, int y, int w, int h, int hori
     fill(gc, x, y, w, h, col);
 }
 
+/* ---- border-radius ---------------------------------------------------------------------------------------------- */
+/* Rounded boxes are painted row by row in 1/256 px: the corner rows get their edge pixels blended by coverage, the rows between the corners are plain rectangles. */
+static int rr_any(const struct b_style *s) { return s && (s->radius[0] | s->radius[1] | s->radius[2] | s->radius[3]); }
+
+static void rr_resolve(const struct b_style *s, int w, int h, int out[4])           /* px radii for a w x h box, shrunk until neighbours fit (CSS 5.5) */
+{
+    int m = imin(w, h), f = 1024;
+    for (int i = 0; i < 4; i++) {
+        int v = s->radius[i];
+        if (s->radius_pct & (1 << i)) v = (int)((int64_t)m * v / 100);
+        out[i] = v < 0 ? 0 : v;
+    }
+    int sum[4] = { out[0] + out[1], out[2] + out[3], out[0] + out[3], out[1] + out[2] }, lim[4] = { w, w, h, h };
+    for (int i = 0; i < 4; i++) if (sum[i] > lim[i] && sum[i] > 0) f = imin(f, (int)((int64_t)lim[i] * 1024 / sum[i]));
+    if (f < 1024) for (int i = 0; i < 4; i++) out[i] = (int)((int64_t)out[i] * f / 1024);
+}
+
+static uint32_t rr_isqrt(uint64_t v)
+{
+    uint64_t r = 0, bit = 1ull << 62;
+    while (bit > v) bit >>= 2;
+    while (bit) { if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1; bit >>= 2; }
+    return (uint32_t)r;
+}
+
+static int rr_corner(int rr, int yy)                    /* how far (1/256 px) the arc of a radius-rr corner is inside the box edge on row yy counted from that edge */
+{
+    if (yy < 0 || yy >= rr) return 0;
+    int64_t k = 2 * (int64_t)rr - 2 * yy - 1, d = 4 * (int64_t)rr * rr - k * k;
+    if (d < 0) d = 0;
+    return (int)((int64_t)rr * 256 - (int64_t)rr_isqrt((uint64_t)d << 16) / 2);
+}
+
+static void rr_edges(int h, const int rad[4], int y, int *lq, int *rq)
+{
+    *lq = y < rad[0] ? rr_corner(rad[0], y) : (h - 1 - y) < rad[3] ? rr_corner(rad[3], h - 1 - y) : 0;
+    *rq = y < rad[1] ? rr_corner(rad[1], y) : (h - 1 - y) < rad[2] ? rr_corner(rad[2], h - 1 - y) : 0;
+}
+
+static void put_cov(struct ntos_gc *gc, int x, int y, ntos_color c, int cov)
+{
+    if (cov <= 0) return;
+    if (cov < 256) c = ntos_with_alpha(c, (uint32_t)((c >> 24) * (uint32_t)cov >> 8));
+    ntos_put_pixel(gc, x, y, c);
+}
+
+static void span_cov(struct ntos_gc *gc, int y, int x0q, int x1q, ntos_color c)       /* the pixels of row y covered by [x0q, x1q) (1/256 px), blended by coverage */
+{
+    if (x1q <= x0q || (c >> 24) == 0) return;
+    int p0 = x0q >> 8, p1 = (x1q - 1) >> 8;
+    if (p0 == p1) { put_cov(gc, p0, y, c, x1q - x0q); return; }
+    put_cov(gc, p0, y, c, 256 - (x0q & 255));
+    fill(gc, p0 + 1, y, p1 - p0 - 1, 1, c);
+    put_cov(gc, p1, y, c, x1q - (p1 << 8));
+}
+
+enum { PR_BG = 1, PR_RING = 2 };
+static void paint_rounded(struct ntos_gc *gc, const struct b_box *b, int ax, int ay, int what)
+{
+    const struct b_style *s = b->style;
+    int w = b->w, h = b->h, rad[4];
+    rr_resolve(s, w, h, rad);
+    int bt = b->bor[0], br = b->bor[1], bb = b->bor[2], bl = b->bor[3];
+    int ring = (what & PR_RING) && (bt | br | bb | bl) && w > bl + br && h > bt + bb;
+    int do_bg = (what & PR_BG) && (s->bg >> 24);
+    if (!ring && !do_bg) return;
+    int inr[4] = { imax(0, rad[0] - imax(bl, bt)), imax(0, rad[1] - imax(br, bt)), imax(0, rad[2] - imax(br, bb)), imax(0, rad[3] - imax(bl, bb)) };
+    int iw = w - bl - br, ih = h - bt - bb;
+    int top = imin(h, imax(imax(rad[0], rad[1]), bt)), bot = imin(h - top, imax(imax(rad[2], rad[3]), bb));
+    for (int pass = 0; pass < 2; pass++) for (int y = pass ? h - bot : 0, ye = pass ? h : top; y < ye; y++) {
+        int lq, rq;
+        rr_edges(h, rad, y, &lq, &rq);
+        int ol = (ax << 8) + lq, or_ = ((ax + w) << 8) - rq, row = ay + y;
+        if (do_bg) span_cov(gc, row, ol, or_, s->bg);
+        if (!ring) continue;
+        if (y < bt) span_cov(gc, row, ol, or_, s->border_color[0]);
+        else if (y >= h - bb) span_cov(gc, row, ol, or_, s->border_color[2]);
+        else {
+            int ilq, irq;
+            rr_edges(ih, inr, y - bt, &ilq, &irq);
+            int il = ((ax + bl) << 8) + ilq, ir = ((ax + bl + iw) << 8) - irq;
+            if (il < ol) il = ol;
+            if (ir > or_) ir = or_;
+            span_cov(gc, row, ol, il, s->border_color[3]);
+            span_cov(gc, row, ir, or_, s->border_color[1]);
+        }
+    }
+    int mh = h - top - bot;                                  /* the rows between the corners */
+    if (mh > 0) {
+        if (do_bg) fill(gc, ax, ay + top, w, mh, s->bg);
+        if (ring) { fill(gc, ax, ay + top, bl, mh, s->border_color[3]); fill(gc, ax + w - br, ay + top, br, mh, s->border_color[1]); }
+    }
+}
+
 static void paint_borders(struct ntos_gc *gc, const struct b_box *b, int ax, int ay)
 {
     const struct b_style *s = b->style;
@@ -142,6 +236,31 @@ static void blit_scaled(struct ntos_gc *gc, int dx, int dy, int dw, int dh, cons
         for (int x = c.x; x < c.x + c.w; x++) {
             uint32_t s = row[(int64_t)(x - dx) * sw / dw], a = s >> 24;
             if (a == 255) dst[x] = s;
+            else if (a) dst[x] = ntos_blend(dst[x], s, a);
+        }
+    }
+}
+
+/* the same with rounded corners (border-radius on an image): the edge pixels are blended by their coverage */
+static void blit_rounded(struct ntos_gc *gc, int dx, int dy, int dw, int dh, const uint32_t *px, int sw, int sh, int stride, const struct b_style *st)
+{
+    struct ntos_rect r = { dx, dy, dw, dh }, c;
+    if (!ntos_rect_intersect(&r, &gc->clip, &c)) return;
+    int rad[4];
+    rr_resolve(st, dw, dh, rad);
+    for (int y = c.y; y < c.y + c.h; y++) {
+        int lq, rq;
+        rr_edges(dh, rad, y - dy, &lq, &rq);
+        const uint32_t *row = px + (int64_t)((int64_t)(y - dy) * sh / dh) * stride;
+        uint32_t *dst = gc->surf->pixels + (int64_t)y * gc->surf->stride;
+        int le = lq, re = dw * 256 - rq;                       /* the row's edges in 1/256 px from the image's left */
+        for (int x = c.x; x < c.x + c.w; x++) {
+            int xr = x - dx, cov = 256;
+            if (xr * 256 + 256 <= le || xr * 256 >= re) continue;
+            if (xr * 256 < le) cov = xr * 256 + 256 - le;
+            if (xr * 256 + 256 > re) cov = imin(cov, re - xr * 256);
+            uint32_t s = row[(int64_t)xr * sw / dw], a = (s >> 24) * (uint32_t)cov >> 8;
+            if (a >= 255) dst[x] = s;
             else if (a) dst[x] = ntos_blend(dst[x], s, a);
         }
     }
@@ -347,7 +466,8 @@ static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
     if (b->node && p->env && p->env->image_svg && p->env->image_svg(p->env->user, b->node, &sv) && sv) { b_svg_paint(gc, sv, b->style ? b->style->color : NTOS_ARGB(255, 0, 0, 0), ax, ay, b->w, b->h); return; }
     if (p->env && p->env->image_pixels && p->env->image_pixels(p->env->user, b->node, &px, &sw, &sh, &stride) && sw > 0 && sh > 0) {
         note_shown(p, b, ax, ay);
-        blit_scaled(gc, ax, ay, b->w, b->h, px, sw, sh, stride);
+        if (rr_any(b->style)) blit_rounded(gc, ax, ay, b->w, b->h, px, sw, sh, stride, b->style);
+        else blit_scaled(gc, ax, ay, b->w, b->h, px, sw, sh, stride);
         return;
     }
     struct ntos_rect r = { ax, ay, b->w, b->h };                    /* not loaded: outline plus the alt text */
@@ -477,9 +597,13 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
                 ntos_round_rect(gc, &r, b->w / 2, s->bg, s->border_color[0]);
                 paint_check(p, b, ax, ay);
             } else {
-                if (!(s->bg_grad && b_gradient_paint(gc, s->bg_grad, ax, ay, b->w, b->h)) && (s->bg >> 24)) fill(gc, ax, ay, b->w, b->h, s->bg);
+                int round = rr_any(s) && b->w > 0 && b->h > 0;
+                int grad = s->bg_grad && b_gradient_paint(gc, s->bg_grad, ax, ay, b->w, b->h);
+                if (round) { if (!grad) paint_rounded(gc, b, ax, ay, PR_BG); }
+                else if (!grad && (s->bg >> 24)) fill(gc, ax, ay, b->w, b->h, s->bg);
                 if (s->bg_image) paint_bg_image(p, b, ax, ay);
-                paint_borders(gc, b, ax, ay);
+                if (round) paint_rounded(gc, b, ax, ay, PR_RING);
+                else paint_borders(gc, b, ax, ay);
                 if (is_input(b, "checkbox")) paint_check(p, b, ax, ay);
                 if (b->node && b->node->tag == B_T_select) {                 /* drop-down chevron */
                     int mx = ax + b->w - b->bor[1] - 9, my = ay + b->h / 2;

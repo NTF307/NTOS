@@ -190,7 +190,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "flex-direction", P_FLEX_DIRECTION }, { "flex-wrap", P_FLEX_WRAP }, { "justify-content", P_JUSTIFY_CONTENT }, { "align-items", P_ALIGN_ITEMS },
     { "align-self", P_ALIGN_SELF }, { "flex-grow", P_FLEX_GROW }, { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
     { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN }, { "grid-row", P_GRID_ROW },
-    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-auto-columns", P_GRID_AUTO_COLS }, { "grid-auto-flow", P_GRID_FLOW }, { "grid-template", P_GRID_TEMPLATE }, { "grid", P_GRID }, { "grid-area", P_GRID_AREA },
+    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-auto-columns", P_GRID_AUTO_COLS }, { "border-radius", P_BORDER_RADIUS }, { "border-top-left-radius", P_RADIUS_TL }, { "border-top-right-radius", P_RADIUS_TR }, { "border-bottom-right-radius", P_RADIUS_BR }, { "border-bottom-left-radius", P_RADIUS_BL }, { "grid-auto-flow", P_GRID_FLOW }, { "grid-template", P_GRID_TEMPLATE }, { "grid", P_GRID }, { "grid-area", P_GRID_AREA },
     { "grid-column-start", P_GRID_COL_START }, { "grid-column-end", P_GRID_COL_END }, { "grid-row-start", P_GRID_ROW_START }, { "grid-row-end", P_GRID_ROW_END },
     { "justify-items", P_JUSTIFY_ITEMS }, { "justify-self", P_JUSTIFY_SELF },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
@@ -815,6 +815,22 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         emit(c, prop, v);
         return;
     case P_GRID_TEMPLATE: case P_GRID: grid_shorthand(c, prop == P_GRID, vs, ve); return;
+    case P_RADIUS_TL: case P_RADIUS_TR: case P_RADIUS_BR: case P_RADIUS_BL:         /* "a b" (elliptical): the horizontal radius is used for both */
+        if (parse_length_value(&p, ve, &v, 1, 1)) emit(c, prop, v);
+        return;
+    case P_BORDER_RADIUS: {                                                         /* 1 to 4 values, then an optional "/ vertical radii" that is ignored */
+        struct b_val r[4];
+        int n = 0;
+        while (n < 4 && p < ve) {
+            while (p < ve && b_isspace((unsigned char)*p)) p++;
+            if (p >= ve || *p == '/') break;
+            if (!parse_length_value(&p, ve, &r[n], 1, 1)) return;
+            n++;
+        }
+        if (!n) return;
+        emit4(c, P_RADIUS_TL, r, n);
+        return;
+    }
     case P_GRID_COLUMN: case P_GRID_ROW: {                                 /* "a / b": the start and the end line, as text */
         const char *sl = memchr(vs, '/', (size_t)(ve - vs));
         int col = prop == P_GRID_COLUMN;
@@ -1324,7 +1340,7 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
                         long long v1 = 0;
                         int neg = 0, got = 0;
                         if (r < qe && (*r == '+' || *r == '-')) { neg = *r == '-'; r++; }
-                        while (r < qe && b_isdigit((unsigned char)*r)) { v1 = v1 * 10 + (*r - '0'); r++; got = 1; }
+                        while (r < qe && b_isdigit((unsigned char)*r)) { if (v1 < 100000000) v1 = v1 * 10 + (*r - '0'); r++; got = 1; }
                         if (r < qe && (*r == 'n' || *r == 'N')) {
                             a = got ? (int)v1 : 1; if (neg) a = -a;
                             r++;
@@ -1333,7 +1349,7 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
                                 int n2 = *r == '-'; r++;
                                 while (r < qe && b_isspace((unsigned char)*r)) r++;
                                 long long v2 = 0;
-                                while (r < qe && b_isdigit((unsigned char)*r)) { v2 = v2 * 10 + (*r - '0'); r++; }
+                                while (r < qe && b_isdigit((unsigned char)*r)) { if (v2 < 100000000) v2 = v2 * 10 + (*r - '0'); r++; }
                                 b = (int)(n2 ? -v2 : v2);
                             }
                         } else if (got) { b = neg ? -(int)v1 : (int)v1; }

@@ -83,6 +83,7 @@ enum {
     P_GRID_COL_START, P_GRID_COL_END, P_GRID_ROW_START, P_GRID_ROW_END, P_JUSTIFY_ITEMS, P_JUSTIFY_SELF,
     P_GRID_AUTO_COLS, P_GRID_FLOW, P_GRID_TEMPLATE, P_GRID,                /* the last two are shorthands, split into the ones above */
     P_CUSTOM,                                                            /* --name: value (v.str is a struct b_cust) */
+    P_RADIUS_TL, P_RADIUS_TR, P_RADIUS_BR, P_RADIUS_BL, P_BORDER_RADIUS,   /* border-radius is split into the four corners */
     P_COUNT
 };
 
@@ -185,6 +186,8 @@ struct b_style {
     uint8_t justify_items, justify_self;
     uint8_t grid_flow;                                  /* grid-auto-flow: 1 = column, 2 = dense */
     const struct b_cust *cust;                          /* the custom properties in effect (inherited), nearest first */
+    int16_t radius[4];                                  /* border-radius: top-left, top-right, bottom-right, bottom-left, in px or (radius_pct bit set) percent */
+    uint8_t radius_pct;
 };
 /* margin/padding/border index order: 0 top, 1 right, 2 bottom, 3 left */
 

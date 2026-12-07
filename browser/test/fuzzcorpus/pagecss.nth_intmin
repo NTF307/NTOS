@@ -1,0 +1,2 @@
+div>p
+span~b{color:rgba(1,2,3,.5)} ul li:first-child:not(.x)::before{content:'\2022 ';} [href^='http'][target=_blank]{x:y} :nth-chihd(2n+1){a:b} p:nth-of-type(-2147483648odd{c:d} *{box-sizing:bor
