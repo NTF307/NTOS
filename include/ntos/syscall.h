@@ -265,7 +265,9 @@ struct ntos_persist_status {
     uint32_t home_files;   /* files saved under /disk/HOME (while RESTORING: counted so far) */
     uint64_t home_bytes;   /* bytes saved under /disk/HOME */
     uint64_t home_cap;     /* effective limit in bytes (the cap, or less when the disk is nearly full; 0 = off) */
-    uint32_t save_failed;  /* 1: the last save of /config to the disk failed (an I/O error, not a disk that was taken away); 0 after a good save */
+    uint32_t save_failed;  /* bit 0 (1): the last save of /config to the disk failed; bit 1 (2): the last /home save failed or the disk is full
+                            * (home_state says which: NTOS_HOME_ERROR or NTOS_HOME_FULL). Never set for a disk that was taken away. A bit goes
+                            * back to 0 after a good save of that part */
     uint32_t reserved;
 };
 
