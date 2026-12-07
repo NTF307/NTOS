@@ -91,7 +91,11 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   that line's top (as browsers do); list markers beside floats; aspect-ratio; container queries. **no** subgrid.
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **done** Select popup with more than 8 rows: scroll thumb, wheel, PgUp/PgDn/Home/End, type-to-find (browser6).
-- **idea** File inputs in forms; type-select on a closed <select>.
+- **done** <input type=file> uploads (system file dialog, multipart with the file name only, 16 MB cap, scripts cannot
+  set it or open the dialog); type-to-select on a closed <select>; grid-template/grid shorthands, grid-auto-columns,
+  grid-auto-flow column/dense (browser24). **done** apps are told about minimise/restore (NTOS_EV_VISIBLE, app.hidden;
+  ntos-f1). **doing** (browser25) pause animations while minimised. **idea** file input `multiple` and drag-and-drop;
+  accept= filter; grid named lines; occlusion (a fully covered window) as hidden.
 - **done** srcset, <picture>/<source> (type= skips webp/avif, min/max-width media; dpr 1, sizes= ignored; browser20).
   **done** animated GIF (delays >= 20 ms, disposal, loop count, paused off screen and in background tabs, 8 MB/256 frame
   cap); srcset re-pick on window resize; select popup shrinks on short pages (browser21). **done** WebP: VP8L lossless +
@@ -151,7 +155,8 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** Failed saves are not silent: write-behind retries a failed save once, SYS_SYNC / shell `sync` / Settings
   "Save now" report it; FAT failure injection (every write and read position, FAT12/16/32) in the host tests;
   /dev/failwrite test hook behind `failinject` (ntos-51, ntos-f1). **done** a desktop toast when a background
-  save keeps failing (/config, /home error, disk full). **idea** injection for barrier/flush failures and USB/UAS write errors.
+  save keeps failing (/config, /home error, disk full). **done** USB/UAS write and read failure injection (/dev/failwrite, /dev/failread with a device prefix; storage22).
+  **idea** injection for barrier/flush failures.
 - **done** Panic dump on floppy and USB-stick boots (log=disk; 18 KiB PANIC.LOG on a floppy) with screen text,
   registers and trace; the panic screen says "log saved to disk" (ntos-51, in review). Re-queue of a /config save
   interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
@@ -303,8 +308,10 @@ Candidates discussed (sizes are compressed estimates):
   `nouas`); igc I225/I226 2.5 GbE (14 IDs, logged init, not yet run on hardware); kernel log readable: SYS_KLOG_READ
   (256 KiB ring), shell `dmesg`, Settings > Devices "Save system report" (device list + kernel log, for checking
   the untested drivers on a real machine) (ntos-51, ntos-f1). **no** booting from UAS (QEMU firmware cannot).
-  **done** console echo of user programs kept out of the kernel log; loader lines (BIOS/UEFI) at the top of it via bootinfo v3 (ntos-51). **done** RTL8126 5 GbE on the RTL8125 path (no microcode; not run on hardware). **idea** manual full
-  disk check in Settings.
+  **done** console echo of user programs kept out of the kernel log; loader lines (BIOS/UEFI) at the top of it via bootinfo v3 (ntos-51). **done** RTL8126 5 GbE on the RTL8125 path (no microcode; not run on hardware). **done** read-only disk check:
+  SYS_FSCK, shell `fsck`, Settings > Storage > Check disk (lost space, cross-links, broken chains, size mismatch,
+  FAT copies; ntos-51, ntos-f1). **idea** repair from the check (beyond what the mount sweep fixes). **idea** NIC/PCI
+  hot-remove (needs PCI hot-unplug first).
   **done** 19 newest I219 IDs (0x550A-0x5511, 0x57A0/1, 0x57B3-0x57B8); I219 Tx-hang descriptor-flush workaround (not run on
   hardware) (ntos-51). **done** NIC probe guards: PCI class 0x02 and BAR kind/size checked before any register access;
   a failed probe stops the device, then frees rings, mappings and the driver struct (ntos-51, storage21). **idea** NIC
