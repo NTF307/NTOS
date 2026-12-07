@@ -4409,6 +4409,20 @@ static void test_power_button(void)
 }
 
 /* A background save that keeps failing: one toast after two polls in a row, not again until a save works */
+/* Minimise / restore: the app is told (NTOS_EV_VISIBLE), so animations can pause */
+static void test_visible_event(void)
+{
+    fresh(&ntos_theme_light);
+    struct app *ed = hostwm_launch_app(&H, "editor", NULL);
+    hostwm_settle(&H);
+    CHECK(ed != NULL && ed->hidden == 0);
+    wm_minimize(H.wm, ed->win); hostwm_settle(&H);
+    CHECK(ed->hidden == 1);
+    wm_activate(H.wm, ed->win); hostwm_settle(&H);
+    CHECK(ed->hidden == 0 && ed->focused == 1);
+    finish();
+}
+
 static void test_save_failed(void)
 {
     fresh(&ntos_theme_light);
@@ -4535,6 +4549,7 @@ int test_apps_run(const char *testdata, const char *extra, const char *fnt)
     test_power_aml();
     test_power_button();
     test_save_failed();
+    test_visible_event();
     test_keymap();
     test_start_menu();
     for (uint32_t s = 1; s <= 6; s++) app_fuzz(s * 15485863u + 5, 2500);
