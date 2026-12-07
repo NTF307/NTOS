@@ -551,6 +551,8 @@ static int img_pixels(void *u, const struct b_node *n, const uint32_t **px, int 
     return 1;
 }
 
+static void img_shown(void *u, const struct b_node *n) { if (u) b_page_anim_mark(u, n); }
+
 static int img_svg(void *u, const struct b_node *n, const struct b_node **svg)
 {
     const struct b_page *pg = u;
@@ -645,7 +647,7 @@ static void print_pdf(struct app *a)
     struct b_view v;
     memset(&v, 0, sizeof v);
     v.theme = &ntos_theme_light;                                                               /* paper is white */
-    struct b_paint_env env = { img_pixels, b->pg, img_svg };
+    struct b_paint_env env = { img_pixels, b->pg, img_svg, 0 };
     uint8_t *pdf;
     size_t len;
     int pages, cut;
@@ -710,7 +712,8 @@ static void paint(struct app *a, struct ntos_gc *gc, const struct ntos_theme *th
         if (b->find_open && b->find_text[0]) { v.find = b->find_text; v.find_cur = b->find_cur; }
         struct ntos_rect pc = ntos_rect_make(pr.x, pr.y, pr.w - SB_W, pr.h);
         struct ntos_rect o2 = ntos_gc_push_clip(gc, &pc);
-        struct b_paint_env env = { img_pixels, b->pg, img_svg };
+        struct b_paint_env env = { img_pixels, b->pg, img_svg, img_shown };
+        if (b->pg) b_page_anim_begin(b->pg);
         b_layout_scroll(b->lay, 0, b->scroll);
         int z = zoom_of(b);
         if (z == 100) {
@@ -1280,6 +1283,11 @@ static void tick(struct app *a, uint64_t now)
     if (b->pend_link && now - b->pend_at > 800) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); }   /* no answer: follow it */
     if (b->nkq && now - b->kq_at > 800) { b->kskip += b->nkq; keys_release(a, 1); }   /* no answer: let the keys through */
     js_layout_sync(a);
+    if (b->pg && b->lay && !b->loading) {                               /* animated GIFs: the ones painted on screen move on */
+        uint64_t wake = 0;
+        if (b_page_animate(b->pg, now, &wake)) app_invalidate(a);
+        a->wants_fast = wake != 0;
+    }
     if (b->loading) a->wants_fast = 0;
 }
 

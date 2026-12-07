@@ -255,6 +255,12 @@ static const char *bg_val(const char *s, int *kind, int *v)
     return s;
 }
 
+static void note_shown(struct pctx *p, const struct b_box *b, int ax, int ay)
+{
+    struct ntos_rect r = { ax, ay, b->w, b->h }, c;
+    if (p->env && p->env->image_shown && b->node && ntos_rect_intersect(&r, &p->gc->clip, &c)) p->env->image_shown(p->env->user, b->node);
+}
+
 static void paint_bg_image(struct pctx *p, const struct b_box *b, int ax, int ay)
 {
     const struct b_style *s = b->style;
@@ -265,6 +271,7 @@ static void paint_bg_image(struct pctx *p, const struct b_box *b, int ax, int ay
     if (!b->node || !p->env || b->w <= 0 || b->h <= 0) return;
     if (p->env->image_svg && p->env->image_svg(p->env->user, b->node, &sv) && sv) b_svg_size(sv, &sw, &sh);
     else if (!(p->env->image_pixels && p->env->image_pixels(p->env->user, b->node, &px, &sw, &sh, &stride) && sw > 0 && sh > 0)) return;
+    note_shown(p, b, ax, ay);
     int bw = b->w, bh = b->h;
     /* size */
     int tw = sw, th = sh;
@@ -339,6 +346,7 @@ static void paint_img(struct pctx *p, const struct b_box *b, int ax, int ay)
     const struct b_node *sv;
     if (b->node && p->env && p->env->image_svg && p->env->image_svg(p->env->user, b->node, &sv) && sv) { b_svg_paint(gc, sv, b->style ? b->style->color : NTOS_ARGB(255, 0, 0, 0), ax, ay, b->w, b->h); return; }
     if (p->env && p->env->image_pixels && p->env->image_pixels(p->env->user, b->node, &px, &sw, &sh, &stride) && sw > 0 && sh > 0) {
+        note_shown(p, b, ax, ay);
         blit_scaled(gc, ax, ay, b->w, b->h, px, sw, sh, stride);
         return;
     }

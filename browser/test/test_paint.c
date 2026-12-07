@@ -41,7 +41,7 @@ static int svg_cb(void *u, const struct b_node *n, const struct b_node **sv)
     for (const struct b_node *c = sdoc->root->first; c; c = c->first) { if (c->tag == B_T_svg) { *sv = c; return 1; } if (!c->first) break; }
     return 0;
 }
-static const struct b_paint_env penv = { pix_cb, 0, svg_cb };
+static const struct b_paint_env penv = { pix_cb, 0, svg_cb, 0 };
 
 static struct b_layout *run(const char *body, const char *css)
 {

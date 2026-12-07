@@ -326,7 +326,7 @@ static void exercise(struct b_doc *doc, int vw, int vh, int deep)
         memset(&v, 0, sizeof v);
         v.theme = &ntos_theme_light;
         v.x = -(int)rn(&xr, 200); v.y = -(int)rn(&xr, 200);
-        struct b_paint_env pe = { f_pix_cb, 0, f_svg_cb };
+        struct b_paint_env pe = { f_pix_cb, 0, f_svg_cb, 0 };
         struct ntos_gc gc;
         ntos_gc_init(&gc, &fsurf);
         b_paint(&gc, &lay, &v, &pe);
@@ -471,6 +471,20 @@ static void t_image(const uint8_t *d, size_t n)
         fz_free(0, px);
     }
     b_is_gif(d, n);
+}
+
+/* the animation decoder: scan, then every frame onto canvases (the caller sizes them from the header, like the page does) */
+static void t_gif(const uint8_t *d, size_t n)
+{
+    int w, h, nf, plays;
+    if (b_gif_info(d, n, &w, &h) != 0 || (uint64_t)w * (uint64_t)h > 1000000u) return;
+    if (b_gif_scan(d, n, &nf, &plays) != 0) return;
+    if (nf > 24) nf = 24;
+    size_t wh = (size_t)w * (size_t)h;
+    uint32_t *out = fz_alloc(0, ((size_t)nf + 1) * wh * 4 + (size_t)nf * 2);
+    if (!out) return;
+    b_gif_decode_all(d, n, out, nf, (uint16_t *)(out + ((size_t)nf + 1) * wh));
+    fz_free(0, out);
 }
 
 static void t_body(const uint8_t *d, size_t n)
@@ -649,6 +663,7 @@ static struct target targets[] = {
     { "layout", t_layout, html_seeds, html_dict, 24000 },
     { "svg", t_svg, svg_seeds, svg_dict, 8000 },
     { "image", t_image, 0, bin_dict, 14000 },
+    { "gif", t_gif, 0, bin_dict, 4000 },
     { "body", t_body, gz_seeds, bin_dict, 60000 },
     { "bmfile", t_bmfile, bmf_seeds, bmf_dict, 8000 },
     { "histfile", t_histfile, hf_seeds, hf_dict, 8000 },
@@ -774,6 +789,10 @@ static void load_corpus(struct target *t)
         static const uint8_t gif[] = { 'G', 'I', 'F', '8', '9', 'a', 2, 0, 2, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 3, 0x44, 0x82, 0x02, 0, 0x3B };
         add_item(t, gif, sizeof gif);
         add_item(t, "<svg width=4 height=4><rect width=4 height=4 fill=red /></svg>", 61);
+    }
+    if (t->run == t_gif) {                                         /* two frames with disposal 2 and 3, a local-less palette, an interlaced second frame */
+        static const uint8_t ag[] = { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x02, 0x00, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x21, 0xFF, 0x0B, 0x4E, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2E, 0x30, 0x03, 0x01, 0x01, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x08, 0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x02, 0x03, 0x4C, 0x98, 0x14, 0x00, 0x21, 0xF9, 0x04, 0x0D, 0x1E, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x40, 0x02, 0x03, 0x94, 0x28, 0x15, 0x00, 0x3B };
+        add_item(t, ag, sizeof ag);
     }
     if (t->run == t_body && bt_fixdir) {
         static const char *const files[] = { "hello.l6.gz", "hello.l6.zz", "hello.l6.df", "hello.l0.gz", "hello.l9.zz", "rand.l1.df", "hello.full.gz" };
@@ -980,7 +999,7 @@ void test_largepage(void)
             struct b_view v;
             memset(&v, 0, sizeof v);
             v.theme = &ntos_theme_light;
-            struct b_paint_env pe = { f_pix_cb, 0, f_svg_cb };
+            struct b_paint_env pe = { f_pix_cb, 0, f_svg_cb, 0 };
             struct ntos_gc gc;
             ntos_gc_init(&gc, &fsurf);
             b_paint(&gc, &lay, &v, &pe);

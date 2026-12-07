@@ -415,6 +415,13 @@ static void set_checked(struct app *a, struct field *fl, int on)               /
 /* ---- the <select> popup -------------------------------------------------------------------------------------------- */
 static int row_h(void) { const struct ntos_font *f = ntos_font_get(NTOS_FONT_UI); return ntos_font_height(f) + 8; }
 
+/* rows the popup may show: 8, fewer when the page area is shorter than that */
+static int pop_cap(struct app *a)
+{
+    int fit = (r_vpage(a, B(a)).h - 4) / row_h();
+    return fit < 1 ? 1 : fit < POP_ROWS ? fit : POP_ROWS;
+}
+
 static struct ntos_rect popup_rect(struct app *a, int *nrows)
 {
     struct br *b = B(a);
@@ -423,8 +430,9 @@ static struct ntos_rect popup_rect(struct app *a, int *nrows)
     int i = cb_index(f, f->popup);
     const struct b_node *o[MAXOPT];
     if (i < 0) return none;
-    int n = options_of(f->popup, o, MAXOPT), rows = n < POP_ROWS ? n : POP_ROWS;
+    int n = options_of(f->popup, o, MAXOPT), rows = n < pop_cap(a) ? n : pop_cap(a);
     *nrows = rows;
+    if (f->popup_top > n - rows) f->popup_top = n - rows;                  /* the window shrank while it was open */
     const struct b_ctlbox *c = &f->cb[i];
     int w = c->w < 120 ? 120 : c->w, h = rows * row_h() + 4;
     int x = pr.x + c->x, y = pr.y - b->scroll + c->y + c->h;
@@ -455,7 +463,7 @@ static void popup_open(struct app *a, const struct b_node *sel)
     const struct b_node *ch = chosen(fl);
     for (int i = 0; i < n; i++) if (o[i] == ch) cur = i;
     f->popup = sel; f->popup_hot = cur;
-    f->popup_top = cur >= POP_ROWS ? cur - POP_ROWS + 1 : 0;
+    f->popup_top = cur >= pop_cap(a) ? cur - pop_cap(a) + 1 : 0;
     app_invalidate(a);
 }
 
@@ -464,7 +472,7 @@ static void popup_scroll(struct app *a, int d)                    /* wheel: move
     struct bf *f = BF(a);
     const struct b_node *o[MAXOPT];
     int n = options_of(f->popup, o, MAXOPT), t = f->popup_top + d;
-    int mx = n > POP_ROWS ? n - POP_ROWS : 0;
+    int mx = n > pop_cap(a) ? n - pop_cap(a) : 0;
     f->popup_top = t < 0 ? 0 : t > mx ? mx : t;
     app_invalidate(a);
 }
@@ -479,7 +487,7 @@ static void popup_move(struct app *a, int d)
     h = h < 0 ? 0 : h >= n ? n - 1 : h;
     f->popup_hot = h;
     if (h < f->popup_top) f->popup_top = h;
-    if (h >= f->popup_top + POP_ROWS) f->popup_top = h - POP_ROWS + 1;
+    if (h >= f->popup_top + pop_cap(a)) f->popup_top = h - pop_cap(a) + 1;
     app_invalidate(a);
 }
 
@@ -776,8 +784,8 @@ int bf_key(struct app *a, const struct ntos_event *e)
     if (f->popup) {
         if (e->key == KEY_DOWN) popup_move(a, 1);
         else if (e->key == KEY_UP) popup_move(a, -1);
-        else if (e->key == KEY_PGDN) popup_move(a, POP_ROWS - 1);
-        else if (e->key == KEY_PGUP) popup_move(a, -(POP_ROWS - 1));
+        else if (e->key == KEY_PGDN) popup_move(a, pop_cap(a) > 1 ? pop_cap(a) - 1 : 1);
+        else if (e->key == KEY_PGUP) popup_move(a, pop_cap(a) > 1 ? -(pop_cap(a) - 1) : -1);
         else if (e->key == KEY_HOME) popup_move(a, -MAXOPT);
         else if (e->key == KEY_END) popup_move(a, MAXOPT);
         else if (enter || (space && a->now - f->find_at > 1000)) popup_choose(a, f->popup_hot);

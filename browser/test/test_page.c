@@ -557,6 +557,63 @@ void test_page(void)
     CHECK(f_a1 == 1 && f_a2 == 0 && f_b2 == 1 && f_p2 == 1 && f_pf == 0 && f_q == 1 && f_w == 0 && f_wide == 0);
     CHECK(pg && pg->nimg == 4 && pg->imgs[0].dens == 64 && pg->imgs[1].dens == 128 && pg->imgs[2].dens == 128 && pg->imgs[3].dens == 64 && pg->imgs[0].w == 2);
     if (pg) b_page_unref(pg);
+    /* animated GIF: kept as frames with delays and a loop count; only images that were painted advance; 2 plays then it rests on the last frame;
+     * above 8 MB of frames only the first one is kept */
+    {
+        static const uint8_t ag[] = { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x02, 0x00, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x21, 0xFF, 0x0B, 0x4E, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2E, 0x30, 0x03, 0x01, 0x01, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x02, 0x03, 0x4C, 0x98, 0x14, 0x00, 0x21, 0xF9, 0x04, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x02, 0x03, 0x94, 0x28, 0x15, 0x00, 0x3B };
+        uint8_t big[sizeof ag];
+        memcpy(big, ag, sizeof ag);
+        big[6] = 0xDC; big[7] = 0x05; big[8] = 0xDC; big[9] = 0x05;               /* a 1500 x 1500 canvas: two frames are 18 MB */
+        reset();
+        ld = mkload();
+        adds("http://t/", 200, "text/html", "<img id=a src=a.gif><img id=b src=a.gif><img id=c src=big.gif>");
+        add("http://t/a.gif", 200, "image/gif", 0, 0, ag, sizeof ag);
+        add("http://t/big.gif", 200, "image/gif", 0, 0, big, sizeof big);
+        pg = b_page_load(&ld, "http://t/");
+        CHECK(pg && pg->nimg == 3 && pg->imgs[0].frames && pg->imgs[0].nframes == 2 && pg->imgs[0].plays == 2 && pg->imgs[0].delay[0] == 100 && pg->imgs[0].delay[1] == 300);
+        CHECK(pg && pg->imgs[0].w == 2 && pg->imgs[0].px == pg->imgs[0].frames && pg->imgs[0].px[0] == 0xFFFF0000u && pg->imgs[0].px[4] == 0xFF00FF00u);
+        CHECK(pg && pg->imgs[1].shared && pg->imgs[1].frames == 0 && pg->imgs[1].px == pg->imgs[0].px);
+        CHECK(pg && pg->imgs[2].frames == 0 && pg->imgs[2].px && pg->imgs[2].w == 1500 && pg->imgs[2].px[0] == 0xFFFF0000u);
+        if (pg) {
+            uint64_t wake = 99;
+            const struct b_node *na = pg->imgs[0].node;
+            CHECK(b_page_animate(pg, 1000, &wake) == 0 && wake == 0);               /* nothing painted: nothing runs */
+            b_page_anim_begin(pg); b_page_anim_mark(pg, na);
+            CHECK(b_page_animate(pg, 1000, &wake) == 0 && wake == 1100);
+            CHECK(b_page_animate(pg, 1099, &wake) == 0 && wake == 1100);
+            CHECK(b_page_animate(pg, 1100, &wake) == 1 && wake == 1400 && pg->imgs[0].px == pg->imgs[0].frames + 4 && pg->imgs[1].px == pg->imgs[0].px);
+            CHECK(b_page_animate(pg, 1400, &wake) == 1 && wake == 1500 && pg->imgs[0].px == pg->imgs[0].frames);                 /* round again */
+            b_page_anim_begin(pg);                                                  /* scrolled away: it waits */
+            CHECK(b_page_animate(pg, 5000, &wake) == 0 && wake == 0 && pg->imgs[0].px == pg->imgs[0].frames);
+            b_page_anim_mark(pg, na);
+            CHECK(b_page_animate(pg, 5000, &wake) == 1 && pg->imgs[0].px == pg->imgs[0].frames + 4);                           /* back: moves on */
+            CHECK(b_page_animate(pg, 5300, &wake) == 1);
+            CHECK(pg->imgs[0].done && pg->imgs[0].px == pg->imgs[0].frames + 4 && b_page_animate(pg, 9999, &wake) == 0 && wake == 0);   /* 2 plays done: rests on the last frame */
+            b_page_unref(pg);
+        }
+    }
+    /* a resize picks again: another URL is fetched once and replaces the old entry; the same pick fetches nothing */
+    reset();
+    ld = mkload();
+    adds("http://t/", 200, "text/html", "<img id=a srcset=\"s.png 320w, m.png 640w, l.png 1280w\"><img id=b src=pic.png>");
+    add("http://t/s.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/m.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/l.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/pic.png", 200, "image/png", 0, 0, png, pn);
+    pg = b_page_load(&ld, "http://t/");
+    CHECK(pg && pg->nimg == 2 && pg->imgs[0].dens == 64 * 640 / 400);
+    if (pg) {
+        const struct b_node *na = pg->imgs[0].node;
+        int before = nfetched;
+        ld.viewport_w = 450;                                                    /* m.png still the pick: no fetch, the density follows */
+        CHECK(b_page_relayout(&ld, pg) == 0 && nfetched == before && pg->nimg == 2 && pg->imgs[0].dens == 64 * 640 / 450);
+        ld.viewport_w = 200;                                                    /* s.png */
+        CHECK(b_page_relayout(&ld, pg) == 0 && nfetched == before + 1 && strstr(fetched[before], "s.png"));
+        CHECK(pg->nimg == 3 && pg->imgs[0].node == 0 && pg->imgs[2].node == na && b_page_image(pg, na) == &pg->imgs[2] && pg->imgs[2].dens == 64 * 320 / 200);
+        ld.viewport_w = 450;                                                    /* back to m.png: found among the entries, not fetched again */
+        CHECK(b_page_relayout(&ld, pg) == 0 && nfetched == before + 1 && pg->nimg == 4 && b_page_image(pg, na) == &pg->imgs[3] && pg->imgs[3].shared);
+        b_page_unref(pg);
+    }
     reset();
     ld = mkload();
     adds("http://t/", 200, "text/html", "<p>web</p><img src=\"file:///disk/d/pic.png\">");

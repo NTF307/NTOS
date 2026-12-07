@@ -17,6 +17,8 @@
 #define MAX_SVG_ELEMS 20000
 #define MAX_IMG_PIXELS (3u << 20)
 #define MAX_IMG_TOTAL (40u << 20)
+#define MAX_GIF_BYTES (8u << 20)                /* decoded frames of one animated GIF: above that only the first frame is shown */
+#define MAX_GIF_FRAMES 256
 #define MAX_HOPS 8
 
 void b_page_ref(struct b_page *pg) { __atomic_add_fetch(&pg->refs, 1, __ATOMIC_ACQ_REL); }
@@ -27,7 +29,8 @@ void b_page_unref(struct b_page *pg)
     const struct b_mem *m = pg->mem;
     for (int i = 0; i < pg->nimg; i++) {
         if (pg->imgs[i].shared) continue;
-        if (pg->imgs[i].px) m->free(m->ctx, pg->imgs[i].px);
+        if (pg->imgs[i].frames) m->free(m->ctx, pg->imgs[i].frames);
+        else if (pg->imgs[i].px) m->free(m->ctx, pg->imgs[i].px);
         if (pg->imgs[i].sdoc) b_doc_free(pg->imgs[i].sdoc);
     }
     if (pg->has_fav && pg->fav.px) m->free(m->ctx, pg->fav.px);
@@ -41,6 +44,42 @@ const struct b_pimg *b_page_image(const struct b_page *pg, const struct b_node *
     int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++) if (pg->imgs[i].node == img) return &pg->imgs[i];
     return 0;
+}
+
+void b_page_anim_begin(struct b_page *pg)
+{
+    int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) pg->imgs[i].shown = 0;
+}
+
+void b_page_anim_mark(struct b_page *pg, const struct b_node *img)
+{
+    int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (pg->imgs[i].node == img) { pg->imgs[i].shown = 1; return; }
+}
+
+int b_page_animate(struct b_page *pg, uint64_t now, uint64_t *wake)
+{
+    int n = __atomic_load_n(&pg->nimg, __ATOMIC_ACQUIRE), changed = 0;
+    *wake = 0;
+    for (int i = 0; i < n; i++) {
+        struct b_pimg *p = &pg->imgs[i];
+        if (!p->frames || !p->shown || p->done || !p->node) continue;
+        if (!p->due) p->due = now + p->delay[p->cur];
+        if (now >= p->due) {
+            if (++p->cur >= p->nframes) {
+                p->played++;
+                if (p->plays && p->played >= p->plays) { p->cur = p->nframes - 1; p->done = 1; }
+                else p->cur = 0;
+            }
+            p->px = p->frames + (size_t)p->cur * (size_t)p->w * (size_t)p->h;
+            for (int k = 0; k < n; k++) if (pg->imgs[k].shared && pg->imgs[k].uh == p->uh) pg->imgs[k].px = p->px;     /* the same file used again */
+            p->due = now + p->delay[p->cur];
+            changed = 1;
+        }
+        if (!p->done && (!*wake || p->due < *wake)) *wake = p->due;
+    }
+    return changed;
 }
 
 struct limg { const struct b_page *pg; };
@@ -181,9 +220,51 @@ static struct b_layout *make_layout(struct b_load *ld, struct b_page *pg, int *e
     return L;
 }
 
+static const char *img_pick(const struct b_node *n, int vw, char *buf, size_t cap, int *dens);
+static int load_image(struct b_load *ld, struct b_page *pg, const char *url, struct b_pimg *out, size_t maxb);
+static uint32_t fnv(const char *s);
+
+/* The window width changed: pick again for the images that have a srcset or sit in a <picture>. A candidate of another URL is fetched (or taken from an
+ * entry that has it) and replaces the old one: the new entry is appended first, then the old one is retired (node = NULL, its pixels stay until the page
+ * is freed, since a paint on another thread may still hold them). The same URL only gets its density updated. */
+static void repick_images(struct b_load *ld, struct b_page *pg)
+{
+    if (pg->pick_w == ld->viewport_w) return;
+    int first = pg->pick_w == 0;
+    pg->pick_w = ld->viewport_w;
+    if (first || !pg->doc) return;
+    char base[B_URL_MAX];
+    strcpy(base, doc_url(pg));
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(base, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    int n = pg->nimg;
+    for (int i = 0; i < n; i++) {
+        const struct b_node *nd = pg->imgs[i].node;
+        char sb[B_URL_MAX], u[B_URL_MAX];
+        int dn;
+        if (!nd || nd->tag != B_T_img || pg->nimg >= B_MAX_IMG) continue;
+        const char *src = img_pick(nd, ld->viewport_w, sb, sizeof sb, &dn);
+        if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
+        b_url_strip_fragment(u);
+        uint32_t h = fnv(u);
+        if (h == pg->imgs[i].uh) { pg->imgs[i].dens = dn; continue; }
+        if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
+        struct b_pimg pi;
+        memset(&pi, 0, sizeof pi);
+        pi.node = nd; pi.dens = dn; pi.uh = h;
+        int dup = -1;
+        for (int k = 0; k < pg->nimg; k++) if (pg->imgs[k].uh == h && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
+        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
+        else if (load_image(ld, pg, u, &pi, MAX_IMG_BYTES) < 0) continue;     /* it failed: the image we have stays */
+        pg->imgs[pg->nimg] = pi;
+        __atomic_store_n(&pg->nimg, pg->nimg + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&pg->imgs[i].node, (const struct b_node *)0, __ATOMIC_RELEASE);
+    }
+}
+
 int b_page_relayout(struct b_load *ld, struct b_page *pg)
 {
     int err;
+    repick_images(ld, pg);
     if (b_style_needs_restyle(&pg->st, ld->viewport_w, ld->viewport_h)) {
         const char *ext[B_MAX_SHEETS];
         size_t extn[B_MAX_SHEETS];
@@ -417,9 +498,24 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
     } else if (r.status == 200 && r.data && b_gif_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
         pg->img_bytes + (size_t)gw * (size_t)gh * 4 <= MAX_IMG_TOTAL) {
         size_t pxb = (size_t)gw * (size_t)gh * 4;
-        uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
-        if (px && b_gif_decode(r.data, r.len, px, gw) == 0) { out->px = px; out->w = gw; out->h = gh; pg->img_bytes += pxb; rc = 0; }
-        else if (px) ld->mem->free(ld->mem->ctx, px);
+        int nf = 0, plays = 1;
+        uint32_t *blk = 0;
+        if (b_gif_scan(r.data, r.len, &nf, &plays) == 0 && nf > 1 && nf <= MAX_GIF_FRAMES && (size_t)nf * pxb <= MAX_GIF_BYTES) {
+            size_t tot = (size_t)(nf + 1) * pxb + (size_t)nf * 2;
+            if (pg->img_bytes + tot <= MAX_IMG_TOTAL && (blk = ld->mem->alloc(ld->mem->ctx, tot))) {
+                uint16_t *dl = (uint16_t *)(blk + (size_t)(nf + 1) * (size_t)gw * (size_t)gh);
+                int got = b_gif_decode_all(r.data, r.len, blk, nf, dl);
+                if (got >= 2) {
+                    out->px = out->frames = blk; out->delay = dl; out->nframes = got; out->plays = plays;
+                    out->w = gw; out->h = gh; pg->img_bytes += tot; rc = 0;
+                } else { ld->mem->free(ld->mem->ctx, blk); blk = 0; }
+            }
+        }
+        if (!blk) {                                             /* one picture: a still GIF, or an animation that is too big or has bad frames */
+            uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
+            if (px && b_gif_decode(r.data, r.len, px, gw) == 0) { out->px = px; out->w = gw; out->h = gh; pg->img_bytes += pxb; rc = 0; }
+            else if (px) ld->mem->free(ld->mem->ctx, px);
+        }
     } else if (r.status == 200 && r.data && ntos_image_info(r.data, r.len, &info) == 0 && info.width > 0 && info.height > 0 &&
         (uint64_t)info.width * (uint64_t)info.height <= MAX_IMG_PIXELS && pg->img_bytes + (size_t)info.width * (size_t)info.height * 4 <= MAX_IMG_TOTAL) {
         size_t pxb = (size_t)info.width * (size_t)info.height * 4;
@@ -609,6 +705,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
     int ni = 0;
     collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG, ld->viewport_w);
     pg->nimg_wanted = ni;
+    pg->pick_w = ld->viewport_w;
     for (int i = 0; i < ni; i++) pg->img_tried[pg->ntried++] = imgs[i];
 
     int err;
