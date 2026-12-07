@@ -652,6 +652,135 @@ out:
     return r;
 }
 
+/* ---- read-only check (fsck, never writes) ---------------------------------------------------------
+ * The same walk as the sweep, but it only counts: every entry's chain is followed and marked in a bitmap; a cluster met twice is a cross-link
+ * (or, inside its own chain, a loop = a bad chain); a chain that leaves the volume, hits a bad mark or runs into a free cluster is a bad chain;
+ * a file whose chain length does not match its size is a size mismatch; allocated clusters nobody reached are lost; FAT copy 2 is compared with copy 1.
+ * The volume's cache is what is checked, so saves not yet synced count as done. Any I/O error, a too deep tree or a dirty cache slot (a failed earlier write)
+ * makes the report incomplete: the counters so far are right, "lost" is not reported then. */
+struct fck { struct fat_vol *v; struct fat_report *rp; uint8_t *bits; uint32_t depth; int incomplete; };
+
+static int fck_test(const struct fck *k, uint32_t c) { uint32_t i = c - 2; return (k->bits[i >> 3] >> (i & 7)) & 1; }
+
+/* is cluster x one of the first n clusters of the chain that starts at first? (only used once a cluster was met twice) */
+static int fck_in_chain(struct fck *k, uint32_t first, uint32_t n, uint32_t x)
+{
+    uint32_t c = first;
+    for (uint32_t i = 0; i < n && c; i++) {
+        if (c == x) return 1;
+        int32_t nx = fat_next(k->v, c);
+        if (nx <= 0) return 0;
+        c = (uint32_t)nx;
+    }
+    return 0;
+}
+
+/* Walks and marks one chain. 0 = ok (*len = its length), 1 = a problem was counted (chain not usable), -1 = I/O error (incomplete). */
+static int fck_chain(struct fck *k, uint32_t first, uint32_t *len)
+{
+    struct fat_vol *v = k->v;
+    uint32_t c = first, n = 0;
+    for (;;) {
+        if (c < 2 || c >= v->nclusters + 2) { k->rp->bad_chains++; return 1; }
+        if (fck_test(k, c)) {
+            if (fck_in_chain(k, first, n, c)) k->rp->bad_chains++;       /* a loop */
+            else k->rp->cross_links++;                                   /* already part of another entry's chain */
+            return 1;
+        }
+        k->bits[(c - 2) >> 3] |= (uint8_t)(1u << ((c - 2) & 7));
+        k->rp->used++;
+        n++;
+        int32_t nx = fat_next(v, c);
+        if (nx == FAT_EIO) return -1;
+        if (nx < 0) { k->rp->bad_chains++; return 1; }                   /* bad mark, free cluster inside, number out of range */
+        if (nx == 0) break;
+        c = (uint32_t)nx;
+    }
+    *len = n;
+    return 0;
+}
+
+static void fck_dir(struct fck *k, uint32_t dir)
+{
+    struct fat_vol *v = k->v;
+    struct dwalk w;
+    uint32_t csz = (uint32_t)v->spc * 512;
+    dw_init(v, &w, dir);
+    for (uint32_t idx = 0; !k->incomplete; idx++) {
+        uint8_t *pe, e[32];
+        int r = dw_get(v, &w, idx, 0, &pe, 0);
+        if (r == FAT_EEND) return;
+        if (r) { k->incomplete = 1; return; }
+        memcpy(e, pe, 32);
+        if (e[0] == 0x00) return;
+        if (e[0] == 0xE5 || (e[11] & 0x3F) == 0x0F) continue;
+        if (e[0] == '.' && (e[1] == ' ' || (e[1] == '.' && e[2] == ' '))) continue;
+        uint8_t attr = e[11];
+        if ((attr & 0x08) && !(attr & FAT_ATTR_DIR)) continue;             /* volume label */
+        int isdir = (attr & FAT_ATTR_DIR) != 0;
+        uint32_t cl = ((uint32_t)le16(e + 26) | (v->type == 32 ? (uint32_t)le16(e + 20) << 16 : 0)) & 0x0FFFFFFFu;
+        uint32_t size = le32(e + 28);
+        if (isdir) k->rp->dirs++; else k->rp->files++;
+        if (!cl) {
+            if (!isdir && size) k->rp->size_mismatch++;                  /* data the entry claims but nothing holds */
+            continue;
+        }
+        uint32_t len = 0;
+        int cr = fck_chain(k, cl, &len);
+        if (cr < 0) { k->incomplete = 1; return; }
+        if (cr) continue;
+        if (isdir) {
+            if (k->depth >= SWEEP_MAX_DEPTH) { k->incomplete = 1; return; }
+            k->depth++;
+            fck_dir(k, cl);
+            k->depth--;
+        } else {
+            uint64_t need = ((uint64_t)size + csz - 1) / csz;
+            if (need != len) k->rp->size_mismatch++;                     /* too short: data lost; too long: space wasted */
+        }
+    }
+}
+
+/* Fills *rp. Returns 0 (also when problems were found), FAT_EIO when the check could not finish (rp->incomplete is set too), FAT_ENOMEM. */
+int fat_check(struct fat_vol *v, struct fat_report *rp)
+{
+    memset(rp, 0, sizeof *rp);
+    rp->type = v->type; rp->clusters = v->nclusters; rp->dirty = v->marked_dirty; rp->ro = v->ro;
+    struct fck k = { v, rp, 0, 0, 0 };
+    size_t nb = ((size_t)v->nclusters + 7) / 8;
+    k.bits = v->io.alloc(nb ? nb : 1);
+    if (!k.bits) return FAT_ENOMEM;
+    memset(k.bits, 0, nb ? nb : 1);
+    for (unsigned i = 0; i < FAT_CACHE_SECTORS; i++) if (v->cdirty[i] || v->evict_err) k.incomplete = 1;   /* the cache is ahead of the disk: do not trust a comparison */
+    if (!k.incomplete) {
+        uint32_t len;
+        if (v->type == 32) { int cr = fck_chain(&k, v->root_cluster, &len); if (cr < 0) k.incomplete = 1; }
+        if (!k.incomplete) fck_dir(&k, 0);
+    }
+    if (!k.incomplete) {
+        uint32_t bad_mark = v->type == 12 ? 0xFF7 : v->type == 16 ? 0xFFF7 : 0x0FFFFFF7;
+        for (uint32_t c = 2; c < v->nclusters + 2; c++) {
+            uint32_t e = fat_raw(v, c);
+            if (e == RAW_ERR) { k.incomplete = 1; break; }
+            if (!e) continue;
+            if (e == bad_mark) { rp->bad_marked++; continue; }
+            if (!fck_test(&k, c)) rp->lost++;
+        }
+    }
+    if (!k.incomplete && v->nfats == 2) {
+        uint8_t a[512], b[512];
+        for (uint32_t i = 0; i < v->fat_sectors; i++) {
+            uint64_t l1 = v->base + v->reserved + i, l2 = l1 + v->fat_sectors;
+            if (v->io.read(v->io.ctx, l1, 1, a) || v->io.read(v->io.ctx, l2, 1, b)) { k.incomplete = 1; break; }
+            if (memcmp(a, b, 512)) rp->fat_diff++;
+        }
+    }
+    v->io.release(k.bits);
+    rp->incomplete = (uint8_t)k.incomplete;
+    rp->problems = rp->lost + rp->cross_links + rp->bad_chains + rp->size_mismatch + rp->fat_diff;
+    return k.incomplete ? FAT_EIO : 0;
+}
+
 /* ---- mount --------------------------------------------------------------------------------- */
 int fat_mount(struct fat_vol *v, const struct fat_io *io, uint64_t base, uint64_t nsect)
 {

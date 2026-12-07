@@ -368,6 +368,17 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
         mp[sizeof mp - 1] = 0;
         return media_eject(mp, (uint32_t)a1);
     }
+    case SYS_FSCK: {
+        char mp[20];
+        struct ntos_fsck fk;
+        int r = strncpy_from_user(mp, (const char *)a0, sizeof mp);
+        if (r < 0) return r;
+        if (r >= (int)sizeof mp) return -NTOS_ENOENT;
+        mp[sizeof mp - 1] = 0;
+        r = diskfs_fsck(mp, &fk);
+        if (r != -NTOS_ENOENT && r != -NTOS_EBUSY && copy_to_user((void *)a1, &fk, sizeof fk)) return -NTOS_EFAULT;
+        return r;
+    }
     case SYS_MEDIA_STORE: {
         char mp[20];
         int r = strncpy_from_user(mp, (const char *)a0, sizeof mp);

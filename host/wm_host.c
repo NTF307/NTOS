@@ -298,6 +298,15 @@ static int env_media_store(void *ctx, const char *mount)
     return 0;
 }
 
+static int env_fsck(void *ctx, const char *mount, struct ntos_fsck *out)
+{
+    struct hostwm *h = ctx;
+    (void)mount;
+    h->fsck_calls++;
+    memcpy(out, h->fsck_res, sizeof h->fsck_res);        /* 17 words = struct ntos_fsck (13 fields + reserved[4]) */
+    return h->fsck_rc;
+}
+
 static long env_klog_read(void *ctx, void *buf, size_t len, uint64_t offset)
 {
     struct hostwm *h = ctx;
@@ -395,6 +404,7 @@ int hostwm_init(struct hostwm *h, int w, int hh, const struct ntos_theme *th, in
     h->env.media_eject_cancel = env_media_eject_cancel;
     h->env.media_store = env_media_store;
     h->env.klog_read = env_klog_read;
+    h->env.fsck = env_fsck;
     h->env.keep_awake = env_keep_awake;
     fake_procs(h);
     h->utc = 1796418060ull;                                   /* 2026-12-04 21:01:00 UTC */

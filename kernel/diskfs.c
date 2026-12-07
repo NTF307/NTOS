@@ -15,6 +15,7 @@ struct diskvol {
     struct blkdev *dev;
     struct mutex mx;                    /* the FAT code and its sector cache are single-threaded */
     volatile int gone;                  /* the medium was pulled / ejected: every operation fails with EIO */
+    volatile int checking;              /* SYS_FSCK is running on this volume */
     char mnt[16];                       /* removable media: mount name ("usb", "usb2", ...) */
     struct iso_xlist *xl;               /* ISO: extent lists of the scattered files (vnode fidx = index + 1) */
     unsigned nxl, xlcap;
@@ -400,6 +401,37 @@ static struct diskvol *rvols[MAX_RVOLS];                                 /* moun
 static struct mutex rv_mx = MUTEX_INIT;
 
 static int boot_return(struct blkdev *b, struct diskvol *dv);
+
+/* SYS_FSCK: a read-only check of the FAT volume mounted at `mount` ("/disk" or a removable medium such as "/usb"). The volume is locked meanwhile. */
+int diskfs_fsck(const char *mount, struct ntos_fsck *out)
+{
+    struct diskvol *dv = 0;
+    memset(out, 0, sizeof *out);
+    if (!strcmp(mount, "/disk")) { if (!boot_away) dv = boot_vol; }
+    else if (mount[0] == '/' && mount[1]) {
+        mutex_lock(&rv_mx);
+        for (int i = 0; i < MAX_RVOLS; i++) if (rvols[i] && !rvols[i]->gone && !rvols[i]->iso && !strcmp(rvols[i]->mnt, mount + 1)) { dv = rvols[i]; break; }
+        mutex_unlock(&rv_mx);
+    }
+    if (!dv || dv->iso || dv->gone) return -NTOS_ENOENT;
+    if (dv->checking) return -NTOS_EBUSY;
+    dv->checking = 1;
+    struct fat_report rp;
+    memset(&rp, 0, sizeof rp);
+    mutex_lock(&dv->mx);
+    int r = dv->gone ? FAT_EIO : fat_check(&dv->fat, &rp);
+    mutex_unlock(&dv->mx);
+    dv->checking = 0;
+    out->fat_type = rp.type; out->clusters = rp.clusters; out->files = rp.files; out->dirs = rp.dirs;
+    out->used_clusters = rp.used; out->bad_marked = rp.bad_marked; out->lost_clusters = rp.lost; out->cross_links = rp.cross_links;
+    out->bad_chains = rp.bad_chains; out->size_mismatch = rp.size_mismatch; out->fat_diff = rp.fat_diff; out->problems = rp.problems;
+    out->flags = (rp.incomplete ? NTOS_FSCK_INCOMPLETE : 0) | (rp.dirty ? NTOS_FSCK_DIRTY : 0) | (rp.ro ? NTOS_FSCK_READONLY : 0);
+    kprintf("NTOS: fsck %s: FAT%u %u clusters, %u files, %u dirs: %u problems (lost %u, cross-linked %u, bad chains %u, size %u, FAT copies %u)%s\n",
+            mount, rp.type, rp.clusters, rp.files, rp.dirs, rp.problems, rp.lost, rp.cross_links, rp.bad_chains, rp.size_mismatch, rp.fat_diff,
+            rp.incomplete ? ", INCOMPLETE" : "");
+    return r == FAT_ENOMEM ? -NTOS_ENOMEM : r ? -NTOS_EIO : 0;
+}
+
 
 static int floppy_writable(void)
 {

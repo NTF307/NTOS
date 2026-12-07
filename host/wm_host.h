@@ -60,6 +60,7 @@ struct hostwm {
     uint32_t media_id;
     char ejected[24];                                 /* last media_eject mount */
     int eject_rc, boot_removable, boot_busy, eject_cancels;
+    int fsck_rc, fsck_calls; uint32_t fsck_res[17];      /* fake SYS_FSCK: what env.fsck returns, and struct ntos_fsck as words (FSCK_* indexes in test_apps.c) */
     const char *klog;                                  /* fake kernel log for env.klog_read (NULL: no hook result) */
     int cd_boot, store_rc; char stored[24];           /* started from a CD: /usb* sticks can store settings; last media_store mount */          /* media_eject result to fake; /disk is a removable NTOS disk; its eject runs */
     struct ntos_rect shot_area;                       /* last screenshot: 0 x 0 = whole screen */
