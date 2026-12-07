@@ -503,6 +503,21 @@ void test_layout(void)
         L = run(big, "", 800);
         CHECK(sane(L->root, 0));                                                 /* more columns than the limit */
     }
+    /* ---- grid named lines ---- */
+    L = run("<div style='display:grid;grid-template-columns:[a] 50px [b] 100px [c] 50px [d];width:200px'><div id=x style='grid-column:b / d;height:10px'></div><div id=y style='grid-column:a / c;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 50 && find(L->root, "x")->w == 150 && find(L->root, "y")->x == 0 && find(L->root, "y")->w == 150);                      /* names on both lines */
+    L = run("<div style='display:grid;grid-template-columns:[main-start] 60px [side] 40px [main-end];width:100px'><div id=x style='grid-column:main;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 0 && find(L->root, "x")->w == 100);                                    /* "main" = main-start / main-end */
+    L = run("<div style='display:grid;grid-template-columns:repeat(3,[col] 40px);width:120px'><div id=x style='grid-column:col 2 / span 1;height:10px'></div><div id=y style='grid-column:col 3 / col 4;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 40 && find(L->root, "x")->w == 40 && find(L->root, "y")->x == 80);          /* repeat() repeats the names; "col 2" is the second */
+    L = run("<div style='display:grid;grid-template-columns:50px 50px;grid-template-rows:[top] 20px [mid] 30px [bot];width:100px'><div id=x style='grid-row:mid / bot;height:10px'></div><div id=y style='grid-row:top;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->y == 20 && find(L->root, "y")->y == 0);          /* rows */
+    L = run("<div style='display:grid;grid-template-columns:50px 50px;grid-template-rows:10px 10px;grid-template-areas:\"h h\" \"s m\";width:100px'><div id=x style='grid-column:h-start / h-end;grid-row:s-start;height:10px'></div><div id=y style='grid-column:m-start;grid-row:1 / m-end;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 0 && find(L->root, "x")->y == 10 && find(L->root, "y")->x == 50);          /* the -start / -end lines of areas */
+    L = run("<div style='display:grid;grid-template-columns:[a] 50px [a] 50px;width:100px'><div id=x style='grid-column:a 2;height:10px'></div><div id=y style='grid-column:nope;height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "x")->x == 50 && sane(L->root, 0));                                               /* a repeated name; an unknown name is auto */
+    L = run("<div style='display:grid;grid-template-columns:[a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 k1 l1 m1 n1 o1 p1 q1 r1 s1 t1 u1 v1 w1 x1 y1 z1 a2 b2 c2] 1fr [averyveryveryveryverylongnamethatdoesnotfit];width:100px'><div style='grid-column:z2;height:10px'></div></div>", "", 800);
+    CHECK(sane(L->root, 0));                                                                              /* more names than are kept, a name too long to keep */
     /* ---- grid limits: many rows and items, hostile counts, place-items ---- */
     {
         static char big[40000];
