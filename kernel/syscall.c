@@ -400,7 +400,7 @@ static int64_t do_syscall(struct proc *p, uint64_t nr, uint64_t a0, uint64_t a1,
     case SYS_SYSINFO: return sys_sysinfo(a0);
     case SYS_RANDOM: return sys_random(a0, a1);
     case SYS_POWER: return power_syscall(p, a0);
-    case SYS_SYNC: vfs_sync(); return 0;
+    case SYS_SYNC: return vfs_sync_report();
     case SYS_KLOG_READ: {
         if (!a1) return (int64_t)klog_total_bytes();
         char tmp[512];

@@ -161,6 +161,34 @@ def main():
             if ok:
                 print(f"FAT{fat}: {detail}")
 
+        # ---- failure injection: one device write / read fails at every position inside each write call; the volume mounts, untouched files are intact,
+        # a call that reported success has happened, a failed one left the old or the full new state, and fatcheck (strict) is clean after remount + sweep ----
+        iexe = td / "test_fat_inject.exe"
+        r = subprocess.run([toolchain.tool("clang"), "-O1", "-g", "-std=c11", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-Wall", "-Wextra", str(ROOT / "host" / "test_fat_inject.c"), str(ROOT / "fs" / "fat" / "fat.c"), "-o", str(iexe)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            print(r.stdout + r.stderr)
+            return 1
+        for fat in (12, 16, 32):
+            iimg = td / f"inject{fat}.img"
+            iimg.write_bytes(mkfat.make({"x.txt": b"hello"}, fat=fat, seed=9))
+            res = subprocess.run([str(iexe), str(iimg), str(td / f"injout{fat}")], capture_output=True, text=True, timeout=900, env=env)
+            ok = res.returncode == 0 and res.stdout.startswith("OK")
+            detail = res.stdout + res.stderr
+            if ok:
+                runs = sorted(td.glob(f"injout{fat}.*.img"))
+                for im in runs:
+                    errs, _tree, _info = fatcheck.check(im.read_bytes(), strict=True)
+                    if errs:
+                        ok, detail = False, f"{im.name} fatcheck: " + "; ".join(errs[:4])
+                        break
+                else:
+                    detail = f"{len(runs)} dumped runs strict-clean; " + res.stdout.strip()
+            check(ok, f"failure injection FAT{fat}", detail)
+            if ok:
+                print(f"FAT{fat}: {detail}")
+
         # ---- power loss at every Nth sector write: structural invariants + untouched files intact ----
         base_files = {"KEEP1.TXT": b"keep me" * 100, "dir/keep two.bin": bytes(range(256)) * 12, "Another Long Name.dat": b"z" * 5000}
         # 1.44 MB geometry, 1 sector per cluster: chains span several FAT sectors (341 FAT12 entries each), so a chain link and the

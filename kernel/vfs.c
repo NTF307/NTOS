@@ -13,6 +13,7 @@
  * frames out of that reservation, so nothing else can use the memory. */
 #include "vfs.h"
 #include <ntos/ramdisk.h>
+#include "blk.h"
 
 #define NAME_MAX 55
 #define PATH_MAX 256
@@ -384,7 +385,8 @@ ssize_t file_read(struct file *f, void *buf, size_t n, int user)
     if (v->type == VN_DEV) {
         switch (v->dev) {
         case DEV_CONSOLE: return tty_read(buf, n, user);
-        case DEV_NULL: return 0;
+        case DEV_NULL:
+        case DEV_FAILW: return 0;
         case DEV_ZERO:
         case DEV_RANDOM: {
             uint8_t tmp[256];
@@ -479,6 +481,15 @@ ssize_t file_write(struct file *f, const void *buf, size_t n, int user)
     if (v->type == VN_DEV) {
         switch (v->dev) {
         case DEV_CONSOLE: return tty_write(buf, n, user);
+        case DEV_FAILW: {                           /* "echo 3 > /dev/failwrite": the 3rd block write from now fails (command line failinject only) */
+            char tmp[16];
+            size_t c = n < sizeof tmp - 1 ? n : sizeof tmp - 1;
+            if (in_copy(user, tmp, buf, c)) return -NTOS_EFAULT;
+            long k = 0;
+            for (size_t i = 0; i < c && tmp[i] >= '0' && tmp[i] <= '9'; i++) k = k * 10 + (tmp[i] - '0');
+            if (k <= 0) return (ssize_t)n;                  /* echo adds a second write with just the newline */
+            return blk_inject_write(k) ? -NTOS_EPERM : (ssize_t)n;
+        }
         default: return (ssize_t)n;                 /* null/zero/random swallow */
         }
     }
@@ -1026,11 +1037,22 @@ struct vnode *vfs_disk_add(struct vnode *dir, const char *name, int type, uint64
     return v;
 }
 
-void vfs_sync(void)
+static int sync_all(void)
 {
+    int err = 0;
     persist_flush();                                          /* queued /config saves first */
     for (int i = 0; i < MAX_VOLS; i++)
-        if (vols[i].live && (vols[i].flags & NTOS_FS_DISK)) diskfs_sync(vols[i].root->fs);
+        if (vols[i].live && (vols[i].flags & NTOS_FS_DISK)) { int e = diskfs_sync(vols[i].root->fs); if (e && !err) err = e; }
+    return err;
+}
+
+void vfs_sync(void) { sync_all(); }
+
+int vfs_sync_report(void)
+{
+    int err = sync_all();
+    int pend = persist_take_error();                          /* a background save that failed (and was retried), or a sync of the worker's */
+    return err ? err : pend;
 }
 
 void vfs_init(void)
@@ -1044,6 +1066,7 @@ void vfs_init(void)
     mkdev(dev, "null", DEV_NULL);
     mkdev(dev, "zero", DEV_ZERO);
     mkdev(dev, "random", DEV_RANDOM);
+    mkdev(dev, "failwrite", DEV_FAILW);
     node_new(root, "tmp", 3, VN_DIR);
     ram_dir = node_new(root, "ram", 3, VN_DIR);
     struct vnode *home = node_new(root, "home", 4, VN_DIR);

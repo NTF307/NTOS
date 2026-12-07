@@ -39,6 +39,7 @@ static const struct { const char *src; const char *disk; uint64_t maxfile; } roo
 static struct mutex pmx = MUTEX_INIT;
 static int enabled;                     /* /disk is mounted read-write */
 static int last_err;                    /* the last /config mirror attempt failed */
+static volatile int sync_err;           /* first failed save / disk sync since the last report to a sync call (negative error), 0 = none */
 static int op_failed;                   /* the last mirror attempt (any root) failed: the worker re-queues it if the disk went away */
 static volatile int ram_track;           /* boot is over: a write under /config now is a change made in RAM (no store yet) */
 static volatile int ram_changed, cfg_restoring;
@@ -234,6 +235,7 @@ static int mirror_tree(const char *abs, const char *rel, int ri, int depth, int 
 static void result(int ri, int r, const char *what, const char *abs)
 {
     op_failed = r != 0;
+    if (r && !sync_err) sync_err = r;                    /* stays until a sync call has told the user */
     if (ri == R_CFG) last_err = r != 0;
     else if (r) home_state_err = r == -NTOS_ENOSPC ? NTOS_HOME_FULL : NTOS_HOME_ERROR;
     else if (home_state_err == NTOS_HOME_ERROR || (home_state_err == NTOS_HOME_FULL && home_headroom(0) >= home_need)) home_state_err = 0;
@@ -352,7 +354,7 @@ static void apply_conf(void)
 /* ---- write-behind queue ---- */
 enum { Q_FILE, Q_MKDIR, Q_REMOVED, Q_RENAMED, Q_TREE, Q_CONF, Q_CTREE };
 #define QMAX 128                        /* /home operations only: /config ones never wait for room */
-struct qop { struct qop *next; int kind, home; char a[PBUF], b[PBUF]; };
+struct qop { struct qop *next; int kind, home, tries; char a[PBUF], b[PBUF]; };
 static struct waitq qwq = WAITQ_INIT;   /* guards the queue; the worker and flushers sleep here (everyone is woken, everyone re-checks) */
 static struct qop *qhead, *qtail;
 static unsigned qlen;
@@ -389,7 +391,7 @@ static void enqueue(int kind, const char *a, const char *b, int home)
 {
     struct qop *o = kzalloc(sizeof *o);
     if (!o) {                                            /* no memory: do it now, the slow way */
-        struct qop t = { 0, kind, home, "", "" };
+        struct qop t = { 0, kind, home, 1, "", "" };
         ksnprintf(t.a, sizeof t.a, "%s", a);
         if (b) ksnprintf(t.b, sizeof t.b, "%s", b);
         run_op(&t);
@@ -462,12 +464,35 @@ static void worker(void *arg)
                 continue;
             }
         }
+        if (op_failed && !o->tries && !diskfs_boot_away()) {      /* a failed save is tried once more at once (a one-off disk error must not lose it); the error itself stays reported */
+            o->tries = 1;
+            spin_lock(&qwq.lock);
+            o->next = qhead;
+            qhead = o;
+            if (!qtail) qtail = o;
+            qlen++;
+            busy = 0;
+            spin_unlock(&qwq.lock);
+            continue;
+        }
         kfree(o);
         spin_lock(&qwq.lock);
         int drained = !qhead;
         spin_unlock(&qwq.lock);
         if (drained) vfs_sync();                         /* batch done: flush and mark the volume cleanly unmounted */
     }
+}
+
+void persist_note_error(int err)                          /* a disk sync failed somewhere: the next sync call reports it */
+{
+    if (err && !sync_err) sync_err = err;
+}
+
+int persist_take_error(void)                              /* the error to report to a sync call (and forget) */
+{
+    int e = sync_err;
+    sync_err = 0;
+    return e;
 }
 
 void persist_kick(void)                                  /* the boot disk is back */
