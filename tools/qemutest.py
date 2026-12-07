@@ -765,7 +765,7 @@ class MockWeb:
                     return
                 if h.path == "/upload.html":                    # a multipart form with one file input
                     h.reply(b"<html><head><title>Upload</title></head><body><form method=post action=/upload enctype=multipart/form-data>"
-                            b"<input type=file name=doc id=f><input type=submit value=Send></form></body></html>")
+                            b"<input type=file name=doc id=f accept=\".dat,text/plain\"><input type=submit value=Send></form></body></html>")
                     return
                 if h.path == "/scrollbox.html":                 # an overflow:auto box (red band, then a tall blue one) on a long page
                     h.reply(b"<html><head><title>Scroll box</title></head><body style=\"margin:0\"><div style=\"width:300px;height:160px;overflow:auto\">"

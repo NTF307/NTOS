@@ -445,8 +445,10 @@ static void activate(struct app *a, int i)
     if (kind == B_CK_SUBMIT) submit(a, b_form_owner(n), n);
     else if (kind == B_CK_RESET) reset_form(a, b_form_owner(n));
     else if (kind == B_CK_FILE) {                                  /* only a click or Enter/Space of the user gets here: the page's scripts cannot open the dialog */
+        char filt[48];
         f->pick = n;
-        app_file_dialog(a, D_FILE_PICK, 0, "Choose file", f->lastdir[0] ? f->lastdir : "/home", "", "");
+        b_accept_filter(b_attr(n, "accept"), filt, sizeof filt);       /* accept= narrows the dialog to those extensions */
+        app_file_dialog(a, D_FILE_PICK, 0, "Choose file", f->lastdir[0] ? f->lastdir : "/home", "", filt);
     }
 }
 

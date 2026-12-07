@@ -108,6 +108,20 @@ static void test_upload(void)
     free(buf);
     b_doc_free(d2);
     b_doc_free(d);
+    {                                                      /* accept= -> the file dialog's extension filter */
+        char fl[48];
+        CHECK(b_accept_filter("image/*", fl, sizeof fl) > 0 && !strcmp(fl, "png,jpg,jpeg,gif,bmp,webp,svg,ico"));
+        CHECK(b_accept_filter(".PDF, .txt ,application/pdf,text/plain", fl, sizeof fl) == 7 && !strcmp(fl, "pdf,txt"));          /* duplicates once, case folded */
+        CHECK(b_accept_filter("image/png,.jpg", fl, sizeof fl) == 7 && !strcmp(fl, "png,jpg"));
+        CHECK(b_accept_filter("application/x-weird", fl, sizeof fl) == 0 && !fl[0]);                 /* unknown: no filter */
+        CHECK(b_accept_filter("image/png,application/x-weird", fl, sizeof fl) == 0 && !fl[0]);       /* one unknown entry drops it all: never hide files */
+        CHECK(b_accept_filter(0, fl, sizeof fl) == 0 && !fl[0]);
+        CHECK(b_accept_filter("", fl, sizeof fl) == 0 && !fl[0]);
+        CHECK(b_accept_filter(".", fl, sizeof fl) == 0 && !fl[0]);
+        CHECK(b_accept_filter("image/*,audio/*", fl, sizeof fl) == 0 && !fl[0]);                     /* does not fit 47 bytes */
+        CHECK(b_accept_filter("image/*", fl, 5) == 0);                                                /* tiny buffers are safe */
+        CHECK(b_accept_filter("image/*", fl, 0) == 0);
+    }
 }
 
 void test_form(void)

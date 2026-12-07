@@ -702,6 +702,14 @@ static void t_form(const uint8_t *d, size_t n)
 {
     struct b_doc *doc = b_html_parse(&fzmem, d, n, "utf-8", 2u << 20);
     if (!doc) return;
+    {                                                                    /* accept= lists: the input as text, into buffers of any size */
+        char *z = malloc(n + 1), fl[64];
+        if (z) {
+            memcpy(z, d, n); z[n] = 0;
+            for (size_t cap = 0; cap < sizeof fl; cap += 7) { size_t k = b_accept_filter(z, fl, cap); if (cap && (k >= cap || (k && fl[k]) || strlen(fl) != k)) abort(); }
+            free(z);
+        }
+    }
     struct { const uint8_t *d; size_t n; } in = { d, n };
     uint32_t r = (uint32_t)n * 2654435761u;
     ff_walk(doc->root, &in, &r, 0);

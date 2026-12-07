@@ -40,6 +40,10 @@ struct b_form_state {
  * file data adds up to more than B_FORM_UPLOAD_MAX. 0 when there is no file input or no provider. */
 size_t b_form_upload_size(const struct b_node *form, const struct b_form_state *st);
 
+/* The file dialog filter for an <input type=file accept="...">: the extensions (no dot, comma separated, lower case) that .ext, the image, audio and video wildcards and the
+ * common MIME types stand for. Returns the length written, 0 when nothing is filtered (no accept, or something unknown: showing every file is the safe side). */
+size_t b_accept_filter(const char *accept, char *out, size_t cap);
+
 /* application/x-www-form-urlencoded escaping of n bytes: space -> '+', newlines -> %0D%0A, unreserved characters stay.
  * Returns the length written (NUL-terminated), or (size_t)-1 if it does not fit in cap. */
 size_t b_urlencode(const char *s, size_t n, char *out, size_t cap);
