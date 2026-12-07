@@ -24,7 +24,7 @@ static struct b_layout *run(const char *body, const char *css, int vw)
 {
     if (have_lay) b_layout_free(&lay);
     if (doc) b_doc_free(doc);
-    static char buf[16384];
+    static char buf[65536];
     snprintf(buf, sizeof buf, "<html><head><style>body{margin:0}%s</style></head><body>%s</body></html>", css, body);
     doc = b_html_parse(&bt_mem, (const uint8_t *)buf, strlen(buf), 0, 0);
     b_style_document(&st, doc, vw, 600, 0, 0, 0);
@@ -461,6 +461,28 @@ void test_layout(void)
     CHECK(find(L->root, "a")->h == 25 && find(L->root, "c")->y == 25 && find(L->root, "c")->h == 75);        /* fr rows share a definite height */
     L = run("<div><span id=s style='display:inline-grid;grid-template-columns:30px 30px'><span id=a style='display:block;height:5px'></span><span id=b style='display:block;height:5px'></span></span>text</div>", "", 800);
     CHECK(find(L->root, "b")->x == 30 && sane(L->root, 0));
+    /* ---- grid limits: many rows and items, hostile counts, place-items ---- */
+    {
+        static char big[40000];
+        size_t k = (size_t)snprintf(big, sizeof big, "<div style='display:grid;grid-template-columns:repeat(3,50px);width:150px'>");
+        for (int i = 0; i < 120; i++) k += (size_t)snprintf(big + k, sizeof big - k, "<div %s style='height:10px'></div>", i == 119 ? "id=z" : "");
+        snprintf(big + k, sizeof big - k, "</div>");
+        L = run(big, "", 800);
+        CHECK(find(L->root, "z")->y == 390 && find(L->root, "z")->x == 100);                             /* 120 items in 3 columns: row 40 (was capped at 32 rows) */
+        k = (size_t)snprintf(big, sizeof big, "<div style='display:grid;grid-template-columns:1fr 1fr;width:100px'>");
+        for (int i = 0; i < 700; i++) k += (size_t)snprintf(big + k, sizeof big - k, "<i %s style='display:block;height:2px'></i>", i == 699 ? "id=z" : "");
+        snprintf(big + k, sizeof big - k, "</div>");
+        L = run(big, "", 800);
+        CHECK(find(L->root, "z")->y == 698 && find(L->root, "z")->x == 50);                              /* all 700 items are placed (the old limit was 256) */
+        L = run("<div id=g style='display:grid;grid-template-columns:repeat(100000,1px);grid-template-rows:repeat(100000,1px);width:300px'><div id=a></div><div id=b></div><div id=c></div></div>", "", 800);
+        CHECK(find(L->root, "b")->x == 1 && find(L->root, "c")->x == 2 && find(L->root, "g")->h >= 1 && sane(L->root, 0));           /* tracks are capped, not expanded */
+        L = run("<div style='display:grid;grid-template-columns:50px 50px;width:100px'><div id=a style='grid-column:1 / span 99999;grid-row:span 99999;height:5px'></div><div id=b style='grid-column:99999;grid-row:-99999'></div><div id=c></div></div>", "", 800);
+        CHECK(sane(L->root, 0));                                                                         /* spans and lines far beyond the grid */
+        L = run("<div style='display:grid;grid-template-columns:200px;grid-template-rows:60px;place-items:center end;width:200px'><div id=a style='width:40px;height:10px'></div></div>", "", 800);
+        CHECK(find(L->root, "a")->x == 160 && find(L->root, "a")->y == 25);                               /* place-items: align = center, justify = end */
+        L = run("<div style='display:grid;grid-template-columns:200px;grid-template-rows:60px;place-items:center;width:200px'><div id=a style='width:40px;height:10px'></div><div style='place-self:start end'></div></div>", "", 800);
+        CHECK(find(L->root, "a")->x == 80 && find(L->root, "a")->y == 25);
+    }
     L = run("<div id=a style='width:calc(100% - 40px);height:10px'></div>", "", 500);
     CHECK(find(L->root, "a")->w == 460);                             /* calc() with a percentage */
     /* ---- colspan: the spanning cell gets the width of the columns it spans, its text does not wrap ---- */
