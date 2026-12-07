@@ -903,6 +903,15 @@ static void test_imgview(void)
     }
     CHECK(m->ov[0].ents.n >= 0 && other == 0);
     (void)imgs;
+    {                                                                                 /* "All files" shows the rest, once more hides it */
+        int n0 = m->ov[0].ents.n;
+        struct ntos_rect ar = app_file_dialog_all_rect(m);
+        CHECK(ar.w > 0);
+        hostwm_app_click(&H, m, ar.x + 8, ar.y + ar.h / 2, NTOS_BTN_LEFT); hostwm_settle(&H);
+        CHECK(m->ov[0].all_files == 1 && m->ov[0].ents.n >= n0);
+        hostwm_app_click(&H, m, ar.x + 8, ar.y + ar.h / 2, NTOS_BTN_LEFT); hostwm_settle(&H);
+        CHECK(m->ov[0].all_files == 0 && m->ov[0].ents.n == n0);
+    }
     hostwm_press(&H, 0x29, 0);
     finish();
 }
