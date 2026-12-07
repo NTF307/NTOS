@@ -461,6 +461,32 @@ void test_layout(void)
     CHECK(find(L->root, "a")->h == 25 && find(L->root, "c")->y == 25 && find(L->root, "c")->h == 75);        /* fr rows share a definite height */
     L = run("<div><span id=s style='display:inline-grid;grid-template-columns:30px 30px'><span id=a style='display:block;height:5px'></span><span id=b style='display:block;height:5px'></span></span>text</div>", "", 800);
     CHECK(find(L->root, "b")->x == 30 && sane(L->root, 0));
+    /* ---- grid shorthands, grid-auto-columns, grid-auto-flow ---- */
+    L = run("<div style='display:grid;grid-template:40px auto / 100px 1fr;width:300px'><div id=a></div><div id=b></div><div id=c style='height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->h == 40 && find(L->root, "a")->w == 100 && find(L->root, "b")->x == 100 && find(L->root, "b")->w == 200 && find(L->root, "c")->y == 40);     /* rows / columns */
+    L = run("<div style='display:grid;grid-template:\"h h\" 30px \"s m\" 1fr / 60px 1fr;width:200px;height:100px'><div id=a style='grid-area:m'></div><div id=b style='grid-area:h'></div><div id=c style='grid-area:s'></div></div>", "", 800);
+    CHECK(find(L->root, "b")->w == 200 && find(L->root, "b")->h == 30 && find(L->root, "a")->x == 60 && find(L->root, "a")->y == 30 && find(L->root, "a")->h == 70 && find(L->root, "c")->w == 60);   /* areas with row sizes */
+    L = run("<div style='display:grid;grid:auto-flow 20px / 50px 50px;width:100px'><div id=a></div><div id=b></div><div id=c></div></div>", "", 800);
+    CHECK(find(L->root, "c")->y == 20 && find(L->root, "c")->h == 20 && find(L->root, "b")->x == 50);              /* grid: auto-flow <rows> / <columns> */
+    L = run("<div style='display:grid;grid:50px 50px / auto-flow 30px;width:200px'><div id=a></div><div id=b></div><div id=c></div></div>", "", 800);
+    CHECK(find(L->root, "c")->x == 30 && find(L->root, "c")->w == 30 && find(L->root, "b")->y == 50 && find(L->root, "b")->x == 0);     /* grid: <rows> / auto-flow <columns>: fills down, then a new column */
+    L = run("<div style='display:grid;grid-template-rows:20px 20px;grid-auto-flow:column;grid-auto-columns:40px;grid-template-columns:10px;width:200px'><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div></div>", "", 800);
+    CHECK(find(L->root, "a")->x == 0 && find(L->root, "b")->y == 20 && find(L->root, "c")->x == 10 && find(L->root, "c")->w == 40 && find(L->root, "e")->x == 50 && find(L->root, "e")->y == 0);   /* implicit columns */
+    L = run("<div style='display:grid;grid-template-columns:50px 50px;grid-auto-flow:row dense;width:100px'><div id=a style='grid-column:span 2;height:10px'></div><div id=b style='grid-column:span 2;height:10px'></div><div id=c style='height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "c")->y == 20);                                          /* dense is accepted; the span-2 items fill their rows */
+    L = run("<div style='display:grid;grid-template-columns:50px;grid-auto-flow:column dense;grid-auto-columns:1fr;width:150px'><div id=a style='height:10px'></div><div id=b style='height:10px'></div><div id=c style='height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "b")->x == 50 && find(L->root, "b")->w == 50 && find(L->root, "c")->x == 100 && sane(L->root, 0));                  /* fr implicit columns share the rest */
+    L = run("<div style='display:grid;grid-template:none;grid:none;width:100px'><div id=a style='height:10px'></div></div>", "", 800);
+    CHECK(find(L->root, "a")->w == 100 && sane(L->root, 0));
+    L = run("<div style='display:grid;grid-auto-flow:column;width:100px'><div id=a style='grid-row:3;height:10px'></div><div id=b style='height:10px'></div><div id=c style='height:10px'></div></div>", "", 800);
+    CHECK(sane(L->root, 0));                                                     /* definite rows in column flow */
+    {
+        static char big[80000];
+        size_t k = (size_t)snprintf(big, sizeof big, "<div style='display:grid;grid-auto-flow:column;grid-auto-columns:1px;width:300px'>");
+        for (int i = 0; i < 1500; i++) k += (size_t)snprintf(big + k, sizeof big - k, "<div style='grid-column:span 3'></div>");
+        L = run(big, "", 800);
+        CHECK(sane(L->root, 0));                                                 /* more columns than the limit */
+    }
     /* ---- grid limits: many rows and items, hostile counts, place-items ---- */
     {
         static char big[40000];

@@ -260,6 +260,8 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_GRID_ROWS: s->grid_rows = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
     case P_GRID_AREAS: s->grid_areas = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
     case P_GRID_AUTO_ROWS: s->grid_auto_rows = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_AUTO_COLS: s->grid_auto_cols = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
+    case P_GRID_FLOW: s->grid_flow = v->kind == V_STR && v->str ? (uint8_t)((strstr(v->str, "column") ? 1 : 0) | (strstr(v->str, "dense") ? 2 : 0)) : 0; break;
     case P_GRID_AREA: s->grid_area = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;
     case P_GRID_COL_START: case P_GRID_COL_END: case P_GRID_ROW_START: case P_GRID_ROW_END:
         s->gpl[p - P_GRID_COL_START] = v->kind == V_STR && v->str && v->str[0] ? v->str : 0; break;

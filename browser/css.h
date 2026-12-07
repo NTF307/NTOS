@@ -81,6 +81,7 @@ enum {
     P_TEXT_OVERFLOW, P_GRID_COLS,                                        /* the grid properties below are kept as text and read at layout */
     P_GRID_ROWS, P_GRID_AREAS, P_GRID_AUTO_ROWS, P_GRID_AREA, P_GRID_COLUMN, P_GRID_ROW,   /* grid-column / grid-row are split into the four start/end ones */
     P_GRID_COL_START, P_GRID_COL_END, P_GRID_ROW_START, P_GRID_ROW_END, P_JUSTIFY_ITEMS, P_JUSTIFY_SELF,
+    P_GRID_AUTO_COLS, P_GRID_FLOW, P_GRID_TEMPLATE, P_GRID,                /* the last two are shorthands, split into the ones above */
     P_COUNT
 };
 
@@ -170,10 +171,11 @@ struct b_style {
     const char *bg_repeat, *bg_size, *bg_pos;           /* background-repeat / -size / -position: the value text, read when painted */
     int32_t aspect;                                     /* aspect-ratio width/height x4096; 0 = auto */
     const char *bg_grad;                                /* "linear-gradient(...)" / "radial-gradient(...)" text, painted by gradient.c */
-    const char *grid_cols, *grid_rows, *grid_areas, *grid_auto_rows;   /* grid-template-columns / -rows / -areas, grid-auto-rows: text, parsed at layout against the container */
+    const char *grid_cols, *grid_rows, *grid_areas, *grid_auto_rows, *grid_auto_cols;   /* grid-template-columns / -rows / -areas, grid-auto-rows: text, parsed at layout against the container */
     const char *grid_area;                              /* grid-area (a name, or "r / c / r / c") */
     const char *gpl[4];                                 /* grid-column-start, -end, grid-row-start, -end: text ("2", "-1", "span 2", "name") */
     uint8_t justify_items, justify_self;
+    uint8_t grid_flow;                                  /* grid-auto-flow: 1 = column, 2 = dense */
 };
 /* margin/padding/border index order: 0 top, 1 right, 2 bottom, 3 left */
 
