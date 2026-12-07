@@ -2153,7 +2153,7 @@ static int event(struct app *a, const struct ntos_event *e)
                 if (i == NTOS_WALL_PICTURE) {                    /* choose a picture; the style changes once it is made */
                     char cur[FS_PATH_MAX], dir[FS_PATH_MAX] = "/";
                     if (a->env->pref_get && !a->env->pref_get(a->env->ctx, "desktop", "picture", cur, sizeof cur)) fs_dirname(cur, dir, sizeof dir);
-                    app_file_dialog(a, D_WALL_PICK, 0, "Choose a picture", dir, "", "png,jpg,jpeg,bmp");
+                    app_file_dialog(a, D_WALL_PICK, 0, "Choose a picture", dir, "", "png,jpg,jpeg,bmp,webp");
                 } else set_theme_part(a, -1, i);
                 return 1;
             }

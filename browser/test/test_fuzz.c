@@ -29,7 +29,6 @@
 #include "../svg.h"
 #include "../gradient.h"
 #include "../gif.h"
-#include "../webp.h"
 #include "../encoding.h"
 #include "../bmfile.h"
 #include "../histfile.h"
@@ -491,11 +490,12 @@ static void t_gif(const uint8_t *d, size_t n)
 /* WebP: the container and the lossless/lossy decoders, into a buffer sized from the header like the page does */
 static void t_webp(const uint8_t *d, size_t n)
 {
-    int w, h;
-    if (b_webp_info(d, n, &w, &h) != 0 || (uint64_t)w * (uint64_t)h > 1000000u) return;
-    uint32_t *px = fz_alloc(0, (size_t)w * (size_t)h * 4);
-    if (px) b_webp_decode(&fzmem, d, n, px, w);
-    fz_free(0, px);
+    struct ntos_image_info ii;
+    if (ntos_image_info(d, n, &ii) != 0 || (uint64_t)ii.width * (uint64_t)ii.height > 1000000u) return;
+    uint32_t *px = fz_alloc(0, (size_t)ii.width * (size_t)ii.height * 4);
+    void *wk = fz_alloc(0, ii.work_size ? ii.work_size : 1);
+    if (px && wk) ntos_image_decode(d, n, px, ii.width, wk, ii.work_size);
+    fz_free(0, wk); fz_free(0, px);
 }
 
 static void t_body(const uint8_t *d, size_t n)

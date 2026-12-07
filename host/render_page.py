@@ -22,7 +22,7 @@ def main():
     exe = bn.OUT / "render_page.exe"
     bdir = ROOT / "browser"
     srcs = sorted(p for p in bdir.glob("*.c"))
-    gui = [ROOT / "gui" / p for p in ("font.c", "fontdata.c", "draw.c", "theme.c", "image/inflate.c", "image/image.c", "image/bmp.c", "image/png.c", "image/jpeg.c")]
+    gui = [ROOT / "gui" / p for p in ("font.c", "fontdata.c", "draw.c", "theme.c", "image/inflate.c", "image/image.c", "image/bmp.c", "image/png.c", "image/jpeg.c", "image/webp.c")]
     gui = [g for g in gui if g.exists()]
     bn.run([bn.tool("clang"), *bn.hosted_flags([]), "-I", str(ROOT / "gui"), *srcs, *gui, ROOT / "host" / "render_page.c", "-o", exe])
     ppm = Path(sys.argv[2]).with_suffix(".ppm")

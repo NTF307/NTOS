@@ -60,7 +60,7 @@ def main():
     exe = bn.OUT / "browser_test.exe"
     bdir = ROOT / "browser"
     srcs = sorted(bdir.glob("*.c")) + sorted((bdir / "test").glob("*.c"))
-    gui = [ROOT / "gui" / p for p in ("font.c", "fontdata.c", "draw.c", "theme.c", "image/inflate.c", "image/image.c", "image/bmp.c", "image/png.c", "image/jpeg.c", "image/pngenc.c")]
+    gui = [ROOT / "gui" / p for p in ("font.c", "fontdata.c", "draw.c", "theme.c", "image/inflate.c", "image/image.c", "image/bmp.c", "image/png.c", "image/jpeg.c", "image/webp.c", "image/pngenc.c")]
     gui = [g for g in gui if g.exists()]
     bn.run([bn.tool("clang"), *bn.hosted_flags(san), "-I", str(ROOT / "gui"), *srcs, *gui, "-o", exe])
     if "--no-run" in sys.argv:

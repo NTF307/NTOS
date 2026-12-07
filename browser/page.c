@@ -6,7 +6,6 @@
 #include "url.h"
 #include "../gui/image/image.h"
 #include "gif.h"
-#include "webp.h"
 #include "svg.h"
 #include <stdio.h>
 #include <string.h>
@@ -496,12 +495,6 @@ static int load_image(struct b_load *ld, struct b_page *pg, const char *url, str
         if (sv && count_elems(sd->root, MAX_SVG_ELEMS + 1) > MAX_SVG_ELEMS) sv = 0;
         if (sv) { b_svg_size(sv, &out->w, &out->h); out->sdoc = sd; out->svg = sv; rc = 0; }
         else if (sd) b_doc_free(sd);
-    } else if (r.status == 200 && r.data && b_is_webp(r.data, r.len) && b_webp_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
-        pg->img_bytes + (size_t)gw * (size_t)gh * 4 <= MAX_IMG_TOTAL) {
-        size_t pxb = (size_t)gw * (size_t)gh * 4;
-        uint32_t *px = ld->mem->alloc(ld->mem->ctx, pxb);
-        if (px && b_webp_decode(ld->mem, r.data, r.len, px, gw) == 0) { out->px = px; out->w = gw; out->h = gh; pg->img_bytes += pxb; rc = 0; }
-        else if (px) ld->mem->free(ld->mem->ctx, px);
     } else if (r.status == 200 && r.data && b_gif_info(r.data, r.len, &gw, &gh) == 0 && (uint64_t)gw * (uint64_t)gh <= MAX_IMG_PIXELS &&
         pg->img_bytes + (size_t)gw * (size_t)gh * 4 <= MAX_IMG_TOTAL) {
         size_t pxb = (size_t)gw * (size_t)gh * 4;

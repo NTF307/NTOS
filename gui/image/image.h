@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 /*
- * NTOS image decoders: BMP, PNG, baseline JPEG -> ARGB8888 (straight alpha).
+ * NTOS image decoders: BMP, PNG, baseline JPEG, WebP (lossless and lossy key frames, no animation) -> ARGB8888 (straight alpha).
  * Freestanding, no malloc: query the size and work memory first, then decode into
  * a caller-provided buffer.
  *
@@ -19,7 +19,7 @@
 
 #include <ntos/types.h>
 
-enum ntos_image_format { NTOS_IMG_UNKNOWN = 0, NTOS_IMG_BMP, NTOS_IMG_PNG, NTOS_IMG_JPEG };
+enum ntos_image_format { NTOS_IMG_UNKNOWN = 0, NTOS_IMG_BMP, NTOS_IMG_PNG, NTOS_IMG_JPEG, NTOS_IMG_WEBP };
 
 struct ntos_image_info {
     uint32_t format;
@@ -48,6 +48,9 @@ int ntos_png_info(const uint8_t *d, size_t n, struct ntos_image_info *i);
 int ntos_png_decode(const uint8_t *d, size_t n, uint32_t *out, int stride, void *work, size_t ws);
 int ntos_jpeg_info(const uint8_t *d, size_t n, struct ntos_image_info *i);
 int ntos_jpeg_decode(const uint8_t *d, size_t n, uint32_t *out, int stride, void *work, size_t ws);
+
+int ntos_webp_info(const uint8_t *d, size_t n, struct ntos_image_info *i);
+int ntos_webp_decode(const uint8_t *d, size_t n, uint32_t *out, int stride, void *work, size_t ws);
 
 #define NTOS_IMAGE_MAX_DIM 16384
 
