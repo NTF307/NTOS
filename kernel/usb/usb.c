@@ -24,6 +24,7 @@ void usb_core_init(void)
     usb_msc_register();
     usb_audio_register();
     usb_ecm_register();
+    usb_ure_register();
 }
 
 /* ---- device list for SYS_DEV_LIST (Settings > Devices): every device the controllers handed to usb_bind ---------- */
@@ -221,6 +222,13 @@ const uint8_t *usb_find_desc(const struct usb_iface *ifc, uint8_t type)
     return 0;
 }
 
+int usb_vendor_id_known(uint16_t vid, uint16_t pid)
+{
+    for (int k = 0; k < ndrivers; k++)
+        if ((drivers[k]->match & USB_M_IDFUNC) && drivers[k]->id_match(vid, pid)) return 1;
+    return 0;
+}
+
 /* ---- binding ------------------------------------------------------------------------------------------------------- */
 static const struct usb_driver *match(const struct usb_dev *d, const struct usb_iface *i)
 {
@@ -228,10 +236,11 @@ static const struct usb_driver *match(const struct usb_dev *d, const struct usb_
     for (int k = 0; k < ndrivers; k++) {
         const struct usb_driver *g = drivers[k];
         if ((g->match & USB_M_VIDPID) && (g->vid != d->vid || g->pid != d->pid)) continue;
+        if ((g->match & USB_M_IDFUNC) && !g->id_match(d->vid, d->pid)) continue;
         if ((g->match & USB_M_CLASS) && g->cls != i->cls) continue;
         if ((g->match & USB_M_SUB) && g->sub != i->sub) continue;
         if ((g->match & USB_M_PROTO) && g->proto != i->proto) continue;
-        if (g->match & USB_M_VIDPID) return g;
+        if (g->match & (USB_M_VIDPID | USB_M_IDFUNC)) return g;
         if (!best) best = g;
     }
     return best;

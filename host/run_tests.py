@@ -3,6 +3,7 @@
 # Copyright (C) 2026 NTF307 and NTOS contributors
 """Run the hosted test-suite: C unit tests, decoder conformance vs. independently generated
 references (and Pillow for JPEG), and mutation fuzzing. Prints pass/fail counts."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,20 @@ def main():
         exe = ROOT / "build" / "host" / (tname + ".exe")
         c = subprocess.run([str(tool("clang")), "-O1", "-std=c11", "-Wall", "-Wextra", "-I", str(ROOT / "include"), str(HERE / (tname + ".c")), "-o", str(exe)], capture_output=True, text=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True) if c.returncode == 0 else c
+        print((r.stdout or r.stderr).strip())
+        if r.returncode:
+            failed += 1; fails.append(what)
+        else:
+            passed += 1
+
+    # USB Ethernet framing (parsers fuzzed under ASan/UBSan): test source, extra sources, description
+    for tname, srcs, what in (("test_ure", ["drivers/net/ure_frame.c"], "RTL8152/8153 USB framing + id table (drivers/net/ure_frame.c)")):
+        exe = ROOT / "build" / "host" / (tname + ".exe")
+        c = subprocess.run([str(tool("clang")), "-O1", "-g", "-std=c11", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-Wall", "-Wextra",
+                            "-I", str(ROOT / "include"), str(HERE / (tname + ".c"))] + [str(ROOT / s) for s in srcs] + ["-o", str(exe)], capture_output=True, text=True)
+        res_dir = subprocess.run([str(tool("clang")), "-print-resource-dir"], capture_output=True, text=True).stdout.strip()
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", PATH=str(Path(res_dir) / "lib" / "windows") + os.pathsep + os.environ["PATH"])
+        r = subprocess.run([str(exe)], capture_output=True, text=True, env=env) if c.returncode == 0 else c
         print((r.stdout or r.stderr).strip())
         if r.returncode:
             failed += 1; fails.append(what)

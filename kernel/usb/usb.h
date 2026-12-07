@@ -108,12 +108,14 @@ struct usb_dev {
 #define USB_M_SUB    2
 #define USB_M_PROTO  4
 #define USB_M_VIDPID 8
+#define USB_M_IDFUNC 16               /* id_match(vid, pid) decides (a table of ids): wins over class matches like USB_M_VIDPID */
 
 struct usb_driver {
     const char *name;
     uint8_t  match;               /* USB_M_* bits that must match; vid:pid wins over class matches */
     uint8_t  cls, sub, proto;
     uint16_t vid, pid;
+    int  (*id_match)(uint16_t vid, uint16_t pid);               /* USB_M_IDFUNC: nonzero = this device is ours */
     /* 0 = bound (priv returned), < 0 = not for this driver */
     int  (*probe)(struct usb_dev *d, const struct usb_iface *ifc, void **priv);
     void (*start)(struct usb_dev *d, const struct usb_iface *ifc, void *priv);        /* pipes are live: queue the first transfers */
@@ -150,7 +152,9 @@ void usb_unbind(struct usb_dev *d);           /* before the device goes away: di
 
 /* HID class driver */
 void usb_ecm_register(void);                  /* CDC Ethernet (ECM) -> ntos_netdev */
+void usb_ure_register(void);                  /* Realtek RTL8152/8153 USB Ethernet -> ntos_netdev */
 void usb_msc_register(void);                  /* mass storage (Bulk-Only Transport + SCSI) -> block devices "usb0".. */
+int  usb_vendor_id_known(uint16_t vid, uint16_t pid);   /* 1 if a USB_M_IDFUNC driver claims the device: the controller then picks its vendor-specific configuration over a CDC one */
 int  usb_probing(void);                       /* 1 while the controllers are still doing their first port scans */
 void usb_hid_register(void);
 void usb_audio_register(void);                /* USB Audio Class 1 output */
