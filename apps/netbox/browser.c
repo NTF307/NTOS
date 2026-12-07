@@ -1283,7 +1283,9 @@ static void tick(struct app *a, uint64_t now)
     if (b->pend_link && now - b->pend_at > 800) { const struct b_node *l = b->pend_link; b->pend_link = 0; follow_link(a, l); }   /* no answer: follow it */
     if (b->nkq && now - b->kq_at > 800) { b->kskip += b->nkq; keys_release(a, 1); }   /* no answer: let the keys through */
     js_layout_sync(a);
-    if (b->pg && b->lay && !b->loading) {                               /* animated GIFs: the ones painted on screen move on */
+    if (a->hidden != b->was_hidden) { b->was_hidden = a->hidden; log_msg(a->hidden ? "NTOS: browser animations paused (window hidden)" : "NTOS: browser animations resumed (window shown)"); }
+    if (a->hidden) a->wants_fast = 0;                                   /* minimised or hidden: nothing is seen, so no frame ticks */
+    else if (b->pg && b->lay && !b->loading) {                          /* animated GIFs: the ones painted on screen move on */
         uint64_t wake = 0;
         if (b_page_animate(b->pg, now, &wake)) app_invalidate(a);
         a->wants_fast = wake != 0;
