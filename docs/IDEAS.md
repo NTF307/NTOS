@@ -97,8 +97,12 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   grid-auto-flow column/dense (browser24). **done** apps are told about minimise/restore (NTOS_EV_VISIBLE, app.hidden;
   ntos-f1). **done** animations pause while the window is minimised; accept= maps to the file dialog filter, unknown
   types drop it (browser25); the file dialog has an "All files" box (ntos-f1). **done** floats met mid-line go to that line's top,
-  list markers beside floats, grid named lines, CSS custom properties and var() (browser26). **doing** (browser27)
-  border-radius, box-shadow, ::before/::after, :is/:where/:not, object-fit, word-break. **idea** @property, JS
+  list markers beside floats, grid named lines, CSS custom properties and var() (browser26). **done** (browser27)
+  border-radius (anti-aliased, rounded images), box-shadow (outer, up to 4 layers), ::before/::after with content,
+  attr(), counter(), counter-reset/increment, :is/:where/:not with lists. **planned** object-fit/object-position,
+  word-break/overflow-wrap. **idea** inset shadows; rounded clipping of children; rounded shadow shape; elliptical radii;
+  gradients with radius; ::marker/::first-line/::placeholder; counters() and nested counter scopes; combinators inside
+  :is(). **planned** (browser28) "proceed anyway", see the HTTPS line. **idea** @property, JS
   setProperty('--x'), var() in media queries; :has(); @font-face; @supports; column-count. **idea** file input `multiple`/`capture` and drag-and-drop; occlusion
   (a fully covered window) as hidden.
 - **done** srcset, <picture>/<source> (type= skips webp/avif, min/max-width media; dpr 1, sizes= ignored; browser20).
