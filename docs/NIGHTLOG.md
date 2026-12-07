@@ -110,6 +110,7 @@ move to an add-on disk.
 | 54 | feat/browser19 (ntos-e1) + Settings commit (ntos-f1) | **z-order** for z-auto/relative boxes (dropdowns over later siblings), **sticky** on all sides and in scroll boxes; Settings "Save now" shows a failed background save | qemutest 290/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1478/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 738,816 |
 | 55 | feat/storage19 (ntos-51) + feat/browser20 (ntos-e1) | **failed saves are reported** (retried once; `sync`, Settings), FAT failure injection; **srcset/<picture>**, opacity/transform stacking contexts, PDF write-failure test | qemutest 291/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14131/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 737,280 |
 | 56 | feat/browser21 (ntos-e1) | **animated GIF** (paused off screen / in background tabs, 8 MB cap), select popup fits short pages, srcset re-pick on resize | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14162/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 735,232 |
+| 57 | feat/storage20 (ntos-51) + feat/apps17 (ntos-f1) + feat/browser22 (ntos-e1) | 19 new **I219 IDs**, I219 Tx-hang workaround, **RTL8126 5 GbE**; **desktop toast when background saves keep failing**; **WebP** (lossless + lossy, bit-exact) | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14269/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 720,384 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -424,9 +425,6 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage20 (ntos-51) | 19 new I219 IDs, I219 Tx-hang workaround, RTL8126 5 GbE, save_failed kernel line | approved, batch 57 |
-| feat/apps17 (ntos-f1) | desktop toast when a background save keeps failing (/config; /home and disk full) | approved, batch 57 |
-| feat/browser22 (ntos-e1) | WebP: VP8L lossless + VP8 lossy (bit-exact), Accept image/webp | approved, batch 57 |
 | feat/browser23 (ntos-e1) | CSS grid (common subset), WebP in the OS image decoder | working |
 | feat/storage21 (ntos-51) | NIC probe class guards, probe error-path frees, /home in save_failed | working |
 | (ntos-f1) | next IDEAS items | choosing |
