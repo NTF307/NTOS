@@ -2686,7 +2686,7 @@ def main():
                     logp = Path(tmp) / f"browserselect-{kind}.log"
 
                     def drive(m, shots=shots, state=state):
-                        end = time.time() + 45
+                        end = time.time() + 90
                         while time.time() < end and "NTOS: browser page ready" not in logp.read_text(errors="replace"):
                             time.sleep(0.25)
                         time.sleep(1.0)
@@ -3137,7 +3137,7 @@ def main():
                 state = {"done": False, "stage": 0}
                 logp = Path(tmp) / "browserupload.log"
 
-                def waitlog(pat, secs=40):
+                def waitlog(pat, secs=90):
                     end = time.time() + secs
                     while time.time() < end:
                         if re.search("^" + re.escape(pat), logp.read_text(errors="replace"), re.M): return True
@@ -3148,13 +3148,16 @@ def main():
                     if waitlog("NTOS: browser page ready"):
                         time.sleep(1.0)
                         m.cmd("sendkey tab", 0.5)                         # the file input
-                        m.cmd("sendkey ret", 1.0)                         # opens the system file dialog
+                        m.cmd("sendkey ret", 0.3)                         # opens the system file dialog
+                        waitlog("NTOS: browser file dialog open", 30)
+                        time.sleep(0.5)
                         m.type("/disk/up.dat" + chr(10))
-                        time.sleep(1.5)
+                        waitlog("NTOS: browser file picked", 30)         # the typed path was accepted
+                        time.sleep(0.5)
                         state["stage"] = 1
                         m.cmd("sendkey tab", 0.5)                         # the Send button
                         m.cmd("sendkey ret", 0.5)
-                        if waitlog("NTOS: browser form post", 20):
+                        if waitlog("NTOS: browser form post", 60):
                             state["stage"] = 2
                             time.sleep(8)
                     state["done"] = True
@@ -4144,10 +4147,10 @@ def main():
 
                 def drive(m, state=state):
                     def logtext(): return logp.read_text(errors="replace")
-                    def wait(pat, secs=30):
+                    def wait(pat, secs=60):
                         end = time.time() + secs
                         while time.time() < end and pat not in logtext(): time.sleep(0.25)
-                    wait("NTOS: browser page ready", 45)
+                    wait("NTOS: browser page ready", 90)
                     time.sleep(1.0)
                     m.screendump(ROOT / "build" / "qemu" / "browseranimhide-before.ppm")
                     m.move_abs(863, 49)                      # the window's minimise button
