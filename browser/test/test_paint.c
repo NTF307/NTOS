@@ -477,6 +477,27 @@ void test_paint(void)
         render(L, &v);
         CHECK(pix[30 * SW + 10] == blue);
         CHECK(b_hit_test(L, 10, 30, &h) && h.box->style && h.box->style->bg == blue);
+        /* opacity < 1 makes a stacking context: the dropdown inside stays under a later z-index:1 sibling */
+        L = run("<div style='position:relative;opacity:0.9;height:20px'><div style='position:absolute;z-index:100;top:20px;left:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div>"
+                "<div style='position:relative;z-index:1;height:60px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == blue);
+        CHECK(b_hit_test(L, 10, 30, &h) && h.box->style && h.box->style->bg == blue);
+        /* opacity:1 and transform:none make none: the dropdown wins */
+        L = run("<div style='position:relative;opacity:1;transform:none;height:20px'><div style='position:absolute;z-index:100;top:20px;left:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div>"
+                "<div style='position:relative;z-index:1;height:60px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == red);
+        /* a transform makes one too, and the context is above later in-flow content */
+        L = run("<div style='transform:translateX(0);height:40px;width:30px;background:rgb(255,0,0);margin-bottom:-20px'></div><div style='height:40px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == red && pix[50 * SW + 10] == blue);
+        CHECK(b_hit_test(L, 10, 30, &h) && h.box->style && h.box->style->bg == red);
+        /* z-index:auto after an integer resets it, so no context */
+        L = run("<style>.w{z-index:0}.x{z-index:auto}</style><div class='w x' style='position:relative;height:20px'><div style='position:absolute;z-index:100;top:20px;left:0;width:30px;height:30px;background:rgb(255,0,0)'></div></div>"
+                "<div style='position:relative;z-index:1;height:60px;background:rgb(0,0,255)'></div>", "");
+        render(L, &v);
+        CHECK(pix[30 * SW + 10] == red);
         /* a relative box is painted above the later in-flow content (it is positioned) */
         L = run("<div style='position:relative;height:40px;width:30px;background:rgb(255,0,0);margin-bottom:-20px'></div><div style='height:40px;background:rgb(0,0,255)'></div>", "");
         render(L, &v);

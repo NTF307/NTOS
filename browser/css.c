@@ -194,7 +194,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "grid-column-start", P_GRID_COL_START }, { "grid-column-end", P_GRID_COL_END }, { "grid-row-start", P_GRID_ROW_START }, { "grid-row-end", P_GRID_ROW_END },
     { "justify-items", P_JUSTIFY_ITEMS }, { "justify-self", P_JUSTIFY_SELF },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
-    { "caption-side", P_CAPTION_SIDE }, { "cursor", P_CURSOR }, { "opacity", P_OPACITY }, { "top", P_TOP }, { "right", P_RIGHT },
+    { "caption-side", P_CAPTION_SIDE }, { "cursor", P_CURSOR }, { "opacity", P_OPACITY }, { "transform", P_TRANSFORM }, { "top", P_TOP }, { "right", P_RIGHT },
     { "bottom", P_BOTTOM }, { "left", P_LEFT }, { "z-index", P_Z_INDEX }, { "text-overflow", P_TEXT_OVERFLOW }, { "direction", P_DIRECTION },
     { "margin", SH_MARGIN }, { "padding", SH_PADDING }, { "border", SH_BORDER }, { "border-top", SH_BORDER_TOP }, { "border-right", SH_BORDER_RIGHT },
     { "border-bottom", SH_BORDER_BOTTOM }, { "border-left", SH_BORDER_LEFT }, { "border-width", SH_BORDER_WIDTH }, { "border-style", SH_BORDER_STYLE },
@@ -699,8 +699,15 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         emit(c, prop, v);
         return;
     }
+    case P_TRANSFORM:                                           /* only whether there is one: it makes a stacking context */
+        tok_next(&p, ve, &t);
+        memset(&v, 0, sizeof v);
+        if (t.kind == T_FUNC) { v.kind = V_NUM; v.n = 1; emit(c, prop, v); }
+        else if (t.kind == T_IDENT && kw_lookup(t.s, t.n) == K_none) { v.kind = V_AUTO; emit(c, prop, v); }
+        return;
     case P_FLEX_GROW: case P_FLEX_SHRINK: case P_ORDER: case P_OPACITY: case P_Z_INDEX:
         tok_next(&p, ve, &t);
+        if (prop == P_Z_INDEX && t.kind == T_IDENT && kw_lookup(t.s, t.n) == K_auto) { memset(&v, 0, sizeof v); v.kind = V_AUTO; emit(c, prop, v); return; }     /* resets an earlier integer */
         if (t.kind == T_NUM) { memset(&v, 0, sizeof v); v.kind = V_NUM; v.n = (int32_t)(t.num * V_FP / 1000); emit(c, prop, v); }
         return;
     case P_BORDER_SPACING:
