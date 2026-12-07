@@ -37,6 +37,13 @@
 #define MISC_RXDV_GATE (1u << 19)
 #define PHYST_LINK 0x02
 #define PHYST_2500 0x400
+#define PHYST_5000 0x1000            /* RTL8126 */
+#define R26_INT_CFG0 0x34            /* RTL8126: bits 1 (timeout bypass), 2 (mitigation bypass), 4 (RDU bypass) are cleared */
+#define R26_INT_CFG1 0x7A
+#define R26_IM       0xE2            /* 16-bit: 0x0103 = the chip finished its internal reset steps */
+#define R26_HWREV_MASK 0x7CF00000u
+#define R26_RCR      0x41200D00u     /* RX config base of the 8126; the accept bits are or-ed in */
+#define R26_CFG_L1   0x890           /* PCI config: bit 0 = L1 timeout, off */
 #define PHYST_1000 0x10
 #define PHYST_100  0x08
 
@@ -68,7 +75,8 @@ struct r169 {
     uint8_t *rxbuf, *txbuf;
     paddr_t rx_phys, tx_phys, rxbuf_phys, txbuf_phys;
     const struct rtl_id *id;
-    int g25;                                                 /* RTL8125 */
+    int g25;                                                 /* RTL8125 path (also the 8126) */
+    int g26;                                                 /* RTL8126 */
     uint32_t rx_next, tx_cur;
     ntos_spinlock lock;
 };
@@ -131,12 +139,13 @@ static void r169_irq(void *ctx)
     if (isr & IS_LNK) {
         uint8_t st = rd8(r, R_PHYST);
         uint32_t full = r->g25 ? rd32(r, R_PHYST) : st;
-        netdev_link_changed(&r->dev, !!(st & PHYST_LINK), (full & PHYST_2500) ? 2500 : (st & PHYST_1000) ? 1000 : (st & PHYST_100) ? 100 : 10);
+        netdev_link_changed(&r->dev, !!(st & PHYST_LINK), (r->g26 && (full & PHYST_5000)) ? 5000 : (full & PHYST_2500) ? 2500 : (st & PHYST_1000) ? 1000 : (st & PHYST_100) ? 100 : 10);
     }
 }
 
 /* ---- RTL8125 helpers: PHY through the OCP window, and the reset sequence ---- */
-#define RL(...) kprintf("rtl8125: " __VA_ARGS__)
+#define RL(...) kprintf("rtl8125: " __VA_ARGS__)         /* the 8126 logs through this too ("rtl8126:" lines come from g26_*) */
+#define R6L(...) kprintf("rtl8126: " __VA_ARGS__)
 
 static int g25_phy_read(struct r169 *r, int reg)                 /* standard MII register 'reg' (page 0) */
 {
@@ -166,6 +175,26 @@ static void g25_reset(struct r169 *r)
     wr32(r, R8125_MISC, rd32(r, R8125_MISC) & ~MISC_RXDV_GATE);
 }
 
+/* RTL8126 on top of the RTL8125 path (register meanings from OpenBSD's rge(4), ISC): after the FIFO drain the chip needs IM & 0x0103 == 0x0103 before the soft
+ * reset, the interrupt mitigation / RDU bypass bits in INT_CFG0 are cleared, INT_CFG1 is zeroed, the PCIe L1 timeout is off, and speed 5000 has its own PHYSTAT bit.
+ * The vendor microcode (MAC MCU RAM and PHY RAM patches) is NOT loaded: firmware only ever ships on an add-on disk, so link speed may stay below 5 GbE. */
+static void g26_prepare(struct r169 *r)
+{
+    uint32_t rev = rd32(r, R_TCR) & R26_HWREV_MASK;
+    R6L("hardware revision %08x (%s)\n", (unsigned)rev, rev == 0x64900000u ? "R26_1" : rev == 0x64A00000u ? "R26_2" : "unknown: running the common path");
+    int i = 0;
+    for (; i < 3000 && (rd16(r, R26_IM) & 0x0103) != 0x0103; i++) udelay(50);
+    R6L("internal reset steps %s (IM %04x, %d us)\n", (rd16(r, R26_IM) & 0x0103) == 0x0103 ? "done" : "NOT done", rd16(r, R26_IM), i * 50);
+}
+
+static void g26_config(struct r169 *r)
+{
+    wr8(r, R26_INT_CFG0, (uint8_t)(rd8(r, R26_INT_CFG0) & ~0x16));
+    wr16(r, R26_INT_CFG1, 0);
+    pci_write32(r->pci, R26_CFG_L1, pci_read32(r->pci, R26_CFG_L1) & ~1u);
+    R6L("interrupt config %02x/%04x, L1 timeout off, no microcode loaded (5 GbE needs it on some revisions)\n", rd8(r, R26_INT_CFG0), rd16(r, R26_INT_CFG1));
+}
+
 static void g25_phy_up(struct r169 *r)
 {
     int bmcr = g25_phy_read(r, 0), id1 = g25_phy_read(r, 2), id2 = g25_phy_read(r, 3);
@@ -186,13 +215,15 @@ static int r169_probe(struct ntos_pci_dev *pd)
     if (!r) return -NTOS_ENOMEM;
     r->pci = pd;
     r->id = rtl_lookup(pd->device);
-    r->g25 = r->id && r->id->gen == RTL_GEN_2G5;
+    r->g25 = r->id && r->id->gen >= RTL_GEN_2G5;
+    r->g26 = r->id && r->id->gen == RTL_GEN_5G;
     pci_enable_bus_master(pd);
     r->mmio = mmio_map(pd->bar[bar], pd->bar_size[bar]);
     if (!r->mmio) return -NTOS_ENOMEM;
 
     if (r->g25) {
         g25_reset(r);
+        if (r->g26) g26_prepare(r);
     } else {
         wr8(r, R_CR, 0x10);                                  /* reset */
         for (int i = 0; i < 1000 && (rd8(r, R_CR) & 0x10); i++) udelay(100);
@@ -219,15 +250,15 @@ static int r169_probe(struct ntos_pci_dev *pd)
     wr32(r, R_TNPDS, (uint32_t)r->tx_phys); wr32(r, R_TNPDS + 4, (uint32_t)(r->tx_phys >> 32));
     wr8(r, R_CR, 0x0C);                                      /* RE | TE */
     wr32(r, R_TCR, (7u << 8) | (3u << 24));                  /* max DMA burst, standard IFG */
-    wr32(r, R_RCR, 0x0Eu | (7u << 8) | (r->g25 ? (8u << 27) : (7u << 13)));      /* APM | AM | AB, max burst; 8125: its own fetch setting */
+    wr32(r, R_RCR, r->g26 ? R26_RCR | 0x0Eu : 0x0Eu | (7u << 8) | (r->g25 ? (8u << 27) : (7u << 13)));      /* APM | AM | AB, max burst; 8125: its own fetch setting */
     wr8(r, R_9346, 0x00);
-    if (r->g25) { RL("rings, TX/RX enabled, RCR %08x\n", (unsigned)rd32(r, R_RCR)); g25_phy_up(r); }
+    if (r->g25) { RL("rings, TX/RX enabled, RCR %08x\n", (unsigned)rd32(r, R_RCR)); if (r->g26) g26_config(r); g25_phy_up(r); }
 
     r->dev.mtu = NTOS_ETH_MTU;
     r->dev.ops = &ops;
     r->dev.priv = r;
     r->dev.link_up = !!(rd8(r, R_PHYST) & PHYST_LINK);
-    r->dev.speed_mbps = r->g25 ? 2500 : 1000;
+    r->dev.speed_mbps = r->g26 ? 5000 : r->g25 ? 2500 : 1000;
     int rc = irq_register(pd, r169_irq, r);
     if (rc) { kprintf("%s: no interrupt (%d), driver disabled\n", r->g25 ? "rtl8125" : "rtl8169", rc); return rc; }
     if (r->g25) {

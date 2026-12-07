@@ -21,7 +21,9 @@ int main(void)
     CHECK((p = rtl_lookup(0x8168)) && p->gen == RTL_GEN_1G);
     CHECK((p = rtl_lookup(0x8125)) && p->gen == RTL_GEN_2G5 && !strcmp(p->name, "RTL8125"));
     CHECK((p = rtl_lookup(0x3000)) && p->gen == RTL_GEN_2G5);
-    CHECK(!rtl_lookup(0x8126) && !rtl_lookup(0x8139) && !rtl_lookup(0x10D3) && !rtl_lookup(0));
+    CHECK((p = rtl_lookup(0x8126)) && p->gen == RTL_GEN_5G && !strcmp(p->name, "RTL8126"));
+    CHECK(!rtl_lookup(0x8127) && !rtl_lookup(0x8125 + 2));
+    CHECK(!rtl_lookup(0x8139) && !rtl_lookup(0x10D3) && !rtl_lookup(0));
     printf("rtl ids: %d ids, %d passed, %d failed\n", RTL_NIDS, g_pass, g_fail);
     return g_fail != 0;
 }
