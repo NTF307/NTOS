@@ -20,7 +20,7 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   gradient first stop as background, bookmarks (Ctrl+D / Ctrl+B, /config/bookmarks.txt), mouse back/forward +
   Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
 - **done** position:fixed stays put while the page scrolls; text-overflow:ellipsis (ntos-e1, feat/browser5).
-- **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **done** z-index:auto boxes join the parent context, relative/sticky boxes in the z-order (browser19). **idea** stacking contexts from opacity<1 / transform.
+- **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **done** z-index:auto boxes join the parent context, relative/sticky boxes in the z-order (browser19). **done** stacking contexts from opacity<1 / transform (context only, browser20). **idea** real opacity compositing and transforms.
 - **done** position:sticky for block boxes with `top` (ntos-e1). **done** sticky on all four sides and inside scrolling overflow boxes (browser19). **idea** inline sticky.
 - **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **done** overflow-x scrolling (browser6). **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
 - **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column.
@@ -91,7 +91,9 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **idea** SameSite on top-level cross-site navigation; a public suffix list for the site heuristic.
 - **done** Select popup with more than 8 rows: scroll thumb, wheel, PgUp/PgDn/Home/End, type-to-find (browser6).
 - **idea** File inputs in forms; type-select on a closed <select>.
-- **idea** Images: WebP decoder, animated GIF, srcset / <picture> (pick the best size).
+- **done** srcset, <picture>/<source> (type= skips webp/avif, min/max-width media; dpr 1, sizes= ignored; browser20).
+  **doing** (browser21) animated GIF; srcset re-pick on resize; select popup shrinking on short pages; WebP size estimate.
+  **idea** WebP decoder; a fuller media query evaluator shared with CSS.
 - **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
 
@@ -142,6 +144,10 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **doing** (ntos-51, feat/persist, rebasing onto the USB core): blk unregister + pinning (USB stick replug reuses the
   name), panic dump to PANIC.LOG with log=disk (ATA/AHCI/NVMe), AHCI ATAPI, virtio-blk (modern + legacy), SD host
   controller (SDHCI, PIO), write-behind /config on every medium by default (`persist-sync` turns it off).
+- **done** Failed saves are not silent: write-behind retries a failed save once, SYS_SYNC / shell `sync` / Settings
+  "Save now" report it; FAT failure injection (every write and read position, FAT12/16/32) in the host tests;
+  /dev/failwrite test hook behind `failinject` (ntos-51, ntos-f1). **planned** a desktop notice when a background
+  save fails. **idea** injection for barrier/flush failures and USB/UAS write errors.
 - **done** Panic dump on floppy and USB-stick boots (log=disk; 18 KiB PANIC.LOG on a floppy) with screen text,
   registers and trace; the panic screen says "log saved to disk" (ntos-51, in review). Re-queue of a /config save
   interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
