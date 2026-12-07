@@ -248,6 +248,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
         case P_OPACITY: s->fx = (uint8_t)((s->fx & ~1) | (src->fx & 1)); return;
         case P_TRANSFORM: s->fx = (uint8_t)((s->fx & ~2) | (src->fx & 2)); return;
         case P_LIST_STYLE_POSITION: s->list_inside = src->list_inside; return;
+        case P_BOX_SHADOW: s->shadow = src->shadow; return;
         case P_RADIUS_TL: case P_RADIUS_TR: case P_RADIUS_BR: case P_RADIUS_BL: {
             int i = p - P_RADIUS_TL;
             s->radius[i] = src->radius[i]; s->radius_pct = (uint8_t)((s->radius_pct & ~(1 << i)) | (src->radius_pct & (1 << i)));
@@ -304,6 +305,7 @@ static void apply_decl(struct b_style *s, const struct b_style *par, const struc
     case P_ROW_GAP: s->row_gap = v->kind == V_PCT ? 0 : px_of(c, v); break;
     case P_COLUMN_GAP: s->column_gap = v->kind == V_PCT ? 0 : px_of(c, v); break;
     case P_BORDER_SPACING: s->border_spacing = px_of(c, v); break;
+    case P_BOX_SHADOW: s->shadow = v->kind == V_STR ? (const struct b_shadow *)v->str : 0; break;
     case P_RADIUS_TL: case P_RADIUS_TR: case P_RADIUS_BR: case P_RADIUS_BL: {
         int i = p - P_RADIUS_TL, r;
         if (v->kind == V_PCT) { r = v->n / V_FP; s->radius_pct = (uint8_t)(s->radius_pct | (1 << i)); }

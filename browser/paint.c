@@ -176,6 +176,24 @@ static void span_cov(struct ntos_gc *gc, int y, int x0q, int x1q, ntos_color c) 
     put_cov(gc, p1, y, c, x1q - (p1 << 8));
 }
 
+/* ---- box-shadow ------------------------------------------------------------------------------------------------- */
+/* Outer shadows, the last layer first so the first one ends on top. The blur is gui's ntos_shadow (a smooth falloff over `blur` px each side of the edge);
+ * nothing is drawn inside the box itself. The shadow keeps the box's rectangular shape even when its corners are round. Inset shadows are not drawn. */
+static void paint_shadows(struct ntos_gc *gc, const struct b_style *s, const struct b_box *b, int ax, int ay)
+{
+    const struct b_shadow *l[4];
+    int n = 0;
+    for (const struct b_shadow *q = s->shadow; q && n < 4; q = q->next) if (!q->inset) l[n++] = q;
+    struct ntos_rect ex = { ax, ay, b->w, b->h };
+    while (n--) {
+        const struct b_shadow *q = l[n];
+        struct ntos_rect r = { ax - q->spread, ay - q->spread, b->w + 2 * q->spread, b->h + 2 * q->spread };
+        if (r.w <= 0 || r.h <= 0) continue;
+        ntos_color col = q->color == COLOR_CURRENT ? s->color : q->color;
+        ntos_shadow(gc, &r, q->blur > 0 ? q->blur : 1, q->dx, q->dy, col, &ex);
+    }
+}
+
 enum { PR_BG = 1, PR_RING = 2 };
 static void paint_rounded(struct ntos_gc *gc, const struct b_box *b, int ax, int ay, int what)
 {
@@ -589,6 +607,7 @@ static void paint_box(struct pctx *p, const struct b_box *b, int ox, int oy, int
     if (b->kind == BK_BLOCK) {
         cx = ax + b->bor[3] + b->pad[3]; cy = ay + b->bor[0] + b->pad[0];
         int vis = !s || s->visibility == K_visible;
+        if (vis && s && s->shadow && b->w > 0 && b->h > 0) paint_shadows(gc, s, b, ax, ay);
         struct ntos_rect br = { ax, ay, b->w, b->h }, cl;
         int onscreen = ntos_rect_intersect(&br, &gc->clip, &cl);
         if (vis && onscreen && s) {

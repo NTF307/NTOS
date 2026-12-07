@@ -84,10 +84,14 @@ enum {
     P_GRID_AUTO_COLS, P_GRID_FLOW, P_GRID_TEMPLATE, P_GRID,                /* the last two are shorthands, split into the ones above */
     P_CUSTOM,                                                            /* --name: value (v.str is a struct b_cust) */
     P_RADIUS_TL, P_RADIUS_TR, P_RADIUS_BR, P_RADIUS_BL, P_BORDER_RADIUS,   /* border-radius is split into the four corners */
+    P_BOX_SHADOW,                                                        /* v.str is a struct b_shadow list (NULL: none) */
     P_COUNT
 };
 
 struct b_decl { uint8_t prop, important; struct b_val v; struct b_decl *next; };
+
+/* box-shadow: lengths in px (em taken as 16 px), the colour as parsed (COLOR_CURRENT = the element's text colour) */
+struct b_shadow { int16_t dx, dy, blur, spread; uint32_t color; uint8_t inset; const struct b_shadow *next; };
 
 /* CSS custom properties. A declaration whose value has var() is kept as text (kind V_VAR, v.str is a struct b_vardecl) and resolved against the element's
  * custom properties when its style is computed; the answer is cached for the table it was resolved with. */
@@ -186,6 +190,7 @@ struct b_style {
     uint8_t justify_items, justify_self;
     uint8_t grid_flow;                                  /* grid-auto-flow: 1 = column, 2 = dense */
     const struct b_cust *cust;                          /* the custom properties in effect (inherited), nearest first */
+    const struct b_shadow *shadow;                      /* box-shadow, first layer first */
     int16_t radius[4];                                  /* border-radius: top-left, top-right, bottom-right, bottom-left, in px or (radius_pct bit set) percent */
     uint8_t radius_pct;
 };

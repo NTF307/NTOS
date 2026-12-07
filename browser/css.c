@@ -190,7 +190,7 @@ static const struct { const char *n; uint8_t p; } props[] = {
     { "flex-direction", P_FLEX_DIRECTION }, { "flex-wrap", P_FLEX_WRAP }, { "justify-content", P_JUSTIFY_CONTENT }, { "align-items", P_ALIGN_ITEMS },
     { "align-self", P_ALIGN_SELF }, { "flex-grow", P_FLEX_GROW }, { "flex-shrink", P_FLEX_SHRINK }, { "flex-basis", P_FLEX_BASIS },
     { "row-gap", P_ROW_GAP }, { "column-gap", P_COLUMN_GAP }, { "grid-row-gap", P_ROW_GAP }, { "grid-column-gap", P_COLUMN_GAP }, { "order", P_ORDER }, { "grid-template-columns", P_GRID_COLS }, { "grid-column", P_GRID_COLUMN }, { "grid-row", P_GRID_ROW },
-    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-auto-columns", P_GRID_AUTO_COLS }, { "border-radius", P_BORDER_RADIUS }, { "border-top-left-radius", P_RADIUS_TL }, { "border-top-right-radius", P_RADIUS_TR }, { "border-bottom-right-radius", P_RADIUS_BR }, { "border-bottom-left-radius", P_RADIUS_BL }, { "grid-auto-flow", P_GRID_FLOW }, { "grid-template", P_GRID_TEMPLATE }, { "grid", P_GRID }, { "grid-area", P_GRID_AREA },
+    { "grid-template-rows", P_GRID_ROWS }, { "grid-template-areas", P_GRID_AREAS }, { "grid-auto-rows", P_GRID_AUTO_ROWS }, { "grid-auto-columns", P_GRID_AUTO_COLS }, { "border-radius", P_BORDER_RADIUS }, { "box-shadow", P_BOX_SHADOW }, { "border-top-left-radius", P_RADIUS_TL }, { "border-top-right-radius", P_RADIUS_TR }, { "border-bottom-right-radius", P_RADIUS_BR }, { "border-bottom-left-radius", P_RADIUS_BL }, { "grid-auto-flow", P_GRID_FLOW }, { "grid-template", P_GRID_TEMPLATE }, { "grid", P_GRID }, { "grid-area", P_GRID_AREA },
     { "grid-column-start", P_GRID_COL_START }, { "grid-column-end", P_GRID_COL_END }, { "grid-row-start", P_GRID_ROW_START }, { "grid-row-end", P_GRID_ROW_END },
     { "justify-items", P_JUSTIFY_ITEMS }, { "justify-self", P_JUSTIFY_SELF },
     { "border-collapse", P_BORDER_COLLAPSE }, { "border-spacing", P_BORDER_SPACING }, { "table-layout", P_TABLE_LAYOUT },
@@ -690,6 +690,71 @@ static void grid_shorthand(struct dctx *c, int full, const char *vs, const char 
     if (full) { gs_emit(c, P_GRID_AUTO_ROWS, la, la); gs_emit(c, P_GRID_AUTO_COLS, la, la); v.str = "row"; emit(c, P_GRID_FLOW, v); }
 }
 
+/* box-shadow: "none" or comma separated "[inset] dx dy [blur [spread]] [colour]" layers (any order of the colour and inset); up to 4 layers are kept */
+static int shadow_len(const char **pp, const char *end, int *out)
+{
+    struct b_val v;
+    const char *q = *pp;
+    if (!parse_length_value(&q, end, &v, 0, 1)) return 0;
+    int n = 0;
+    switch (v.kind) {
+    case V_PX: case V_NUM: n = v.n / V_FP; break;
+    case V_EM: n = (int)((int64_t)v.n * 16 / V_FP); break;
+    case V_REM: n = (int)((int64_t)v.n * 16 / V_FP); break;
+    default: return 0;
+    }
+    *out = n < -2000 ? -2000 : n > 2000 ? 2000 : n;
+    *pp = q;
+    return 1;
+}
+
+static void box_shadow(struct dctx *c, const char *p, const char *ve)
+{
+    struct b_shadow *head = 0, **tail = &head;
+    struct b_val v;
+    int n = 0, bad = 0;
+    struct tok t;
+    const char *q = p;
+    tok_next(&q, ve, &t);
+    if (t.kind == T_IDENT && kw_lookup(t.s, t.n) == K_none) { p = ve; n = -1; }        /* none: an empty list */
+    else if (t.kind == T_IDENT && (kw_lookup(t.s, t.n) == K_inherit || kw_lookup(t.s, t.n) == K_initial || kw_lookup(t.s, t.n) == K_unset)) {
+        memset(&v, 0, sizeof v);
+        v.kind = kw_lookup(t.s, t.n) == K_inherit ? V_INHERIT : V_INITIAL;
+        emit(c, P_BOX_SHADOW, v);
+        return;
+    }
+    while (p < ve && n >= 0 && !bad) {
+        struct b_shadow sh;
+        int nl = 0, l[4] = { 0, 0, 0, 0 }, have_col = 0;
+        memset(&sh, 0, sizeof sh);
+        sh.color = COLOR_CURRENT;
+        for (;;) {
+            const char *s0 = p;
+            tok_next(&s0, ve, &t);
+            if (t.kind == T_END) { p = s0; break; }
+            if (t.kind == T_COMMA) { p = s0; break; }
+            if (t.kind == T_IDENT && t.n == 5 && b_strneq_ci(t.s, "inset", 5)) { sh.inset = 1; p = s0; continue; }
+            if (nl < 4 && shadow_len(&p, ve, &l[nl])) { nl++; continue; }
+            if (!have_col && parse_color_value(&p, ve, &v) && v.kind == V_COLOR) { sh.color = v.color; have_col = 1; continue; }
+            bad = 1;
+            break;
+        }
+        if (bad || nl < 2) { bad = 1; break; }
+        sh.dx = (int16_t)l[0]; sh.dy = (int16_t)l[1];
+        sh.blur = (int16_t)(nl > 2 ? (l[2] < 0 ? 0 : l[2] > 200 ? 200 : l[2]) : 0);
+        sh.spread = (int16_t)(nl > 3 ? l[3] : 0);
+        if (++n > 4) continue;                                                       /* more layers than are kept: parsed, dropped */
+        struct b_shadow *o = b_alloc(c->a, sizeof *o);
+        if (!o) { bad = 1; break; }
+        *o = sh;
+        *tail = o; tail = (struct b_shadow **)&o->next;
+    }
+    if (bad) return;
+    memset(&v, 0, sizeof v);
+    v.kind = V_STR; v.str = (const char *)head;
+    emit(c, P_BOX_SHADOW, v);
+}
+
 static void parse_declaration(struct dctx *c, int prop, const char *vs, const char *ve)
 {
     struct b_val v;
@@ -815,6 +880,7 @@ static void parse_declaration(struct dctx *c, int prop, const char *vs, const ch
         emit(c, prop, v);
         return;
     case P_GRID_TEMPLATE: case P_GRID: grid_shorthand(c, prop == P_GRID, vs, ve); return;
+    case P_BOX_SHADOW: box_shadow(c, p, ve); return;
     case P_RADIUS_TL: case P_RADIUS_TR: case P_RADIUS_BR: case P_RADIUS_BL:         /* "a b" (elliptical): the horizontal radius is used for both */
         if (parse_length_value(&p, ve, &v, 1, 1)) emit(c, prop, v);
         return;
