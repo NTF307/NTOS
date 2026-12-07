@@ -167,6 +167,8 @@ static const char *const css_seeds[] = {
     "body{margin:0;font:14px/1.4 sans-serif;color:#333;background:#fff url(a.png) no-repeat 10px 20px}h1,h2{margin:.5em 0;border-bottom:1px solid #ccc}a:hover{text-decoration:underline}",
     "@media (min-width:600px) and (max-width:900px){.x{display:none}} @media screen{#a{width:calc(100% - 20px)}} @import url(b.css); @font-face{font-family:f;src:url(f.woff)} @page{margin:1in}",
     "div>p+span~b{color:rgba(1,2,3,.5)} ul li:first-child:not(.x)::before{content:'\\2022 ';} [href^='http'][target=_blank]{x:y} :nth-child(2n+1){a:b} p:nth-of-type(odd){c:d} *{box-sizing:border-box}",
+    ":root{--a:var(--b,3px);--b:var(--a);--c:rgb(1,2,3);--d: 1fr [x]}.v{width:var(--a);margin:var(--a) var(--zz,4px);color:var(--c);background:var(--c) url(var(--c));grid-template-columns:var(--d) var(--d);font:var(--f,12px serif)}p{--a:1;--a:2px !important;height:calc(var(--a) + var(--b,var(--a,var(--a))))}",
+    "p{width:var(} q{width:var(--x,} r{height:var(--x,var(--y,var(--z,var(--w,var(--v,var(--u,var(--t,var(--s,var(--r,1px)))))))))}} s{--:1;---:2;--x:var(;margin:var(--x)var(--x)}",
     ".g{display:grid;grid-template-columns:repeat(3,1fr) minmax(10px,auto);grid-template-rows:auto 1fr;grid-gap:5px 10px;grid-template-areas:'a a b' 'c d d'}.g>*{grid-column:1/-1;grid-row:span 2}",
     ".f{display:flex;flex:1 1 0;flex-flow:row-reverse wrap;justify-content:space-between;align-items:baseline;gap:1em}.t{display:table;border-collapse:collapse;border-spacing:2px 4px}",
     ".bg{background:linear-gradient(45deg,rgba(255,0,0,.8) 0%,#00f 50%,transparent 100%),radial-gradient(ellipse farthest-corner at 50% 50%,red,blue);background-size:cover;aspect-ratio:16/9}",
@@ -176,7 +178,7 @@ static const char *const css_seeds[] = {
 };
 static const char *const css_dict[] = {
     "{", "}", ";", ":", "(", ")", "[", "]", ",", ">", "+", "~", "*", ".", "#", "@media ", "@import ", "@font-face", "@keyframes ", "@supports ", "!important", "calc(", "var(--x)", "url(", "\"", "'", "\\", "/*", "*/",
-    "px", "em", "rem", "%", "vh", "vw", "pt", "auto", "inherit", "initial", "none", "block", "inline-block", "flex", "grid", "table", "absolute", "fixed", "sticky", "relative", "float:left", "clear:both",
+    "var(--a)", "var(--b, 1px)", "--a:", "--b:var(--a);", "px", "em", "rem", "%", "vh", "vw", "pt", "auto", "inherit", "initial", "none", "block", "inline-block", "flex", "grid", "table", "absolute", "fixed", "sticky", "relative", "float:left", "clear:both",
     "linear-gradient(", "radial-gradient(", "to right", "circle", "ellipse", "rgba(", "hsl(", "#fff", "-1", "0", "999999999", "2147483647", "-2147483648", "1e308", ".5", "span ", "repeat(", "minmax(", "fr",
     ":not(", ":nth-child(", ":hover", "::before", "content:", "background:", "margin:", "padding:", "width:", "height:", "display:", "font:", "border:", "line-height:", "position:", "overflow:", "z-index:", 0
 };

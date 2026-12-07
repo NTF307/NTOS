@@ -503,6 +503,29 @@ void test_layout(void)
         L = run(big, "", 800);
         CHECK(sane(L->root, 0));                                                 /* more columns than the limit */
     }
+    /* ---- custom properties and var() ---- */
+    L = run("<div id=a>x</div>", ":root{--w:120px;--h:30px}#a{width:var(--w);height:var(--h)}", 800);
+    CHECK(find(L->root, "a")->w == 120 && find(L->root, "a")->h == 30);                                   /* :root definitions, used anywhere below */
+    L = run("<div id=o style='--w:50px'><div id=a>x</div></div>", "#a{width:var(--w)}", 800);
+    CHECK(find(L->root, "a")->w == 50);                                                                    /* inherited from the parent's style attribute */
+    L = run("<div id=o><div id=a>x</div></div><div id=p><div id=b>x</div></div>", "#o{--w:50px}#p{--w:70px}#a,#b{width:var(--w)}", 800);
+    CHECK(find(L->root, "a")->w == 50 && find(L->root, "b")->w == 70);                                     /* each subtree its own value */
+    L = run("<div id=a>x</div>", "#a{width:var(--nope, 33px)}", 800);
+    CHECK(find(L->root, "a")->w == 33);                                                                    /* fallback */
+    L = run("<div id=a>x</div>", "#a{width:60px;width:var(--nope)}", 800);
+    CHECK(find(L->root, "a")->w == 60);                                                                    /* invalid at computed time: the declaration is dropped (the browser would reset to the inherited value; we keep the earlier one) */
+    L = run("<div id=a>x</div>", ":root{--a:var(--b);--b:40px}#a{width:var(--a)}", 800);
+    CHECK(find(L->root, "a")->w == 40);                                                                    /* a custom property built from another */
+    L = run("<div id=a>x</div>", ":root{--a:var(--a)}#a{width:var(--a,25px);height:5px}", 800);
+    CHECK(find(L->root, "a")->h == 5 && sane(L->root, 0));                                                 /* a cycle does not hang */
+    L = run("<div id=a style='margin:var(--m)'>x</div>", ":root{--m:3px 7px}", 800);
+    CHECK(find(L->root, "a")->x == 7);                                                                     /* a shorthand takes the whole value */
+    L = run("<div id=a>x</div>", ":root{--c:rgb(255,0,0)}#a{background:var(--c);width:calc(var(--n,10px) * 2 + 4px)}", 800);
+    CHECK(find(L->root, "a")->w == 24);                                                                    /* inside calc() and colours */
+    L = run("<div id=a>x</div>", "#a{width:var(--x var(--y)}", 800);
+    CHECK(sane(L->root, 0));                                                                               /* unbalanced */
+    L = run("<div id=a>x</div>", "#a{--:5px;---y:1;width:var(--x,var(--y,var(--z,17px)))}", 800);
+    CHECK(find(L->root, "a")->w == 17);                                                                    /* nested fallbacks */
     /* ---- grid named lines ---- */
     L = run("<div style='display:grid;grid-template-columns:[a] 50px [b] 100px [c] 50px [d];width:200px'><div id=x style='grid-column:b / d;height:10px'></div><div id=y style='grid-column:a / c;height:10px'></div></div>", "", 800);
     CHECK(find(L->root, "x")->x == 50 && find(L->root, "x")->w == 150 && find(L->root, "y")->x == 0 && find(L->root, "y")->w == 150);                      /* names on both lines */
