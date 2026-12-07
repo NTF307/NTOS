@@ -48,6 +48,7 @@ struct b_page {
     uint32_t sheet_h[B_MAX_SHEETS];         /* hash of each loaded stylesheet's URL (0 = none): <link>s a script adds are fetched, known ones kept */
     const struct b_node *img_tried[B_MAX_IMG];   /* <img> elements already fetched (or given up on): a restyle loads the ones not in here */
     int ntried;
+    int pick_w;                             /* the window width the srcset candidates were last picked for (0: not yet) */
     int nlinks;                             /* stylesheet <link>s (slots of sheets[]), for restyling */
     char doc_base[B_URL_MAX];               /* what url() in <style> and style="" resolves against: the document address after <base> */
     char sheet_base[B_MAX_SHEETS][B_URL_MAX];   /* the final address of each loaded sheet ("" = unknown): its url()s resolve against it */

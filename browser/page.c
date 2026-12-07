@@ -181,9 +181,51 @@ static struct b_layout *make_layout(struct b_load *ld, struct b_page *pg, int *e
     return L;
 }
 
+static const char *img_pick(const struct b_node *n, int vw, char *buf, size_t cap, int *dens);
+static int load_image(struct b_load *ld, struct b_page *pg, const char *url, struct b_pimg *out, size_t maxb);
+static uint32_t fnv(const char *s);
+
+/* The window width changed: pick again for the images that have a srcset or sit in a <picture>. A candidate of another URL is fetched (or taken from an
+ * entry that has it) and replaces the old one: the new entry is appended first, then the old one is retired (node = NULL, its pixels stay until the page
+ * is freed, since a paint on another thread may still hold them). The same URL only gets its density updated. */
+static void repick_images(struct b_load *ld, struct b_page *pg)
+{
+    if (pg->pick_w == ld->viewport_w) return;
+    int first = pg->pick_w == 0;
+    pg->pick_w = ld->viewport_w;
+    if (first || !pg->doc) return;
+    char base[B_URL_MAX];
+    strcpy(base, doc_url(pg));
+    if (pg->doc->base_href && *pg->doc->base_href) { char t[B_URL_MAX]; if (b_url_resolve(base, pg->doc->base_href, t, sizeof t) == 0) strcpy(base, t); }
+    int n = pg->nimg;
+    for (int i = 0; i < n; i++) {
+        const struct b_node *nd = pg->imgs[i].node;
+        char sb[B_URL_MAX], u[B_URL_MAX];
+        int dn;
+        if (!nd || nd->tag != B_T_img || pg->nimg >= B_MAX_IMG) continue;
+        const char *src = img_pick(nd, ld->viewport_w, sb, sizeof sb, &dn);
+        if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
+        b_url_strip_fragment(u);
+        uint32_t h = fnv(u);
+        if (h == pg->imgs[i].uh) { pg->imgs[i].dens = dn; continue; }
+        if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
+        struct b_pimg pi;
+        memset(&pi, 0, sizeof pi);
+        pi.node = nd; pi.dens = dn; pi.uh = h;
+        int dup = -1;
+        for (int k = 0; k < pg->nimg; k++) if (pg->imgs[k].uh == h && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
+        if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
+        else if (load_image(ld, pg, u, &pi, MAX_IMG_BYTES) < 0) continue;     /* it failed: the image we have stays */
+        pg->imgs[pg->nimg] = pi;
+        __atomic_store_n(&pg->nimg, pg->nimg + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&pg->imgs[i].node, (const struct b_node *)0, __ATOMIC_RELEASE);
+    }
+}
+
 int b_page_relayout(struct b_load *ld, struct b_page *pg)
 {
     int err;
+    repick_images(ld, pg);
     if (b_style_needs_restyle(&pg->st, ld->viewport_w, ld->viewport_h)) {
         const char *ext[B_MAX_SHEETS];
         size_t extn[B_MAX_SHEETS];
@@ -609,6 +651,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
     int ni = 0;
     collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG, ld->viewport_w);
     pg->nimg_wanted = ni;
+    pg->pick_w = ld->viewport_w;
     for (int i = 0; i < ni; i++) pg->img_tried[pg->ntried++] = imgs[i];
 
     int err;

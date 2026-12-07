@@ -557,6 +557,28 @@ void test_page(void)
     CHECK(f_a1 == 1 && f_a2 == 0 && f_b2 == 1 && f_p2 == 1 && f_pf == 0 && f_q == 1 && f_w == 0 && f_wide == 0);
     CHECK(pg && pg->nimg == 4 && pg->imgs[0].dens == 64 && pg->imgs[1].dens == 128 && pg->imgs[2].dens == 128 && pg->imgs[3].dens == 64 && pg->imgs[0].w == 2);
     if (pg) b_page_unref(pg);
+    /* a resize picks again: another URL is fetched once and replaces the old entry; the same pick fetches nothing */
+    reset();
+    ld = mkload();
+    adds("http://t/", 200, "text/html", "<img id=a srcset=\"s.png 320w, m.png 640w, l.png 1280w\"><img id=b src=pic.png>");
+    add("http://t/s.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/m.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/l.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/pic.png", 200, "image/png", 0, 0, png, pn);
+    pg = b_page_load(&ld, "http://t/");
+    CHECK(pg && pg->nimg == 2 && pg->imgs[0].dens == 64 * 640 / 400);
+    if (pg) {
+        const struct b_node *na = pg->imgs[0].node;
+        int before = nfetched;
+        ld.viewport_w = 450;                                                    /* m.png still the pick: no fetch, the density follows */
+        CHECK(b_page_relayout(&ld, pg) == 0 && nfetched == before && pg->nimg == 2 && pg->imgs[0].dens == 64 * 640 / 450);
+        ld.viewport_w = 200;                                                    /* s.png */
+        CHECK(b_page_relayout(&ld, pg) == 0 && nfetched == before + 1 && strstr(fetched[before], "s.png"));
+        CHECK(pg->nimg == 3 && pg->imgs[0].node == 0 && pg->imgs[2].node == na && b_page_image(pg, na) == &pg->imgs[2] && pg->imgs[2].dens == 64 * 320 / 200);
+        ld.viewport_w = 450;                                                    /* back to m.png: found among the entries, not fetched again */
+        CHECK(b_page_relayout(&ld, pg) == 0 && nfetched == before + 1 && pg->nimg == 4 && b_page_image(pg, na) == &pg->imgs[3] && pg->imgs[3].shared);
+        b_page_unref(pg);
+    }
     reset();
     ld = mkload();
     adds("http://t/", 200, "text/html", "<p>web</p><img src=\"file:///disk/d/pic.png\">");
