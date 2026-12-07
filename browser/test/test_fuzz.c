@@ -803,7 +803,7 @@ static void load_corpus(struct target *t)
         add_item(t, "<svg width=4 height=4><rect width=4 height=4 fill=red /></svg>", 61);
     }
     if (t->run == t_webp) {
-        static const char *const files[] = { "ll_grad", "ll_alpha", "ll_pal2", "ll_pal16", "ll_noise", "ll_size3x2", "ll_text", "ll_photo", "ll_photo_big", 0 };
+        static const char *const files[] = { "ll_grad", "ll_alpha", "ll_pal2", "ll_pal16", "ll_noise", "ll_size3x2", "ll_text", "ll_photo", "ll_photo_big", "lo_tiny", "lo_photo_odd", "lo_alpha_q", "lo_filter", "lo_simple", "lo_grad", 0 };
         char dir[512];
         snprintf(dir, sizeof dir, "%s/../../host/testdata/webp", bt_testdir ? bt_testdir : ".");
         for (int i = 0; files[i]; i++) {

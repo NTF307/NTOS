@@ -4,6 +4,7 @@
 #include "../webp.h"
 #include "../../gui/image/image.h"
 #include <stdio.h>
+#include <string.h>
 
 extern const char *bt_testdir;
 
@@ -91,8 +92,24 @@ static void sweeps(const char *name)
     free(d);
 }
 
+static const char *const lossy[] = { "lo_photo", "lo_photo_odd", "lo_photo_q95", "lo_photo_q10", "lo_grad", "lo_flat", "lo_tiny", "lo_alpha", "lo_alpha_q", "lo_filter",
+    "lo_simple", "lo_big", 0 };
+
 void test_webp(void)
 {
+    for (int i = 0; lossy[i]; i++) {
+        size_t n;
+        uint8_t *d = slurp(lossy[i], "webp", &n);
+        int w = 0, h = 0;
+        uint32_t *want = want_png(lossy[i], &w, &h);
+        CHECK(d != 0 && want != 0);
+        if (!d || !want) { free(d); free(want); continue; }
+        uint32_t *got = malloc((size_t)w * (size_t)h * 4 + 4);
+        int r = b_webp_decode(&bt_mem, d, n, got, w);
+        int md = r == 0 ? max_diff(got, want, (size_t)w * (size_t)h) : -1;
+        CHECK(r == 0 && md == 0);
+        free(got); free(want); free(d);
+    }
     for (int i = 0; lossless[i]; i++) {
         size_t n;
         uint8_t *d = slurp(lossless[i], "webp", &n);
@@ -112,7 +129,7 @@ void test_webp(void)
         CHECK(ok2);
         free(gap); free(got); free(want); free(d);
     }
-    static const char *const sw[] = { "ll_alpha", "ll_pal16", "ll_noise", "ll_text", "ll_photo", 0 };
+    static const char *const sw[] = { "ll_alpha", "ll_pal16", "ll_noise", "ll_text", "ll_photo", "lo_tiny", "lo_photo_odd", "lo_alpha_q", "lo_filter", "lo_simple", 0 };
     for (int i = 0; sw[i]; i++) sweeps(sw[i]);
     /* container errors */
     uint8_t junk[40] = "RIFF\x20\0\0\0WEBPVP8L\x10\0\0\0\x2e";
