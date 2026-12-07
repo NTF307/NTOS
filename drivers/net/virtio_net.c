@@ -153,6 +153,20 @@ static int vq_setup(struct vnet *v, struct vq *q, int index, volatile uint8_t *n
 
 static const struct ntos_netdev_ops ops = { vnet_xmit, 0 };
 
+static size_t vq_bytes(void) { return NTOS_ALIGN_UP(16 * QS + 6 + 2 * QS, 4096) + 6 + 8 * QS; }
+
+/* reset the device (it stops using our memory), then give back everything the probe took */
+static void vnet_release(struct vnet *v, struct ntos_pci_dev *pd, volatile uint8_t *const *bars)
+{
+    if (v->common) wr8(v->common, 0x14, 0);
+    nic_dma_free(v->rxq.mem, vq_bytes());
+    nic_dma_free(v->txq.mem, vq_bytes());
+    nic_dma_free(v->rxbuf, (size_t)QS * BUFSZ);
+    nic_dma_free(v->txbuf, (size_t)QS * BUFSZ);
+    for (int b = 0; b < 6; b++) nic_unmap(bars[b], pd->bar_size[b]);
+    kfree(v);
+}
+
 static int vnet_probe(struct ntos_pci_dev *pd)
 {
     struct { int found; uint8_t bar; uint32_t off, len, mult; } cap[5];
@@ -190,7 +204,7 @@ static int vnet_probe(struct ntos_pci_dev *pd)
         if (!cap[t].found) continue;
         uint8_t b = cap[t].bar;
         if (!bars[b]) bars[b] = mmio_map(pd->bar[b], pd->bar_size[b]);
-        if (!bars[b]) return -NTOS_ENOMEM;
+        if (!bars[b]) { vnet_release(v, pd, bars); return -NTOS_ENOMEM; }
     }
     v->common = bars[cap[1].bar] + cap[1].off;
     volatile uint8_t *notify_base = bars[cap[2].bar] + cap[2].off;
@@ -206,19 +220,19 @@ static int vnet_probe(struct ntos_pci_dev *pd)
     uint32_t lo = *(volatile uint32_t *)(c + 4);
     wr32(c, 0x00, 1);
     uint32_t hi = *(volatile uint32_t *)(c + 4);
-    if (!(hi & 1)) { wr8(c, 0x14, ST_FAILED); kprintf("virtio-net: device lacks VERSION_1\n"); return -NTOS_ENOENT; }
+    if (!(hi & 1)) { wr8(c, 0x14, ST_FAILED); kprintf("virtio-net: device lacks VERSION_1\n"); vnet_release(v, pd, bars); return -NTOS_ENOENT; }
     uint32_t want_lo = lo & (F_MAC | F_STATUS);
     v->has_status = !!(want_lo & F_STATUS);
     wr32(c, 0x08, 0); wr32(c, 0x0C, want_lo);
     wr32(c, 0x08, 1); wr32(c, 0x0C, 1);                      /* VERSION_1 */
     wr8(c, 0x14, ST_ACK | ST_DRIVER | ST_FEATURES_OK);
-    if (!(rd8(c, 0x14) & ST_FEATURES_OK)) { wr8(c, 0x14, ST_FAILED); return -NTOS_EIO; }
+    if (!(rd8(c, 0x14) & ST_FEATURES_OK)) { wr8(c, 0x14, ST_FAILED); vnet_release(v, pd, bars); return -NTOS_EIO; }
 
     int r;
-    if ((r = vq_setup(v, &v->rxq, 0, notify_base, cap[2].mult)) || (r = vq_setup(v, &v->txq, 1, notify_base, cap[2].mult))) return r;
+    if ((r = vq_setup(v, &v->rxq, 0, notify_base, cap[2].mult)) || (r = vq_setup(v, &v->txq, 1, notify_base, cap[2].mult))) { vnet_release(v, pd, bars); return r; }
     v->rxbuf = dma_alloc((size_t)QS * BUFSZ, 4096, &v->rxbuf_phys);
     v->txbuf = dma_alloc((size_t)QS * BUFSZ, 4096, &v->txbuf_phys);
-    if (!v->rxbuf || !v->txbuf) return -NTOS_ENOMEM;
+    if (!v->rxbuf || !v->txbuf) { vnet_release(v, pd, bars); return -NTOS_ENOMEM; }
     for (int i = 0; i < QS; i++) {
         desc_set(&v->rxq, i, v->rxbuf_phys + (uint64_t)i * BUFSZ, BUFSZ, 2);     /* device-writable */
         wr16(v->rxq.avail, 4 + 2 * i, (uint16_t)i);
@@ -234,18 +248,20 @@ static int vnet_probe(struct ntos_pci_dev *pd)
     v->dev.link_up = v->has_status ? (rd16(v->devcfg, 6) & 1) : 1;
     v->dev.speed_mbps = 10000;
 
-    if ((r = irq_register(pd, vnet_irq, v))) { kprintf("virtio-net: no interrupt (%d)\n", r); wr8(c, 0x14, ST_FAILED); return r; }
+    if ((r = irq_register(pd, vnet_irq, v))) { kprintf("virtio-net: no interrupt (%d)\n", r); wr8(c, 0x14, ST_FAILED); vnet_release(v, pd, bars); return r; }
     if (has_msix) {
         wr16(c, 0x10, 0);                                     /* config changes -> vector 0 */
         for (int q = 0; q < 2; q++) { wr16(c, 0x16, (uint16_t)q); wr16(c, 0x1A, 0); }
         wr16(c, 0x16, 0);
-        if (rd16(c, 0x10) == 0xFFFF || rd16(c, 0x1A) == 0xFFFF) { wr8(c, 0x14, ST_FAILED); return -NTOS_EIO; }
+        if (rd16(c, 0x10) == 0xFFFF || rd16(c, 0x1A) == 0xFFFF) { wr8(c, 0x14, ST_FAILED); irq_unregister(pd); vnet_release(v, pd, bars); return -NTOS_EIO; }
     }
     for (int q = 0; q < 2; q++) { wr16(c, 0x16, (uint16_t)q); wr16(c, 0x1C, 1); }   /* queue_enable */
     wr8(c, 0x14, ST_ACK | ST_DRIVER | ST_FEATURES_OK | ST_DRIVER_OK);
     vq_notify(&v->rxq, 0);
     pd->driver_data = v;
-    return netdev_register(&v->dev);
+    r = netdev_register(&v->dev);
+    if (r) { irq_unregister(pd); pd->driver_data = 0; vnet_release(v, pd, bars); }
+    return r;
 }
 
 static const struct ntos_pci_id vnet_ids[] = { { 0x1AF4, 0x1041, 0, 0, 0, 0 }, { 0x1AF4, 0x1000, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 } };

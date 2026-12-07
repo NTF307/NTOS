@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include "../drivers/net/nic_guard.h"
+#include "../drivers/net/nic_guard.c"
 
 static int g_pass, g_fail, g_logged;
 #define CHECK(c) do { if (c) g_pass++; else { g_fail++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)

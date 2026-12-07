@@ -79,6 +79,7 @@ struct r169 {
     int g25;                                                 /* RTL8125 path (also the 8126) */
     int g26;                                                 /* RTL8126 */
     uint32_t rx_next, tx_cur;
+    size_t mmio_len;
     ntos_spinlock lock;
 };
 
@@ -207,6 +208,21 @@ static void g25_phy_up(struct r169 *r)
 
 static const struct ntos_netdev_ops ops = { r169_xmit, 0 };
 
+/* stop the device (no DMA into memory that is about to be freed) and give back everything the probe took */
+static void r169_release(struct r169 *r, int started)
+{
+    if (started && r->mmio) {
+        wr8(r, R_CR, 0);
+        if (r->g25) wr32(r, R8125_IMR, 0); else wr16(r, R_IMR, 0);
+    }
+    nic_dma_free((void *)r->rx, NRX * sizeof(struct desc));
+    nic_dma_free((void *)r->tx, NTX * sizeof(struct desc));
+    nic_dma_free(r->rxbuf, (size_t)NRX * BUFSZ);
+    nic_dma_free(r->txbuf, (size_t)NTX * BUFSZ);
+    nic_unmap(r->mmio, r->mmio_len);
+    kfree(r);
+}
+
 static int r169_probe(struct ntos_pci_dev *pd)
 {
     int bar = -1;
@@ -222,7 +238,8 @@ static int r169_probe(struct ntos_pci_dev *pd)
     r->g26 = r->id && r->id->gen == RTL_GEN_5G;
     pci_enable_bus_master(pd);
     r->mmio = mmio_map(pd->bar[bar], pd->bar_size[bar]);
-    if (!r->mmio) return -NTOS_ENOMEM;
+    if (!r->mmio) { kfree(r); return -NTOS_ENOMEM; }
+    r->mmio_len = pd->bar_size[bar];
 
     if (r->g25) {
         g25_reset(r);
@@ -238,7 +255,7 @@ static int r169_probe(struct ntos_pci_dev *pd)
     r->tx = dma_alloc(NTX * sizeof(struct desc), 256, &r->tx_phys);
     r->rxbuf = dma_alloc((size_t)NRX * BUFSZ, 4096, &r->rxbuf_phys);
     r->txbuf = dma_alloc((size_t)NTX * BUFSZ, 4096, &r->txbuf_phys);
-    if (!r->rx || !r->tx || !r->rxbuf || !r->txbuf) return -NTOS_ENOMEM;
+    if (!r->rx || !r->tx || !r->rxbuf || !r->txbuf) { r169_release(r, 0); return -NTOS_ENOMEM; }
     if (r->g25) RL("descriptor rings allocated (rx %d, tx %d)\n", NRX, NTX);
     for (int i = 0; i < NRX; i++) {
         r->rx[i].addr = r->rxbuf_phys + (uint64_t)i * BUFSZ;
@@ -263,7 +280,7 @@ static int r169_probe(struct ntos_pci_dev *pd)
     r->dev.link_up = !!(rd8(r, R_PHYST) & PHYST_LINK);
     r->dev.speed_mbps = r->g26 ? 5000 : r->g25 ? 2500 : 1000;
     int rc = irq_register(pd, r169_irq, r);
-    if (rc) { kprintf("%s: no interrupt (%d), driver disabled\n", r->g25 ? "rtl8125" : "rtl8169", rc); return rc; }
+    if (rc) { kprintf("%s: no interrupt (%d), driver disabled\n", r->g25 ? "rtl8125" : "rtl8169", rc); r169_release(r, 1); return rc; }
     if (r->g25) {
         wr32(r, R8125_ISR, 0xFFFFFFFFu);
         wr32(r, R8125_IMR, IS_ROK | IS_RER | IS_TOK | IS_TER | IS_RDU | IS_LNK | IS_FOV | IS_TDU);
@@ -273,7 +290,9 @@ static int r169_probe(struct ntos_pci_dev *pd)
         wr16(r, R_IMR, IS_ROK | IS_RER | IS_TOK | IS_TER | IS_RDU | IS_LNK | IS_FOV | IS_TDU);
     }
     pd->driver_data = r;
-    return netdev_register(&r->dev);
+    rc = netdev_register(&r->dev);
+    if (rc) { irq_unregister(pd); pd->driver_data = 0; r169_release(r, 1); }
+    return rc;
 }
 
 static const struct ntos_pci_id r169_ids[] = {
