@@ -8,6 +8,7 @@
 #include <ntos/driver.h>
 #include <ntos/netdev.h>
 #include <string.h>
+#include "nic_guard.h"
 
 #define R_CTRL      0x0000
 #define R_STATUS    0x0008
@@ -189,9 +190,27 @@ static int msix_on(struct ntos_pci_dev *pd)             /* did irq_register pick
 
 static const struct ntos_netdev_ops ops = { igb_xmit, 0 };
 
+/* stop the device (no DMA into memory that is about to be freed) and give back everything the probe took */
+static void igb_release(struct igb *e, int started)
+{
+    if (started && e->mmio) {
+        wr(e, R_IMC, 0xFFFFFFFFu);
+    wr(e, R_EIMC, 0xFFFFFFFFu);
+    wr(e, R_RXDCTL, 0); wr(e, R_TXDCTL, 0);
+        wr(e, R_RCTL, 0); wr(e, R_TCTL, 0);
+    }
+    nic_dma_free(e->rx, NRX * sizeof(struct rxd));
+    nic_dma_free(e->rxbuf, (size_t)NRX * BUFSZ);
+    nic_dma_free(e->tx, NTX * sizeof(struct txd));
+    nic_dma_free(e->txbuf, (size_t)NTX * BUFSZ);
+    nic_unmap(e->mmio, e->pci->bar_size[0] ? e->pci->bar_size[0] : 0x20000);
+    kfree(e);
+}
+
 static int igb_probe(struct ntos_pci_dev *pd)
 {
-    if (pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_ENOENT;
+    int g = nic_guard(pd, 0, 0, 0x10000, "igb");
+    if (g) return g;
     struct igb *e = kzalloc(sizeof *e);
     if (!e) return -NTOS_ENOMEM;
     e->pci = pd;
@@ -224,7 +243,7 @@ static int igb_probe(struct ntos_pci_dev *pd)
     e->rxbuf = dma_alloc((size_t)NRX * BUFSZ, 4096, &e->rxbuf_phys);
     e->tx = dma_alloc(NTX * sizeof(struct txd), 4096, &e->tx_phys);
     e->txbuf = dma_alloc((size_t)NTX * BUFSZ, 4096, &e->txbuf_phys);
-    if (!e->rx || !e->rxbuf || !e->tx || !e->txbuf) return -NTOS_ENOMEM;
+    if (!e->rx || !e->rxbuf || !e->tx || !e->txbuf) { igb_release(e, 1); return -NTOS_ENOMEM; }
     for (int i = 0; i < NRX; i++) e->rx[i].rd.pkt = e->rxbuf_phys + (uint64_t)i * BUFSZ;
     for (int i = 0; i < NTX; i++) e->tx[i].olinfo = 1;  /* DD: free */
 
@@ -252,7 +271,7 @@ static int igb_probe(struct ntos_pci_dev *pd)
     e->dev.link_up = !!(rd(e, R_STATUS) & ST_LU);
     e->dev.speed_mbps = link_speed(e);
     int r = irq_register(pd, igb_irq, e);
-    if (r) { kprintf("igb: no interrupt (%d), driver disabled\n", r); return r; }
+    if (r) { kprintf("igb: no interrupt (%d), driver disabled\n", r); igb_release(e, 1); return r; }
     e->msix = msix_on(pd);
     if (e->msix) {                                      /* RX 0, TX 0 and "other" (link) all on vector 0 */
         wr(e, R_GPIE, GPIE_MSIX | GPIE_PBA | GPIE_NSICR);
@@ -265,7 +284,9 @@ static int igb_probe(struct ntos_pci_dev *pd)
     kprintf("NTOS: igb: %04x:%04x %s, link %s\n", pd->vendor, pd->device, e->msix ? "MSI-X" : "MSI/INTx",
             e->dev.link_up ? "up" : "down");
     pd->driver_data = e;
-    return netdev_register(&e->dev);
+    r = netdev_register(&e->dev);
+    if (r) { irq_unregister(pd); pd->driver_data = 0; igb_release(e, 1); }
+    return r;
 }
 
 static const struct ntos_pci_id igb_ids[] = {

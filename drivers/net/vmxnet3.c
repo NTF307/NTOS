@@ -9,6 +9,7 @@
 #include <ntos/driver.h>
 #include <ntos/netdev.h>
 #include <string.h>
+#include "nic_guard.h"
 
 /* BAR0 */
 #define PT_IMR      0x000                    /* vector 0 mask: 1 masked, 0 unmasked */
@@ -99,6 +100,8 @@ struct comp { uint32_t d0, d1, d2, d3; };    /* gen is bit 31 of d3 in both comp
 #define C_GEN    (1u << 31)
 
 struct vmx {
+    struct { void *p; size_t n; } al[12];                  /* DMA blocks taken by the probe (freed again if it fails) */
+    int nal;
     volatile uint8_t *pt, *vd;
     struct ntos_netdev dev;
     struct shared *sh; paddr_t sh_pa;
@@ -200,10 +203,23 @@ static void vmx_irq(void *ctx)
 
 static const struct ntos_netdev_ops ops = { vmx_xmit, 0 };
 
-#define ALLOC(ptr, pa, size) do { (ptr) = dma_alloc((size), 4096, &(pa)); if (!(ptr)) return -NTOS_ENOMEM; memset((ptr), 0, (size)); } while (0)
+/* reset the device when it was started (it stops using our memory), then give back everything the probe took */
+static void vmx_release(struct vmx *v, int started)
+{
+    if (started) cmd(v, CMD_RESET);
+    for (int i = 0; i < v->nal; i++) nic_dma_free(v->al[i].p, v->al[i].n);
+    nic_unmap(v->pt, 4096);
+    nic_unmap(v->vd, 4096);
+    kfree(v);
+}
+
+#define ALLOC(ptr, pa, size) do { (ptr) = dma_alloc((size), 4096, &(pa)); if (!(ptr)) { vmx_release(v, 1); return -NTOS_ENOMEM; }     memset((ptr), 0, (size)); v->al[v->nal].p = (ptr); v->al[v->nal++].n = (size); } while (0)
 
 static int vmx_probe(struct ntos_pci_dev *pd)
 {
+    int g = nic_guard(pd, 0, 0, 4096, "vmxnet3");
+    if (!g) g = nic_guard(pd, 1, 0, 4096, "vmxnet3");
+    if (g) return g;
     if (pd->bar_is_io[0] || pd->bar_is_io[1] || !pd->bar[0] || !pd->bar[1]) {
         kprintf("vmxnet3: unexpected BARs (%llx%s, %llx%s)\n", (unsigned long long)pd->bar[0], pd->bar_is_io[0] ? " io" : "",
                 (unsigned long long)pd->bar[1], pd->bar_is_io[1] ? " io" : "");
@@ -214,9 +230,9 @@ static int vmx_probe(struct ntos_pci_dev *pd)
     pci_enable_bus_master(pd);
     v->pt = mmio_map(pd->bar[0], 4096);
     v->vd = mmio_map(pd->bar[1], 4096);
-    if (!v->pt || !v->vd) return -NTOS_ENOMEM;
+    if (!v->pt || !v->vd) { vmx_release(v, 0); return -NTOS_ENOMEM; }
     uint32_t rev = vd_rd(v, VD_VRRS), upt = vd_rd(v, VD_UVRS);
-    if (!(rev & 1) || !(upt & 1)) { kprintf("vmxnet3: revision 1 not offered (vrrs=%x uvrs=%x)\n", rev, upt); return -NTOS_ENODEV; }
+    if (!(rev & 1) || !(upt & 1)) { kprintf("vmxnet3: revision 1 not offered (vrrs=%x uvrs=%x)\n", rev, upt); vmx_release(v, 0); return -NTOS_ENODEV; }
     vd_wr(v, VD_VRRS, 1);
     vd_wr(v, VD_UVRS, 1);
     cmd(v, CMD_RESET);
@@ -263,7 +279,7 @@ static int vmx_probe(struct ntos_pci_dev *pd)
     vd_wr(v, VD_DSAL, (uint32_t)v->sh_pa);
     vd_wr(v, VD_DSAH, (uint32_t)(v->sh_pa >> 32));
     uint32_t act = cmd(v, CMD_ACTIVATE);
-    if (act) { kprintf("vmxnet3: activation failed (%x)\n", act); return -NTOS_EIO; }
+    if (act) { kprintf("vmxnet3: activation failed (%x)\n", act); vmx_release(v, 1); return -NTOS_EIO; }
     pt_wr(v, PT_RXPROD, v->rx_fill);
     pt_wr(v, PT_RXPROD2, v->rx2_fill);
     cmd(v, CMD_RX_MODE);
@@ -276,12 +292,14 @@ static int vmx_probe(struct ntos_pci_dev *pd)
     v->dev.link_up = l & 1;
     v->dev.speed_mbps = l >> 16;
     int rc = irq_register(pd, vmx_irq, v);
-    if (rc) { kprintf("vmxnet3: no interrupt (%d), driver disabled\n", rc); return rc; }
+    if (rc) { kprintf("vmxnet3: no interrupt (%d), driver disabled\n", rc); vmx_release(v, 1); return rc; }
     s->intr.ctrl = 0;                                     /* enable interrupts */
     pt_wr(v, PT_IMR, 0);
     kprintf("NTOS: vmxnet3: link %s %u Mb/s\n", v->dev.link_up ? "up" : "down", v->dev.speed_mbps);
     pd->driver_data = v;
-    return netdev_register(&v->dev);
+    rc = netdev_register(&v->dev);
+    if (rc) { irq_unregister(pd); pd->driver_data = 0; vmx_release(v, 1); }
+    return rc;
 }
 
 static const struct ntos_pci_id vmx_ids[] = { { 0x15AD, 0x07B0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 } };

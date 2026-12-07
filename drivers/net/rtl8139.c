@@ -5,6 +5,7 @@
 #include <ntos/driver.h>
 #include <ntos/netdev.h>
 #include <string.h>
+#include "nic_guard.h"
 
 #define R_IDR0   0x00
 #define R_TSD0   0x10
@@ -106,9 +107,19 @@ static void rtl_irq(void *ctx)
 
 static const struct ntos_netdev_ops ops = { rtl_xmit, 0 };
 
+/* stop the device (no DMA into memory that is about to be freed) and give back everything the probe took */
+static void rtl_release(struct rtl *r, int started)
+{
+    if (started) { outb(r->io + R_CR, 0); outw(r->io + R_IMR, 0); }
+    nic_dma_free(r->rx, RXBUF);
+    nic_dma_free(r->tx, 4 * TXSZ);
+    kfree(r);
+}
+
 static int rtl_probe(struct ntos_pci_dev *pd)
 {
-    if (!pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_ENOENT;
+    int g = nic_guard(pd, 0, 1, 0x100, "rtl8139");
+    if (g) return g;
     struct rtl *r = kzalloc(sizeof *r);
     if (!r) return -NTOS_ENOMEM;
     r->pci = pd;
@@ -120,7 +131,7 @@ static int rtl_probe(struct ntos_pci_dev *pd)
     for (int i = 0; i < 6; i++) r->dev.mac[i] = inb(r->io + R_IDR0 + i);
     r->rx = dma_alloc(RXBUF, 4096, &r->rx_phys);
     r->tx = dma_alloc(4 * TXSZ, 4096, &r->tx_phys);
-    if (!r->rx || !r->tx) return -NTOS_ENOMEM;
+    if (!r->rx || !r->tx) { rtl_release(r, 0); return -NTOS_ENOMEM; }
     outl(r->io + R_RBSTART, (uint32_t)r->rx_phys);
     outb(r->io + R_CR, CR_RE | CR_TE);
     outl(r->io + R_TCR, (3u << 24) | (7u << 8));             /* standard IFG, max DMA burst */
@@ -132,11 +143,13 @@ static int rtl_probe(struct ntos_pci_dev *pd)
     r->dev.link_up = !(inb(r->io + R_MSR) & 0x04);
     r->dev.speed_mbps = 100;
     int rc = irq_register(pd, rtl_irq, r);
-    if (rc) { kprintf("rtl8139: no interrupt (%d), driver disabled\n", rc); return rc; }
+    if (rc) { kprintf("rtl8139: no interrupt (%d), driver disabled\n", rc); rtl_release(r, 1); return rc; }
     outw(r->io + R_ISR, 0xFFFF);
     outw(r->io + R_IMR, IS_ROK | IS_RER | IS_TOK | IS_TER | IS_RXOVW | IS_LINK | IS_FOVW);
     pd->driver_data = r;
-    return netdev_register(&r->dev);
+    rc = netdev_register(&r->dev);
+    if (rc) { irq_unregister(pd); pd->driver_data = 0; rtl_release(r, 1); }
+    return rc;
 }
 
 static const struct ntos_pci_id rtl_ids[] = { { 0x10EC, 0x8139, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 } };
