@@ -658,9 +658,12 @@ static struct usbdev *enumerate(struct xhci *x, struct usbdev *parent, uint32_t 
         uint16_t t = (uint16_t)(d->ctrlbuf[2] | d->ctrlbuf[3] << 8);
         if (t > 1024) t = 1024;
         if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | ci), 0, t) < 0) { if (ci == 0) goto fail; break; }
-        int ecm = 0;
-        for (uint16_t o = 0; o + 9 <= t && d->ctrlbuf[o] >= 2; o = (uint16_t)(o + d->ctrlbuf[o]))
-            if (d->ctrlbuf[o + 1] == 4 && d->ctrlbuf[o + 5] == 2 && d->ctrlbuf[o + 6] == 6) ecm = 1;
+        int ecm = 0, vendor_nic = usb_vendor_id_known(vid, pid);
+        for (uint16_t o = 0; o + 9 <= t && d->ctrlbuf[o] >= 2; o = (uint16_t)(o + d->ctrlbuf[o])) {
+            if (d->ctrlbuf[o + 1] != 4) continue;
+            if (!vendor_nic && d->ctrlbuf[o + 5] == 2 && d->ctrlbuf[o + 6] == 6) ecm = 1;
+            if (vendor_nic && d->ctrlbuf[o + 5] == 0xFF) ecm = 1;               /* a USB Ethernet chip with its own driver: its vendor-specific configuration (the CDC one is the fallback) */
+        }
         if (ci == 0 || ecm) { pick = ci; if (ecm) break; }
     }
     if (control(x, d, 0x80, 6, (uint16_t)(0x0200 | pick), 0, 9) < 0) goto fail;
