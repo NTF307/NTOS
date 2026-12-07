@@ -760,6 +760,8 @@ void persist_status(struct ntos_persist_status *out)
 {
     diskfs_persist_status(out);
     if (out->state == NTOS_PERSIST_OK && last_err) out->state = NTOS_PERSIST_ERROR;
+    out->save_failed = last_err && !diskfs_boot_away();    /* an I/O error on the last /config save; never while the boot disk is out */
+    out->reserved = 0;
     spin_lock(&qwq.lock);
     out->pending = qlen + (unsigned)busy;                   /* changes still to be written; 0 = everything is saved */
     spin_unlock(&qwq.lock);
