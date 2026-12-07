@@ -25,6 +25,12 @@ size_t klog_read(uint64_t *pos, char *out, size_t max, int *lost)
     return n;
 }
 
+/* the loader's own log (bootinfo.bootlog_*) goes in front of the kernel's first line; not printed again (the loader already did) */
+void klog_prepend(const char *s, size_t n)
+{
+    for (size_t i = 0; i < n && klog_total < KLOG_SIZE; i++) { klog[klog_total % KLOG_SIZE] = s[i]; klog_total++; }
+}
+
 /* SYS_KLOG_READ: bytes ever written to the log (klog_read takes an absolute position and clamps it to what the ring still holds) */
 uint64_t klog_total_bytes(void) { return klog_total; }
 
@@ -55,14 +61,18 @@ static void raw_putc(char c)
     outb(COM1, (uint8_t)c);
 }
 
-void serial_putc(char c)
+static void emit(char c, int log)
 {
-    klog[klog_total % KLOG_SIZE] = c;
-    klog_total++;
+    if (log) {
+        klog[klog_total % KLOG_SIZE] = c;
+        klog_total++;
+    }
     if (c == '\n' && last_char != '\r') raw_putc('\r');
     raw_putc(c);
     last_char = c;
 }
+
+void serial_putc(char c) { emit(c, 1); }
 
 void serial_write_raw(const char *s) { for (; *s; s++) serial_putc(*s); }
 
@@ -86,5 +96,14 @@ void serial_write(const char *s, size_t n)
 {
     spin_lock(&serial_lock);
     for (size_t i = 0; i < n; i++) serial_putc(s[i]);
+    spin_unlock(&serial_lock);
+}
+
+/* output of user programs (the console device): shown on the serial port, but not recorded in the kernel log ring, so
+ * `dmesg` does not log its own output; the kernel's own kprintf lines always are */
+void serial_write_nolog(const char *s, size_t n)
+{
+    spin_lock(&serial_lock);
+    for (size_t i = 0; i < n; i++) emit(s[i], 0);
     spin_unlock(&serial_lock);
 }

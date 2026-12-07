@@ -141,9 +141,9 @@ static uint32_t line_len, rhead, rtail;
 static int eof_pending;
 static volatile int tty_mask;           /* "\x1b[?8h" written to the tty: typed characters echo as * until the next Enter ("\x1b[?8l" ends it) */
 
-static void tty_out(const char *s, size_t n)
+static void tty_out(const char *s, size_t n, int log)
 {
-    serial_write(s, n);
+    if (log) serial_write(s, n); else serial_write_nolog(s, n);
     console_write(s, n);
 }
 
@@ -160,7 +160,7 @@ ssize_t tty_write(const void *buf, size_t n, int user)
             done += 5;
             continue;
         }
-        tty_out(tmp, c);
+        tty_out(tmp, c, !user);                              /* a user program's output is not recorded in the klog (dmesg would log itself) */
         done += c;
     }
     return (ssize_t)n;
@@ -230,7 +230,7 @@ static void tty_char(uint32_t cp)
     }
     waitq_wake_all(&tty_wq);
     spin_unlock(&tty_lock);
-    if (en) tty_out(echo, en);
+    if (en) tty_out(echo, en, 1);
 }
 
 static void tty_thread(void *arg)

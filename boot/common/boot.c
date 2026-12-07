@@ -12,8 +12,20 @@ void dbg_init(void)
     outb(0x3F9, 0); outb(0x3FB, 0x80); outb(0x3F8, 1); outb(0x3F9, 0);
     outb(0x3FB, 3); outb(0x3FA, 0xC7); outb(0x3FC, 3);
 }
+/* everything printed through dbg_* is also kept (without the CRs) for the kernel log: bootinfo.bootlog_* */
+static char g_blog[NTOS_BOOTLOG_MAX];
+static uint32_t g_blen;
+
+uint32_t dbg_log_copy(void *dst, uint32_t cap)
+{
+    uint32_t n = g_blen < cap ? g_blen : cap;
+    memcpy(dst, g_blog, n);
+    return n;
+}
+
 static void dbg_putc(char c)
 {
+    if (c != '\r' && g_blen < sizeof g_blog) g_blog[g_blen++] = c;
     for (unsigned i = 0; i < 100000 && !(inb(0x3FD) & 0x20); i++) {}
     outb(0x3F8, (uint8_t)c);
 }
