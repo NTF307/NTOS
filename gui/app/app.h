@@ -23,6 +23,8 @@
 #include "audio.h"
 #include "textedit.h"
 
+struct ntos_fsck;
+
 #define APP_MENUBAR_H 30
 #define APP_MAX_OV    3
 #define APP_RESULT_TEXT 256
@@ -135,6 +137,8 @@ struct app_env {
     int  (*media_store)(void *ctx, const char *mount);
     /* optional: the kernel log (SYS_KLOG_READ): len 0 = total bytes written since boot, else bytes copied from offset */
     long (*klog_read)(void *ctx, void *buf, size_t len, uint64_t offset);
+    /* optional: read-only check of the FAT volume at mount (SYS_FSCK); 0 = checked (see out->problems), < 0 = -NTOS_E*. Blocks while it runs */
+    int  (*fsck)(void *ctx, const char *mount, struct ntos_fsck *out);
     /* optional: count as user input now, so the screen does not lock while something is being watched (SYS_INPUT_IDLE) */
     void (*keep_awake)(void *ctx);
 };

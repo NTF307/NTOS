@@ -28,7 +28,7 @@ static const struct { const char *id, *label; } KB[] = {
 };
 #define NKB ((int)(sizeof KB / sizeof KB[0]))
 #define KB_ROW 36
-enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_DKEEP, D_BR_URL, D_BR_ERR, D_NET_FIELD /* + field index */ };
+enum { D_NAME = 1, D_SIZE, D_DEL, D_ERR, D_NET_ERR, D_TIME_SET, D_TIME_ERR, D_WALL_PICK, D_WALL_ERR, D_DKEEP, D_BR_URL, D_BR_ERR, D_FSCK, D_NET_FIELD /* + field index */ };
 
 #define SIDE_W 184
 #define SIDE_ROW 36
@@ -61,6 +61,7 @@ struct st {
     uint64_t dbl_last, dbl_ok_until;   /* the double-click test box */
     /* storage: where /config is saved */
     struct app_persist ps; int ps_ok, home_on; uint64_t ps_at;
+    int fsck_pending;                                     /* Check disk: 1 = "Checking..." drawn next, 2 = run the check */
     /* devices: the hardware list, display rows (group headers are rows too), scroll, a result line */
     struct ntos_dev_info dev[NTOS_DEV_MAX]; int ndev;
     int16_t drow[NTOS_DEV_MAX + NTOS_DEVGRP_COUNT]; int ndrow, dscroll;
@@ -1742,6 +1743,49 @@ static struct ntos_rect ssave_rect(struct app *a)
     int w = m.w > 560 ? 560 : m.w;
     return ntos_rect_make(m.x + w - 100, m.y + m.h - 84, 100, 32);
 }
+static struct ntos_rect scheck_rect(struct app *a)
+{
+    struct ntos_rect sb = ssave_rect(a);
+    return ntos_rect_make(sb.x - NTOS_SPACE_S - 112, sb.y, 112, sb.h);
+}
+
+/* Settings > Storage > Check disk: SYS_FSCK on /disk (read only), the result in a message box */
+static void fsck_now(struct app *a)
+{
+    struct st *s = ST(a);
+    s->fsck_pending = 0;
+    struct ntos_fsck r;
+    memset(&r, 0, sizeof r);
+    int rc = a->env->fsck(a->env->ctx, "/disk", &r);
+    char m[APP_RESULT_TEXT];
+    m[0] = 0;
+    if (rc < 0 && !(rc == -NTOS_EIO && (r.flags & NTOS_FSCK_INCOMPLETE))) {
+        app_cat(m, sizeof m, rc == -NTOS_EBUSY ? "A check of this disk is already running." : rc == -NTOS_ENOENT ? "There is no NTOS disk to check." : "The disk could not be checked.");
+        if (rc != -NTOS_EBUSY && rc != -NTOS_ENOENT) { app_cat(m, sizeof m, "\n"); app_cat(m, sizeof m, fs_error_text(rc)); }
+    } else if (r.flags & NTOS_FSCK_INCOMPLETE) {
+        app_cat(m, sizeof m, "The check could not finish: the disk could not be read everywhere, or saves are still waiting.\nPress Save now, then check again.");
+    } else if (!r.problems) {
+        app_cat(m, sizeof m, "No problems found. ");
+        app_cat_u(m, sizeof m, r.files); app_cat(m, sizeof m, " files in ");
+        app_cat_u(m, sizeof m, r.dirs); app_cat(m, sizeof m, " folders were checked.");
+    } else if (r.problems == r.lost_clusters) {
+        app_cat_u(m, sizeof m, r.problems);
+        app_cat(m, sizeof m, r.problems == 1 ? " piece of lost space found." : " pieces of lost space found.");
+        app_cat(m, sizeof m, "\nNo file is damaged; the space is freed at the next start.");
+    } else {
+        app_cat_u(m, sizeof m, r.problems); app_cat(m, sizeof m, r.problems == 1 ? " problem found:" : " problems found:");
+        if (r.cross_links) { app_cat(m, sizeof m, "\n  files sharing space: "); app_cat_u(m, sizeof m, r.cross_links); }
+        if (r.bad_chains) { app_cat(m, sizeof m, "\n  broken files: "); app_cat_u(m, sizeof m, r.bad_chains); }
+        if (r.size_mismatch) { app_cat(m, sizeof m, "\n  files with a wrong size: "); app_cat_u(m, sizeof m, r.size_mismatch); }
+        if (r.fat_diff) { app_cat(m, sizeof m, "\n  table copies that differ: "); app_cat_u(m, sizeof m, r.fat_diff); }
+        if (r.lost_clusters) { app_cat(m, sizeof m, "\n  lost space (freed at the next start): "); app_cat_u(m, sizeof m, r.lost_clusters); }
+        app_cat(m, sizeof m, "\nNothing was changed. Copy important files elsewhere.");
+    }
+    if (a->env->log) a->env->log(a->env->ctx, rc < 0 || (r.flags & NTOS_FSCK_INCOMPLETE) ? "NTOS: settings: check disk incomplete" : r.problems ? "NTOS: settings: check disk found problems" : "NTOS: settings: check disk clean");
+    app_msgbox(a, D_FSCK, "Check disk", m, "OK", 0, 0);
+    app_invalidate(a);
+}
+
 static void persist_load(struct app *a)
 {
     struct st *s = ST(a);
@@ -1898,7 +1942,11 @@ static void paint_storage(struct app *a, struct ntos_gc *gc, const struct ntos_t
             if (ntos_font_width(f, line, -1) <= tw) ntos_font_draw(gc, f, tx, rr.y + (rr.h - ntos_font_height(f)) / 2, line, -1, th->text_dim);
             else note(gc, th, tx, rr.y + rr.h / 2 - ntos_font_line(f), tw, line);
         }
-        if (s->ps.state == 1) { struct ntos_rect sb = ssave_rect(a); app_button(a, gc, th, &sb, "Save now", 0); }
+        if (s->ps.state == 1) {
+            struct ntos_rect sb = ssave_rect(a);
+            app_button(a, gc, th, &sb, "Save now", 0);
+            if (a->env->fsck) { struct ntos_rect cb = scheck_rect(a); app_button(a, gc, th, &cb, s->fsck_pending ? "Checking..." : "Check disk", s->fsck_pending ? NTOS_UI_DISABLED : 0); }
+        }
         char um[16];
         if (store_candidate(a, um, sizeof um)) {                     /* started from a CD, a stick is in: offer it */
             struct ntos_rect sb = ssave_rect(a), ub = ntos_rect_make(sb.x + sb.w - 200, sb.y, 200, sb.h);
@@ -2112,6 +2160,8 @@ static void tick(struct app *a, uint64_t now)
         uint64_t t = a->env->utc_now ? a->env->utc_now(a->env->ctx) : 0;
         if (t != s->shown_s) { s->shown_s = t; app_invalidate(a); }         /* the seconds tick */
     }
+    if (s->page == P_STORAGE && s->fsck_pending == 1) { s->fsck_pending = 2; return; }   /* let "Checking..." reach the screen first */
+    if (s->page == P_STORAGE && s->fsck_pending == 2) { fsck_now(a); return; }
     if (s->page == P_STORAGE && s->ps_ok && (s->ps.pending || s->ps.home_state == NTOS_HOME_RESTORING || now - s->ps_at >= 1000)) { persist_load(a); app_invalidate(a); }
     if (s->page == P_ADDONS) {
         if (s->a_pending > 0) s->a_pending = -s->a_pending;                         /* paint "Installing..." first */
@@ -2167,6 +2217,8 @@ static int event(struct app *a, const struct ntos_event *e)
                 persist_load(a); s->home_on = on; app_invalidate(a);
                 return 1;
             }
+            struct ntos_rect cb = scheck_rect(a);
+            if (s->ps_ok && s->ps.state == 1 && a->env->fsck && !s->fsck_pending && ntos_rect_contains(&cb, e->x, e->y)) { s->fsck_pending = 1; app_invalidate(a); return 1; }
             struct ntos_rect sb = ssave_rect(a);
             if (s->ps_ok && s->ps.state == 1 && ntos_rect_contains(&sb, e->x, e->y) && a->env->sync) {
                 int r = a->env->sync(a->env->ctx);              /* < 0: a save to the disk failed since the last sync (the kernel tried it again once) */

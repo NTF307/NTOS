@@ -3112,6 +3112,28 @@ static void test_settings_time_mouse(void)
     hostwm_app_click(&H, a, mx + sw - 50, a->content.y + a->content.h - 20 - 84 + 16, NTOS_BTN_LEFT);
     hostwm_settle(&H);
     CHECK(H.syncs == 3 && a->nov == 0);                                               /* the error is reported once */
+    {                                                                                 /* Check disk: SYS_FSCK on /disk, the answer in a box */
+        int cx = mx + sw - 100 - NTOS_SPACE_S - 56, cy = a->content.y + a->content.h - 20 - 84 + 16;
+        memset(H.fsck_res, 0, sizeof H.fsck_res); H.fsck_res[2] = 12; H.fsck_res[3] = 3;   /* files, dirs */ H.fsck_rc = 0;
+        hostwm_app_click(&H, a, cx, cy, NTOS_BTN_LEFT);
+        hostwm_settle(&H);
+        CHECK(H.fsck_calls == 1 && a->nov == 1 && strstr(H.logs[H.nlog - 1], "check disk clean"));
+        shot("settings-fsck-clean");
+        hostwm_key(&H, 0x28, 0, 0, 1); hostwm_key(&H, 0x28, 0, 0, 0); hostwm_settle(&H);
+        CHECK(a->nov == 0);
+        H.fsck_res[6] = 2; H.fsck_res[7] = 1; H.fsck_res[11] = 3;                   /* lost, cross-links, problems */
+        hostwm_app_click(&H, a, cx, cy, NTOS_BTN_LEFT);
+        hostwm_settle(&H);
+        CHECK(H.fsck_calls == 2 && a->nov == 1 && strstr(H.logs[H.nlog - 1], "found problems"));
+        shot("settings-fsck-problems");
+        hostwm_key(&H, 0x28, 0, 0, 1); hostwm_key(&H, 0x28, 0, 0, 0); hostwm_settle(&H);
+        H.fsck_rc = -NTOS_EIO; H.fsck_res[12] = 1;                                  /* flags: INCOMPLETE */
+        hostwm_app_click(&H, a, cx, cy, NTOS_BTN_LEFT);
+        hostwm_settle(&H);
+        CHECK(H.fsck_calls == 3 && a->nov == 1 && strstr(H.logs[H.nlog - 1], "incomplete"));
+        hostwm_key(&H, 0x28, 0, 0, 1); hostwm_key(&H, 0x28, 0, 0, 0); hostwm_settle(&H);
+        CHECK(a->nov == 0);
+    }
     hostwm_set_theme(&H, &ntos_theme_dark);
     hostwm_settle(&H);
     CHECK(hostwm_verify_full(&H) == 0);
