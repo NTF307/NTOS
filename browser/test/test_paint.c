@@ -121,6 +121,75 @@ static void test_stack(void)
 static void test_stack(void) {}
 #endif
 
+static void test_radius(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    const uint32_t RED = 0xFFFF0000u, BLUE = 0xFF0000FFu;
+#define NRED(c) ((c) >> 16 & 255) > 235 && ((c) >> 8 & 255) < 20 && ((c) & 255) < 20
+#define NBLUE(c) ((c) & 255) > 235 && ((c) >> 8 & 255) < 20 && ((c) >> 16 & 255) < 20
+    L = run("<div style='width:60px;height:40px;background:rgb(255,0,0);border-radius:10px'></div>", "");
+    render(L, &v);
+    CHECK(pix[0] != RED && pix[0] != (uint32_t)0 && pix[20 * SW + 30] == RED && pix[0 * SW + 30] == RED && pix[20 * SW + 0] == RED);       /* the corner pixel is not red, the sides and the middle are */
+    CHECK(pix[39 * SW + 59] != RED && pix[39 * SW + 30] == RED && NRED(pix[5 * SW + 57]));                                                   /* bottom-right corner too */
+    L = run("<div style='width:40px;height:40px;background:rgb(255,0,0);border-radius:50%'></div>", "");
+    render(L, &v);
+    CHECK(pix[0] != RED && pix[39 * SW + 39] != RED && pix[20 * SW + 20] == RED && NRED(pix[20 * SW + 0]) && pix[0 * SW + 20] == RED && pix[5 * SW + 5] != RED);   /* a circle */
+    L = run("<div style='width:60px;height:40px;background:rgb(255,0,0);border:4px solid rgb(0,0,255);border-radius:12px;box-sizing:border-box'></div>", "");
+    render(L, &v);
+    CHECK(pix[0] != BLUE && pix[0] != RED && pix[0 * SW + 30] == BLUE && NBLUE(pix[20 * SW + 0]) && pix[39 * SW + 30] == BLUE && NBLUE(pix[20 * SW + 59]) && pix[20 * SW + 30] == RED);   /* a rounded border ring */
+    L = run("<div style='width:40px;height:20px;background:rgb(255,0,0);border-radius:1000px'></div>", "");
+    render(L, &v);
+    CHECK(pix[0] != RED && pix[10 * SW + 20] == RED && pix[10 * SW + 0] != 0 && pix[0 * SW + 20] == RED);                                      /* clamped to a pill */
+    L = run("<div style='width:60px;height:40px;background:rgb(255,0,0);border-top-left-radius:20px'></div>", "");
+    render(L, &v);
+    CHECK(pix[0] != RED && pix[39 * SW + 0] == RED && NRED(pix[0 * SW + 57]) && NRED(pix[39 * SW + 57]));                                     /* one corner only */
+    L = run("<div style='width:60px;height:40px;background:rgb(255,0,0);border-radius:0 20px'></div>", "");
+    render(L, &v);
+    CHECK(pix[0] == RED && pix[0 * SW + 59] != RED && pix[39 * SW + 0] != RED && NRED(pix[39 * SW + 57]));                                    /* two values: top-left/bottom-right, top-right/bottom-left */
+    L = run("<div id=a style='width:60px;height:40px;background:rgb(255,0,0);border-radius:5px / 50%'><div style='border-radius:inherit;height:5px;background:rgb(0,0,255)'></div></div>", "");
+    render(L, &v);
+    CHECK(pix[0] != RED && pix[20 * SW + 30] == RED);                                                                                          /* the slash part is ignored; inherit */
+    L = run("<div style='width:60px;height:40px;background:rgba(255,0,0,0.5);border-radius:15px'></div>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 30] != RED && pix[20 * SW + 30] != pix[0]);                                                                              /* translucent colour is blended once, not doubled in the overlap */
+    for (int i = 0; i < 16; i++) img_px[i] = RED;
+    L = run("<img src=a.png width=40 height=40 style='border-radius:50%'><img src=a.png width=40 height=40 style='border-radius:8px;margin-left:5px'>", "");
+    render(L, &v);
+    CHECK(pix[20 * SW + 20] == RED && pix[0] != RED && pix[39 * SW + 39] != RED && NRED(pix[0 * SW + 20]) && NRED(pix[20 * SW + 0]));          /* an image with round corners */
+    CHECK(pix[0 * SW + 45] != RED && NRED(pix[20 * SW + 65]) && NRED(pix[0 * SW + 75]));
+    L = run("<div style='width:3px;height:3px;background:rgb(255,0,0);border:2px solid rgb(0,0,255);border-radius:99px'></div><div style='width:0;height:0;border-radius:5px'></div><div style='height:1px;border-radius:7px;border:3px solid'></div>", "");
+    render(L, &v);                                                                                                                              /* tiny and empty boxes */
+    CHECK(1);
+}
+
+static void test_shadow(void)
+{
+    struct b_view v = view();
+    struct b_layout *L;
+    const uint32_t RED = 0xFFFF0000u;
+    L = run("<div style='margin:20px;width:40px;height:30px;background:rgb(0,0,255);box-shadow:10px 10px 8px rgb(0,0,0)'></div>", "");
+    render(L, &v);
+    uint32_t canvas = pix[150 * SW + 200], sh = pix[56 * SW + 66], inside = pix[30 * SW + 30], tl = pix[14 * SW + 14];
+    CHECK((sh >> 16 & 255) < 150 && (sh >> 16 & 255) == (sh >> 8 & 255) && sh != canvas);                  /* grey under the lower right */
+    CHECK(inside == 0xFF0000FFu && tl == canvas);                                                         /* the box itself and the far corner are untouched */
+    L = run("<div style='margin:20px;width:40px;height:30px;box-shadow:0 0 0 5px rgb(255,0,0)'></div>", "");
+    render(L, &v);
+    CHECK(pix[35 * SW + 17] == RED && pix[35 * SW + 62] == RED && pix[35 * SW + 30] == pix[150 * SW + 200] && pix[35 * SW + 12] == pix[150 * SW + 200]);   /* spread: a 5 px ring, no fill under a transparent box */
+    L = run("<div style='margin:20px;width:40px;height:30px;box-shadow:inset 0 0 5px red, 0 0 0 3px rgb(255,0,0), 0 0 0 6px rgb(0,0,255)'></div>", "");
+    render(L, &v);
+    CHECK(pix[35 * SW + 19] == RED && (pix[35 * SW + 15] & 255) > 235 && (pix[35 * SW + 15] >> 16 & 255) < 60);                                   /* layers: the first on top; inset is skipped */
+    L = run("<div style='margin:20px;width:40px;height:30px;box-shadow:0 0 0 5px red;box-shadow:none'></div>", "");
+    render(L, &v);
+    CHECK(pix[35 * SW + 17] == pix[150 * SW + 200]);
+    L = run("<div style='margin:20px;width:40px;height:30px;box-shadow:0 0 0 5px red;box-shadow:garbage 1px'></div>", "");
+    render(L, &v);
+    CHECK(pix[35 * SW + 17] == RED);                                                                       /* an invalid value is dropped */
+    L = run("<div style='margin:20px;width:10px;height:10px;box-shadow:0 0 0 -9px red,0 0 99999px 99999px red;box-shadow:1px 1px 1px 1px 1px 1px'></div><div style='width:9999px;height:9999px;box-shadow:0 0 30px black'></div>", "");
+    render(L, &v);
+    CHECK(1);
+}
+
 static void test_gradient(void)
 {
     struct b_view v = view();
@@ -677,6 +746,8 @@ void test_paint(void)
     v.x = v.y = 0;
 
     test_gradient();
+    test_radius();
+    test_shadow();
     test_svg();
     test_svg_grad();
     test_bg_image();

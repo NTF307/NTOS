@@ -40,7 +40,7 @@ static int send_node(struct buf *b, const struct b_node *n, unsigned parent, int
         puts_(b, "t "); putnum(b, n->id); puts_(b, " "); putnum(b, parent); puts_(b, " "); put(b, n->text, n->len, 1); puts_(b, "\n");
         return 1;
     }
-    for (const struct b_node *c = n->first; c; c = c->next) send_node(b, c, n->type == B_NODE_ELEMENT ? n->id : 0, count);
+    for (const struct b_node *c = n->first; c; c = c->next) if (!c->synth) send_node(b, c, n->type == B_NODE_ELEMENT ? n->id : 0, count);        /* generated boxes are not the script's */
     return 1;
 }
 
@@ -245,7 +245,7 @@ int b_js_send_children(const struct b_doc *d, unsigned id, b_js_sink sink, void 
     char tmp[1024];
     struct buf b = { tmp, 0, sizeof tmp, sink, user };
     int count = 0;
-    for (const struct b_node *c = e->first; c; c = c->next) send_node(&b, c, e->id, &count);
+    for (const struct b_node *c = e->first; c; c = c->next) if (!c->synth) send_node(&b, c, e->id, &count);
     flushb(&b);
     return count;
 }

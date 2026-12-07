@@ -35,6 +35,7 @@ struct b_node {
     uint8_t type;
     uint8_t tag;                                /* B_T_* for elements */
     uint8_t selfclosed;
+    uint8_t synth;                              /* 1 = a ::before box, 2 = an ::after box made by the style pass (not part of the document for scripts and selectors) */
     uint32_t len;                               /* text length */
     const char *name;                           /* lower-case element name */
     const char *text;                           /* text nodes: UTF-8, entities decoded */

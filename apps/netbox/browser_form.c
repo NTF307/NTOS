@@ -448,6 +448,7 @@ static void activate(struct app *a, int i)
         char filt[48];
         f->pick = n;
         b_accept_filter(b_attr(n, "accept"), filt, sizeof filt);       /* accept= narrows the dialog to those extensions */
+        br_log("NTOS: browser file dialog open");
         app_file_dialog(a, D_FILE_PICK, 0, "Choose file", f->lastdir[0] ? f->lastdir : "/home", "", filt);
     }
 }
@@ -465,6 +466,7 @@ int bf_dialog_done(struct app *a, int id, int result, const char *path)
     if (sz < 0 || strlen(path) >= sizeof fl->path) { br_say(a, "Cannot use that file"); return 1; }
     if ((unsigned long)sz > B_FORM_UPLOAD_MAX) { br_say(a, "That file is bigger than 16 MB, the most a form can upload"); return 1; }
     snprintf(fl->path, sizeof fl->path, "%s", path);
+    br_log("NTOS: browser file picked");
     const char *sl = strrchr(path, '/');
     if (sl && sl > path && (size_t)(sl - path) < sizeof f->lastdir) { memcpy(f->lastdir, path, (size_t)(sl - path)); f->lastdir[sl - path] = 0; }
     notify(a, fl, 'g');

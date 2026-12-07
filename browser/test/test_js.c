@@ -2,6 +2,7 @@
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "btest.h"
 #include "../jsbridge.h"
+#include "../css.h"
 
 static struct b_doc *parse(const char *html) { return b_html_parse(&bt_mem, (const uint8_t *)html, strlen(html), 0, 0); }
 
@@ -35,6 +36,24 @@ void test_js(void)
     CHECK(n >= 8 && strstr(s.out, "e 1 0 html") == s.out);
     CHECK(strstr(s.out, " div id a class x%20y\n") && strstr(s.out, " hi%20there\n"));
     CHECK(!strstr(s.out, "var%20q"));                                           /* script contents are not sent */
+    {                                                                           /* generated ::before / ::after boxes are not part of the script's DOM */
+        struct b_doc *g = parse("<body><div id=a>hi</div><p id=b>t</p><style>div::before{content:'GEN'}div::after,p::before{content:'GEN2'}</style></body>");
+        struct b_styles gs;
+        b_style_document(&gs, g, 400, 300, 0, 0, 0);
+        struct sink x = { {0}, 0 };
+        b_js_send_dom(g, collect, &x);
+        CHECK(!strstr(x.out, "GEN") && !strstr(x.out, "before") && !strstr(x.out, "after"));
+        struct b_node *ga = by_id(g->root, "a");
+        CHECK(ga && ga->first && ga->first->synth == 1 && ga->last->synth == 2);                    /* but the style pass did build them */
+        struct sink y = { {0}, 0 };
+        b_js_send_children(g, ga->id, collect, &y);
+        CHECK(!strstr(y.out, "GEN"));
+        b_style_recompute(&gs);                                                                      /* a second pass does not add more */
+        int k = 0;
+        for (struct b_node *c = ga->first; c; c = c->next) k++;
+        CHECK(k == 3);
+        b_doc_free(g);
+    }
     const struct b_node *sc[8];
     CHECK(b_js_scripts(d, sc, 8) == 3 && b_attr(sc[0], "src") == 0 && b_attr(sc[1], "src"));
     CHECK(sc[0]->first && sc[0]->first->type == B_NODE_TEXT && !strcmp(sc[0]->first->text, "var q=1;"));

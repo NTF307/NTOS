@@ -503,6 +503,52 @@ void test_layout(void)
         L = run(big, "", 800);
         CHECK(sane(L->root, 0));                                                 /* more columns than the limit */
     }
+    /* ---- :is() / :where() / :not() with lists ---- */
+    L = run("<h1 id=a>x</h1><h2 id=b>x</h2><h3 id=c>x</h3><p id=d>x</p>", ":is(h1, h3){width:60px}", 800);
+    CHECK(find(L->root, "a")->w == 60 && find(L->root, "c")->w == 60 && find(L->root, "b")->w != 60 && find(L->root, "d")->w != 60);
+    L = run("<div class=k><p id=a class=x>x</p><p id=b class=y>x</p><p id=c class=z>x</p></div>", ".k > :not(.x, .y){width:50px}", 800);
+    CHECK(find(L->root, "c")->w == 50 && find(L->root, "a")->w != 50 && find(L->root, "b")->w != 50);                        /* :not with a list */
+    L = run("<p id=a class='x y'>x</p><p id=b class=x>x</p>", "p:not(.y):not(.q){width:40px}", 800);
+    CHECK(find(L->root, "b")->w == 40 && find(L->root, "a")->w != 40);                                                        /* two :not in one compound both count */
+    L = run("<p id=a class=x>x</p>", "p:where(.x){width:30px}p.x{width:20px}", 800);
+    CHECK(find(L->root, "a")->w == 20);                                                                                       /* :where has no specificity */
+    L = run("<p id=a class=x>x</p>", "p.x{width:20px}p:is(.x, #a){width:30px}", 800);
+    CHECK(find(L->root, "a")->w == 30);                                                                                       /* :is takes the most specific argument (#a) */
+    L = run("<p id=a class=x>x</p>", "p:is(.x .y){width:30px}p:is(){width:31px}p:is(,){width:32px}p:not(){width:33px}", 800);
+    CHECK(find(L->root, "a")->w != 30 && find(L->root, "a")->w != 31 && find(L->root, "a")->w != 32 && find(L->root, "a")->w != 33);   /* unsupported / empty lists never match */
+    L = run("<p id=a>x</p>", ":is(:is(:is(:is(:is(p)))))  {width:30px}:not(:not(:not(:not(p)))){width:31px}", 800);
+    CHECK(sane(L->root, 0));                                                                                                  /* nesting is capped */
+    L = run("<ul><li id=a>x<li id=b>x</ul>", "li:is(:first-child, :last-child):not([hidden]){width:25px}", 800);
+    CHECK(find(L->root, "a")->w == 25 && find(L->root, "b")->w == 25);
+    /* ---- ::before / ::after and counters ---- */
+    {
+        L = run("<p id=a style='margin:0'>text</p>", "", 800);
+        int h0 = find(L->root, "a")->h;
+        L = run("<p id=a style='margin:0'>text</p>", "#a::before{content:'';display:block;height:7px}#a::after{content:\"\";display:block;height:5px}", 800);
+        CHECK(find(L->root, "a")->h == h0 + 12);                                                       /* both boxes exist and stack around the text */
+        L = run("<p id=a style='margin:0'>text</p>", "#a:before{content:'';display:block;height:7px}", 800);
+        CHECK(find(L->root, "a")->h == h0 + 7);                                                        /* the one-colon spelling */
+        L = run("<p id=a style='margin:0'>text</p>", "#a::before{content:none;display:block;height:7px}#a::after{display:block;height:5px}", 800);
+        CHECK(find(L->root, "a")->h == h0);                                                            /* no content: no box */
+        L = run("<span id=a style='display:inline-block' data-n=''></span><span id=b style='display:inline-block' data-n='WWWW'></span>", "span::before{content:attr(data-n)}", 800);
+        CHECK(find(L->root, "b")->w > find(L->root, "a")->w + 4);                                      /* attr() */
+        L = run("<span id=a style='display:inline-block'></span>", "span::before{content:'\2022 \41'}", 800);
+        CHECK(find(L->root, "a")->w > 0);                                                              /* escapes: a bullet and "A" */
+        L = run("<p id=a style='margin:0;display:inline-block'>x</p><p id=b style='margin:0;display:inline-block'>x</p>", "p{counter-increment:c}#a{counter-reset:c 8}p::before{content:counter(c)}", 800);
+        CHECK(find(L->root, "b")->w > find(L->root, "a")->w);                                          /* counters: 9, then 10 */
+        L = run("<div id=d><p id=a style='margin:0'>x</p></div>", "#d::before{content:'';display:block;height:3px}#d>p:first-child{height:20px}", 800);
+        CHECK(find(L->root, "a")->h == 20 && find(L->root, "a")->y == 3);                              /* the generated box is not a sibling for :first-child */
+        L = run("<div id=d></div>", "#d:empty::after{content:'';display:block;height:4px}#d{margin:0}", 800);
+        CHECK(find(L->root, "d")->h == 4);                                                             /* ... nor a child for :empty */
+        L = run("<div id=d style='margin:0'>x<b>y</b></div>", "*::before{content:'-';color:red}*::after{content:'+'}b::before::after{content:'q'}::before::after{content:'z'}", 800);
+        CHECK(sane(L->root, 0));                                                                       /* on everything; invalid combinations are ignored */
+        L = run("<div id=d style='margin:0'>x</div>", "#d::before{content:'a'}#d::before{content:'bb'}#d:hover::before{content:'cc'}", 800);
+        CHECK(sane(L->root, 0));
+        L = run("<ul><li>a<li>b<li>c</ul>", "li{counter-increment:n}li::before{content:counter(n, upper-alpha) '.' counter(n, decimal-leading-zero) counters(n, '.') open-quote close-quote attr(zz)}", 800);
+        CHECK(sane(L->root, 0));
+        L = run("<div>t</div>", "div::before{content:counter(a) counter(b) counter(c) counter(d)}div{counter-reset:a b c d e f g h i j k l m n o p q r s t u v w x y z 1 2 3 4 5}", 800);
+        CHECK(sane(L->root, 0));                                                                       /* more counters than are kept */
+    }
     /* ---- custom properties and var() ---- */
     L = run("<div id=a>x</div>", ":root{--w:120px;--h:30px}#a{width:var(--w);height:var(--h)}", 800);
     CHECK(find(L->root, "a")->w == 120 && find(L->root, "a")->h == 30);                                   /* :root definitions, used anywhere below */
