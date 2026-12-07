@@ -106,6 +106,7 @@ move to an add-on disk.
 | 50 | feat/browser16 (ntos-e1) | **style interning** (fixes silent content loss past ~4,000 elements; 20k elements in 9 MB), exact table arrays, "page too large" status; **JS add-on fuzzing** and its fix (script error text could forge protocol lines); **QEMU monkey test** (2000 seeded inputs) | qemutest 279/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 28,000 + 11 regressions 0, browser 1430/0, js 74/0, js fuzz 120 + 4 regressions 0, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 749,056 |
 | 51 | feat/browser17 (ntos-e1) | **Ctrl+Shift+T reopens closed tabs**, **session restore** offer (not with history=0), /favicon.ico fallback; monkey test without retry | qemutest 282/0, usbtest 38/0, vmware 7/0, host 359/0, fuzz 0 failures, browser 1440/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 747,008 |
 | 52 | feat/apps15 (ntos-51 storage16+17, ntos-f1) | **USB UAS** (+ FAT end-to-end check), **igc I225/I226**, dmesg / SYS_KLOG_READ, Settings **"Save system report"** (device list + kernel log) | qemutest 287/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1440/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 742,912 |
+| 53 | feat/storage18 (ntos-51) + feat/browser18 (ntos-e1) | kernel log without user-program echo, **loader lines in the log** (bootinfo v3); **Ctrl+P print to PDF** (raster A4 to /disk, never overwrites, disk-full safe) | qemutest 289/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 1451/0, js 74/0, js fuzz 0 failures, http 36/0, fat 63/0, ntlz 76/0, iso 16/0 | 739,840 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -417,10 +418,11 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage18 (ntos-51) | klog without user echo, loader log via bootinfo v3 | approved, batch 53 |
-| feat/browser18 (ntos-e1) | Ctrl+P raster PDF to /disk | approved, batch 53 |
-| feat/browser19 (ntos-e1) | z-order for relative/auto boxes, sticky bottom/left/right and in scroll boxes | working |
-| feat/storage19 (ntos-51) | FAT/block-cache failure injection | working |
+| feat/storage19 (ntos-51) | FAT + block-cache failure injection (4 holes fixed), sync reports failed saves | approved, batch 54 |
+| feat/browser19 (ntos-e1) | z-order for z-auto/relative boxes, sticky on all sides and in scroll boxes | approved, batch 54 |
+| feat/apps16 (ntos-f1) | Settings Save now shows a failed background save | approved, batch 54 |
+| feat/browser20 (ntos-e1) | srcset/picture, scrolling select popup, opacity/transform contexts, PDF write-failure test | working |
+| feat/storage20 (ntos-51) | newest I219 IDs, I219 Tx-hang/K1, RTL8126 5 GbE | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
