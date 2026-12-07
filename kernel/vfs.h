@@ -9,7 +9,7 @@
 #include <ntos/syscall.h>
 
 enum { VN_FILE = 1, VN_DIR, VN_DEV };
-enum { DEV_CONSOLE = 1, DEV_NULL, DEV_ZERO, DEV_RANDOM, DEV_FAILW };
+enum { DEV_CONSOLE = 1, DEV_NULL, DEV_ZERO, DEV_RANDOM, DEV_FAILW, DEV_FAILR };
 
 struct vnode {
     uint8_t  type, ro, dev, unlinked;
