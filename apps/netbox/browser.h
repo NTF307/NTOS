@@ -66,6 +66,8 @@ struct br_backend {
      * (without the folder) in name; 0 or < 0 (-NTOS_ENOSPC: the disk is full, the half file is removed). With buf NULL it only checks that there is
      * room (len 0) and a folder. May be NULL. */
     int (*save_pdf)(void *ctx, const char *title, const char *url, const void *buf, size_t len, char *name, size_t cap);
+    /* The size of a regular file, or < 0 (a file the user picked for a form upload). May be NULL. */
+    long (*file_size)(void *ctx, const char *path);
 };
 
 extern const struct br_backend *br_backend;

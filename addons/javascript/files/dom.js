@@ -199,7 +199,10 @@ class Element extends Node {
   _cls(fn) { const l = this._classes(); fn(l); this.setAttribute('class', l.join(' ')); }
   _style() { return this._sm || (this._sm = cssMap(this._attrs.get('style'))); }
   _setStyle(n, v) { const m = this._style(); v === '' || v == null ? m.delete(n) : m.set(n, String(v)); this.setAttribute('style', [...m].map(([k, x]) => k + ':' + x).join(';'), true); }
+  _isFile() { return this.localName === 'input' && (this._attrs.get('type') || '').toLowerCase() === 'file'; }
+  get files() { if (!this._isFile()) return undefined; const m = /[^\\]*$/.exec(this._val || ''); return m && m[0] ? [{ name: m[0] }] : []; }          // only what the user picked (the browser tells us the name)
   get value() {
+    if (this._isFile()) return this._val || '';                  // a file input shows what the user picked, never an attribute a script wrote
     if (this._val !== undefined) return this._val;
     const t = this.localName;
     if (t === 'textarea') return this.textContent;
@@ -210,6 +213,10 @@ class Element extends Node {
   }
   set value(v) {
     v = String(v);
+    if (this._isFile()) {                                        // a script may clear the choice, never set one (it cannot name a file to read)
+      if (v !== '') throw new Error('InvalidStateError: this input element accepts a filename, which may only be programmatically set to the empty string');
+      this._val = ''; if (conn(this)) emit('V', this._id, ''); return;
+    }
     if (/^(input|textarea|select)$/.test(this.localName)) { this._val = v; if (conn(this)) emit('V', this._id, v.length > 65536 ? v.slice(0, 65536) : v); }
     else this.setAttribute('value', v);
   }

@@ -12,7 +12,7 @@
 #define B_FORM_BODY_MAX 16384
 #define B_FORM_URL_MAX 1024
 
-enum { B_CK_NONE = 0, B_CK_TEXT, B_CK_PASSWORD, B_CK_AREA, B_CK_CHECK, B_CK_RADIO, B_CK_SELECT, B_CK_SUBMIT, B_CK_RESET, B_CK_BUTTON, B_CK_HIDDEN, B_CK_OTHER, B_CK_SUMMARY };
+enum { B_CK_NONE = 0, B_CK_TEXT, B_CK_PASSWORD, B_CK_AREA, B_CK_CHECK, B_CK_RADIO, B_CK_SELECT, B_CK_SUBMIT, B_CK_RESET, B_CK_BUTTON, B_CK_HIDDEN, B_CK_OTHER, B_CK_SUMMARY, B_CK_FILE };
 
 /* The kind of control an element is (B_CK_NONE for anything that is not a form control). Text kinds: text, search, email, url,
  * tel, number and anything unknown. */
@@ -30,7 +30,15 @@ struct b_form_state {
     int (*checked)(void *user, const struct b_node *n);
     /* the option the user picked in a <select>, or NULL for the document's own choice */
     const struct b_node *(*option)(void *user, const struct b_node *select);
+    /* the file the user picked in an <input type=file>: 1 with its name (a path is cut to the last component), contents and length; 0 = none picked */
+    int (*file)(void *user, const struct b_node *n, const char **name, const uint8_t **data, size_t *len);
 };
+
+#define B_FORM_UPLOAD_MAX (16u << 20)           /* the most file data one submission carries */
+#define B_FORM_FILE_EXTRA 1024                  /* per file input: its part headers and escaped name */
+/* The bytes a body buffer needs on top of B_FORM_BODY_MAX for the files of `form`: their data plus B_FORM_FILE_EXTRA each; (size_t)-1 when the
+ * file data adds up to more than B_FORM_UPLOAD_MAX. 0 when there is no file input or no provider. */
+size_t b_form_upload_size(const struct b_node *form, const struct b_form_state *st);
 
 /* application/x-www-form-urlencoded escaping of n bytes: space -> '+', newlines -> %0D%0A, unreserved characters stay.
  * Returns the length written (NUL-terminated), or (size_t)-1 if it does not fit in cap. */
@@ -47,6 +55,7 @@ struct b_formreq {
     int post;
     char ctype[128];                        /* POST only */
     char body[B_FORM_BODY_MAX];
+    const char *bodyp;                      /* the body: body[] or the buffer given to b_form_request_big */
     size_t len;
 };
 
@@ -54,5 +63,10 @@ struct b_formreq {
  * formmethod / formenctype win over the form's), and builds the request. Returns 0 or -1 (action unusable, too large). */
 int b_form_request(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, const char *base_url,
                    uint32_t seed, struct b_formreq *rq);
+
+/* The same, building the body in buf (buf_cap bytes) so it can hold uploads; with a file input, multipart/form-data carries the contents (only the
+ * file name, never a path) and urlencoded forms send the name alone. */
+int b_form_request_big(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, const char *base_url,
+                       uint32_t seed, struct b_formreq *rq, char *buf, size_t buf_cap);
 
 #endif

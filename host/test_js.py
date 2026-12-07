@@ -301,6 +301,19 @@ def main():
     out, _ = run("history.pushState(null,'','/sub/dir/p');var i=document.createElement('img');i.src='pic.png';i.alt='x';document.body.appendChild(i);console.log(i.src, i.alt, document.getElementById('lnk').href, i.getAttribute('src'));", doc=["u http://h.test/a/b"] + DOC)
     check("src and href reflect, relative to the pushState address", "A 3 0 16777217 img src pic.png alt x" in out and logs(out) == ["http://h.test/sub/dir/pic.png x http://h.test/x pic.png"], out)
 
+    FD = DOC + ["e 20 3 input id up type file name doc", "e 21 3 input id tx type text"]
+    BSL = chr(92)
+    pick = "C:" + BSL + "fakepath" + BSL + "photo.png"
+    out, _ = run("var f=document.getElementById('up'); try { f.value='/etc/passwd'; console.log('set'); } catch (e) { console.log('threw', e.message.indexOf('InvalidState') === 0); }"
+                 "f.setAttribute('value', '/etc/passwd'); console.log(JSON.stringify(f.value), f.files.length); f.click(); f.dispatchEvent(new Event('change', { bubbles: true })); console.log(JSON.stringify(f.value));", doc=FD)
+    check("a script cannot set a file input's value", logs(out) == ["threw true", '"" 0', '""'] and not [l for l in out if l.startswith("V ")], out)
+    check("a script's click() on a file input asks the browser for nothing", all(l[0] in "Rlh.Za" for l in out), out)
+    out, _ = run("var f=document.getElementById('up'); f.addEventListener('change', function(){ console.log(f.value, f.files.length, f.files[0].name); }); setTimeout(function(){ f.value = ''; console.log(JSON.stringify(f.value), f.files.length); }, 5);",
+                 events=["g 20 " + pick], doc=FD)
+    check("the browser's pick reads back as C:" + BSL + "fakepath" + BSL + "name, and a script may clear it", logs(out) == [pick + " 1 photo.png", '"" 0'] and "V 20 " in out, out)
+    out, _ = run("var t=document.getElementById('tx'); t.value='abc'; t.setAttribute('type','file'); var f=t; console.log(JSON.stringify(f.value)); try { f.value='zzz'; console.log('set'); } catch (e) { console.log('threw'); }", doc=FD)
+    check("a text input turned into a file input cannot be given a value either", logs(out)[-1] == "threw", out)
+
     print(f"js tests: {checks} checks, {fails} failures")
     import fuzz_js                                   # the seeded fuzz smoke (host/fuzz_js.py): regression corpus + 120 mutated sessions
     sys.argv = sys.argv[:1]

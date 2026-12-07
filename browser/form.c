@@ -36,7 +36,8 @@ int b_ctl_kind(const struct b_node *n)
         if (b_streq_ci(t, "submit") || b_streq_ci(t, "image")) return B_CK_SUBMIT;
         if (b_streq_ci(t, "reset")) return B_CK_RESET;
         if (b_streq_ci(t, "button")) return B_CK_BUTTON;
-        if (b_streq_ci(t, "file") || b_streq_ci(t, "range") || b_streq_ci(t, "color")) return B_CK_OTHER;
+        if (b_streq_ci(t, "file")) return B_CK_FILE;
+        if (b_streq_ci(t, "range") || b_streq_ci(t, "color")) return B_CK_OTHER;
         return B_CK_TEXT;
     }
     }
@@ -139,6 +140,57 @@ static void entry(struct sink *k, const char *name, const char *v, size_t vn)
     k->count++;
 }
 
+/* the last path component, cut to 255 bytes at a character boundary */
+static size_t base_name(const char *s, const char **out)
+{
+    const char *b = s;
+    for (const char *p = s; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
+    size_t n = strlen(b);
+    if (n > 255) { n = 255; while (n && ((unsigned char)b[n] & 0xC0) == 0x80) n--; }
+    *out = b;
+    return n;
+}
+
+static const char *guess_type(const char *name, size_t n)
+{
+    static const struct { const char *ext, *type; } T[] = {
+        { "txt", "text/plain" }, { "html", "text/html" }, { "htm", "text/html" }, { "css", "text/css" }, { "js", "text/javascript" }, { "json", "application/json" },
+        { "csv", "text/csv" }, { "xml", "application/xml" }, { "png", "image/png" }, { "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" }, { "gif", "image/gif" },
+        { "webp", "image/webp" }, { "bmp", "image/bmp" }, { "svg", "image/svg+xml" }, { "pdf", "application/pdf" }, { "zip", "application/zip" },
+        { "mp3", "audio/mpeg" }, { "wav", "audio/wav" }, { "mp4", "video/mp4" } };
+    size_t d = n;
+    while (d && name[d - 1] != '.') d--;
+    if (d) for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (strlen(T[i].ext) == n - d && b_strneq_ci(name + d, T[i].ext, n - d)) return T[i].type;
+    return "application/octet-stream";
+}
+
+static void put_quoted(struct sink *k, const char *p, size_t n)                /* quotes and newlines are percent-escaped */
+{
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == '"') puts_(k, "%22"); else if (p[i] == '\r') puts_(k, "%0D"); else if (p[i] == '\n') puts_(k, "%0A"); else put(k, p + i, 1);
+    }
+}
+
+/* a file input: multipart carries name, file name and bytes; urlencoded only the file name */
+static void file_entry(struct sink *k, const char *name, const char *path, const uint8_t *data, size_t len)
+{
+    const char *fn = "";
+    size_t fl = path ? base_name(path, &fn) : 0;
+    if (k->overflow) return;
+    if (!k->multipart) { entry(k, name, fn, fl); return; }
+    puts_(k, "--"); puts_(k, k->boundary);
+    puts_(k, "\r\nContent-Disposition: form-data; name=\"");
+    put_quoted(k, name, strlen(name));
+    puts_(k, "\"; filename=\"");
+    put_quoted(k, fn, fl);
+    puts_(k, "\"\r\nContent-Type: ");
+    puts_(k, fl ? guess_type(fn, fl) : "application/octet-stream");
+    puts_(k, "\r\n\r\n");
+    if (data && len) put(k, (const char *)data, len);
+    puts_(k, "\r\n");
+    k->count++;
+}
+
 /* text of an <option>: its value attribute, else its text with white space collapsed */
 static size_t option_value(const struct b_node *o, char *buf, size_t cap, const char **out)
 {
@@ -200,6 +252,14 @@ static void collect(struct sink *k, const struct b_node *form, const struct b_no
                 break;
             }
             case B_CK_SELECT: select_entries(k, c, name, st); break;
+            case B_CK_FILE: {
+                const char *fnm = 0;
+                const uint8_t *data = 0;
+                size_t dl = 0;
+                if (!(st && st->file && st->file(st->user, c, &fnm, &data, &dl))) { fnm = 0; data = 0; dl = 0; }
+                file_entry(k, name, fnm, data, dl);
+                break;
+            }
             case B_CK_SUBMIT:
                 if (c == submitter) {
                     const char *t = b_attr(c, "type");
@@ -218,6 +278,32 @@ static void collect(struct sink *k, const struct b_node *form, const struct b_no
         }
         if (c->tag != B_T_select && c->tag != B_T_textarea) collect(k, form, c, submitter, st, depth + 1);
     }
+}
+
+static void upload_walk(const struct b_node *form, const struct b_node *n, const struct b_form_state *st, size_t *extra, size_t *data_total, int depth)
+{
+    if (depth > 200) return;
+    for (const struct b_node *c = n->first; c; c = c->next) {
+        if (c->type != B_NODE_ELEMENT) continue;
+        const char *name = b_attr(c, "name");
+        if (b_ctl_kind(c) == B_CK_FILE && name && *name && !b_ctl_disabled(c) && b_form_owner(c) == form) {
+            const char *fnm;
+            const uint8_t *data;
+            size_t dl;
+            *extra += B_FORM_FILE_EXTRA;
+            if (st->file(st->user, c, &fnm, &data, &dl)) *data_total += dl > B_FORM_UPLOAD_MAX ? (size_t)B_FORM_UPLOAD_MAX + 1 : dl;
+            if (*data_total > B_FORM_UPLOAD_MAX) return;
+        }
+        if (c->tag != B_T_select && c->tag != B_T_textarea) upload_walk(form, c, st, extra, data_total, depth + 1);
+    }
+}
+
+size_t b_form_upload_size(const struct b_node *form, const struct b_form_state *st)
+{
+    size_t extra = 0, data = 0;
+    if (!st || !st->file) return 0;
+    upload_walk(form, form, st, &extra, &data, 0);
+    return data > B_FORM_UPLOAD_MAX ? (size_t)-1 : extra + data;
 }
 
 int b_form_body(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, int multipart,
@@ -241,8 +327,8 @@ int b_form_body(const struct b_node *form, const struct b_node *submitter, const
     return 0;
 }
 
-int b_form_request(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, const char *base_url,
-                   uint32_t seed, struct b_formreq *rq)
+static int form_request(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, const char *base_url,
+                        uint32_t seed, struct b_formreq *rq, char *buf, size_t cap)
 {
     memset(rq, 0, sizeof *rq);
     const char *action = 0, *method = 0, *enctype = 0;
@@ -258,8 +344,10 @@ int b_form_request(const struct b_node *form, const struct b_node *submitter, co
     rq->post = method && b_streq_ci(method, "post");
     int multipart = rq->post && enctype && b_streq_ci(enctype, "multipart/form-data");
     size_t n;
-    if (b_form_body(form, submitter, st, multipart, seed, rq->body, sizeof rq->body, &n, rq->ctype, sizeof rq->ctype) != 0) return -1;
+    if (!buf) { buf = rq->body; cap = sizeof rq->body; }
+    if (b_form_body(form, submitter, st, multipart, seed, buf, cap, &n, rq->ctype, sizeof rq->ctype) != 0) return -1;
     rq->len = n;
+    rq->bodyp = buf;
     if (rq->post) {
         strcpy(rq->url, target);
     } else {                                                           /* GET: the query is replaced by the form data */
@@ -268,8 +356,20 @@ int b_form_request(const struct b_node *form, const struct b_node *submitter, co
         if (strlen(target) + 1 + n + 1 > sizeof rq->url) return -1;
         strcpy(rq->url, target);
         strcat(rq->url, "?");
-        strcat(rq->url, rq->body);
-        rq->body[0] = 0; rq->len = 0; rq->ctype[0] = 0;
+        strcat(rq->url, buf);
+        rq->body[0] = 0; rq->bodyp = rq->body; rq->len = 0; rq->ctype[0] = 0;
     }
     return 0;
+}
+
+int b_form_request(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, const char *base_url,
+                   uint32_t seed, struct b_formreq *rq)
+{
+    return form_request(form, submitter, st, base_url, seed, rq, 0, 0);
+}
+
+int b_form_request_big(const struct b_node *form, const struct b_node *submitter, const struct b_form_state *st, const char *base_url,
+                       uint32_t seed, struct b_formreq *rq, char *buf, size_t buf_cap)
+{
+    return form_request(form, submitter, st, base_url, seed, rq, buf, buf_cap);
 }

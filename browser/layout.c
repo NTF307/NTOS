@@ -247,7 +247,7 @@ static const char *ctl_text(struct ctx *c, const struct b_node *n)
 {
     if (n->tag == B_T_input) {
         const char *t = b_attr(n, "type"), *v = b_attr(n, "value");
-        if (is_checkish(n)) return "";
+        if (is_checkish(n) || (t && b_streq_ci(t, "file"))) return "";                 /* a file input is drawn by the browser window */
         if (t && b_streq_ci(t, "submit") && !v) return "Submit";
         if (t && b_streq_ci(t, "reset") && !v) return "Reset";
         if (t && b_streq_ci(t, "password") && v) {
@@ -288,6 +288,7 @@ static int ctl_size(const struct b_node *n, const struct b_style *s, int *w, int
     const struct ntos_font *f = b_style_font(s);
     if (n->tag == B_T_input) {
         if (is_checkish(n)) { *w = *h = 13; return 1; }
+        { const char *t = b_attr(n, "type"); if (t && b_streq_ci(t, "file")) { *w = 32 * fw(f, "0", 1); *h = style_lh(s, f); return 1; } }     /* "Choose file" and the name, drawn by the browser window */
         if (is_textual_input(n)) { *w = attr_int(n, "size", 20) * fw(f, "0", 1); *h = style_lh(s, f); return 1; }     /* one line even when empty */
     }
     if (n->tag == B_T_textarea) {

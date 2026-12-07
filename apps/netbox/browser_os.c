@@ -13,6 +13,7 @@
 #include <string.h>
 #include "browser.h"
 #include "../../browser/url.h"
+#include "../../browser/form.h"
 #include "../../browser/mem.h"
 #include "../../browser/pdf.h"
 #include "http.h"
@@ -24,8 +25,8 @@
 
 enum { J_NONE = 0, J_NAV, J_RELAYOUT, J_DOWNLOAD, J_TOGGLE };
 
-#define POST_MAX 16384
-struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen, node; int post; size_t blen; char ctype[128]; char body[POST_MAX]; };
+#define POST_MAX (B_FORM_UPLOAD_MAX + 262144)             /* a form with files: 16 MB of them plus the other fields */
+struct job { int kind; char url[B_URL_MAX]; int w, h; uint32_t gen, node; int post; size_t blen; char ctype[128]; char *body; };    /* body: malloc'd; the worker frees it */
 
 static ntos_mutex mx;
 static struct job pending;                              /* newest request, guarded by mx */
@@ -502,6 +503,7 @@ static void worker(void *arg)
         ntos_mutex_lock(&mx);
         j = pending;
         pending.kind = J_NONE;
+        pending.body = 0;                                       /* the worker owns it now */
         ntos_mutex_unlock(&mx);
         if (j.kind == J_NONE) {
             if (js_active() && cur_page) {                       /* a script process is running: look at its pipe every 20 ms */
@@ -542,6 +544,7 @@ static void worker(void *arg)
         struct b_req rq = { 1, j.body, j.blen, j.ctype };
         if (up) pg = b_page_load_req(&ld, j.url, j.post ? &rq : 0);
         else snprintf(ld.err, sizeof ld.err, "%s", should_cancel() ? "cancelled" : "the network is not configured");
+        free(j.body); j.body = 0;
         if (pg) { cur_page = pg; jld.viewport_w = ld.viewport_w; jld.viewport_h = ld.viewport_h; jld.mem = &MEM; jld.fetch = &FETCH; jld.publish = w_publish; jld.jar = &jar; js_page_loaded(&jld, pg); continue; }
         if (!strcmp(ld.err, "cancelled")) continue;             /* superseded: the UI already moved on */
         struct br_event ev;
@@ -560,6 +563,7 @@ static void post(const struct job *j)
         if (thread_start(worker, 0, WORKER_STACK) < 0) worker_started = 0;
     }
     ntos_mutex_lock(&mx);
+    free(pending.body);                                 /* a request the worker never took */
     pending = *j;
     ntos_mutex_unlock(&mx);
     __atomic_add_fetch(&wake, 1, __ATOMIC_SEQ_CST);
@@ -574,7 +578,8 @@ static void be_navigate(void *ctx, const char *url, const struct b_req *post_req
     j.kind = J_NAV; j.w = w; j.h = h; j.gen = gen;
     if (post_req && post_req->post && post_req->len <= POST_MAX) {
         j.post = 1; j.blen = post_req->len;
-        if (post_req->len) memcpy(j.body, post_req->body, post_req->len);
+        if (post_req->len && !(j.body = malloc(post_req->len))) j.post = 0;
+        if (j.body) memcpy(j.body, post_req->body, post_req->len);
         snprintf(j.ctype, sizeof j.ctype, "%s", post_req->ctype ? post_req->ctype : "application/x-www-form-urlencoded");
     }
     snprintf(j.url, sizeof j.url, "%s", url);
@@ -672,6 +677,14 @@ static long be_file_read(void *ctx, const char *path, char *buf, size_t cap)
     return (long)off;
 }
 
+static long be_file_size(void *ctx, const char *path)
+{
+    (void)ctx;
+    struct ntos_stat st;
+    if (!path || path[0] != '/' || sys_stat(path, &st) != 0 || !(st.mode & NTOS_S_FILE)) return -1;
+    return (long)st.size;
+}
+
 static int be_dl_progress(void *ctx, unsigned long *got, unsigned long *total)
 {
     (void)ctx;
@@ -763,7 +776,7 @@ static void be_download(void *ctx, const char *url)
     post(&j);
 }
 
-static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event, be_clean_parts, be_bm_export, be_file_read, be_save_pdf };
+static const struct br_backend BE = { 0, &MEM, be_navigate, be_relayout, be_cancel, be_poll, be_log, be_load, be_save, be_download, be_toggle, be_click, be_dl_progress, be_event, be_clean_parts, be_bm_export, be_file_read, be_save_pdf, be_file_size };
 
 int browser_main(int argc, char **argv)
 {
