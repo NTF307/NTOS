@@ -8,7 +8,7 @@ static int is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r
 
 int b_img_type_ok(const char *type)
 {
-    static const char *const ok[] = { "image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/bmp", "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon" };
+    static const char *const ok[] = { "image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon" };
     if (!type) return 1;
     while (is_ws(*type)) type++;
     if (!*type) return 1;
