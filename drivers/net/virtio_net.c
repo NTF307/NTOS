@@ -7,6 +7,7 @@
 #include <ntos/driver.h>
 #include <ntos/netdev.h>
 #include <string.h>
+#include "nic_guard.h"
 
 #define QS      64                      /* queue size for both queues */
 #define BUFSZ   2048
@@ -175,8 +176,10 @@ static int vnet_probe(struct ntos_pci_dev *pd)
         ptr = next;
     }
     if (!cap[1].found || !cap[2].found || !cap[4].found) return -NTOS_ENOENT;        /* legacy-only device: not supported */
+    if (pd->class_code != NIC_PCI_CLASS_NETWORK) { kprintf("virtio-net: %04x:%04x at %02x:%02x.%x ignored: not a network controller (class %02x)\n", pd->vendor, pd->device, pd->bus, pd->slot, pd->func, pd->class_code); return -NTOS_ENOENT; }
     for (int t = 1; t <= 4; t++)
-        if (cap[t].found && (cap[t].bar > 5 || pd->bar_is_io[cap[t].bar] || !pd->bar[cap[t].bar])) return -NTOS_ENOENT;
+        if (cap[t].found && (cap[t].bar > 5 || pd->bar_is_io[cap[t].bar] || !pd->bar[cap[t].bar] ||
+            (pd->bar_size[cap[t].bar] && ((uint64_t)cap[t].off + cap[t].len > pd->bar_size[cap[t].bar] || pd->bar_size[cap[t].bar] > NIC_BAR_MAX)))) return -NTOS_ENOENT;   /* the capability must lie inside its BAR */
 
     struct vnet *v = kzalloc(sizeof *v);
     if (!v) return -NTOS_ENOMEM;

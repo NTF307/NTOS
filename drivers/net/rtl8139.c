@@ -5,6 +5,7 @@
 #include <ntos/driver.h>
 #include <ntos/netdev.h>
 #include <string.h>
+#include "nic_guard.h"
 
 #define R_IDR0   0x00
 #define R_TSD0   0x10
@@ -108,7 +109,8 @@ static const struct ntos_netdev_ops ops = { rtl_xmit, 0 };
 
 static int rtl_probe(struct ntos_pci_dev *pd)
 {
-    if (!pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_ENOENT;
+    int g = nic_guard(pd, 0, 1, 0x100, "rtl8139");
+    if (g) return g;
     struct rtl *r = kzalloc(sizeof *r);
     if (!r) return -NTOS_ENOMEM;
     r->pci = pd;

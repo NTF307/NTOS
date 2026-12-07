@@ -8,6 +8,7 @@
 #include <ntos/driver.h>
 #include <ntos/netdev.h>
 #include <string.h>
+#include "nic_guard.h"
 
 #define R_CTRL      0x0000
 #define R_STATUS    0x0008
@@ -191,7 +192,8 @@ static const struct ntos_netdev_ops ops = { igb_xmit, 0 };
 
 static int igb_probe(struct ntos_pci_dev *pd)
 {
-    if (pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_ENOENT;
+    int g = nic_guard(pd, 0, 0, 0x10000, "igb");
+    if (g) return g;
     struct igb *e = kzalloc(sizeof *e);
     if (!e) return -NTOS_ENOMEM;
     e->pci = pd;

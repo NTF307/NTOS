@@ -12,6 +12,7 @@
 #include <ntos/netdev.h>
 #include <string.h>
 #include "rtl_ids.h"
+#include "nic_guard.h"
 
 #define R_IDR0   0x00
 #define R_TNPDS  0x20
@@ -211,6 +212,8 @@ static int r169_probe(struct ntos_pci_dev *pd)
     int bar = -1;
     for (int i = 0; i < 6; i++) if (!pd->bar_is_io[i] && pd->bar[i] && pd->bar_size[i] >= 256) { bar = i; break; }
     if (bar < 0) return -NTOS_ENOENT;
+    int g = nic_guard(pd, bar, 0, 256, "rtl8169");
+    if (g) return g;
     struct r169 *r = kzalloc(sizeof *r);
     if (!r) return -NTOS_ENOMEM;
     r->pci = pd;

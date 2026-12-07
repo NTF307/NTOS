@@ -13,6 +13,7 @@
 #include <ntos/netdev.h>
 #include <string.h>
 #include "e1000_ids.h"
+#include "nic_guard.h"
 
 #define R_CTRL   0x0000
 #define R_STATUS 0x0008
@@ -352,7 +353,8 @@ static const struct ntos_netdev_ops ops = { e1k_xmit, 0 };
 
 static int e1k_probe(struct ntos_pci_dev *pd)
 {
-    if (pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_ENOENT;
+    int g = nic_guard(pd, 0, 0, 0x10000, "e1000");
+    if (g) return g;
     struct e1k *e = kzalloc(sizeof *e);
     if (!e) return -NTOS_ENOMEM;
     e->pci = pd;

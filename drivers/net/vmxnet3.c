@@ -9,6 +9,7 @@
 #include <ntos/driver.h>
 #include <ntos/netdev.h>
 #include <string.h>
+#include "nic_guard.h"
 
 /* BAR0 */
 #define PT_IMR      0x000                    /* vector 0 mask: 1 masked, 0 unmasked */
@@ -204,6 +205,9 @@ static const struct ntos_netdev_ops ops = { vmx_xmit, 0 };
 
 static int vmx_probe(struct ntos_pci_dev *pd)
 {
+    int g = nic_guard(pd, 0, 0, 4096, "vmxnet3");
+    if (!g) g = nic_guard(pd, 1, 0, 4096, "vmxnet3");
+    if (g) return g;
     if (pd->bar_is_io[0] || pd->bar_is_io[1] || !pd->bar[0] || !pd->bar[1]) {
         kprintf("vmxnet3: unexpected BARs (%llx%s, %llx%s)\n", (unsigned long long)pd->bar[0], pd->bar_is_io[0] ? " io" : "",
                 (unsigned long long)pd->bar[1], pd->bar_is_io[1] ? " io" : "");

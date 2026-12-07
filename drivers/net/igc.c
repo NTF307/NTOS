@@ -12,6 +12,7 @@
 #include <ntos/netdev.h>
 #include <string.h>
 #include "igc_ids.h"
+#include "nic_guard.h"
 
 #define R_CTRL      0x0000
 #define R_STATUS    0x0008
@@ -170,7 +171,9 @@ static const struct ntos_netdev_ops ops = { igc_xmit, 0 };
 static int igc_probe(struct ntos_pci_dev *pd)
 {
     const struct igc_id *id = igc_lookup(pd->device);
-    if (!id || pd->bar_is_io[0] || !pd->bar[0]) return -NTOS_ENOENT;
+    if (!id) return -NTOS_ENOENT;
+    int g = nic_guard(pd, 0, 0, 0x10000, "igc");
+    if (g) return g;
     struct igc *e = kzalloc(sizeof *e);
     if (!e) return -NTOS_ENOMEM;
     e->pci = pd;
