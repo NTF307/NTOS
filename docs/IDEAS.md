@@ -95,7 +95,7 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   **done** animated GIF (delays >= 20 ms, disposal, loop count, paused off screen and in background tabs, 8 MB/256 frame
   cap); srcset re-pick on window resize; select popup shrinks on short pages (browser21). **done** WebP: VP8L lossless +
   alpha and VP8 lossy, bit-exact against libwebp, Accept: image/webp, webp <source> taken (browser22, +13.7 KB packed).
-  **doing** (browser23) WebP in the OS image viewer/wallpaper; CSS grid. **idea** pause animation when the window is
+  **done** .webp in the image viewer, Paint (open), wallpaper picker and file icons (decoder in gui/image, browser23). **idea** pause animation when the window is
   hidden; APNG; animated WebP; recycle the 48-entry image table; a fuller media query evaluator shared with CSS.
 - **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
