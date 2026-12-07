@@ -151,7 +151,7 @@ Full list, sizes and owners: `docs/design/drivers.md` (phase 1 emulator-testable
 - **done** Failed saves are not silent: write-behind retries a failed save once, SYS_SYNC / shell `sync` / Settings
   "Save now" report it; FAT failure injection (every write and read position, FAT12/16/32) in the host tests;
   /dev/failwrite test hook behind `failinject` (ntos-51, ntos-f1). **done** a desktop toast when a background
-  save keeps failing (/config; /home error or disk full with storage21). **idea** injection for barrier/flush failures and USB/UAS write errors.
+  save keeps failing (/config, /home error, disk full). **idea** injection for barrier/flush failures and USB/UAS write errors.
 - **done** Panic dump on floppy and USB-stick boots (log=disk; 18 KiB PANIC.LOG on a floppy) with screen text,
   registers and trace; the panic screen says "log saved to disk" (ntos-51, in review). Re-queue of a /config save
   interrupted by a floppy swap (done). Writable /floppy with `floppyrw=1` (done; default read-only).
@@ -306,7 +306,9 @@ Candidates discussed (sizes are compressed estimates):
   **done** console echo of user programs kept out of the kernel log; loader lines (BIOS/UEFI) at the top of it via bootinfo v3 (ntos-51). **done** RTL8126 5 GbE on the RTL8125 path (no microcode; not run on hardware). **idea** manual full
   disk check in Settings.
   **done** 19 newest I219 IDs (0x550A-0x5511, 0x57A0/1, 0x57B3-0x57B8); I219 Tx-hang descriptor-flush workaround (not run on
-  hardware) (ntos-51). **planned** per-speed K1 (blocked on the datasheet; existing k1_off bit to review). **idea** ASPM. **idea** ACPI interpreter (AML) for
+  hardware) (ntos-51). **done** NIC probe guards: PCI class 0x02 and BAR kind/size checked before any register access;
+  a failed probe stops the device, then frees rings, mappings and the driver struct (ntos-51, storage21). **idea** NIC
+  hot-remove reusing the release functions. **planned** per-speed K1 (blocked on the datasheet; existing k1_off bit to review). **idea** ASPM. **idea** ACPI interpreter (AML) for
   laptop buttons via EC, battery, AC, lid; sleep (S3); USB system-control power/sleep keys.
 - **idea** CPU frequency and temperatures.
 
