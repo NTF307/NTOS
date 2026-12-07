@@ -20,8 +20,8 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
   gradient first stop as background, bookmarks (Ctrl+D / Ctrl+B, /config/bookmarks.txt), mouse back/forward +
   Alt+Left/Right, downloads (Ctrl+S, to /disk, 16 MB), error page with advice / Try again / Save.
 - **done** position:fixed stays put while the page scrolls; text-overflow:ellipsis (ntos-e1, feat/browser5).
-- **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **idea** relative-box stacking; z-index auto as its own layer.
-- **done** position:sticky for block boxes with `top` (ntos-e1). **idea** sticky bottom/left/right; sticky inside an inner scroll box; inline sticky.
+- **done** Positioned boxes painted by global z-order across stacking contexts (ntos-e1, browser6). **done** z-index:auto boxes join the parent context, relative/sticky boxes in the z-order (browser19). **idea** stacking contexts from opacity<1 / transform.
+- **done** position:sticky for block boxes with `top` (ntos-e1). **done** sticky on all four sides and inside scrolling overflow boxes (browser19). **idea** inline sticky.
 - **done** overflow:auto/scroll inner scrolling (wheel, bar click, thumb drag). **done** overflow-x scrolling (browser6). **idea** remember inner scroll per DOM node; keyboard scrolling for inner boxes. **idea** line-clamp (multi-line ellipsis).
 - **done** details/summary toggle (click, Tab + Enter/Space on the first summary). **idea** multi-column.
 - **done** linear and radial gradients; inline SVG (rect, circle, ellipse, line, poly*, path M/L/H/V/C/Q/Z, fill/stroke/
