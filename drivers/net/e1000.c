@@ -47,6 +47,12 @@
 #define R_EXTCNF 0x0F00              /* extended configuration control: bit 5 = software flag (PHY/NVM semaphore) */
 #define R_H2ME   0x5B50
 #define R_FWSM   0x5B54
+#define R_FEXTNVM11 0x5BBC
+#define FEXTNVM11_DISABLE_MULR_FIX 0x00002000u
+#define PCICFG_DESC_RING_STATUS 0xE4 /* PCI config: bit 8 = the MAC wants its descriptor rings flushed before it can be reset (I219 Tx hang) */
+#define FLUSH_DESC_REQUIRED 0x100
+#define TXD_CMD_IFCS 0x02000000u
+#define RXDCTL_THRESH_UNIT_DESC 0x01000000u
 
 #define CTRL_LANPHYPC_OVR (1u << 16)
 #define CTRL_LANPHYPC_VAL (1u << 17)
@@ -252,6 +258,44 @@ static void k1_off(struct e1k *e)                       /* K1 (the MAC-PHY link 
     PL("K1 config %04x -> %04x (disabled)\n", (unsigned)k1, (unsigned)(k1 & ~1u));
 }
 
+/* I219 (SPT and later) Tx hang workaround: if the MAC still has descriptor rings active from the firmware's / a previous driver's use and the PCI config
+ * word 0xE4 asks for a flush, a reset hangs the transmitter. The cure is to give it our own ring, push one dummy descriptor through the Tx queue and, if the
+ * request stays, cycle the Rx queue with fresh thresholds. Done before the reset; FEXTNVM11's MULR fix is switched off first (as the BSD drivers do). */
+static void flush_desc_rings(struct e1k *e)
+{
+    wr(e, R_FEXTNVM11, rd(e, R_FEXTNVM11) | FEXTNVM11_DISABLE_MULR_FIX);
+    uint32_t tdlen = rd(e, R_TDLEN), st = pci_read32(e->pci, PCICFG_DESC_RING_STATUS);
+    if (!(st & FLUSH_DESC_REQUIRED) || !tdlen) return;
+    PL("descriptor ring flush requested (cfg %08x, old tdlen %u): flushing Tx\n", (unsigned)st, (unsigned)tdlen);
+    wr(e, R_TDBAL, (uint32_t)e->tx_phys); wr(e, R_TDBAH, (uint32_t)(e->tx_phys >> 32));          /* our own ring, not the old owner's memory */
+    wr(e, R_TDLEN, NTX * sizeof(struct txd));
+    wr(e, R_TDH, 0); wr(e, R_TDT, 0);
+    wr(e, R_TXDCTL, 0x03010020u);
+    wr(e, R_TCTL, rd(e, R_TCTL) | TCTL_EN);
+    volatile struct txd *d = &e->tx[0];
+    d->addr = e->tx_phys;                                  /* the ring itself serves as the dummy buffer */
+    d->len = 512; d->cso = 0; d->cmd = (uint8_t)(TXD_CMD_IFCS >> 24); d->status = 0; d->css = 0; d->special = 0;
+    __sync_synchronize();
+    wr(e, R_TDT, 1);
+    udelay(250);
+    st = pci_read32(e->pci, PCICFG_DESC_RING_STATUS);
+    if (st & FLUSH_DESC_REQUIRED) {
+        PL("still requested (cfg %08x): flushing Rx\n", (unsigned)st);
+        uint32_t rctl = rd(e, R_RCTL);
+        wr(e, R_RCTL, rctl & ~RCTL_EN);
+        (void)rd(e, R_STATUS);
+        udelay(150);
+        uint32_t x = rd(e, R_RXDCTL) & 0xFFFFC000u;
+        wr(e, R_RXDCTL, x | 0x1F | (1u << 8) | RXDCTL_THRESH_UNIT_DESC);                         /* prefetch threshold 31, host threshold 1, units = descriptors */
+        wr(e, R_RCTL, rctl | RCTL_EN);
+        (void)rd(e, R_STATUS);
+        udelay(150);
+        wr(e, R_RCTL, rctl & ~RCTL_EN);
+    }
+    st = pci_read32(e->pci, PCICFG_DESC_RING_STATUS);
+    PL("descriptor ring flush %s (cfg %08x)\n", (st & FLUSH_DESC_REQUIRED) ? "did not clear the request" : "done", (unsigned)st);
+}
+
 static int pch_init(struct e1k *e)
 {
     static const char *const gen[] = { "", "LPT (I217/I218)", "SPT (I219)", "CNP+ (I219)" };
@@ -260,6 +304,7 @@ static int pch_init(struct e1k *e)
        me ? "running" : "absent", (unsigned)rd(e, R_STATUS), (unsigned)rd(e, R_CTRL), (unsigned)rd(e, R_CTRLEXT));
     e->phy_addr = 1;
 
+    if (e->pch->gen >= E1K_GEN_SPT) flush_desc_rings(e);
     wr(e, R_IMC, 0xFFFFFFFFu);
     wr(e, R_RCTL, 0);
     wr(e, R_TCTL, rd(e, R_TCTL) | TCTL_PSP);
@@ -318,6 +363,12 @@ static int e1k_probe(struct ntos_pci_dev *pd)
     e->mmio = mmio_map(pd->bar[0], pd->bar_size[0] ? pd->bar_size[0] : 0x20000);
     if (!e->mmio) { kfree(e); return -NTOS_ENOMEM; }
 
+    e->rx = dma_alloc(NRX * sizeof(struct rxd), 4096, &e->rx_phys);
+    e->rxbuf = dma_alloc((size_t)NRX * BUFSZ, 4096, &e->rxbuf_phys);
+    e->tx = dma_alloc(NTX * sizeof(struct txd), 4096, &e->tx_phys);
+    e->txbuf = dma_alloc((size_t)NTX * BUFSZ, 4096, &e->txbuf_phys);
+    if (!e->rx || !e->rxbuf || !e->tx || !e->txbuf) return -NTOS_ENOMEM;
+
     if (e->pch) {
         pch_init(e);
     } else {
@@ -348,11 +399,6 @@ static int e1k_probe(struct ntos_pci_dev *pd)
     }
     for (int i = 0; i < 128; i++) wr(e, R_MTA + 4 * i, 0);
 
-    e->rx = dma_alloc(NRX * sizeof(struct rxd), 4096, &e->rx_phys);
-    e->rxbuf = dma_alloc((size_t)NRX * BUFSZ, 4096, &e->rxbuf_phys);
-    e->tx = dma_alloc(NTX * sizeof(struct txd), 4096, &e->tx_phys);
-    e->txbuf = dma_alloc((size_t)NTX * BUFSZ, 4096, &e->txbuf_phys);
-    if (!e->rx || !e->rxbuf || !e->tx || !e->txbuf) return -NTOS_ENOMEM;
     for (int i = 0; i < NRX; i++) e->rx[i].addr = e->rxbuf_phys + (uint64_t)i * BUFSZ;
     for (int i = 0; i < NTX; i++) e->tx[i].status = 1;  /* DD: free */
 
