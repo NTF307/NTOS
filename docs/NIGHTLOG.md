@@ -116,6 +116,7 @@ move to an add-on disk.
 | 56 | feat/browser21 (ntos-e1) | **animated GIF** (paused off screen / in background tabs, 8 MB cap), select popup fits short pages, srcset re-pick on resize | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14162/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 735,232 |
 | 57 | feat/storage20 (ntos-51) + feat/apps17 (ntos-f1) + feat/browser22 (ntos-e1) | 19 new **I219 IDs**, I219 Tx-hang workaround, **RTL8126 5 GbE**; **desktop toast when background saves keep failing**; **WebP** (lossless + lossy, bit-exact) | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14269/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 720,384 |
 | 58 | feat/browser23 (ntos-e1) | **.webp in the image viewer, Paint, wallpaper and file icons** (decoder moved to gui/image); CSS grid limits raised (1000 items) with work caps, place-items/place-self | qemutest 292/0, usbtest 38/0, vmware 7/0, host 360/0, fuzz 0 failures, browser 14435/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 718,848 |
+| 59 | feat/storage21 (ntos-51) | **NIC probe guards** (PCI class + BAR checked before any register access), failed probes stop the device then free everything, /home errors and disk full in the save notice | qemutest 292/0, usbtest 38/0, vmware 7/0, host 361/0, fuzz 0 failures, browser 14435/0, js 74/0, js fuzz 0 failures, http 36/0, fat 66/0, ntlz 76/0, iso 16/0 | 717,824 |
 
 ## Decisions (and why)
 1. **Merge order is usbhid → persist → usbcore → browser forms.** USB storage (persist) and the USB core restructure both rewrite `xhci.c`. A trial merge showed usbhid+persist merge cleanly but usbcore conflicts. Merging persist first and having the USB core author rebase and move storage onto the core means the person who designed the core resolves the conflict, and storage becomes a normal USB class driver instead of staying special-cased.
@@ -430,9 +431,10 @@ host-tested). Tests: host apps 1040/0 (new prefs, sntp, time/mouse, devices, tes
 ## In progress / waiting for review
 | Branch | What | Status |
 |---|---|---|
-| feat/storage21 (ntos-51) | NIC probe class/BAR guards, probe error paths stop the device and free, /home in save_failed | approved, batch 59 |
-| feat/browser24 (ntos-e1) | file inputs (upload), type-select on closed select, grid shorthands, pause animation when hidden | working |
-| feat/storage22 (ntos-51) | read-only disk check (SYS_FSCK, shell fsck), USB/UAS write-error injection | working |
+| feat/browser24 (ntos-e1) + feat/apps18 (ntos-f1) | file upload, type-select on closed select, grid shorthands; NTOS_EV_VISIBLE (minimise/restore) | approved, batch 60 |
+| feat/apps19 (ntos-f1, holds storage22) | read-only disk check: SYS_FSCK, shell fsck, Settings "Check disk"; USB/UAS failure injection | approved, batch 61 |
+| feat/storage23 (ntos-51) | USB Ethernet: RTL8152/8153, AX88179 | working |
+| feat/browser25 (ntos-e1) | pause animations while minimised; accept= filter / grid named lines / floats | working |
 | (ntos-f1) | next IDEAS items | choosing |
 
 ## Added to IDEAS.md tonight
