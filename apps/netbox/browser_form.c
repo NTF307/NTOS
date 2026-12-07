@@ -577,18 +577,16 @@ static void popup_move(struct app *a, int d)
 
 /* ---- painting ------------------------------------------------------------------------------------------------------ */
 /* Type-to-find: letters typed within a second of each other form a prefix; a single repeated letter cycles through its matches. */
-static void popup_find(struct app *a, uint32_t cp)
+static int find_option(struct app *a, const struct b_node **o, int n, int hot, uint32_t cp)
 {
     struct bf *f = BF(a);
-    const struct b_node *o[MAXOPT];
-    int n = options_of(f->popup, o, MAXOPT);
-    if (!n || cp < 0x20 || cp > 0x7E) return;
+    if (!n || cp < 0x20 || cp > 0x7E) return -1;
     if (a->now - f->find_at > 1000) f->find_n = 0;
     f->find_at = a->now;
     if (f->find_n < (int)sizeof f->find - 1) f->find[f->find_n++] = (char)cp;
     int same = 1;
     for (int i = 1; i < f->find_n; i++) if (f->find[i] != f->find[0]) same = 0;
-    int len = same ? 1 : f->find_n, start = same && f->find_n > 1 ? f->popup_hot + 1 : (f->find_n == 1 ? f->popup_hot + 1 : f->popup_hot);
+    int len = same ? 1 : f->find_n, start = same && f->find_n > 1 ? hot + 1 : (f->find_n == 1 ? hot + 1 : hot);
     for (int k = 0; k < n; k++) {
         int i = (start + k) % n;
         char lab[256];
@@ -600,8 +598,18 @@ static void popup_find(struct app *a, uint32_t cp)
             if (q >= 'A' && q <= 'Z') q = (char)(q + 32);
             ok = c && c == q;
         }
-        if (ok && !b_attr(o[i], "disabled")) { popup_move(a, i - f->popup_hot); return; }
+        if (ok && !b_attr(o[i], "disabled")) return i;
     }
+    return -1;
+}
+
+static void popup_find(struct app *a, uint32_t cp)
+{
+    struct bf *f = BF(a);
+    const struct b_node *o[MAXOPT];
+    int n = options_of(f->popup, o, MAXOPT);
+    int i = find_option(a, o, n, f->popup_hot, cp);
+    if (i >= 0) popup_move(a, i - f->popup_hot);
 }
 
 static int code_points(const char *s, size_t n)
@@ -929,7 +937,13 @@ int bf_key(struct app *a, const struct ntos_event *e)
         int n = options_of(f->cur, o, MAXOPT), cur = 0;
         const struct b_node *ch = chosen(fl);
         for (int i = 0; i < n; i++) if (o[i] == ch) cur = i;
-        if (enter || space || (alt && e->key == KEY_DOWN)) popup_open(a, f->cur);
+        int typing = !ctrl && !alt && e->codepoint > 0x20 && e->codepoint <= 0x7E;       /* type-to-select, as a closed <select> does */
+        if (typing || (space && a->now - f->find_at <= 1000 && f->find_n)) {
+            int i = find_option(a, o, n, cur, space ? ' ' : e->codepoint);
+            if (i >= 0 && o[i] != ch) { fl->opt = o[i]; notify(a, fl, 'g'); }
+            app_invalidate(a);
+        }
+        else if (enter || space || (alt && e->key == KEY_DOWN)) popup_open(a, f->cur);
         else if (e->key == KEY_DOWN && cur + 1 < n) { fl->opt = o[cur + 1]; notify(a, fl, 'g'); app_invalidate(a); }
         else if (e->key == KEY_UP && cur > 0) { fl->opt = o[cur - 1]; notify(a, fl, 'g'); app_invalidate(a); }
         return 1;

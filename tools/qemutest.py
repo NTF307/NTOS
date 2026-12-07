@@ -2541,6 +2541,9 @@ def main():
                         m.type("ju")                                      # type-to-find: Juliet (row 10 of 12)
                         time.sleep(0.4)
                         m.cmd("sendkey ret", 0.5)
+                        time.sleep(1.2)
+                        m.type("ki")                                      # closed select: type-to-select moves to Kilo (Juliet was picked in the popup)
+                        time.sleep(0.5)
                         m.cmd("sendkey tab", 0.4)                         # Go button
                         m.cmd("sendkey tab", 0.4)                         # the summary
                         m.cmd("sendkey ret", 1.5)                         # opens the details
@@ -2560,10 +2563,10 @@ def main():
                             ok, info = False, "the closed details must not show its body"
                         elif not find_color(read_ppm(shots["open"]), B, min_run=40):
                             ok, info = False, "Tab to the summary and Enter should open the details"
-                        elif not picks or "c=juliet" not in picks[-1]:
-                            ok, info = False, "type-to-find should have picked Juliet, got %r" % picks
+                        elif not picks or "c=kilo" not in picks[-1]:
+                            ok, info = False, "typing on the closed select should have picked Kilo, got %r" % picks
                         else:
-                            ok, info = True, "popup type-to-find picked Juliet (%s), Tab+Enter on the summary opened the details" % picks[-1]
+                            ok, info = True, "popup type-to-find, then closed type-to-select ended on Kilo (%s), Tab+Enter on the summary opened the details" % picks[-1]
                     if ok and ("FAIL" in text or "PANIC" in text):
                         ok, info = False, "error line in serial output"
                     report(f"browser select/summary keys {kind} smp=2", ok, info, text, err)
