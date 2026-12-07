@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 NTF307 and NTOS contributors */
 #include "page.h"
+#include "srcset.h"
 #include "encoding.h"
 #include "url.h"
 #include "../gui/image/image.h"
@@ -48,6 +49,11 @@ static int env_image_size(void *user, const struct b_node *n, int *w, int *h)
     const struct b_pimg *p = b_page_image(((struct limg *)user)->pg, n);
     if (!p) return 0;
     *w = p->w; *h = p->h;
+    if (p->dens > 0 && p->dens != 64) {                  /* a 2x file is shown at half its pixels */
+        *w = (int)((int64_t)p->w * 64 / p->dens); *h = (int)((int64_t)p->h * 64 / p->dens);
+        if (*w < 1) *w = 1;
+        if (*h < 1) *h = 1;
+    }
     return 1;
 }
 
@@ -302,22 +308,44 @@ static int link_is_icon(const struct b_node *n)
     return strstr(buf, "icon") && !strstr(buf, "apple") && !strstr(buf, "mask");
 }
 
-/* what an element loads: an <img>'s src, or the url of its background-image */
-static const char *img_src(const struct b_node *n)
+/* the file an <img> loads: the first usable <source> before it inside a <picture> (type= we can decode, media= that holds, a srcset), else its own
+ * srcset, else src. *dens is the density of what was picked in 1/64. buf receives a URL taken from a srcset. */
+static const char *img_pick(const struct b_node *n, int vw, char *buf, size_t cap, int *dens)
 {
-    if (n->tag == B_T_img) return b_attr(n, "src");
+    const char *ss;
+    *dens = 64;
+    if (n->parent && n->parent->tag == B_T_picture)
+        for (const struct b_node *s = n->parent->first; s && s != n; s = s->next) {
+            if (s->type != B_NODE_ELEMENT || s->tag != B_T_source) continue;
+            ss = b_attr(s, "srcset");
+            if (!ss || !b_img_type_ok(b_attr(s, "type")) || !b_img_media_ok(b_attr(s, "media"), vw)) continue;
+            if (b_srcset_pick(ss, vw, buf, cap, dens)) return buf;
+        }
+    ss = b_attr(n, "srcset");
+    if (ss && b_srcset_pick(ss, vw, buf, cap, dens)) return buf;
+    *dens = 64;
+    return b_attr(n, "src");
+}
+
+/* what an element loads: an <img>'s src, or the url of its background-image */
+static const char *img_src(const struct b_node *n, int vw, char *buf, size_t cap, int *dens)
+{
+    *dens = 64;
+    if (n->tag == B_T_img) return img_pick(n, vw, buf, cap, dens);
     if (n->tag == B_T_link) return link_is_icon(n) ? b_attr(n, "href") : 0;
     const struct b_style *s = b_node_style(n);
     return s ? s->bg_image : 0;
 }
 
-static void collect_imgs(const struct b_node *root, const struct b_node **out, int *n, int max)
+static void collect_imgs(const struct b_node *root, const struct b_node **out, int *n, int max, int vw)
 {
+    char tmp[B_URL_MAX];
+    int dd;
     const struct b_node *c = root;
     int icons = 0;                                              /* only the first favicon */
     while (c && *n < max) {
         if (c->type == B_NODE_ELEMENT && c->tag != B_T_svg) {
-            const char *s = img_src(c);
+            const char *s = img_src(c, vw, tmp, sizeof tmp, &dd);
             if (s && *s && (c->tag != B_T_link || !icons++)) out[(*n)++] = c;
         }
         if (c->first) { c = c->first; continue; }
@@ -453,7 +481,7 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
     int rc = b_page_relayout(ld, pg);
     const struct b_node *imgs[B_MAX_IMG];
     int ni = 0, added = 0;
-    collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG);
+    collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG, ld->viewport_w);
     for (int i = 0; i < ni && rc == 0; i++) {
         int tried = 0;
         for (int k = 0; k < pg->ntried && !tried; k++) tried = pg->img_tried[k] == imgs[i];
@@ -462,12 +490,14 @@ int b_page_restyle(struct b_load *ld, struct b_page *pg)
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
         pg->img_tried[pg->ntried++] = imgs[i];
         char u[B_URL_MAX];
-        const char *src = img_src(imgs[i]);
+        char sb[B_URL_MAX];
+        int dn;
+        const char *src = img_src(imgs[i], ld->viewport_w, sb, sizeof sb, &dn);
         if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
         b_url_strip_fragment(u);
         struct b_pimg pi;
         memset(&pi, 0, sizeof pi);
-        pi.node = imgs[i]; pi.uh = fnv(u);
+        pi.node = imgs[i]; pi.dens = dn; pi.uh = fnv(u);
         int dup = -1;
         for (int k = 0; k < pg->nimg; k++) if (pg->imgs[k].uh == pi.uh && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
         if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }
@@ -577,7 +607,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
     /* images wanted */
     const struct b_node *imgs[B_MAX_IMG];
     int ni = 0;
-    collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG);
+    collect_imgs(pg->doc->root, imgs, &ni, B_MAX_IMG, ld->viewport_w);
     pg->nimg_wanted = ni;
     for (int i = 0; i < ni; i++) pg->img_tried[pg->ntried++] = imgs[i];
 
@@ -597,7 +627,9 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
     uint32_t seen[B_MAX_IMG];
     for (int i = 0; i < ni; i++) {
         if (ld->fetch->cancelled && ld->fetch->cancelled(ld->fetch->ctx)) break;
-        const char *src = img_src(imgs[i]);
+        char sb[B_URL_MAX];
+        int dn;
+        const char *src = img_src(imgs[i], ld->viewport_w, sb, sizeof sb, &dn);
         char u[B_URL_MAX];
         seen[i] = 0;
         if (!src || b_url_resolve(base, src, u, sizeof u) != 0 || !(b_url_is_http(u) || b_url_is_file(u))) continue;
@@ -605,7 +637,7 @@ struct b_page *b_page_load_req(struct b_load *ld, const char *url, const struct 
         seen[i] = fnv(u);
         struct b_pimg pi;
         memset(&pi, 0, sizeof pi);
-        pi.node = imgs[i]; pi.uh = seen[i];
+        pi.node = imgs[i]; pi.dens = dn; pi.uh = seen[i];
         int dup = -1;
         for (int k = 0; k < pg->nimg; k++) if (seen[k] == seen[i] && (pg->imgs[k].px || pg->imgs[k].svg)) { dup = k; break; }
         if (dup >= 0) { pi.px = pg->imgs[dup].px; pi.sdoc = pg->imgs[dup].sdoc; pi.svg = pg->imgs[dup].svg; pi.w = pg->imgs[dup].w; pi.h = pg->imgs[dup].h; pi.shared = 1; }

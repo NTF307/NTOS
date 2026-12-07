@@ -43,4 +43,5 @@ browser/svg.c
 browser/bmfile.c
 browser/histfile.c
 browser/pdf.c
+browser/srcset.c
 gui/image/pngenc.c

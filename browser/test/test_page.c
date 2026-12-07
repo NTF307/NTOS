@@ -537,6 +537,26 @@ void test_page(void)
     CHECK(pg && pg->nimg == 1 && !strcmp(pg->url, "file:///disk/d/p.html"));
     CHECK(pg && pg->sheets[0] != 0);
     if (pg) b_page_unref(pg);
+    /* srcset and <picture>: viewport 400; a 2x file is shown at half size; a webp source is skipped for the next source or the <img> */
+    reset();
+    ld = mkload();
+    adds("http://t/", 200, "text/html", "<img id=a src=a1.png srcset=\"a1.png 1x, a2.png 2x\"><img id=b srcset=\"b2.png 2x\">"
+         "<picture><source type=image/webp srcset=p.webp><source media=\"(min-width:900px)\" srcset=wide.png><source srcset=\"p2.png 2x\"><img id=c src=pfall.png></picture>"
+         "<picture><source type=image/avif srcset=q.avif><img id=d src=qfall.png></picture>");
+    add("http://t/a1.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/b2.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/p2.png", 200, "image/png", 0, 0, png, pn);
+    add("http://t/qfall.png", 200, "image/png", 0, 0, png, pn);
+    pg = b_page_load(&ld, "http://t/");
+    int f_a1 = 0, f_a2 = 0, f_b2 = 0, f_p2 = 0, f_pf = 0, f_q = 0, f_w = 0, f_wide = 0;
+    for (int i = 0; i < nfetched; i++) {
+        f_a1 += strstr(fetched[i], "a1.png") != 0; f_a2 += strstr(fetched[i], "a2.png") != 0; f_b2 += strstr(fetched[i], "b2.png") != 0;
+        f_p2 += strstr(fetched[i], "p2.png") != 0; f_pf += strstr(fetched[i], "pfall.png") != 0; f_q += strstr(fetched[i], "qfall.png") != 0;
+        f_w += strstr(fetched[i], ".webp") != 0 || strstr(fetched[i], ".avif") != 0; f_wide += strstr(fetched[i], "wide.png") != 0;
+    }
+    CHECK(f_a1 == 1 && f_a2 == 0 && f_b2 == 1 && f_p2 == 1 && f_pf == 0 && f_q == 1 && f_w == 0 && f_wide == 0);
+    CHECK(pg && pg->nimg == 4 && pg->imgs[0].dens == 64 && pg->imgs[1].dens == 128 && pg->imgs[2].dens == 128 && pg->imgs[3].dens == 64 && pg->imgs[0].w == 2);
+    if (pg) b_page_unref(pg);
     reset();
     ld = mkload();
     adds("http://t/", 200, "text/html", "<p>web</p><img src=\"file:///disk/d/pic.png\">");

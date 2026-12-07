@@ -23,6 +23,7 @@ struct b_pimg {
     uint32_t uh;                            /* hash of the URL it came from (images a script adds are matched against it) */
     struct b_doc *sdoc;                     /* an SVG file: its parsed document (px is NULL), owned by the page unless shared */
     const struct b_node *svg;               /* its <svg> element */
+    int dens;                               /* density of the file picked from a srcset, in 1/64 (0 and 64: 1x): the image is shown that much smaller */
 };
 
 /* Hosts whose /favicon.ico was asked for and was not there: not asked again this session (the caller keeps one for all loads). */

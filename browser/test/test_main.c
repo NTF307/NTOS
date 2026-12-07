@@ -21,6 +21,7 @@ void test_gif(void);
 void test_js(void);
 void test_bmfile(void);
 void test_histfile(void);
+void test_srcset(void);
 void test_pdf(void);
 void test_pdf_store(void);
 void test_fuzz(void);
@@ -47,6 +48,7 @@ int main(int argc, char **argv)
     test_js();
     test_bmfile();
     test_histfile();
+    test_srcset();
     test_pdf();
     test_pdf_store();
     {

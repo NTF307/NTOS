@@ -124,6 +124,8 @@ static uint8_t *slurp(const char *dir, const char *name, size_t *n)
 }
 
 static const char *const html_seeds[] = {
+    "<div style='opacity:.5;transform:rotate(3deg)'><div style='position:absolute;z-index:9;width:5px;height:5px'></div></div><div style='opacity:0;transform:none;z-index:auto'>t</div><div style='position:relative;z-index:1;opacity:1;transform:translate(1px,2px) scale(2)'>u</div>"
+    "<picture><source type=image/webp srcset='a.webp 2x'><source media='(min-width:100px)' srcset='b.png 1.5x, c.png 640w'><img src=d.png srcset='e.png 1x, f.png 2x, g.png 99999w'></picture>",
     "<!DOCTYPE html><html><head><title>T &amp; t</title><meta charset=utf-8><base href=/x/><style>body{margin:0;background:#eef}p.a>b{color:red}</style></head>"
     "<body><h1 id=top class='a b'>Head</h1><p style='margin:4px;padding:2px'>text <a href=x>link</a> &lt;&#65;&#x42;&copy;&bogus; <b>bold <i>it</b> x</i></p>"
     "<ul><li>one<li>two<ul><li>three</ul></ul><img src=a.png width=20 alt=x><hr><br></body></html>",
