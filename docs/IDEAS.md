@@ -92,8 +92,10 @@ not decided), **no** (decided against, with the reason). Detailed plans live in 
 - **done** Select popup with more than 8 rows: scroll thumb, wheel, PgUp/PgDn/Home/End, type-to-find (browser6).
 - **idea** File inputs in forms; type-select on a closed <select>.
 - **done** srcset, <picture>/<source> (type= skips webp/avif, min/max-width media; dpr 1, sizes= ignored; browser20).
-  **doing** (browser21) animated GIF; srcset re-pick on resize; select popup shrinking on short pages; WebP size estimate.
-  **idea** WebP decoder; a fuller media query evaluator shared with CSS.
+  **done** animated GIF (delays >= 20 ms, disposal, loop count, paused off screen and in background tabs, 8 MB/256 frame
+  cap); srcset re-pick on window resize; select popup shrinks on short pages (browser21). **doing** (browser22) WebP:
+  VP8L lossless + alpha, then VP8 lossy (est. 12-14 KB packed, main floppy). **idea** pause animation when the window is
+  hidden; APNG; animated WebP; recycle the 48-entry image table; a fuller media query evaluator shared with CSS.
 - **idea** Host page renderer (host/render_page.py, HTML to PNG) for visual layout checks (ntos-e1).
 - **no** "Full HTML5 + CSS + JS" (every major site): far beyond a floppy-sized browser.
 
