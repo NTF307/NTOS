@@ -29,6 +29,7 @@
 #include "../svg.h"
 #include "../gradient.h"
 #include "../gif.h"
+#include "../webp.h"
 #include "../encoding.h"
 #include "../bmfile.h"
 #include "../histfile.h"
@@ -487,6 +488,16 @@ static void t_gif(const uint8_t *d, size_t n)
     fz_free(0, out);
 }
 
+/* WebP: the container and the lossless/lossy decoders, into a buffer sized from the header like the page does */
+static void t_webp(const uint8_t *d, size_t n)
+{
+    int w, h;
+    if (b_webp_info(d, n, &w, &h) != 0 || (uint64_t)w * (uint64_t)h > 1000000u) return;
+    uint32_t *px = fz_alloc(0, (size_t)w * (size_t)h * 4);
+    if (px) b_webp_decode(&fzmem, d, n, px, w);
+    fz_free(0, px);
+}
+
 static void t_body(const uint8_t *d, size_t n)
 {
     for (int enc = 0; enc < 3; enc++) {
@@ -664,6 +675,7 @@ static struct target targets[] = {
     { "svg", t_svg, svg_seeds, svg_dict, 8000 },
     { "image", t_image, 0, bin_dict, 14000 },
     { "gif", t_gif, 0, bin_dict, 4000 },
+    { "webp", t_webp, 0, bin_dict, 24000 },
     { "body", t_body, gz_seeds, bin_dict, 60000 },
     { "bmfile", t_bmfile, bmf_seeds, bmf_dict, 8000 },
     { "histfile", t_histfile, hf_seeds, hf_dict, 8000 },
@@ -789,6 +801,18 @@ static void load_corpus(struct target *t)
         static const uint8_t gif[] = { 'G', 'I', 'F', '8', '9', 'a', 2, 0, 2, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 3, 0x44, 0x82, 0x02, 0, 0x3B };
         add_item(t, gif, sizeof gif);
         add_item(t, "<svg width=4 height=4><rect width=4 height=4 fill=red /></svg>", 61);
+    }
+    if (t->run == t_webp) {
+        static const char *const files[] = { "ll_grad", "ll_alpha", "ll_pal2", "ll_pal16", "ll_noise", "ll_size3x2", "ll_text", "ll_photo", "ll_photo_big", "lo_tiny", "lo_photo_odd", "lo_alpha_q", "lo_filter", "lo_simple", "lo_grad", 0 };
+        char dir[512];
+        snprintf(dir, sizeof dir, "%s/../../host/testdata/webp", bt_testdir ? bt_testdir : ".");
+        for (int i = 0; files[i]; i++) {
+            char nm[64];
+            size_t n;
+            snprintf(nm, sizeof nm, "%s.webp", files[i]);
+            uint8_t *b = slurp(dir, nm, &n);
+            if (b) { add_item(t, b, n); free(b); }
+        }
     }
     if (t->run == t_gif) {                                         /* two frames with disposal 2 and 3, a local-less palette, an interlaced second frame */
         static const uint8_t ag[] = { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x02, 0x00, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x21, 0xFF, 0x0B, 0x4E, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2E, 0x30, 0x03, 0x01, 0x01, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x08, 0x0A, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x02, 0x03, 0x4C, 0x98, 0x14, 0x00, 0x21, 0xF9, 0x04, 0x0D, 0x1E, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x40, 0x02, 0x03, 0x94, 0x28, 0x15, 0x00, 0x3B };

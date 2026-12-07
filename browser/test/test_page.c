@@ -537,11 +537,11 @@ void test_page(void)
     CHECK(pg && pg->nimg == 1 && !strcmp(pg->url, "file:///disk/d/p.html"));
     CHECK(pg && pg->sheets[0] != 0);
     if (pg) b_page_unref(pg);
-    /* srcset and <picture>: viewport 400; a 2x file is shown at half size; a webp source is skipped for the next source or the <img> */
+    /* srcset and <picture>: viewport 400; a 2x file is shown at half size; an avif source is skipped for the next source or the <img> */
     reset();
     ld = mkload();
     adds("http://t/", 200, "text/html", "<img id=a src=a1.png srcset=\"a1.png 1x, a2.png 2x\"><img id=b srcset=\"b2.png 2x\">"
-         "<picture><source type=image/webp srcset=p.webp><source media=\"(min-width:900px)\" srcset=wide.png><source srcset=\"p2.png 2x\"><img id=c src=pfall.png></picture>"
+         "<picture><source type=image/avif srcset=p.avif><source media=\"(min-width:900px)\" srcset=wide.png><source srcset=\"p2.png 2x\"><img id=c src=pfall.png></picture>"
          "<picture><source type=image/avif srcset=q.avif><img id=d src=qfall.png></picture>");
     add("http://t/a1.png", 200, "image/png", 0, 0, png, pn);
     add("http://t/b2.png", 200, "image/png", 0, 0, png, pn);
@@ -557,6 +557,29 @@ void test_page(void)
     CHECK(f_a1 == 1 && f_a2 == 0 && f_b2 == 1 && f_p2 == 1 && f_pf == 0 && f_q == 1 && f_w == 0 && f_wide == 0);
     CHECK(pg && pg->nimg == 4 && pg->imgs[0].dens == 64 && pg->imgs[1].dens == 128 && pg->imgs[2].dens == 128 && pg->imgs[3].dens == 64 && pg->imgs[0].w == 2);
     if (pg) b_page_unref(pg);
+    /* WebP: a lossless file decodes into the page like a PNG; one the decoder cannot read (bad data) is an image that failed */
+    {
+        extern const char *bt_testdir;
+        char path[640];
+        snprintf(path, sizeof path, "%s/../../host/testdata/webp/ll_alpha.webp", bt_testdir ? bt_testdir : ".");
+        FILE *wf = fopen(path, "rb");
+        uint8_t wb[2048];
+        size_t wn = wf ? fread(wb, 1, sizeof wb, wf) : 0;
+        if (wf) fclose(wf);
+        CHECK(wn > 100 && wn < sizeof wb);
+        reset();
+        ld = mkload();
+        adds("http://t/", 200, "text/html", "<img id=a src=a.webp><img id=b src=b.webp><picture><source type=image/webp srcset=c.webp><img src=nofall.png></picture>");
+        add("http://t/c.webp", 200, "image/webp", 0, 0, wb, wn);
+        add("http://t/a.webp", 200, "image/webp", 0, 0, wb, wn);
+        adds("http://t/b.webp", 200, "image/webp", "RIFF....WEBPVP8L garbage garbage");
+        pg = b_page_load(&ld, "http://t/");
+        int f_nf = 0, f_c = 0;
+        for (int i = 0; i < nfetched; i++) { f_nf += strstr(fetched[i], "nofall") != 0; f_c += strstr(fetched[i], "c.webp") != 0; }
+        CHECK(f_nf == 0 && f_c == 1);                                              /* a webp source is taken now */
+        CHECK(pg && pg->nimg == 2 && pg->imgs[0].w == 40 && pg->imgs[0].h == 40 && pg->imgs[0].px && (pg->imgs[0].px[0] >> 24) == 0);
+        if (pg) b_page_unref(pg);
+    }
     /* animated GIF: kept as frames with delays and a loop count; only images that were painted advance; 2 plays then it rests on the last frame;
      * above 8 MB of frames only the first one is kept */
     {

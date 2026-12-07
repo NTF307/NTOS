@@ -38,7 +38,7 @@ void test_srcset(void)
     CHECK(pick(big, 400, &d) == 0);                                                /* a URL beyond the candidate limit */
 
     CHECK(b_img_type_ok(0) && b_img_type_ok("") && b_img_type_ok("image/png") && b_img_type_ok(" IMAGE/JPEG ; q=1") && b_img_type_ok("image/svg+xml"));
-    CHECK(!b_img_type_ok("image/webp") && !b_img_type_ok("image/avif") && !b_img_type_ok("image/png2") && !b_img_type_ok("text/html"));
+    CHECK(b_img_type_ok("image/webp") && !b_img_type_ok("image/avif") && !b_img_type_ok("image/png2") && !b_img_type_ok("text/html"));
 
     CHECK(b_img_media_ok(0, 400) && b_img_media_ok("", 400));
     CHECK(b_img_media_ok("(min-width: 400px)", 400) && !b_img_media_ok("(min-width: 401px)", 400));

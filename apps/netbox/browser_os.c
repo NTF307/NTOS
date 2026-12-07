@@ -274,7 +274,7 @@ static const char *ctype_for(const char *path)
 {
     static const struct { const char *ext, *type; } T[] = {
         { "html", "text/html" }, { "htm", "text/html" }, { "xhtml", "text/html" }, { "css", "text/css" },
-        { "png", "image/png" }, { "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" }, { "bmp", "image/bmp" }, { "gif", "image/gif" },
+        { "png", "image/png" }, { "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" }, { "bmp", "image/bmp" }, { "gif", "image/gif" }, { "webp", "image/webp" },
         { "txt", "text/plain" }, { "md", "text/plain" }, { "c", "text/plain" }, { "h", "text/plain" }, { "py", "text/plain" },
         { "log", "text/plain" }, { "ini", "text/plain" }, { "cfg", "text/plain" }, { "json", "text/plain" }, { "csv", "text/plain" },
     };
@@ -328,7 +328,7 @@ static int w_get(void *ctx, const char *url, size_t max, struct b_resp *r)
     if (b_url_is_file(url)) return file_get(url, max, r);
     struct gctx g = { r, max, 0, 0 };
     struct http_header hdr[9] = {
-        { "accept", "text/html,application/xhtml+xml,image/png,image/jpeg,image/gif,image/bmp,*/*;q=0.5" },
+        { "accept", "text/html,application/xhtml+xml,image/png,image/jpeg,image/gif,image/webp,image/bmp,*/*;q=0.5" },
         { "accept-encoding", "gzip, deflate" },
         { "accept-language", "en" },
         { "user-agent", "NTOS-Browser/1.0" },

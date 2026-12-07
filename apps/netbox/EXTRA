@@ -44,4 +44,5 @@ browser/bmfile.c
 browser/histfile.c
 browser/pdf.c
 browser/srcset.c
+browser/webp.c
 gui/image/pngenc.c
