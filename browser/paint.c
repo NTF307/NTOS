@@ -59,9 +59,9 @@ struct pend { const struct b_box *b; int ox, oy, depth, z; uint32_t ord; struct 
 static int box_positioned(const struct b_box *c)
 {
     if (c->pos) return 1;
-    return c->kind == BK_BLOCK && c->style && (c->style->position == K_relative || c->style->position == K_sticky);
+    return c->kind == BK_BLOCK && c->style && (c->style->position == K_relative || c->style->position == K_sticky || c->style->fx);
 }
-static int box_is_ctx(const struct b_box *c) { return c->style && (c->style->z_set || c->style->position == K_sticky || c->pos == BP_FIXED); }
+static int box_is_ctx(const struct b_box *c) { return c->style && (c->style->z_set || c->style->fx || c->style->position == K_sticky || c->pos == BP_FIXED); }
 static uint32_t box_ord(const struct b_box *c) { return c->node ? c->node->id : 0; }
 
 struct pctx {

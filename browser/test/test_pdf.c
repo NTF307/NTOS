@@ -98,3 +98,80 @@ void test_pdf(void)
     b_pdf_name("", 0, nm, sizeof nm); CHECK_STR(nm, "page.pdf");
     b_pdf_name("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 0, nm, sizeof nm); CHECK(strlen(nm) == 36 + 4);
 }
+
+/* ---- the file store, with a fake disk that can fail anywhere ----------------------------------------------------------- */
+struct fk { char files[8][96]; int nf; unsigned char *data[8]; size_t len[8]; uint64_t room, fail_after; int opens, removes, fail_close, nodisk, allexist, fds[8], nfd; long wrote; };
+static int fk_exists(void *c, const char *p) { struct fk *f = c; if (!strcmp(p, "/disk")) return !f->nodisk; if (f->allexist) return 1; for (int i = 0; i < f->nf; i++) if (!strcmp(f->files[i], p)) return 1; return 0; }
+static int fk_open(void *c, const char *p) { struct fk *f = c; f->opens++; strcpy(f->files[f->nf], p); f->len[f->nf] = 0; f->data[f->nf] = 0; return f->nf++; }
+static long fk_write(void *c, int fd, const void *b, size_t n)
+{
+    struct fk *f = c;
+    if (f->wrote >= (long)f->fail_after) return -NTOS_ENOSPC;                     /* the disk filled up: nothing more fits */
+    size_t k = n;
+    if (f->wrote + (long)k > (long)f->fail_after) k = (size_t)((long)f->fail_after - f->wrote);      /* a short write first */
+    f->data[fd] = realloc(f->data[fd], f->len[fd] + k);
+    memcpy(f->data[fd] + f->len[fd], b, k);
+    f->len[fd] += k; f->wrote += (long)k;
+    return (long)k;
+}
+static int fk_close(void *c, int fd) { struct fk *f = c; (void)fd; return f->fail_close ? -NTOS_EIO : 0; }
+static void fk_remove(void *c, const char *p)
+{
+    struct fk *f = c;
+    f->removes++;
+    for (int i = 0; i < f->nf; i++) if (!strcmp(f->files[i], p)) { free(f->data[i]); for (int j = i; j + 1 < f->nf; j++) { memcpy(f->files[j], f->files[j + 1], sizeof f->files[0]); f->data[j] = f->data[j + 1]; f->len[j] = f->len[j + 1]; } f->nf--; return; }
+}
+static uint64_t fk_free(void *c) { return ((struct fk *)c)->room; }
+
+void test_pdf_store(void)
+{
+    static struct fk f;
+    struct b_fsops ops = { &f, fk_exists, fk_open, fk_write, fk_close, fk_remove, fk_free };
+    static uint8_t big[300000];
+    char nm[96], msg[160];
+    memset(big, 7, sizeof big);
+    memset(&f, 0, sizeof f);
+    f.room = 10u << 20; f.fail_after = 1u << 30;
+    CHECK(b_pdf_store(&ops, "Report", "http://a/", big, sizeof big, nm, sizeof nm) == 0);
+    CHECK_STR(nm, "Report.pdf");
+    CHECK(f.nf == 1 && f.len[0] == sizeof big && !memcmp(f.data[0], big, sizeof big));
+    f.wrote = 0;
+    CHECK(b_pdf_store(&ops, "Report", "http://a/", big, 1000, nm, sizeof nm) == 0);
+    CHECK_STR(nm, "Report-1.pdf");                                                /* never over the first one */
+    /* the disk fills up partway: the half file is removed, the message says nothing was kept */
+    f.wrote = 0; f.fail_after = 100000;
+    int removes0 = f.removes, nf0 = f.nf;
+    int rc = b_pdf_store(&ops, "Big one", "http://a/", big, sizeof big, nm, sizeof nm);
+    CHECK(rc == -NTOS_ENOSPC && f.removes == removes0 + 1 && f.nf == nf0);
+    CHECK(!fk_exists(&f, "/disk/Big one.pdf"));
+    b_pdf_message(1, rc, nm, 3, 0, sizeof big, msg, sizeof msg);
+    CHECK_STR(msg, "Not printed: the disk is full (nothing was kept)");
+    /* a close that fails (the last block did not reach the disk) */
+    f.wrote = 0; f.fail_after = 1u << 30; f.fail_close = 1; removes0 = f.removes; nf0 = f.nf;
+    rc = b_pdf_store(&ops, "Closing", "http://a/", big, 5000, nm, sizeof nm);
+    CHECK(rc == -NTOS_EIO && f.removes == removes0 + 1 && f.nf == nf0);
+    b_pdf_message(1, rc, nm, 1, 0, 5000, msg, sizeof msg);
+    CHECK_STR(msg, "Not printed: cannot write the file (nothing was kept)");
+    f.fail_close = 0;
+    /* not enough room before starting: nothing is opened */
+    f.room = sizeof big + 1000; f.opens = 0;
+    CHECK(b_pdf_store(&ops, "Room", "http://a/", big, sizeof big, nm, sizeof nm) == -NTOS_ENOSPC && f.opens == 0);
+    CHECK(b_pdf_store(&ops, 0, 0, 0, 0, nm, sizeof nm) == 0);                       /* the pre-check alone: 64 KB are free */
+    f.room = 1000;
+    CHECK(b_pdf_store(&ops, 0, 0, 0, 0, nm, sizeof nm) == -NTOS_ENOSPC);
+    /* no /disk, and every name taken */
+    f.nodisk = 1; f.room = 10u << 20;
+    rc = b_pdf_store(&ops, "x", 0, big, 100, nm, sizeof nm);
+    CHECK(rc == -NTOS_ENOENT);
+    b_pdf_message(1, rc, nm, 1, 0, 100, msg, sizeof msg);
+    CHECK_STR(msg, "Not printed: no /disk to save to");
+    f.nodisk = 0; f.fail_after = 1u << 30; f.wrote = 0;
+    f.allexist = 1; f.opens = 0;                                                    /* every name taken: refuse, never overwrite */
+    CHECK(b_pdf_store(&ops, "n", 0, big, 10, nm, sizeof nm) == -NTOS_EEXIST && f.opens == 0);
+    f.allexist = 0;
+    b_pdf_message(1, 0, "A.pdf", 2, 1, 2048, msg, sizeof msg);
+    CHECK_STR(msg, "Saved /disk/A.pdf (2 pages, the rest left out, 2 KB)");
+    b_pdf_message(0, -1, 0, 0, 0, 0, msg, sizeof msg);
+    CHECK_STR(msg, "Not printed: out of memory");
+    for (int i = 0; i < f.nf; i++) free(f.data[i]);
+}

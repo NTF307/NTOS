@@ -6,6 +6,7 @@
 #include "url.h"
 #include "../gui/draw.h"
 #include "../gui/image/image.h"
+#include "../include/ntos/types.h"
 
 #define MARGIN 40                               /* page px around the content (the page is cw + 2*MARGIN wide) */
 #define BAND_PX 300000                          /* pixels in one strip (memory: the strip, its RGB copy and its compressed form) */
@@ -147,4 +148,42 @@ void b_pdf_name(const char *title, const char *url, char *out, size_t cap)
     if (!(title && b_name_from_text(title, base, sizeof base, 36)) &&
         !(url && b_url_host(url, host, sizeof host) == 0 && b_name_from_text(host, base, sizeof base, 36))) strcpy(base, "page");
     snprintf(out, cap, "%.*s.pdf", (int)(cap - 5), base);
+}
+
+int b_pdf_store(const struct b_fsops *fs, const char *title, const char *url, const void *buf, size_t len, char *name, size_t cap)
+{
+    if (!fs->exists(fs->ctx, "/disk")) return -NTOS_ENOENT;                        /* never /config: a page could plant a file the system reads at boot */
+    if (fs->free_bytes(fs->ctx) < (uint64_t)len + 65536) return -NTOS_ENOSPC;      /* refuse before the work is done */
+    if (!buf) return 0;
+    char base[64], path[96];
+    b_pdf_name(title, url, base, sizeof base);
+    base[strlen(base) - 4] = 0;                                                   /* the stem: ".pdf" is added back */
+    int i = 0;
+    for (; i < 100; i++) {                                                        /* never overwrite a file */
+        if (i) snprintf(path, sizeof path, "/disk/%s-%d.pdf", base, i); else snprintf(path, sizeof path, "/disk/%s.pdf", base);
+        if (!fs->exists(fs->ctx, path)) break;
+    }
+    if (i == 100) return -NTOS_EEXIST;
+    int fd = fs->open_new(fs->ctx, path);
+    if (fd < 0) return fd;
+    size_t off = 0;
+    int err = 0;
+    while (off < len) {
+        long w = fs->write(fs->ctx, fd, (const char *)buf + off, len - off);
+        if (w <= 0) { err = w < 0 ? (int)w : -NTOS_EIO; break; }
+        off += (size_t)w;
+    }
+    if (fs->close(fs->ctx, fd) < 0 && !err) err = -NTOS_EIO;
+    if (err) { fs->remove(fs->ctx, path); return err; }                           /* disk full partway: no half file stays */
+    snprintf(name, cap, "%s", path + 6);
+    return 0;
+}
+
+void b_pdf_message(int stage, int rc, const char *name, int pages, int cut, size_t len, char *out, size_t cap)
+{
+    if (stage == 0 && rc) snprintf(out, cap, "%s", rc == -1 ? "Not printed: out of memory" : "Nothing to print here");
+    else if (rc == 0) snprintf(out, cap, "Saved /disk/%s (%d page%s%s, %lu KB)", name, pages, pages == 1 ? "" : "s", cut ? ", the rest left out" : "", (unsigned long)(len >> 10));
+    else if (rc == -NTOS_ENOSPC) snprintf(out, cap, "%s", "Not printed: the disk is full (nothing was kept)");
+    else if (rc == -NTOS_ENOENT) snprintf(out, cap, "%s", "Not printed: no /disk to save to");
+    else snprintf(out, cap, "%s", "Not printed: cannot write the file (nothing was kept)");
 }
