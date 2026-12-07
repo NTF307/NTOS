@@ -649,17 +649,15 @@ static void print_pdf(struct app *a)
     uint8_t *pdf;
     size_t len;
     int pages, cut;
+    char m[160], name[80];
     rc = b_pdf_build(b->lay, &v, &env, te_ra, a, &pdf, &len, &pages, &cut);
     b_layout_scroll(b->lay, 0, b->scroll);
-    if (rc) { br_say(a, rc == -1 ? "Not printed: out of memory" : "Nothing to print here"); return; }
-    char name[80];
+    if (rc) { b_pdf_message(0, rc, 0, 0, 0, 0, m, sizeof m); br_say(a, m); return; }
     rc = br_backend->save_pdf(br_backend->ctx, b->pg ? b->pg->title : 0, b->url, pdf, len, name, sizeof name);
     te_ra(a, pdf, 0);
-    if (rc == -NTOS_ENOSPC) { br_say(a, "Not printed: the disk is full (nothing was kept)"); br_log("NTOS: browser print failed full"); return; }
-    if (rc < 0) { br_say(a, "Not printed: cannot write the file"); return; }
-    char m[160];
-    snprintf(m, sizeof m, "Saved /disk/%s (%d page%s%s, %lu KB)", name, pages, pages == 1 ? "" : "s", cut ? ", the rest left out" : "", (unsigned long)(len >> 10));
+    b_pdf_message(1, rc, name, pages, cut, len, m, sizeof m);
     br_say(a, m);
+    if (rc) { br_log(rc == -NTOS_ENOSPC ? "NTOS: browser print failed full" : "NTOS: browser print failed"); return; }
     snprintf(m, sizeof m, "NTOS: browser printed pdf %s %d", name, pages);
     br_log(m);
 }

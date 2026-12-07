@@ -641,36 +641,18 @@ static int be_bm_export(void *ctx, const char *buf, size_t len)
     return 0;
 }
 
+static int fs_exists(void *c, const char *p) { (void)c; struct ntos_stat st; return sys_stat(p, &st) == 0; }
+static int fs_open_new(void *c, const char *p) { (void)c; return sys_open(p, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC); }
+static long fs_write(void *c, int fd, const void *b, size_t n) { (void)c; return sys_write(fd, b, n); }
+static int fs_close(void *c, int fd) { (void)c; return sys_close(fd); }
+static void fs_remove(void *c, const char *p) { (void)c; sys_unlink(p); }
+static uint64_t fs_free(void *c) { (void)c; struct ntos_statfs sf; return sys_statfs("/disk", &sf) == 0 ? sf.free : ~(uint64_t)0; }
+
 static int be_save_pdf(void *ctx, const char *title, const char *url, const void *buf, size_t len, char *name, size_t cap)
 {
     (void)ctx;
-    struct ntos_stat st;
-    struct ntos_statfs sf;
-    if (sys_stat("/disk", &st) != 0) return -NTOS_ENOENT;                                   /* never /config: a page could plant a file the system reads at boot */
-    if (sys_statfs("/disk", &sf) == 0 && sf.free < (uint64_t)len + 65536) return -NTOS_ENOSPC;   /* refuse before the work is done */
-    if (!buf) return 0;
-    char base[64], path[96];
-    b_pdf_name(title, url, base, sizeof base);
-    base[strlen(base) - 4] = 0;                                                             /* the stem: ".pdf" is added back */
-    int i = 0;
-    for (; i < 100; i++) {                                                                  /* never overwrite a file */
-        if (i) snprintf(path, sizeof path, "/disk/%s-%d.pdf", base, i); else snprintf(path, sizeof path, "/disk/%s.pdf", base);
-        if (sys_stat(path, &st) != 0) break;
-    }
-    if (i == 100) return -NTOS_EEXIST;
-    int fd = sys_open(path, NTOS_O_WRITE | NTOS_O_CREATE | NTOS_O_TRUNC);
-    if (fd < 0) return fd;
-    size_t off = 0;
-    int err = 0;
-    while (off < len) {
-        long w = sys_write(fd, (const char *)buf + off, len - off);
-        if (w <= 0) { err = w < 0 ? (int)w : -NTOS_EIO; break; }
-        off += (size_t)w;
-    }
-    if (sys_close(fd) < 0 && !err) err = -NTOS_EIO;
-    if (err) { sys_unlink(path); return err; }                                              /* disk full partway: no half file stays */
-    snprintf(name, cap, "%s", path + 6);
-    return 0;
+    static const struct b_fsops FS = { 0, fs_exists, fs_open_new, fs_write, fs_close, fs_remove, fs_free };
+    return b_pdf_store(&FS, title, url, buf, len, name, cap);
 }
 
 static long be_file_read(void *ctx, const char *path, char *buf, size_t cap)
