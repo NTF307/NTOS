@@ -503,6 +503,23 @@ void test_layout(void)
         L = run(big, "", 800);
         CHECK(sane(L->root, 0));                                                 /* more columns than the limit */
     }
+    /* ---- :is() / :where() / :not() with lists ---- */
+    L = run("<h1 id=a>x</h1><h2 id=b>x</h2><h3 id=c>x</h3><p id=d>x</p>", ":is(h1, h3){width:60px}", 800);
+    CHECK(find(L->root, "a")->w == 60 && find(L->root, "c")->w == 60 && find(L->root, "b")->w != 60 && find(L->root, "d")->w != 60);
+    L = run("<div class=k><p id=a class=x>x</p><p id=b class=y>x</p><p id=c class=z>x</p></div>", ".k > :not(.x, .y){width:50px}", 800);
+    CHECK(find(L->root, "c")->w == 50 && find(L->root, "a")->w != 50 && find(L->root, "b")->w != 50);                        /* :not with a list */
+    L = run("<p id=a class='x y'>x</p><p id=b class=x>x</p>", "p:not(.y):not(.q){width:40px}", 800);
+    CHECK(find(L->root, "b")->w == 40 && find(L->root, "a")->w != 40);                                                        /* two :not in one compound both count */
+    L = run("<p id=a class=x>x</p>", "p:where(.x){width:30px}p.x{width:20px}", 800);
+    CHECK(find(L->root, "a")->w == 20);                                                                                       /* :where has no specificity */
+    L = run("<p id=a class=x>x</p>", "p.x{width:20px}p:is(.x, #a){width:30px}", 800);
+    CHECK(find(L->root, "a")->w == 30);                                                                                       /* :is takes the most specific argument (#a) */
+    L = run("<p id=a class=x>x</p>", "p:is(.x .y){width:30px}p:is(){width:31px}p:is(,){width:32px}p:not(){width:33px}", 800);
+    CHECK(find(L->root, "a")->w != 30 && find(L->root, "a")->w != 31 && find(L->root, "a")->w != 32 && find(L->root, "a")->w != 33);   /* unsupported / empty lists never match */
+    L = run("<p id=a>x</p>", ":is(:is(:is(:is(:is(p)))))  {width:30px}:not(:not(:not(:not(p)))){width:31px}", 800);
+    CHECK(sane(L->root, 0));                                                                                                  /* nesting is capped */
+    L = run("<ul><li id=a>x<li id=b>x</ul>", "li:is(:first-child, :last-child):not([hidden]){width:25px}", 800);
+    CHECK(find(L->root, "a")->w == 25 && find(L->root, "b")->w == 25);
     /* ---- ::before / ::after and counters ---- */
     {
         L = run("<p id=a style='margin:0'>text</p>", "", 800);

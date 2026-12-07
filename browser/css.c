@@ -1482,20 +1482,46 @@ static int parse_compound(struct sp *p, struct b_cmp *c, int allow_not)
             else if (IS("root")) c->pseudo |= PS_ROOT;
             else if (IS("empty")) c->pseudo |= PS_EMPTY;
             else if (IS("checked")) c->pseudo |= PS_CHECKED;
-            else if ((IS("nth-child") || IS("nth-of-type") || IS("not")) && p->i < p->n && p->s[p->i] == '(') {
-                int is_not = IS("not");
+            else if ((IS("nth-child") || IS("nth-of-type") || IS("not") || IS("is") || IS("where") || IS("matches")) && p->i < p->n && p->s[p->i] == '(') {
+                int is_not = IS("not"), is_list = is_not || IS("is") || IS("where") || IS("matches"), zero_spec = IS("where");
                 p->i++;
                 size_t as = p->i;
                 int depth = 1;
                 while (p->i < p->n && depth) { if (p->s[p->i] == '(') depth++; else if (p->s[p->i] == ')') depth--; p->i++; }
                 size_t ae = p->i - 1;
-                if (is_not) {
-                    struct sp sub = { p->s + as, 0, ae - as, p->a, 0, 0 };
-                    sp_ws(&sub);
-                    struct b_cmp *nc = b_alloc(p->a, sizeof *nc);
-                    if (!nc || !parse_compound(&sub, nc, 0) || sub.bad) { p->bad = 1; return 0; }
-                    c->not_ = nc;
-                    p->spec += sub.spec;
+                if (is_list) {
+                    static int sel_depth;
+                    struct b_alt *al = b_alloc(p->a, sizeof *al);
+                    struct b_cmp tmp[8];
+                    int na = 0, ok = sel_depth < 3 && al;
+                    uint32_t best = 0;
+                    size_t as0 = as;
+                    sel_depth++;
+                    while (ok && as0 <= ae) {                                              /* the arguments, split at the commas outside brackets */
+                        size_t e = as0;
+                        int d = 0;
+                        while (e < ae && !(p->s[e] == ',' && !d)) { if (p->s[e] == '(' || p->s[e] == '[') d++; else if (p->s[e] == ')' || p->s[e] == ']') d--; e++; }
+                        struct sp sub = { p->s + as0, 0, e - as0, p->a, 0, 0 };
+                        sp_ws(&sub);
+                        if (na >= 8 || !parse_compound(&sub, &tmp[na], 0) || sub.bad) { ok = 0; break; }
+                        sp_ws(&sub);
+                        if (sub.i < sub.n) { ok = 0; break; }                              /* a combinator inside: not supported */
+                        if (sub.spec > best) best = sub.spec;
+                        na++;
+                        as0 = e + 1;
+                    }
+                    sel_depth--;
+                    if (!ok || !na) c->pseudo |= PS_NEVER;
+                    else {
+                        al->c = b_alloc(p->a, sizeof(struct b_cmp) * (size_t)na);
+                        if (!al->c) { p->bad = 1; return 0; }
+                        memcpy(al->c, tmp, sizeof(struct b_cmp) * (size_t)na);
+                        al->n = na; al->neg = (uint8_t)is_not;
+                        al->next = c->alts; c->alts = al;
+                        p->spec -= 0x100;                                                    /* the pseudo-class itself counts for nothing: its arguments do */
+                        if (!zero_spec) p->spec += best;
+                        else p->spec -= 0;
+                    }
                 } else {
                     const char *q = p->s + as, *qe = p->s + ae;
                     while (q < qe && b_isspace((unsigned char)*q)) q++;
@@ -1651,7 +1677,11 @@ static int cmp_match(const struct b_cmp *c, const struct b_node *n, const struct
     if (ps & PS_EMPTY) { if (has_kids(n)) return 0; }
     if (ps & PS_CHECKED) { if (!b_attr(n, "checked")) return 0; }
     if (c->has_nth && !nth_match(c, n)) return 0;
-    if (c->not_ && cmp_match(c->not_, n, hover)) return 0;
+    for (const struct b_alt *al = c->alts; al; al = al->next) {
+        int any = 0;
+        for (int i = 0; i < al->n && !any; i++) any = cmp_match(&al->c[i], n, hover);
+        if (any == al->neg) return 0;                                     /* :is needs one to match, :not none */
+    }
     return 1;
 }
 

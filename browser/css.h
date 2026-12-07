@@ -107,6 +107,8 @@ struct b_selattr { const char *name, *value; uint8_t op; };
 enum { PS_FIRST_CHILD = 1, PS_LAST_CHILD = 2, PS_ONLY_CHILD = 4, PS_HOVER = 8, PS_LINK = 16, PS_ROOT = 32, PS_EMPTY = 64, PS_NEVER = 128,
        PS_FOCUS = 256, PS_FIRST_OF_TYPE = 512, PS_LAST_OF_TYPE = 1024, PS_CHECKED = 2048 };
 
+struct b_cmp;
+struct b_alt { struct b_cmp *c; int n; uint8_t neg; struct b_alt *next; };   /* :is(a, b) / :where(...) (any must match) or :not(a, b) (none may) */
 struct b_cmp {                                          /* one compound selector */
     const char *tag;                                    /* NULL or "*" = any */
     const char *id;
@@ -114,7 +116,7 @@ struct b_cmp {                                          /* one compound selector
     struct b_selattr *attrs; int nattrs;
     uint16_t pseudo;                                    /* PS_* */
     int8_t nth_a, nth_b; uint8_t has_nth;               /* :nth-child(an+b) */
-    struct b_cmp *not_;                                 /* :not(compound) */
+    struct b_alt *alts;                                 /* :is() / :where() / :not() lists of compound selectors */
     uint8_t pel;                                        /* 1 = ::before, 2 = ::after (on the subject only): the rule styles a generated box, not the element */
     uint8_t comb;                                       /* how this compound relates to the one on its left: ' ' > + ~ ; 0 for the first */
 };
